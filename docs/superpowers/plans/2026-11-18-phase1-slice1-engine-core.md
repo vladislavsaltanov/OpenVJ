@@ -364,6 +364,31 @@ public sealed class ScenePresetException : Exception
 
 ---
 
+## Amendments after the first audits (2026-11-18)
+
+Applied to the slice and pinned by tests; the task text above predates them.
+
+1. **`IRenderContext.Clear(GpuTextureRef)`** — a freshly rented slot still holds the previous frame's pixels,
+   so "leave the target untouched" presented stale garbage. Bypass with an unbound input, a merge with no
+   bound port and a node without a producer now clear their output. Pinned by
+   `GraphSchedulerTests.MergeWithoutInputs_ClearsItsOutput` and
+   `BypassedEffectWithUnboundInput_ClearsInsteadOfBlittingGarbage`.
+2. **Disabled vs missing source** — a *disabled* source clears its slot (no frozen frame); a *missing* source
+   (camera unplugged) keeps the last texture it delivered and the graph keeps rendering (degrade, never fail).
+   Pinned by `DisabledSource_StopsPresentingItsLastFrame` and `MissingSource_KeepsTheLastTexture_AndNeverThrows`.
+3. **Neutral source sampler** — the backend binds a 1x1 white slot as `srcTex` when a port has no producer, so
+   generators (which declare but never sample the child) and half-wired graphs run without touching the frame
+   loop's error path.
+4. **`uResolution` (Vec2, AutoDriven)** — the instance writes width/height on `Initialize`; effects normalise
+   their pixel-space work by it instead of baking 1280/720 constants (audit MAJOR).
+5. **Uniform packing is tight, not std140** — verified against `SKRuntimeEffect.UniformSize`: a `float2` after a
+   float sits at offset 12, a `float3` after a float at offset 4. Any padding here shifts every later field.
+   Pinned by `Layout_AlignsVec3AndColorPerStd140`.
+6. **`SkSlEffect.Passes`** — the catalog tests compile *every* pass, not just pass 0, so a broken second stage
+   cannot ship uncaught.
+7. **`GraphScheduler.Apply` runs between frames only** — instances, plan and slot table are rebuilt there; a
+   mid-frame call would tear the running frame. Documented on the method (a debug guard is a later slice).
+
 ## Definition of done for this slice
 
 - `dotnet build OpenVJ.sln` = 0 errors; `dotnet test` = all green (49 existing + new).
