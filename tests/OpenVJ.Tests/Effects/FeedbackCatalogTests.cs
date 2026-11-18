@@ -1,0 +1,244 @@
+using System;
+using System.Buffers.Binary;
+using System.Collections.Generic;
+using System.Linq;
+using OpenVJ.Effects;
+using OpenVJ.Effects.Catalog;
+using OpenVJ.Plugin.Contract;
+using SkiaSharp;
+using Xunit;
+
+namespace OpenVJ.Tests.Effects;
+
+/// <summary>
+/// Catalog contract for the feedback pack (spec §7.4): every pass compiles headless, declares both the
+/// <c>srcTex</c> and <c>histTex</c> children, the instance reports the ring depth the table asks for, and the
+/// params match the spec ids. Feedback is a history-ring feature, so a missed <c>histTex</c> would draw a
+/// plain copy of the frame instead of failing loudly.
+/// </summary>
+public sealed class FeedbackCatalogTests
+{
+    private static readonly IEffectHost StubHost = new CompilingEffectHost();
+    private static readonly FrameInfo Frame720 = new(1280, 720, 60, ColorMatrix.Bt709, ColorRange.Full);
+    private static readonly GpuTextureRef SourceTexture = new(2, 2, 1280, 720, TexturePixelFormat.Rgba8);
+    private static readonly GpuTextureRef DestinationTexture = new(3, 3, 1280, 720, TexturePixelFormat.Rgba8);
+
+    private static readonly string[] ExpectedIds =
+    [
+        "fx.trails", "fx.datamosh_lite", "fx.frame_hold", "fx.ghost", "fx.slit_scan",
+    ];
+
+    /// <summary>Spec §7.4 table ids, plus the engine-written <c>uTime</c>/<c>uResolution</c> slots.</summary>
+    private static readonly Dictionary<string, string[]> ExpectedParams = new(StringComparer.Ordinal)
+    {
+        ["fx.trails"] = ["decay", "zoom", "rotate", "blend", "uResolution"],
+        ["fx.datamosh_lite"] = ["flow", "blockSize", "smear", "respawn", "uTime", "uResolution"],
+        ["fx.frame_hold"] = ["holdSec", "release", "uTime"],
+        ["fx.ghost"] = ["copies", "spread", "opacityCurve", "uResolution"],
+        ["fx.slit_scan"] = ["timeWindow", "slices", "uTime", "uResolution"],
+    };
+
+    /// <summary>Ring depth per the table: the three fixed feedbacks take one frame, the taps take eight.</summary>
+    private static readonly Dictionary<string, int> ExpectedHistoryFrames = new(StringComparer.Ordinal)
+    {
+        ["fx.trails"] = 1,
+        ["fx.datamosh_lite"] = 1,
+        ["fx.frame_hold"] = 1,
+        ["fx.ghost"] = 8,
+        ["fx.slit_scan"] = 8,
+    };
+
+    public static TheoryData<string> EffectIds() => Data(ExpectedIds);
+
+    [Theory]
+    [MemberData(nameof(EffectIds))]
+    public void EveryPass_CompilesAndDeclaresBothChildren(string id)
+    {
+        SkSlEffect body = Effect(id);
+
+        Assert.NotEmpty(body.Passes);
+        foreach (string pass in body.Passes)
+        {
+            using SKRuntimeEffect shader = SKRuntimeEffect.CreateShader(pass, out string errors);
+
+            Assert.True(shader is not null && string.IsNullOrEmpty(errors), $"{id}: {errors}");
+            IReadOnlyList<string> children = shader.Children ?? [];
+            Assert.Contains("srcTex", children);
+            Assert.Contains(SkSlEffect.HistoryChild, children);
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(EffectIds))]
+    public void EveryEffect_ExposesExactlyItsDeclaredUniforms(string id)
+    {
+        SkSlEffect body = Effect(id);
+        using SKRuntimeEffect shader = SKRuntimeEffect.CreateShader(body.SkSl, out string errors);
+        Assert.True(shader is not null && string.IsNullOrEmpty(errors), $"{id}: {errors}");
+
+        UniformField[] layout = body.Layout.ToArray();
+        IReadOnlyList<string> uniforms = shader.Uniforms ?? [];
+        Assert.Equal(body.Params.Count(parameter => parameter.Type is not (ParamType.Texture or ParamType.Curve)),
+            layout.Length);
+
+        // No undeclared uniform and no stripped declaration: the packed block is exactly the layout.
+        Assert.Equal(
+            layout.Select(field => field.Name).Order(StringComparer.Ordinal),
+            uniforms.Order(StringComparer.Ordinal));
+
+        foreach (UniformField field in layout)
+            Assert.Equal(ParamValue.SlotCountOf(field.Type) * sizeof(float), field.ByteSize);
+
+        int size = layout.Length == 0 ? 0 : layout.Max(field => field.ByteOffset + field.ByteSize);
+        Assert.Equal(size, (int)shader.UniformSize);
+
+        foreach (EffectParam parameter in body.Params)
+        {
+            float value = DefaultOf(parameter);
+            Assert.True(parameter.Min <= value && value <= parameter.Max,
+                $"{id}/{parameter.Id}: default {value} outside [{parameter.Min}, {parameter.Max}]");
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(EffectIds))]
+    public void EveryEffect_RequiresTheHistoryRingAndNoPersonMask(string id)
+    {
+        // History is a single-pass seam (WithHistory rejects a second pass), so the whole pack is one pass.
+        Assert.Single(Effect(id).Passes);
+
+        using IEffectInstance instance = Effect(id).Create(new CompilingEffectHost());
+
+        Assert.Equal(ExpectedHistoryFrames[id], instance.HistoryFramesRequired);
+        Assert.False(instance.RequiresPersonMask);
+    }
+
+    [Theory]
+    [MemberData(nameof(EffectIds))]
+    public void Process_BindsHistoryThroughDrawPass2AndRentsNoTemp(string id)
+    {
+        SkSlEffect body = Effect(id);
+        using IEffectInstance instance = body.Create(new CompilingEffectHost());
+        instance.Initialize(Frame720);
+        CatalogRenderContext render = new();
+
+        instance.Process(default, render, SourceTexture, DestinationTexture);
+
+        // Feedback is a single-pass seam: the ring arrives as the histTex child, never as a temp.
+        CatalogDrawCall pass = Assert.Single(render.Passes);
+        Assert.Equal(SourceTexture, pass.Source);
+        Assert.Equal(CatalogRenderContext.HistoryTexture, pass.History);
+        Assert.Equal(DestinationTexture, pass.Destination);
+        Assert.Equal(0, render.TempRentals);
+
+        int size = body.Layout.ToArray().Max(field => field.ByteOffset + field.ByteSize);
+        Assert.Equal(size, pass.Block.Length);
+    }
+
+    [Fact]
+    public void Catalog_ShipsFiveFeedbackEffects()
+    {
+        IReadOnlyList<IEffect> feedback = FeedbackEffects.CreateAll(StubHost);
+
+        Assert.Equal(5, feedback.Count);
+        Assert.All(feedback, effect => Assert.Equal(EffectCategory.Feedback, effect.Category));
+        Assert.Equal(
+            ExpectedIds.Order(StringComparer.Ordinal),
+            feedback.Select(effect => effect.Id).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void Params_UseTheSpecIdsPerEffect()
+    {
+        foreach ((string id, string[] ids) in ExpectedParams)
+            Assert.Equal(ids, Effect(id).Params.Select(parameter => parameter.Id));
+    }
+
+    [Fact]
+    public void SpecPinnedRanges_MatchTheCatalogTable()
+    {
+        AssertRange("fx.trails", "decay", 0.80f, 0.99f);
+        AssertRange("fx.ghost", "copies", 2f, 8f);
+        AssertRange("fx.datamosh_lite", "blockSize", 4f, 64f);
+        AssertRange("fx.slit_scan", "slices", 2f, 24f);
+    }
+
+    [Theory]
+    [InlineData("fx.datamosh_lite")]
+    [InlineData("fx.frame_hold")]
+    [InlineData("fx.slit_scan")]
+    public void AnimatedEffects_DeclareAutoDrivenTime(string id)
+    {
+        EffectParam time = Assert.Single(Effect(id).Params, parameter => parameter.Id == "uTime");
+
+        Assert.True(time.AutoDriven);
+        Assert.Equal(ParamType.Float, time.Type);
+        Assert.Equal(0f, time.Min);
+        Assert.Equal(3600f, time.Max);
+        Assert.Equal(0f, (float)time.Default);
+    }
+
+    [Fact]
+    public void ResolutionUniforms_AreAutoDrivenVec2Slots()
+    {
+        foreach (IEffect effect in FeedbackEffects.CreateAll(StubHost))
+        {
+            foreach (EffectParam parameter in effect.Params.Where(parameter => parameter.Id == "uResolution"))
+            {
+                Assert.Equal(ParamType.Vec2, parameter.Type);
+                Assert.True(parameter.AutoDriven, $"{effect.Id}: uResolution must be engine-written.");
+                Assert.Equal(1f, parameter.Min);
+                Assert.Equal(16384f, parameter.Max);
+            }
+        }
+    }
+
+    [Fact]
+    public void Initialize_WritesTheFrameSizeIntoTheResolutionUniform()
+    {
+        using IEffectInstance instance = Effect("fx.trails").Create(new CompilingEffectHost());
+        instance.Initialize(Frame720);
+        CatalogRenderContext render = new();
+
+        instance.Process(default, render, SourceTexture, DestinationTexture);
+
+        byte[] block = Assert.Single(render.Passes).Block;
+        int offset = Effect("fx.trails").Layout.ToArray()
+            .Single(field => field.Name == "uResolution").ByteOffset;
+        Assert.Equal(1280f, BinaryPrimitives.ReadSingleLittleEndian(block.AsSpan(offset)));
+        Assert.Equal(720f, BinaryPrimitives.ReadSingleLittleEndian(block.AsSpan(offset + sizeof(float))));
+    }
+
+    private static IReadOnlyList<IEffect> CreateCatalog() => FeedbackEffects.CreateAll(StubHost);
+
+    private static SkSlEffect Effect(string id)
+        => Assert.IsType<SkSlEffect>(CreateCatalog().Single(effect => effect.Id == id));
+
+    private static void AssertRange(string id, string paramId, float min, float max)
+    {
+        EffectParam parameter = Assert.Single(Effect(id).Params, p => p.Id == paramId);
+
+        Assert.Equal(min, parameter.Min);
+        Assert.Equal(max, parameter.Max);
+        Assert.InRange(DefaultOf(parameter), min, max);
+    }
+
+    private static TheoryData<string> Data(IEnumerable<string> ids)
+    {
+        TheoryData<string> data = new();
+        foreach (string id in ids)
+            data.Add(id);
+
+        return data;
+    }
+
+    private static float DefaultOf(EffectParam parameter) => parameter.Default switch
+    {
+        float value => value,
+        int value => value,
+        double value => (float)value,
+        bool value => value ? 1f : 0f,
+        ParamValue value => value.X,
+        _ => 0f,
+    };
+}

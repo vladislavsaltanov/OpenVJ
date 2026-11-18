@@ -22,12 +22,14 @@ public static class MaskKeyEffects
             new SkSlEffect("fx.cutout", "Cut Out", EffectCategory.MaskKey, CutoutSkSl,
                 new EffectParam("model", ParamType.Enum, "Model", 0, 0f, 1f, 1f),
                 new EffectParam("refine", ParamType.Float, "Refine", 0.5f),
-                new EffectParam("feather", ParamType.Float, "Feather", 0.3f)),
+                new EffectParam("feather", ParamType.Float, "Feather", 0.3f),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
 
             new SkSlEffect("fx.bg_replace", "Background Replace", EffectCategory.MaskKey, BgReplaceSkSl,
                 new EffectParam("bgSource", ParamType.Enum, "Background", 0, 0f, 2f, 1f),
                 new EffectParam("fit", ParamType.Enum, "Fit", 0, 0f, 2f, 1f),
-                new EffectParam("parallax", ParamType.Float, "Parallax", 0.3f)),
+                new EffectParam("parallax", ParamType.Float, "Parallax", 0.3f),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
 
             new SkSlEffect("fx.luma_key", "Luma Key", EffectCategory.MaskKey, LumaKeySkSl,
                 new EffectParam("threshold", ParamType.Float, "Threshold", 0.5f),
@@ -47,12 +49,14 @@ public static class MaskKeyEffects
         uniform float model;
         uniform float refine;
         uniform float feather;
+        uniform float2 uResolution;
 
         half4 main(float2 p) {
             half4 c = srcTex.eval(p);
             // The bus is an 8-bit single-channel map at the 256x256 inference resolution (spec §8.1), so it is
             // sampled in frame UVs scaled to the map: eyeballing p directly would read its top-left texel only.
-            float m = float(maskTex.eval(p / float2(1280.0, 720.0) * 256.0).a);
+            // uResolution is the engine-written frame size, so a 1080p camera maps onto the same matte.
+            float m = float(maskTex.eval(p / uResolution * 256.0).a);
             // model: 0 = selfie segmentation (binary step), 1 = RVM (soft alpha kept as is).
             m = mix(step(0.5, m), m, step(0.5, model));
             // refine biases the matte towards the model's own confidence before the edge is feathered.
@@ -76,12 +80,13 @@ public static class MaskKeyEffects
         uniform float bgSource;
         uniform float fit;
         uniform float parallax;
+        uniform float2 uResolution;
 
         half4 main(float2 p) {
             half4 c = srcTex.eval(p);
             // Same bus convention as fx.cutout: alpha carries the mask, 256x256 inference map.
-            float m = float(maskTex.eval(p / float2(1280.0, 720.0) * 256.0).a);
-            float2 uv = p / float2(1280.0, 720.0);
+            float m = float(maskTex.eval(p / uResolution * 256.0).a);
+            float2 uv = p / uResolution;
             float2 drift = (uv - 0.5) * parallax * 0.15;
             float3 bg = float3(0.05, 0.07, 0.10);
             if (bgSource < 0.5) {

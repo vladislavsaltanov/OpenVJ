@@ -1,0 +1,34 @@
+using OpenVJ.Effects.Catalog;
+using OpenVJ.Plugin.Contract;
+
+namespace OpenVJ.Effects;
+
+/// <summary>
+/// The MVP catalog (spec §7.4): every pack in one declaration list, in the order the UI groups them. Packs stay
+/// separate so a scene can register a subset; this aggregate is the single source the app and the tests read.
+/// </summary>
+public static class EffectCatalog
+{
+    /// <summary>
+    /// [Query] Declarations only, 26 entries: glitch 7, stylize 5, generators 5 (<c>gen.plasma</c> keeps its
+    /// hand-written effect), feedback 5, mask/key 3, and the metadata-only <c>core.merge</c>. Nothing compiles
+    /// here — <paramref name="host"/> is forwarded so each pack keeps the same factory shape.
+    /// </summary>
+    public static IReadOnlyList<IEffect> CreateAll(IEffectHost host)
+    {
+        ArgumentNullException.ThrowIfNull(host);
+
+        return
+        [
+            .. GlitchEffects.CreateAll(host),
+            .. StylizeEffects.CreateAll(host),
+            .. GeneratorEffects.CreateAll(host),
+            // gen.plasma is the pre-catalog generator: it draws through DrawShader, not the srcTex pass seam,
+            // so it is constructed with the host's compiler instead of a declaration.
+            new GenPlasmaEffect((source, language, layout) => host.CompileShader(source, language, layout)),
+            .. FeedbackEffects.CreateAll(host),
+            .. MaskKeyEffects.CreateAll(host),
+            .. CompositeEffects.CreateAll(host),
+        ];
+    }
+}

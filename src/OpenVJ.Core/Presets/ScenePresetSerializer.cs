@@ -119,7 +119,10 @@ public static class ScenePresetSerializer
     public static void Save(ScenePreset preset, string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        File.WriteAllText(path, Serialize(preset));
+        // Write beside the target and swap it in: a crash mid-write must not truncate the bank slot's preset.
+        string temporary = path + ".tmp";
+        File.WriteAllText(temporary, Serialize(preset));
+        File.Move(temporary, path, overwrite: true);
     }
 
     /// <summary>

@@ -172,8 +172,8 @@ public sealed class GeneratorMaskCatalogTests
             ["gen.gradient"] = ["type", "stops", "animate", "uTime"],
             ["gen.image"] = ["path", "fit", "parallax", "uTime"],
             ["gen.video_loop"] = ["path", "speed", "seekLoop", "uTime"],
-            ["fx.cutout"] = ["model", "refine", "feather"],
-            ["fx.bg_replace"] = ["bgSource", "fit", "parallax"],
+            ["fx.cutout"] = ["model", "refine", "feather", "uResolution"],
+            ["fx.bg_replace"] = ["bgSource", "fit", "parallax", "uResolution"],
             ["fx.luma_key"] = ["threshold", "softness", "invert", "spill"],
             ["core.merge"] = ["blendMode", "opacity", "swapInputs"],
         };

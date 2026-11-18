@@ -328,9 +328,13 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         TextureSlot slot = RequireSlot(target, nameof(target));
         using SKShader skShader = compiled.Build(uniformBlock);
         // Cached paint: the per-frame allocation budget (spec §17.1) does not cover a new SKPaint per draw.
+        // Src, not SrcOver: the slot is a pooled texture that still holds the previous frame's pixels, so a
+        // source-over pass with alpha < 1 would ghost that frame into this one.
         _shaderPaint.Shader = skShader;
+        _shaderPaint.BlendMode = SKBlendMode.Src;
         slot.Surface.Canvas.DrawRect(0, 0, slot.Width, slot.Height, _shaderPaint);
         _shaderPaint.Shader = null; // unref before the frame shader wrapper is disposed
+        _shaderPaint.BlendMode = SKBlendMode.SrcOver;
     }
 
     public void Blit(GpuTextureRef source, GpuTextureRef target, BlendMode blend)
@@ -388,6 +392,10 @@ internal sealed class SkiaRenderBackend : IRenderBackend
                 BlitInto(source, target);
                 bound++;
             }
+
+            // No port produced a texture this frame: a pooled target still holds the previous frame's pixels.
+            if (bound == 0)
+                RequireSlot(target, nameof(target)).Surface.Canvas.Clear(SKColors.Transparent);
         }
         finally
         {
@@ -531,10 +539,13 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         BindMaskChildIfDeclared(compiled);
         using SKShader pass = compiled.Build(uniformBlock);
 
-        // Passes cover every pixel with opaque output, so SrcOver == replace: no extra clear per pass.
+        // Src, not SrcOver: a cutout/key pass writes alpha < 1 and the target is a recycled pool slot, so a
+        // source-over draw would composite this frame onto the previous one.
         _shaderPaint.Shader = pass;
+        _shaderPaint.BlendMode = SKBlendMode.Src;
         targetSlot.Surface.Canvas.DrawRect(0, 0, targetSlot.Width, targetSlot.Height, _shaderPaint);
         _shaderPaint.Shader = null; // unref before the compiled child wrapper is disposed
+        _shaderPaint.BlendMode = SKBlendMode.SrcOver;
     }
 
     /// <summary>
@@ -574,8 +585,10 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         using SKShader pass = compiled.Build(uniformBlock);
 
         _shaderPaint.Shader = pass;
+        _shaderPaint.BlendMode = SKBlendMode.Src; // replace, never composite over recycled pixels
         targetSlot.Surface.Canvas.DrawRect(0, 0, targetSlot.Width, targetSlot.Height, _shaderPaint);
         _shaderPaint.Shader = null; // unref before the compiled child wrappers are disposed
+        _shaderPaint.BlendMode = SKBlendMode.SrcOver;
     }
 
     /// <summary>

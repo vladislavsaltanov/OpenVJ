@@ -9,6 +9,11 @@ namespace OpenVJ.Core.Scene;
 /// </summary>
 public sealed class GraphScheduler : IDisposable
 {
+    /// <summary>Fallback render size for a scene that never had a source (generator-only bank).</summary>
+    private const int DefaultFrameWidth = 1280;
+
+    private const int DefaultFrameHeight = 720;
+
     /// <summary>History ring depth (spec §6.2.4: sixteen textures, each one frame older).</summary>
     private const int MaxHistoryFrames = 16;
 
@@ -49,8 +54,8 @@ public sealed class GraphScheduler : IDisposable
         _slots = new GpuTextureRef[plan.SlotCount];
         _sourceTextures = new GpuTextureRef[plan.Steps.Count];
         _rentSlot = PlanRentedSlots(plan);
-        _frameWidth = 0;
-        _frameHeight = 0;
+        // The frame size survives a scene change: a generator-only scene has no source to measure, and
+        // forgetting the last size would leave it rendering nothing forever.
         _initializedWidth = 0;
         _initializedHeight = 0;
         BindRequirements(plan);
@@ -255,8 +260,15 @@ public sealed class GraphScheduler : IDisposable
             break;
         }
 
-        // A generator-only scene has no source to measure; it keeps the size of the last frame that had one.
-        return _frameWidth > 0 && _frameHeight > 0;
+        // A generator-only scene has no source to measure: it keeps the size of the last frame that had one,
+        // and a scene that never had a source renders at the 720p default instead of never rendering at all.
+        if (_frameWidth <= 0 || _frameHeight <= 0)
+        {
+            _frameWidth = DefaultFrameWidth;
+            _frameHeight = DefaultFrameHeight;
+        }
+
+        return true;
     }
 
     private void EnsureInitialized()
