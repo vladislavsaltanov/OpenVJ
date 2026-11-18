@@ -1,3 +1,4 @@
+using OpenVJ.Control.Commands;
 using OpenVJ.Core.Scene;
 using OpenVJ.Effects;
 using OpenVJ.Plugin.Contract;
@@ -25,9 +26,15 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
     private const int SourceCapacity = 8;
 
     private readonly IEffectHost _host;
+    private readonly EffectRegistry _registry;
     private readonly GraphScheduler _scheduler;
     private readonly SourceEntry[] _sources = new SourceEntry[SourceCapacity];
+
+    // The graph model the panel edits. Replaced, never mutated, so a UI read of Graph is always a consistent
+    // snapshot of a validated scene.
+    private SceneGraph _graph = SceneGraph.Empty;
     private int _sourceCount;
+    private bool _editsPending;
     private bool _hasScene;
     private bool _disposed;
 
@@ -48,6 +55,7 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
         ArgumentNullException.ThrowIfNull(backend);
         ArgumentNullException.ThrowIfNull(registry);
         _host = host ?? throw new ArgumentNullException(nameof(host));
+        _registry = registry;
         _scheduler = new GraphScheduler(new SceneCompiler(registry, host));
         SetScene(ReferenceScene);
     }
@@ -64,8 +72,11 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
     /// <summary>Ring depth the live scene reads; 0 means no node samples history this frame.</summary>
     public int HistoryFramesRequired => _scheduler.Plan.HistoryFramesRequired;
 
+    /// <summary>[Query] The scene the panel edits; the same node order the engine runs, so a node index is an address.</summary>
+    public SceneGraph Graph => Volatile.Read(ref _graph);
+
     /// <summary>
-    /// [Command] Compiles and applies a scene (UI thread, between frames). A rejected scene keeps the previous
+    /// [Command] Compiles and applies a scene (frame boundary, between frames). A rejected scene keeps the previous
     /// graph running and is logged: a bad preset must not black the show out.
     /// </summary>
     public void SetScene(SceneGraph graph)
@@ -73,19 +84,67 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
         ArgumentNullException.ThrowIfNull(graph);
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        try
+        if (ApplyGraph(graph))
         {
-            _scheduler.Apply(graph);
-            _hasScene = true;
             _host.Log($"scene applied: {_scheduler.Plan.Steps.Count} nodes, {_scheduler.Plan.SlotCount} slots, "
                 + $"history {_scheduler.Plan.HistoryFramesRequired}");
         }
-        catch (Exception exception)
+    }
+
+    /// <summary>
+    /// [Command] Render thread, frame boundary: stages one queued UI edit into the graph model. True when the model
+    /// changed; the caller flushes once per frame, so a slider drag costs one rebuild per frame, not one per tick.
+    /// </summary>
+    public bool ApplyCommand(in FrameCommand command)
+    {
+        if (_disposed)
+            return false;
+
+        // ponytail: SetBypass and SetParam both rebuild the plan, because Enabled is baked into PlanStep and the
+        // params are captured per runtime. The fine-grained path (mutable per-node override applied in place)
+        // arrives with the automation lane; until then one rebuild per frame is the ceiling, and that is bounded.
+        if (command.Kind is not (CommandKind.SetParam or CommandKind.SetBypass))
+            return false; // the transport kinds arrive with the transport slice
+
+        IReadOnlyList<SceneNode> nodes = _graph.Nodes;
+        if ((uint)command.Slot >= (uint)nodes.Count)
+            return false;
+
+        SceneNode node = nodes[command.Slot];
+        SceneNode edited = command.Kind == CommandKind.SetBypass
+            ? node with { Enabled = command.Value >= 0.5f }
+            : WithParam(node, command.ParamIndex, command.Value, command.Value2);
+
+        if (edited == node)
+            return false;
+
+        SceneNode[] copy = new SceneNode[nodes.Count];
+        for (int i = 0; i < copy.Length; i++)
+            copy[i] = i == command.Slot ? edited : nodes[i];
+
+        SceneGraph next;
+        try
         {
-            // A scene is user data: compiling it or instantiating an effect can fail, and the frame loop must
-            // survive either way (degrade, never fail).
-            _host.Log($"scene rejected, keeping the previous one: {exception.Message}");
+            next = SceneGraph.Create(copy, _graph.Edges);
         }
+        catch (SceneValidationException)
+        {
+            return false; // an edit that invalidates the graph is dropped: the running scene keeps rendering
+        }
+
+        Volatile.Write(ref _graph, next);
+        _editsPending = true;
+        return true;
+    }
+
+    /// <summary>[Command] Applies the staged edits once, at the frame boundary (render thread).</summary>
+    public void FlushEdits()
+    {
+        if (!_editsPending || _disposed)
+            return;
+
+        _editsPending = false;
+        ApplyGraph(_graph);
     }
 
     /// <summary>[Command] Publishes one source texture for the coming frame; an invalid ref means "not producing".</summary>
@@ -146,8 +205,7 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
         _hasScene = false;
     }
 
-    private static SceneGraph CreateReferenceScene()
-    {
+    private static SceneGraph CreateReferenceScene()    {
         Dictionary<string, ParamValue> mergeParams = new(StringComparer.Ordinal)
         {
             ["blendMode"] = 0f, // BlendMode.Normal
@@ -183,6 +241,79 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
         foreach (IEffect effect in EffectCatalog.CreateAll(host))
             registry.Register(effect);
         return registry;
+    }
+
+    /// <summary>[Command] Applies a validated graph or keeps the previous one; false when the engine rejected it.</summary>
+    private bool ApplyGraph(SceneGraph graph)
+    {
+        try
+        {
+            _scheduler.Apply(graph);
+            Volatile.Write(ref _graph, graph);
+            _editsPending = false;
+            _hasScene = true;
+            return true;
+        }
+        catch (Exception exception)
+        {
+            // A scene is user data: compiling it or instantiating an effect can fail, and the frame loop must
+            // survive either way (degrade, never fail).
+            _host.Log($"scene rejected, keeping the previous one: {exception.Message}");
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// [Query] One node with one uniform slot replaced. <paramref name="slot"/> addresses the node's flattened
+    /// declaration slots (Float=1, Vec2=2, ...), and a <see cref="float.NaN"/> second value leaves the sibling
+    /// component untouched.
+    /// </summary>
+    private SceneNode WithParam(SceneNode node, int slot, float value, float second)
+    {
+        if (!_registry.TryGet(node.EffectId, out IEffect effect))
+            return node;
+
+        int first = 0;
+        for (int i = 0; i < effect.Params.Count; i++)
+        {
+            EffectParam declaration = effect.Params[i];
+            int width = ParamValue.SlotCountOf(declaration.Type);
+            if (width == 0)
+                continue; // Texture/Curve carry no uniform slot
+
+            if (slot >= first && slot < first + width)
+            {
+                ParamValue current = node.Params.TryGetValue(declaration.Id, out ParamValue stored)
+                    ? stored
+                    : ParamLayout.ToParamValue(declaration.Default);
+                ParamValue updated = ReplaceComponent(current, slot - first, value, second, width);
+                if (updated == current)
+                    return node;
+
+                Dictionary<string, ParamValue> parameters = new(node.Params.Count + 1, StringComparer.Ordinal);
+                foreach (KeyValuePair<string, ParamValue> pair in node.Params)
+                    parameters[pair.Key] = pair.Value;
+                parameters[declaration.Id] = updated;
+                return node with { Params = parameters };
+            }
+
+            first += width;
+        }
+
+        return node;
+    }
+
+    private static ParamValue ReplaceComponent(ParamValue current, int component, float value, float second,
+        int width)
+    {
+        bool hasSecond = !float.IsNaN(second);
+        return component switch
+        {
+            0 => new ParamValue(value, hasSecond && width > 1 ? second : current.Y, current.Z, current.W),
+            1 => new ParamValue(current.X, value, current.Z, current.W),
+            2 => new ParamValue(current.X, current.Y, value, current.W),
+            _ => new ParamValue(current.X, current.Y, current.Z, value),
+        };
     }
 
     private readonly record struct SourceEntry(string Id, GpuTextureRef Texture);

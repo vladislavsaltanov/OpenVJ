@@ -1,17 +1,12 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:local="using:OpenVJ.Desktop"
+        xmlns:ui="using:OpenVJ.Desktop.Ui"
         x:Class="OpenVJ.Desktop.MainWindow"
-        Title="OpenVJ - GPU viewport (step 2)"
-        Width="1280"
-        Height="760"
-        Background="#0C0C10">
-  <StackPanel>
-    <local:ViewportHost x:Name="Viewport" MinWidth="960" MinHeight="540" />
-    <TextBlock x:Name="HudLabel"
-               Margin="10,6"
-               FontFamily="Consolas"
-               Foreground="#D0D0DC"
-               Text="starting..." />
-  </StackPanel>
+        Title="OpenVJ"
+        Width="1600"
+        Height="900"
+        MinWidth="1200"
+        MinHeight="700"
+        Background="#0A0A0A">
+  <ui:Shell x:Name="ShellRoot" />
 </Window>

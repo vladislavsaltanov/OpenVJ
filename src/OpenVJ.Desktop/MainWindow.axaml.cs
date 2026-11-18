@@ -2,28 +2,56 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Threading;
 using OpenVJ.Desktop.Rendering;
+using OpenVJ.Desktop.Ui;
 
 namespace OpenVJ.Desktop;
 
 /// <summary>
-/// UI shell: one native viewport plus a metrics line. The UI thread never touches the swapchain,
-/// the backend or the frame context — it only forwards size hints and renders metric snapshots.
+/// Window: owns the GPU session and forwards the three intents the shell publishes (pause, new scene, queued command
+/// edits). The UI thread never touches the swapchain, the backend or the frame context — it only renders metric
+/// snapshots and hands commands to the control queue.
 /// </summary>
 public sealed partial class MainWindow : Window
 {
+    private readonly ShellViewModel _shell = new();
     private ViewportSession? _session;
 
     public MainWindow()
     {
         InitializeComponent();
-        Viewport.Ready += OnViewportReady;
-        Viewport.Resized += OnViewportResized;
+        DataContext = _shell;
+
+        ViewportHost viewport = ResolveViewport();
+        viewport.Ready += OnViewportReady;
+        viewport.Resized += OnViewportResized;
+
+        // Wiring only: the shell raises intent, the window forwards it to the session it owns.
+        _shell.CommandSink = command => _session != null && _session.Commands.TryEnqueue(command);
+        _shell.PauseChanged += paused => _session?.SetPaused(paused);
+        _shell.SceneChanged += graph => _session?.SetScene(graph);
+        _shell.LoadScene(SceneRenderer.ReferenceScene); // the canvas draws the mockup DAG before the GPU is up
+
         KeyDown += OnKeyDown;
         Closing += OnClosing;
     }
 
+    /// <summary>[Query] The native viewport slot inside the shell layout; the window feeds it the GPU session.</summary>
+    private ViewportHost ResolveViewport()
+    {
+        Shell? shell = this.FindControl<Shell>("ShellRoot");
+        ViewportHost? viewport = shell?.ViewportHost;
+        if (viewport is null)
+            throw new InvalidOperationException("The shell XAML lost its viewport host.");
+
+        return viewport;
+    }
+
     private void OnViewportReady(nint childHwnd, int width, int height)
-        => _session = new ViewportSession(childHwnd, width, height, OnMetrics);
+    {
+        _session = new ViewportSession(childHwnd, width, height, OnMetrics);
+        // The palette lists what the engine actually registered: titles, params and categories come from there.
+        _shell.LoadCatalog(_session.Effects);
+    }
 
     private void OnViewportResized(int width, int height) => _session?.RequestResize(width, height);
 
@@ -37,30 +65,33 @@ public sealed partial class MainWindow : Window
         e.Handled = true;
     }
 
-    // [Command] metrics travel render thread -> Dispatcher -> label; no GPU object crosses this boundary.
+    // [Command] metrics travel render thread -> Dispatcher -> status row; no GPU object crosses this boundary.
     private void OnMetrics(FrameMetrics metrics)
     {
         // Measurement harness (spec §9): echo metrics to stdout when OPENVJ_METRICS_STDOUT is set,
         // so automated runs capture the DoD bytes/frame number without reading the HUD.
+        string line = FormatMetrics(metrics);
         if (Environment.GetEnvironmentVariable("OPENVJ_METRICS_STDOUT") is not null)
-            Console.WriteLine(FormatMetrics(metrics));
+            Console.WriteLine(line);
 
-        Dispatcher.UIThread.Post(() => HudLabel.Text = FormatMetrics(metrics));
+        Dispatcher.UIThread.Post(() => _shell.Status.HudText = line);
     }
 
     private static string FormatMetrics(FrameMetrics metrics)
     {
-        string line = $"{metrics.Fps:0.0} fps   {metrics.MsAvg:0.00} ms avg   {metrics.MsP95:0.00} ms p95   {metrics.AllocBytesPerFrame} B/frame";
+        string line = string.Format(
+            "{0:0.0} fps   {1:0.00} ms avg   {2:0.00} ms p95   {3} B/frame",
+            metrics.Fps, metrics.MsAvg, metrics.MsP95, metrics.AllocBytesPerFrame);
 
         // Source label travels on the metrics snapshot (spec §5): the HUD never queries the capture source.
         if (metrics.SourceSuffix.Length > 0)
-            line += $"   + {metrics.SourceSuffix}";
+            line += "   + " + metrics.SourceSuffix;
 
         // Mask and stress lines appear only while active: both fields are null/empty when inactive.
         if (metrics.MaskProvider is { Length: > 0 } provider && metrics.MaskHertz is { } hertz)
-            line += $" | mask {provider} {hertz:0} Hz";
+            line += string.Format(" | mask {0} {1:0} Hz", provider, hertz);
         if (metrics.StressMs is { } stressMs)
-            line += $" | stress {stressMs:0.00} ms";
+            line += string.Format(" | stress {0:0.00} ms", stressMs);
 
         return line;
     }

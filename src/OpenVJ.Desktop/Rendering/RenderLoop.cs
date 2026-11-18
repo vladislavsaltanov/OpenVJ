@@ -1,6 +1,8 @@
 ﻿using System.Diagnostics;
+using OpenVJ.Control.Commands;
 using OpenVJ.Core.Capture;
 using OpenVJ.Core.Inference;
+using OpenVJ.Core.Scene;
 using OpenVJ.Effects;
 using OpenVJ.Plugin.Contract;
 
@@ -38,6 +40,7 @@ internal sealed class RenderLoop : IDisposable
     private readonly IMaskSource? _mask;
     private readonly StressChain _stress;
     private readonly SceneRenderer? _scene;
+    private readonly CommandQueue? _commands;
     private readonly string _sourceSuffix;
     private readonly Action<FrameMetrics> _onMetrics;
     private readonly ManualResetEventSlim _stopSignal = new(false);
@@ -55,6 +58,8 @@ internal sealed class RenderLoop : IDisposable
     private GpuTextureRef _frameTexture;
     private GpuTextureRef _sourceTexture;
     private long _pendingResize;
+    private SceneGraph? _pendingScene;
+    private volatile bool _paused;
     private long _frameIndex;
     private long _lastAllocBytes;
     private long _allocBytesInWindow;
@@ -73,7 +78,7 @@ internal sealed class RenderLoop : IDisposable
 
     public RenderLoop(D3D12Swapchain swapchain, SkiaRenderBackend backend, GenPlasmaEffect.Instance effect,
         Action<FrameMetrics> onMetrics, IVideoSource? source = null, IMaskSource? mask = null,
-        SceneRenderer? scene = null)
+        SceneRenderer? scene = null, CommandQueue? commands = null)
     {
         _swapchain = swapchain ?? throw new ArgumentNullException(nameof(swapchain));
         _backend = backend ?? throw new ArgumentNullException(nameof(backend));
@@ -82,6 +87,7 @@ internal sealed class RenderLoop : IDisposable
         _source = source;
         _mask = mask;
         _scene = scene;
+        _commands = commands;
         _sourceSuffix = BuildSourceSuffix(source);
 
         // Pass shaders compile through the same backend cache generators use; nothing is compiled here.
@@ -114,6 +120,23 @@ internal sealed class RenderLoop : IDisposable
     /// <summary>[Command] F9: arms or disarms the DoD stress chain (UI thread writes, render thread reads).</summary>
     public void ToggleStress() => _stress.Enabled = !_stress.Enabled;
 
+    /// <summary>
+    /// [Command] Freezes the show: the loop parks before the next frame, so the last presented image stays on screen
+    /// (flip-model presentation keeps it) and nothing is rendered or counted while paused.
+    /// </summary>
+    public bool Paused
+    {
+        get => _paused;
+        set => _paused = value;
+    }
+
+    /// <summary>[Command] Hands a new scene to the render thread; the last request wins, applied between frames.</summary>
+    public void RequestScene(SceneGraph graph)
+    {
+        ArgumentNullException.ThrowIfNull(graph);
+        Interlocked.Exchange(ref _pendingScene, graph);
+    }
+
     /// <summary>Signals the loop and waits up to 2 s for the render thread to leave the frame.</summary>
     public void Stop()
     {
@@ -141,7 +164,11 @@ internal sealed class RenderLoop : IDisposable
 
         while (!_stopSignal.IsSet)
         {
+            if (!WaitWhilePaused())
+                break;
+
             ApplyPendingResize();
+            ApplySceneAndCommands();
 
             long frameStart = Stopwatch.GetTimestamp();
             long frameNumber = _frameIndex++;
@@ -377,6 +404,49 @@ internal sealed class RenderLoop : IDisposable
     private void ApplyPendingResize()
     {
         long packed = Interlocked.Exchange(ref _pendingResize, NoPendingResize);
+        ApplyPendingResizeCore(packed);
+    }
+
+    /// <summary>
+    /// Frame boundary, part one: parks the loop while the transport is paused. The wait is on the stop signal, so a
+    /// pause never delays teardown and never spins a core.
+    /// </summary>
+    private bool WaitWhilePaused()
+    {
+        while (_paused && !_stopSignal.IsSet)
+            _stopSignal.Wait(15);
+
+        return !_stopSignal.IsSet;
+    }
+
+    /// <summary>
+    /// Frame boundary, part two: a requested scene replaces the graph, then the control queue is drained and the
+    /// batched edits are applied once. Both happen before BeginFrame, so a frame never renders a half-applied plan.
+    /// </summary>
+    private void ApplySceneAndCommands()
+    {
+        SceneGraph? requested = Interlocked.Exchange(ref _pendingScene, null);
+        if (requested is not null)
+            _scene?.SetScene(requested);
+
+        if (_commands is null || _scene is null)
+            return;
+
+        Span<FrameCommand> buffer = stackalloc FrameCommand[64];
+        bool changed = false;
+        int drained;
+        while ((drained = _commands.Drain(buffer)) > 0)
+        {
+            for (int i = 0; i < drained; i++)
+                changed |= _scene.ApplyCommand(buffer[i]);
+        }
+
+        if (changed)
+            _scene.FlushEdits();
+    }
+
+    private void ApplyPendingResizeCore(long packed)
+    {
         if (packed == NoPendingResize)
             return;
 

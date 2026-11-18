@@ -1,0 +1,52 @@
+using System.Windows.Input;
+using OpenVJ.Plugin.Contract;
+
+namespace OpenVJ.Desktop.Ui;
+
+/// <summary>
+/// One row of the effect browser: title, favourite star and the add button. The star is presentation state only, so
+/// it lives in memory for this slice (a persisted palette arrives with the preset store).
+/// </summary>
+public sealed class EffectItemViewModel : ObservableObject
+{
+    private readonly Action<EffectItemViewModel> _add;
+    private bool _isFavourite;
+
+    public EffectItemViewModel(IEffect effect, Action<EffectItemViewModel> add)
+    {
+        Effect = effect ?? throw new ArgumentNullException(nameof(effect));
+        _add = add ?? throw new ArgumentNullException(nameof(add));
+
+        ToggleFavouriteCommand = new RelayCommand(() => IsFavourite = !IsFavourite);
+        AddCommand = new RelayCommand(() => _add(this));
+    }
+
+    /// <summary>Catalog declaration this row stands for; the browser never asks the row to render anything.</summary>
+    public IEffect Effect { get; }
+
+    public string Id => Effect.Id;
+
+    public string Title => Effect.Title;
+
+    public bool IsFavourite
+    {
+        get => _isFavourite;
+        set
+        {
+            if (!SetProperty(ref _isFavourite, value))
+                return;
+
+            OnPropertyChanged(nameof(StarGlyph));
+            FavouriteChanged?.Invoke(this);
+        }
+    }
+
+    public string StarGlyph => _isFavourite ? "\u2605" : "\u2606";
+
+    public ICommand ToggleFavouriteCommand { get; }
+
+    public ICommand AddCommand { get; }
+
+    /// <summary>Raised after a star toggle so the browser can re-apply the "Избранное" filter.</summary>
+    public event Action<EffectItemViewModel>? FavouriteChanged;
+}

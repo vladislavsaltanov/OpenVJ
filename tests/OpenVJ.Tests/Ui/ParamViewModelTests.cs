@@ -1,0 +1,200 @@
+using OpenVJ.Control.Commands;
+using OpenVJ.Core.Scene;
+using OpenVJ.Desktop.Ui;
+using OpenVJ.Plugin.Contract;
+using Xunit;
+
+namespace OpenVJ.Tests.Ui;
+
+/// <summary>
+/// Parameter formatting and packing (mockup requirement 3): the popover prints a value with the precision its step
+/// declares, a vector exposes one addressable slot per component, and an enum exposes the contract's names.
+/// </summary>
+public sealed class ParamViewModelTests
+{
+    [Theory]
+    [InlineData(0.01, 0.001, "0.010")]
+    [InlineData(0.3, 0.01, "0.30")]
+    [InlineData(16, 1, "16")]
+    [InlineData(0.25, 0.25, "0.25")]
+    [InlineData(-1.5, 0.5, "-1.5")]
+    public void Scalar_UsesThePrecisionOfTheDeclaredStep(double value, double step, string expected)
+        => Assert.Equal(expected, ParamFormat.Scalar(value, step));
+
+    [Theory]
+    [InlineData(0.001, 3)]
+    [InlineData(0.01, 2)]
+    [InlineData(0.25, 2)]
+    [InlineData(0.5, 1)]
+    [InlineData(1, 0)]
+    [InlineData(16, 0)]
+    [InlineData(0, 2)]
+    public void DigitsOf_FollowsTheStep(double step, int expected)
+        => Assert.Equal(expected, ParamFormat.DigitsOf(step));
+
+    [Fact]
+    public void FloatParam_ExposesASliderRangeAndItsSeedValue()
+    {
+        List<FrameCommand> sent = new();
+        ParamViewModel param = ParamViewModel.Create(4, 0,
+            new EffectParam("amount", ParamType.Float, "Amount", 0.2f, 0f, 0.5f, 0.001f),
+            SceneNode.EmptyParams, command => sent.Add(command));
+
+        Assert.True(param.ShowSlider);
+        Assert.False(param.ShowEnum);
+        Assert.False(param.ShowToggle);
+        Assert.False(param.ShowVector);
+        Assert.Equal(0d, param.Min);
+        Assert.Equal(0.5d, param.Max);
+        Assert.Equal("0.200", param.ValueText);
+
+        param.Value = 0.75; // above Max: the control clamps before it queues
+        Assert.Equal(0.5d, param.Value);
+        Assert.Equal("0.500", param.ValueText);
+
+        FrameCommand command = Assert.Single(sent);
+        Assert.Equal(CommandKind.SetParam, command.Kind);
+        Assert.Equal(4, command.Slot);
+        Assert.Equal(0, command.ParamIndex);
+        Assert.Equal(0.5f, command.Value);
+    }
+
+    [Fact]
+    public void ToggleParam_SeedsFromTheDeclaredDefaultAndSendsOneOrZero()
+    {
+        List<FrameCommand> sent = new();
+        ParamViewModel param = ParamViewModel.Create(2, 0,
+            new EffectParam("release", ParamType.Toggle, "Release", true),
+            SceneNode.EmptyParams, command => sent.Add(command));
+
+        Assert.True(param.ShowToggle);
+        Assert.True(param.IsChecked);
+
+        param.IsChecked = false;
+
+        FrameCommand command = Assert.Single(sent);
+        Assert.Equal(0f, command.Value);
+    }
+
+    [Fact]
+    public void EnumParam_OffersTheContractNamesAndSendsTheDeclaredEncoding()
+    {
+        EffectParam declaration = new("blendMode", ParamType.Enum, "Blend Mode", 0, 0f, 6f, 1f);
+        ParamViewModel param = ParamViewModel.Create(5, 0, declaration, SceneNode.EmptyParams, _ => { });
+
+        Assert.True(param.ShowEnum);
+        Assert.Equal(Enum.GetValues<BlendMode>().Length, param.Options.Count);
+        Assert.Equal("Normal", param.Options[0]);
+        Assert.Equal("AlphaOver", param.Options[^1]);
+        Assert.Equal(0, param.SelectedIndex);
+    }
+
+    [Fact]
+    public void EnumParam_WithoutANamedContract_FallsBackToOrdinalLabels()
+    {
+        IReadOnlyList<string> options = ParamViewModel.EnumOptions(
+            new EffectParam("fit", ParamType.Enum, "Fit", 0, 0f, 2f, 1f));
+
+        Assert.Equal(new[] { "1", "2", "3" }, options);
+    }
+
+    [Fact]
+    public void Vec2Param_ExposesOneAddressableSlotPerComponent()
+    {
+        List<FrameCommand> sent = new();
+        ParamViewModel param = ParamViewModel.Create(3, 7,
+            new EffectParam("pan", ParamType.Vec2, "Pan", new ParamValue(0.25f, -0.5f), -1f, 1f, 0.01f),
+            SceneNode.EmptyParams, command => sent.Add(command));
+
+        Assert.True(param.ShowVector);
+        Assert.Equal(2, param.Components.Count);
+        Assert.Equal("X", param.Components[0].Label);
+        Assert.Equal("Y", param.Components[1].Label);
+        Assert.Equal("0.25", param.Components[0].Text);
+
+        param.Components[1].Text = "0.75";
+
+        FrameCommand command = Assert.Single(sent);
+        Assert.Equal(3, command.Slot);
+        Assert.Equal(8, command.ParamIndex); // base slot 7 plus the Y component
+        Assert.Equal(0.75f, command.Value);
+    }
+
+    [Fact]
+    public void Vec2Param_IgnoresTextThatIsNotANumber()
+    {
+        List<FrameCommand> sent = new();
+        ParamViewModel param = ParamViewModel.Create(0, 0,
+            new EffectParam("pan", ParamType.Vec2, "Pan", new ParamValue(0f, 0f)),
+            SceneNode.EmptyParams, command => sent.Add(command));
+
+        param.Components[0].Text = "-";
+        Assert.Empty(sent);
+
+        param.Components[0].Text = "0.5";
+        Assert.Single(sent);
+    }
+
+    [Fact]
+    public void NodeOverrides_SeedTheControlInsteadOfTheDeclaredDefault()
+    {
+        SceneNode node = new("n_test", NodeKind.Effect, "fx.rgb_shift", true,
+            new Dictionary<string, ParamValue>(StringComparer.Ordinal) { ["amount"] = 0.042f });
+
+        ParamViewModel param = ParamViewModel.Create(0, 0,
+            new EffectParam("amount", ParamType.Float, "Amount", 0.01f, 0f, 0.05f, 0.001f),
+            node.Params, _ => { });
+
+        Assert.Equal("0.042", param.ValueText);
+    }
+
+    [Fact]
+    public void NodeParams_SkipsAutoDrivenAndUnexposedTypes()
+    {
+        InlineEffect effect = new(
+            new EffectParam("amount", ParamType.Float, "Amount", 0.5f),
+            new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
+            new EffectParam("path", ParamType.Texture, "Image", 0f),
+            new EffectParam("mode", ParamType.Enum, "Mode", 0, 0f, 1f, 1f));
+
+        NodeViewModel node = new(0, new SceneNode("n_test", NodeKind.Effect, effect.Id, true, SceneNode.EmptyParams),
+            "Test", true, _ => { }, _ => { });
+        NodeParamsViewModel popover = new(node, effect, _ => { }, () => { });
+
+        Assert.Equal(2, popover.Params.Count);
+        Assert.Equal("Amount", popover.Params[0].Title);
+        Assert.Equal("Mode", popover.Params[1].Title);
+        Assert.Equal(0, popover.Params[1].SelectedIndex); // enum seeds from the declared default 0
+        Assert.False(popover.HasHint);
+    }
+
+    [Fact]
+    public void NodeParams_WithoutAnEffect_SaysSoInsteadOfShowingNothing()
+    {
+        NodeViewModel node = new(0, new SceneNode("n_src", NodeKind.Source, "src.camera.1", true, SceneNode.EmptyParams),
+            "Камера 1", false, _ => { }, _ => { });
+
+        NodeParamsViewModel popover = new(node, null, _ => { }, () => { });
+
+        Assert.Empty(popover.Params);
+        Assert.False(popover.HasParams);
+        Assert.True(popover.HasHint);
+    }
+
+    private sealed class InlineEffect : IEffect
+    {
+        private readonly EffectParam[] _parameters;
+
+        public InlineEffect(params EffectParam[] parameters) => _parameters = parameters;
+
+        public string Id => "test.inline";
+
+        public string Title => "Inline";
+
+        public EffectCategory Category => EffectCategory.Stylize;
+
+        public IReadOnlyList<EffectParam> Params => _parameters;
+
+        public IEffectInstance Create(IEffectHost host) => throw new NotSupportedException("declarations only");
+    }
+}

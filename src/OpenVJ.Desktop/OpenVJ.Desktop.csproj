@@ -26,6 +26,8 @@
     <ProjectReference Include="..\OpenVJ.Plugin.Contract\OpenVJ.Plugin.Contract.csproj" />
     <ProjectReference Include="..\OpenVJ.Core\OpenVJ.Core.csproj" />
     <ProjectReference Include="..\OpenVJ.Effects\OpenVJ.Effects.csproj" />
+    <!-- Spec §2.3.5: UI edits travel as FrameCommand structs through the control queue, not as engine calls. -->
+    <ProjectReference Include="..\OpenVJ.Control\OpenVJ.Control.csproj" />
     <!-- Step-3 §3: the capture rig (D3D11On12 bridge + sources) is the platform seam the viewport wires up. -->
     <ProjectReference Include="..\OpenVJ.Platform.Win\OpenVJ.Platform.Win.csproj" />
     <!-- Step-4 §3: the ORT mask service behind IMaskSource (OpenVJ.Core.Inference). -->

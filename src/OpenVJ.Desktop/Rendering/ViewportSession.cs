@@ -1,4 +1,5 @@
 ﻿using System.Diagnostics;
+using OpenVJ.Control.Commands;
 using OpenVJ.Core.Capture;
 using OpenVJ.Core.Inference;
 using OpenVJ.Core.Scene;
@@ -24,6 +25,7 @@ internal sealed class ViewportSession : IDisposable
     // Mask bus: started here, consumed by the render loop; null when ORT or the model is unavailable.
     private readonly IMaskSource? _mask;
     private readonly SceneRenderer _scene;
+    private readonly EffectRegistry _registry;
     private readonly RenderLoop _loop;
     private bool _disposed;
 
@@ -48,6 +50,7 @@ internal sealed class ViewportSession : IDisposable
         EffectRegistry registry = new();
         foreach (IEffect declared in EffectCatalog.CreateAll(host))
             registry.Register(declared);
+        _registry = registry;
 
         // The mockup DAG is the live scene (Камера 1 → Glitch, Фон камера → Cut out → Объединение → Smear →
         // Выход 1); the generator above stays the fallback when the graph yields no output.
@@ -55,7 +58,7 @@ internal sealed class ViewportSession : IDisposable
         _scene.SetScene(SceneRenderer.ReferenceScene);
 
         _loop = new RenderLoop(_swapchain, _backend, (GenPlasmaEffect.Instance)instance, onMetrics, _source, _mask,
-            _scene);
+            _scene, Commands);
 
         // Measurement harness (spec §17.1.4): OPENVJ_STRESS=1 arms the DoD chain for automated runs,
         // exactly like OPENVJ_METRICS_STDOUT does for the metrics echo. F9 stays the interactive toggle.
@@ -66,6 +69,21 @@ internal sealed class ViewportSession : IDisposable
     }
 
     public void RequestResize(int width, int height) => _loop.RequestResize(width, height);
+
+    /// <summary>
+    /// [Command] Producer end of the control queue: the UI thread and, later, the MIDI callback post here, and the
+    /// render loop drains at the frame boundary (spec §2.3.5).
+    /// </summary>
+    public CommandQueue Commands { get; } = new();
+
+    /// <summary>[Query] Declarations the session registered; the palette lists exactly what the engine can run.</summary>
+    public IReadOnlyList<IEffect> Effects => _registry.All;
+
+    /// <summary>[Command] Freezes or resumes the frame loop; the last presented frame stays on screen meanwhile.</summary>
+    public void SetPaused(bool paused) => _loop.Paused = paused;
+
+    /// <summary>[Command] Hands a new scene to the render thread (a palette insertion), applied between frames.</summary>
+    public void SetScene(SceneGraph graph) => _loop.RequestScene(graph);
 
     /// <summary>[Command] F9: toggles the DoD stress chain (ten passes + merge + cutout).</summary>
     public void ToggleStress() => _loop.ToggleStress();

@@ -1,0 +1,138 @@
+using OpenVJ.Effects;
+using OpenVJ.Desktop.Ui;
+using OpenVJ.Plugin.Contract;
+using Xunit;
+
+namespace OpenVJ.Tests.Ui;
+
+/// <summary>
+/// Palette logic (mockup requirement 1): the rows come from the shipped catalog, the search is a case-insensitive
+/// title substring, the tabs filter and "+" announces the declaration to add. No Avalonia control is instantiated.
+/// </summary>
+public sealed class EffectBrowserViewModelTests
+{
+    private static readonly IReadOnlyList<IEffect> Catalog = EffectCatalog.CreateAll(new DeclarationHost());
+
+    private static EffectBrowserViewModel Loaded()
+    {
+        EffectBrowserViewModel browser = new();
+        browser.Load(Catalog);
+        return browser;
+    }
+
+    [Fact]
+    public void Load_PopulatesEveryCatalogEntryWithItsRealTitle()
+    {
+        EffectBrowserViewModel browser = Loaded();
+
+        Assert.Equal(Catalog.Count, browser.All.Count);
+        Assert.Equal(Catalog.Count, browser.Visible.Count);
+        for (int i = 0; i < Catalog.Count; i++)
+        {
+            Assert.Equal(Catalog[i].Title, browser.Visible[i].Title);
+            Assert.Equal(Catalog[i].Id, browser.Visible[i].Id);
+        }
+    }
+
+    [Fact]
+    public void Search_FiltersByTitleSubstringIgnoringCase()
+    {
+        EffectBrowserViewModel browser = Loaded();
+        browser.SearchText = "glitch";
+        int lower = browser.Visible.Count;
+        Assert.True(lower > 0);
+        Assert.Contains(browser.Visible, item => item.Title == "Block Glitch");
+        Assert.DoesNotContain(browser.Visible, item => item.Title == "RGB Shift");
+
+        browser.SearchText = "GLITCH";
+        Assert.Equal(lower, browser.Visible.Count);
+    }
+
+    [Fact]
+    public void Search_NoMatch_EmptiesTheListAndFlagsIt()
+    {
+        EffectBrowserViewModel browser = Loaded();
+        browser.SearchText = "no such effect";
+
+        Assert.Empty(browser.Visible);
+        Assert.True(browser.IsEmpty);
+    }
+
+    [Fact]
+    public void ClearingTheSearch_RestoresEveryRow()
+    {
+        EffectBrowserViewModel browser = Loaded();
+        browser.SearchText = "glitch";
+        browser.SearchText = string.Empty;
+
+        Assert.Equal(Catalog.Count, browser.Visible.Count);
+    }
+
+    [Fact]
+    public void FavouriteToggle_ChangesTheGlyphAndFiltersTheFavouritesTab()
+    {
+        EffectBrowserViewModel browser = Loaded();
+        EffectItemViewModel row = browser.Visible[3];
+        Assert.Equal("\u2606", row.StarGlyph);
+
+        row.ToggleFavouriteCommand.Execute(null);
+        Assert.True(row.IsFavourite);
+        Assert.Equal("\u2605", row.StarGlyph);
+
+        browser.FavouritesOnly = true;
+        Assert.False(browser.IsAllTab);
+        EffectItemViewModel only = Assert.Single(browser.Visible);
+        Assert.Same(row, only);
+
+        row.ToggleFavouriteCommand.Execute(null);
+        Assert.Empty(browser.Visible);
+
+        browser.FavouritesOnly = false;
+        Assert.True(browser.IsAllTab);
+        Assert.Equal(Catalog.Count, browser.Visible.Count);
+    }
+
+    [Fact]
+    public void SearchAndFavourites_Compose()
+    {
+        EffectBrowserViewModel browser = Loaded();
+        EffectItemViewModel glitch = browser.Visible.First(item => item.Title == "Block Glitch");
+        glitch.IsFavourite = true;
+
+        browser.FavouritesOnly = true;
+        browser.SearchText = "block";
+
+        Assert.Same(glitch, Assert.Single(browser.Visible));
+
+        browser.SearchText = "rgb";
+        Assert.Empty(browser.Visible);
+    }
+
+    [Fact]
+    public void AddCommand_AnnouncesTheCatalogEntry()
+    {
+        EffectBrowserViewModel browser = Loaded();
+        IEffect? added = null;
+        browser.AddRequested += effect => added = effect;
+
+        EffectItemViewModel row = browser.Visible[0];
+        row.AddCommand.Execute(null);
+
+        Assert.Same(row.Effect, added);
+    }
+}
+
+/// <summary>Declarations only: nothing here compiles a shader, so a throwing compiler is the honest stub.</summary>
+internal sealed class DeclarationHost : IEffectHost
+{
+    public string ResolveAssetPath(string relativePath) => relativePath;
+
+    public void Log(string message)
+    {
+    }
+
+    public bool SupportsShaderLanguage(ShaderLanguage language) => true;
+
+    public ICompiledShader CompileShader(string source, ShaderLanguage language, ReadOnlySpan<UniformField> layout)
+        => throw new NotSupportedException("the palette reads declarations, it never builds an instance");
+}

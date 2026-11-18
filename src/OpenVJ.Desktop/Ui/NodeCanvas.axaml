@@ -1,0 +1,53 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="using:OpenVJ.Desktop.Ui"
+             x:Class="OpenVJ.Desktop.Ui.NodeCanvas"
+             x:DataType="ui:NodeCanvasViewModel">
+  <UserControl.Styles>
+    <!-- Cards and port labels are absolutely placed on the canvas; both keep their coordinates on the view model. -->
+    <Style Selector="ItemsControl.cards ContentPresenter" x:DataType="ui:NodeViewModel">
+      <Setter Property="Canvas.Left" Value="{Binding X}" />
+      <Setter Property="Canvas.Top" Value="{Binding Y}" />
+    </Style>
+    <Style Selector="ItemsControl.labels ContentPresenter" x:DataType="ui:EdgeViewModel">
+      <Setter Property="Canvas.Left" Value="{Binding LabelX}" />
+      <Setter Property="Canvas.Top" Value="{Binding LabelY}" />
+    </Style>
+  </UserControl.Styles>
+
+  <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+    <Grid Width="{Binding CanvasWidth}" Height="{Binding CanvasHeight}">
+      <ui:EdgeLayer Edges="{Binding Edges}" />
+
+      <ItemsControl Classes="cards" ItemsSource="{Binding Nodes}">
+        <ItemsControl.ItemsPanel>
+          <ItemsPanelTemplate>
+            <Canvas />
+          </ItemsPanelTemplate>
+        </ItemsControl.ItemsPanel>
+        <ItemsControl.ItemTemplate>
+          <DataTemplate x:DataType="ui:NodeViewModel">
+            <ui:NodeCard />
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+
+      <ItemsControl Classes="labels" ItemsSource="{Binding Edges}">
+        <ItemsControl.ItemsPanel>
+          <ItemsPanelTemplate>
+            <Canvas />
+          </ItemsPanelTemplate>
+        </ItemsControl.ItemsPanel>
+        <ItemsControl.ItemTemplate>
+          <DataTemplate x:DataType="ui:EdgeViewModel">
+            <TextBlock Text="{Binding Label}"
+                       IsVisible="{Binding HasLabel}"
+                       Foreground="#B0B0B0"
+                       FontSize="10"
+                       IsHitTestVisible="False" />
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+    </Grid>
+  </ScrollViewer>
+</UserControl>
