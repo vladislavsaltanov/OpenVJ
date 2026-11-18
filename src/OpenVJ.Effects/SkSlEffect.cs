@@ -18,6 +18,7 @@ public sealed class SkSlEffect : IEffect
     private readonly UniformField[] _layout;
     private readonly int _uniformSize;
     private readonly int _tempDivisor;
+    private int _historyFrames;
 
     /// <summary>Declares a single-pass effect; compilation happens in <see cref="Create"/>.</summary>
     public SkSlEffect(string id, string title, EffectCategory category, string sksl, params EffectParam[] parameters)
@@ -88,6 +89,33 @@ public sealed class SkSlEffect : IEffect
     /// </summary>
     public ReadOnlySpan<UniformField> Layout => _layout;
 
+    /// <summary>
+    /// [Command] Declares that this effect reads the history ring (spec §7.4 feedback pack), so the engine
+    /// keeps <paramref name="frames"/> frames alive and <c>DrawPass2</c> binds <c>histTex</c>. Call it at
+    /// declaration time, before the first <see cref="Create"/>; the instance reads it once at construction.
+    /// </summary>
+    public SkSlEffect WithHistory(int frames)
+    {
+        if (frames is < 1 or > 16)
+            throw new ArgumentOutOfRangeException(nameof(frames), frames, "History depth must be 1..16 frames.");
+        if (_passes.Length != 1)
+            throw new InvalidOperationException("History is supported on single-pass effects only.");
+        if (!_passes[0].Contains(HistoryChild, StringComparison.Ordinal))
+        {
+            throw new ArgumentException(
+                $"A history effect must declare and use the '{HistoryChild}' shader child: {Id}.", nameof(frames));
+        }
+
+        _historyFrames = frames;
+        return this;
+    }
+
+    /// <summary>Child slot a feedback pass reads its previous frame through; bound by <c>DrawPass2</c>.</summary>
+    public const string HistoryChild = "histTex";
+
+    /// <summary>Child slot a cutout pass reads the mask bus through; bound by every pass when declared.</summary>
+    public const string MaskChild = "maskTex";
+
     /// <summary>[Command] Compiles every pass through the host and returns the per-node instance.</summary>
     public IEffectInstance Create(IEffectHost host)
     {
@@ -154,9 +182,10 @@ public sealed class SkSlEffect : IEffect
             Repack();
         }
 
-        public int HistoryFramesRequired => 0;
+        public int HistoryFramesRequired => _owner._historyFrames;
 
-        public bool RequiresPersonMask => false;
+        // Derived from the declaration: only an effect that samples the mask bus pays for the inference gate.
+        public bool RequiresPersonMask => _owner.SkSl.Contains(MaskChild, StringComparison.Ordinal);
 
         /// <summary>[Command] Declared order; a short span leaves the remaining params on their defaults.</summary>
         public void SetParams(ReadOnlySpan<ParamValue> values)
@@ -190,6 +219,14 @@ public sealed class SkSlEffect : IEffect
 
             if (_shaders.Length == 1)
             {
+                if (_owner._historyFrames > 0)
+                {
+                    // The engine owns the ring; an unusable ref is bound as the source by the backend, so a
+                    // feedback node's first frame renders its input instead of failing.
+                    render.DrawPass2(_shaders[0], src, render.GetHistoryFrame(1), dst, _block);
+                    return;
+                }
+
                 render.DrawPass(_shaders[0], src, dst, _block);
                 return;
             }
