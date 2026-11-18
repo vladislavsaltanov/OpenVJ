@@ -20,6 +20,15 @@ public sealed partial class NodeCanvas : UserControl
     /// <summary>Data payload of a palette drag: the effect id travels as text so no type is shared across controls.</summary>
     public const string EffectDragFormat = "openvj.effect-id";
 
+    /// <summary>
+    /// The transformed grid every gesture measures in. Resolved through the name scope instead of the generated field:
+    /// one lookup, cached for the life of the control, and the code does not depend on XAML code generation.
+    /// </summary>
+    private Grid SurfaceGrid => _surface ??= this.FindControl<Grid>("Surface")
+        ?? throw new InvalidOperationException("The canvas XAML lost its Surface grid.");
+
+    private Grid? _surface;
+
     public NodeCanvas() => InitializeComponent();
 
     private NodeCanvasViewModel? Model => DataContext as NodeCanvasViewModel;
@@ -51,7 +60,7 @@ public sealed partial class NodeCanvas : UserControl
         if (model?.PendingEdge is null)
             return;
 
-        Point point = e.GetPosition(Surface);
+        Point point = e.GetPosition(SurfaceGrid);
         model.DragCable(point.X, point.Y, CardOf(e.Source)?.DataContext as NodeViewModel);
     }
 
@@ -104,7 +113,7 @@ public sealed partial class NodeCanvas : UserControl
         if (effect is null)
             return;
 
-        Point point = e.GetPosition(Surface);
+        Point point = e.GetPosition(SurfaceGrid);
         if (!model.DropEffectOnEdge(effect, point.X, point.Y))
             model.AddEffect(effect);
 

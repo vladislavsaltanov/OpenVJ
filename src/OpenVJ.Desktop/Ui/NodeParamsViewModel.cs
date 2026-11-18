@@ -11,6 +11,10 @@ namespace OpenVJ.Desktop.Ui;
 /// The <c>⚙</c> popover for one node: one control per declared parameter, in declaration order. Auto-driven params
 /// are written by the engine every frame, so they are filtered out here (they would fight the user); Texture and
 /// Curve declarations carry no uniform slot and get their editor in a later slice.
+/// <para>
+/// Built fresh every time the popover opens, so the modulation lanes below it are seeded from the routes the deck
+/// runs at that moment instead of from a stale copy.
+/// </para>
 /// </summary>
 public sealed class NodeParamsViewModel
 {

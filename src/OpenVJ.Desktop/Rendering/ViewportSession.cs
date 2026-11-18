@@ -206,9 +206,10 @@ internal sealed class ViewportSession : IDisposable
     public int RecordedFrames => _loop.RecordedFrames;
 
     /// <summary>
-    /// [Command] Starts an H.264 recording of the presented frames (spec §10.2): the encoder owns its D3D12 surfaces,
-    /// Skia has no part in the copy, and the back buffer goes to the SinkWriter through an 11on12 wrap — the composite
-    /// never reaches the CPU. Throws when Media Foundation refuses, so the shell can report it.
+    /// [Command] Starts an H.264 recording of the presented frames (spec §10.2). The composite is drawn a second time
+    /// into an encoder-owned texture — the one path this device supports, a flip-model back buffer cannot be wrapped by
+    /// 11on12 (that removed the device) — and the SinkWriter reads that texture directly, so no pixel reaches the CPU.
+    /// Throws when Media Foundation refuses, so the shell can report it.
     /// </summary>
     public string StartRecording(string? path = null)
     {
@@ -239,18 +240,22 @@ internal sealed class ViewportSession : IDisposable
         }
 
         _encoderSurface = surface;
+        _encoderTexture = _backend.CreateDrawableTarget(surface.Resource12, width, height);
         _writer = writer;
         _target = target;
-        _loop.StartRecording((resource, frame) =>
+        _loop.StartRecording((frameTexture, frame) =>
         {
-            // The stop path takes the same gate, so a surface is never freed under a copy in flight.
+            // The stop path takes the same gate, so a surface is never freed under a draw in flight.
             lock (_recordGate)
             {
                 MfH264SinkWriter? active = _writer;
                 if (active is null)
                     return;
 
-                _bridge.CopyIntoEncoder(resource, width, height, _encoderSurface);
+                // Second pass: the frame goes into the encoder surface through Skia, then is submitted so the
+                // SinkWriter's D3D manager sees finished pixels.
+                _backend.Blit(frameTexture, _encoderTexture, BlendMode.Normal);
+                _backend.Submit();
                 active.WriteFrame(_encoderSurface.View11, MfH264SinkWriter.TimestampHns(frame, 60));
             }
         });
@@ -270,6 +275,8 @@ internal sealed class ViewportSession : IDisposable
             _writer.Stop();
             _writer.Dispose();
             _writer = null;
+            _backend.ReleaseTexture(_encoderTexture);
+            _encoderTexture = default;
             _encoderSurface.Dispose();
             _encoderSurface = default;
         }

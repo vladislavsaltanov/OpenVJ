@@ -130,7 +130,53 @@ internal sealed class SkiaRenderBackend : IRenderBackend
 
         _slots.Remove(texture.SlotId);
         slot.Dispose();
+        if (_drawableTargets.Remove(texture.SlotId, out GRBackendRenderTarget? target))
+            target.Dispose(); // the Skia views die with the slot; the D3D12 resource belongs to the caller
         _freeSlots.Push(texture.SlotId);
+    }
+
+    /// <summary>Backend render targets of the slots Skia draws into for a consumer outside Skia (the recorder).</summary>
+    private readonly Dictionary<int, GRBackendRenderTarget> _drawableTargets = new();
+
+    /// <summary>
+    /// [Command] Wraps a D3D12 resource we own as a backend slot Skia can DRAW into (the recorder's surface). The caller
+    /// keeps ownership of the resource: releasing the slot drops the Skia views only. Same wrap the swapchain back
+    /// buffer uses — that is the supported mechanism; wrapping a flip-model buffer through 11on12 removes the device.
+    /// </summary>
+    public GpuTextureRef CreateDrawableTarget(nint resource12, int width, int height)
+    {
+        ThrowIfDisposed();
+        if (resource12 == 0)
+            throw new ArgumentException("A drawable target needs a live ID3D12Resource pointer.", nameof(resource12));
+        ValidateSize(width, height);
+
+        using GRD3DTextureResourceInfo info = new()
+        {
+            Resource = resource12,
+            // 0 == D3D12_RESOURCE_STATE_PRESENT == COMMON: Ganesh transitions per submit and back, exactly as it
+            // does for the back buffer, so the encoder surface needs no state management from the caller.
+            ResourceState = 0,
+            Format = DxgiRgba8Unorm,
+            SampleCount = 1,
+            LevelCount = 1,
+        };
+
+        GRBackendRenderTarget target = new(width, height, info);
+        SKSurface surface = SKSurface.Create(_gr, target, GRSurfaceOrigin.TopLeft, SKColorType.Rgba8888)
+            ?? throw new InvalidOperationException(
+                $"Skia rejected the {width}x{height} encoder surface: the handle must be a live ID3D12Resource* on this device.");
+
+        int slotId = _freeSlots.Count > 0 ? _freeSlots.Pop() : _nextSlot++;
+        _slots.Add(slotId, new TextureSlot(surface, width, height, shared: false, temp: false));
+        _drawableTargets.Add(slotId, target);
+        return new GpuTextureRef(slotId, slotId, width, height, TexturePixelFormat.Rgba8);
+    }
+
+    /// <summary>[Command] Submits queued draw work; a consumer outside Skia (the encoder) needs it before it reads.</summary>
+    public void Submit()
+    {
+        ThrowIfDisposed();
+        _gr.Flush(submit: true);
     }
 
     public ICompiledShader CompileShader(string shaderSource, ShaderLanguage lang, ReadOnlySpan<UniformField> layout)

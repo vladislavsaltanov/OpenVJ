@@ -96,7 +96,7 @@ public sealed class ParamLayout
     /// <summary>
     /// [Query] Everything a modulator or a preset editor needs about one declaration: its uniform slot base, its
     /// width and its declared range. Index-addressed; callers resolve ids through <see cref="IndexOf"/> once, when
-    /// a bank loads, not on the frame path.
+    /// a bank loads, not on the frame path. Throws on an out-of-range index: only editor and preset code calls it.
     /// </summary>
     public ParamDescriptor Describe(int index)
     {

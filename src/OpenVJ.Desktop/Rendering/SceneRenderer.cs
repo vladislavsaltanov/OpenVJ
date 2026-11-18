@@ -98,7 +98,8 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
 
     /// <summary>
     /// [Command] The probe audio/MIDI routes read (spec §13); the session installs the loopback analyzer before the
-    /// first frame, so a band source is live as soon as a bank routes it.
+    /// first frame, so a band source is live as soon as a bank routes it. One input serves both decks: what the
+    /// microphone and the controller say belongs to the show, not to the scene on air.
     /// </summary>
     public void SetModulationInput(IModulationInput? input) => _decks.Input = input;
 

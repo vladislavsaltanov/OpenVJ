@@ -48,7 +48,7 @@ internal sealed class RenderLoop : IDisposable
 
     // Recorder sink: set by the shell on the UI thread, read on the render thread once per frame. A single
     // delegate is allocated when recording starts, never per frame.
-    private volatile Action<nint, long>? _recordSink;
+    private volatile Action<GpuTextureRef, long>? _recordSink;
     private int _recordFrames;
     private bool _recording;
     private readonly string _sourceSuffix;
@@ -120,12 +120,7 @@ internal sealed class RenderLoop : IDisposable
         // Thread defaults to MTA. The swapchain/backend were created on the UI thread in ViewportHost.Ready;
         // D3D12 device/queue/fence are thread-safe, and all frame work happens exclusively on this loop.
         _thread = new Thread(Run) { IsBackground = true, Name = "OpenVJ render loop" };
-
-        // The recorder copies the exact back-buffer content of every frame, so the seam is armed once here and
-        // costs a null check per frame while nothing is recording.
-        _backend.BackBufferDrawn = OnBackBufferDrawn;
     }
-
     /// <summary>[Query] True while a recording is open; the UI reads it to label the button.</summary>
     public bool IsRecording => _recording;
 
@@ -133,10 +128,10 @@ internal sealed class RenderLoop : IDisposable
     public int RecordedFrames => Volatile.Read(ref _recordFrames);
 
     /// <summary>
-    /// [Command] UI thread: arms the recorder. The sink runs on the render thread right after the frame is drawn into
-    /// the back buffer, so it sees exactly the pixels about to be presented.
+    /// [Command] UI thread: arms the recorder. The sink runs on the render thread after the scene has drawn into the
+    /// frame texture and before it is presented, so it encodes exactly the frame that goes on screen.
     /// </summary>
-    public void StartRecording(Action<nint, long> sink)
+    public void StartRecording(Action<GpuTextureRef, long> sink)
     {
         ArgumentNullException.ThrowIfNull(sink);
 
@@ -152,17 +147,16 @@ internal sealed class RenderLoop : IDisposable
         _recording = false;
     }
 
-    /// <summary>[Command] Render thread, inside the present: forwards the back-buffer resource to the recorder.</summary>
-    private void OnBackBufferDrawn(nint resource)
+    /// <summary>[Command] Render thread: forwards this frame's texture to the recorder, right before it is presented.</summary>
+    private void RecordFrameIfArmed(GpuTextureRef frame, long frameIndex)
     {
-        Action<nint, long>? sink = _recordSink;
+        Action<GpuTextureRef, long>? sink = _recordSink;
         if (sink is null)
             return;
 
         Interlocked.Increment(ref _recordFrames);
-        sink(resource, _frameIndex);
+        sink(frame, frameIndex);
     }
-
     public void Start()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -293,6 +287,10 @@ internal sealed class RenderLoop : IDisposable
                 _stress.Run(ctx, render, _frameTexture, _swapchain.Width, _swapchain.Height);
 
                 ProbeOnce(frameNumber);
+
+                // The recorder draws the presented frame a second time into its own surface: the second pass is the
+                // supported path (a flip-model back buffer cannot be wrapped by 11on12).
+                RecordFrameIfArmed(_frameTexture, frameNumber);
 
                 _backend.Present(_frameTexture, OutputTargets.Preview);
                 // Commit what the audience just saw: a feedback node replays the presented frame, not the graph
