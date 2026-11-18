@@ -14,6 +14,7 @@ namespace OpenVJ.Desktop.Ui;
 public sealed class ShellViewModel : ObservableObject
 {
     private bool _isPaused;
+    private bool _isRecording;
     private IReadOnlyList<SceneBank> _banks = Array.Empty<SceneBank>();
 
     public ShellViewModel()
@@ -32,6 +33,7 @@ public sealed class ShellViewModel : ObservableObject
         };
 
         PauseCommand = new RelayCommand(() => IsPaused = !IsPaused);
+        RecordCommand = new RelayCommand(ToggleRecording);
         SettingsCommand = new RelayCommand(() => Status.Hint = "Настройки: панель настроек — следующий срез");
         MultiviewCommand = new RelayCommand(() => Status.Hint = "Вид мультивхода: мультивью — следующий срез");
 
@@ -71,7 +73,29 @@ public sealed class ShellViewModel : ObservableObject
 
     public string PauseLabel => _isPaused ? "Продолжить" : "Пауза";
 
+    /// <summary>
+    /// [Command] Record toggle. The window points this at the session, which returns the file it opened or null when
+    /// it just stopped; null delegate means the GPU session is not up yet.
+    /// </summary>
+    public Func<string?>? RecordToggle { get; set; }
+
+    public bool IsRecording
+    {
+        get => _isRecording;
+        private set
+        {
+            if (!SetProperty(ref _isRecording, value))
+                return;
+
+            OnPropertyChanged(nameof(RecordLabel));
+        }
+    }
+
+    public string RecordLabel => _isRecording ? "Стоп" : "Запись";
+
     public ICommand PauseCommand { get; }
+
+    public ICommand RecordCommand { get; }
 
     public ICommand SettingsCommand { get; }
 
@@ -113,4 +137,27 @@ public sealed class ShellViewModel : ObservableObject
     public void RefreshTransport() => Transport.Refresh();
 
     private bool SendCommand(FrameCommand command) => CommandSink?.Invoke(command) ?? false;
+
+    /// <summary>[Command] One button, two states: start opens a new MP4, stop finalises it and names the file.</summary>
+    private void ToggleRecording()
+    {
+        if (RecordToggle is null)
+        {
+            Status.Hint = "Запись: GPU-сессия ещё не готова";
+            return;
+        }
+
+        try
+        {
+            string? path = RecordToggle();
+            IsRecording = path is not null;
+            Status.Hint = path is null ? "Запись остановлена" : "Запись: " + path;
+        }
+        catch (Exception exception)
+        {
+            // A refused encoder is a session condition, not a UI crash: report it and keep the show running.
+            IsRecording = false;
+            Status.Hint = "Запись не удалась: " + exception.Message;
+        }
+    }
 }

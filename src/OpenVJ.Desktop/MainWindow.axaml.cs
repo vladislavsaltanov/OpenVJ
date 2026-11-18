@@ -57,6 +57,18 @@ public sealed partial class MainWindow : Window
         // The drawer mirrors the session's clock and bank grid; the LFO editor publishes routes back into it.
         _shell.AttachTransport(_session.Transport);
         _shell.LoadBanks(_session.Banks, _session.EditDeck);
+        _shell.RecordToggle = () =>
+        {
+            if (_session is null)
+                return null;
+            if (_session.IsRecording)
+            {
+                _session.StopRecording();
+                return null;
+            }
+
+            return _session.StartRecording();
+        };
     }
 
     private void OnViewportResized(int width, int height) => _session?.RequestResize(width, height);

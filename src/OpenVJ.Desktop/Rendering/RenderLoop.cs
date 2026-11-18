@@ -45,6 +45,12 @@ internal sealed class RenderLoop : IDisposable
     private readonly OpenVJ.Audio.SpectrumAnalyzer? _analyzer;
     private readonly OpenVJ.Core.Midi.IMidiIn? _midi;
     private readonly OpenVJ.Control.Midi.MidiModulationInput? _midiInput;
+
+    // Recorder sink: set by the shell on the UI thread, read on the render thread once per frame. A single
+    // delegate is allocated when recording starts, never per frame.
+    private volatile Action<nint, long>? _recordSink;
+    private int _recordFrames;
+    private bool _recording;
     private readonly string _sourceSuffix;
     private readonly Action<FrameMetrics> _onMetrics;
     private readonly ManualResetEventSlim _stopSignal = new(false);
@@ -114,6 +120,47 @@ internal sealed class RenderLoop : IDisposable
         // Thread defaults to MTA. The swapchain/backend were created on the UI thread in ViewportHost.Ready;
         // D3D12 device/queue/fence are thread-safe, and all frame work happens exclusively on this loop.
         _thread = new Thread(Run) { IsBackground = true, Name = "OpenVJ render loop" };
+
+        // The recorder copies the exact back-buffer content of every frame, so the seam is armed once here and
+        // costs a null check per frame while nothing is recording.
+        _backend.BackBufferDrawn = OnBackBufferDrawn;
+    }
+
+    /// <summary>[Query] True while a recording is open; the UI reads it to label the button.</summary>
+    public bool IsRecording => _recording;
+
+    /// <summary>[Query] Frames handed to the encoder since the recording started.</summary>
+    public int RecordedFrames => Volatile.Read(ref _recordFrames);
+
+    /// <summary>
+    /// [Command] UI thread: arms the recorder. The sink runs on the render thread right after the frame is drawn into
+    /// the back buffer, so it sees exactly the pixels about to be presented.
+    /// </summary>
+    public void StartRecording(Action<nint, long> sink)
+    {
+        ArgumentNullException.ThrowIfNull(sink);
+
+        Volatile.Write(ref _recordFrames, 0);
+        _recordSink = sink;
+        _recording = true;
+    }
+
+    /// <summary>[Command] UI thread: disarms the recorder; the last sink call already completed on the render thread.</summary>
+    public void StopRecording()
+    {
+        _recordSink = null;
+        _recording = false;
+    }
+
+    /// <summary>[Command] Render thread, inside the present: forwards the back-buffer resource to the recorder.</summary>
+    private void OnBackBufferDrawn(nint resource)
+    {
+        Action<nint, long>? sink = _recordSink;
+        if (sink is null)
+            return;
+
+        Interlocked.Increment(ref _recordFrames);
+        sink(resource, _frameIndex);
     }
 
     public void Start()

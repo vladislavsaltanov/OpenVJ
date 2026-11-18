@@ -68,6 +68,9 @@ internal sealed class SkiaRenderBackend : IRenderBackend
     private readonly SKSurface?[] _bufferSurfaces = new SKSurface?[D3D12Swapchain.BufferCount];
     private GRBackendRenderTarget? _backBufferTarget;
     private SKSurface? _backBufferSurface;
+
+    /// <summary>Native ID3D12Resource* of the back buffer the current frame draws into; set in BeginFrame, dropped in EndFrame.</summary>
+    private nint _backBufferResource;
     private readonly SKPaint _shaderPaint = new() { IsAntialias = false };
     private readonly SKPaint _blitPaint = new();
     private readonly SKPaint _maskPaint = new() { IsAntialias = false };
@@ -182,6 +185,7 @@ internal sealed class SkiaRenderBackend : IRenderBackend
 
         _backBufferTarget = _bufferTargets[index];
         _backBufferSurface = _bufferSurfaces[index];
+        _backBufferResource = backBuffer; // the pointer this frame's draw targets; Present's hook hands it out
 
         _frameContext = new RenderFrameContext(this);
         return _frameContext;
@@ -197,6 +201,7 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         // Wraps stay cached per buffer index; only resize/Dispose drops them.
         _backBufferSurface = null;
         _backBufferTarget = null;
+        _backBufferResource = 0;
     }
 
     /// <summary>
@@ -214,7 +219,13 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         Array.Clear(_bufferTargets);
         _backBufferSurface = null;
         _backBufferTarget = null;
+        _backBufferResource = 0;
     }
+
+    /// <summary>[Command] Called with the back-buffer resource right after the frame is drawn into it and before the
+    /// DXGI present, so a consumer (the recorder) can copy the exact pixels the audience is about to see. The pointer
+    /// belongs to the swapchain for the duration of the call only, so a consumer copies from it, never keeps it.</summary>
+    public Action<nint>? BackBufferDrawn { get; set; }
 
     /// <summary>
     /// Copies the finished frame onto the back buffer, submits the queue and flips. Submit has to happen
@@ -242,6 +253,13 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         }
 
         _gr.Flush(submit: true, synchronous: false);
+
+        // After the submit the draw is ordered on the device queue and Skia has transitioned the back buffer back
+        // to PRESENT, so a consumer copy queued here reads the exact presented pixels and still precedes the flip.
+        // Fires even when the frame ref was invalid: the flip presents whatever the back buffer holds, and the
+        // recording has to match the audience. The hook runs on the render thread inside the frame: a throw costs
+        // this frame's only queue advance.
+        BackBufferDrawn?.Invoke(_backBufferResource);
         _swapchain.Present();
     }
 

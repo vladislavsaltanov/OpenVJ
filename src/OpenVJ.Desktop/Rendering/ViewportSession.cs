@@ -1,4 +1,5 @@
 ﻿using System.Diagnostics;
+using System.Globalization;
 using OpenVJ.Control.Banks;
 using OpenVJ.Control.Commands;
 using OpenVJ.Control.Midi;
@@ -13,6 +14,7 @@ using OpenVJ.Inference;
 using OpenVJ.Audio;
 using OpenVJ.Platform.Win.Capture;
 using OpenVJ.Platform.Win.Decode;
+using OpenVJ.Platform.Win.Encode;
 using OpenVJ.Platform.Win.Audio;
 using OpenVJ.Platform.Win.Midi;
 using OpenVJ.Plugin.Contract;
@@ -37,9 +39,14 @@ internal sealed class ViewportSession : IDisposable
     private readonly SpectrumAnalyzer _analyzer;
     private readonly MidiModulationInput _midiInput = new();
     private readonly WinMmMidiSource? _midi;
+    private readonly object _recordGate = new();
     private WasapiLoopbackSource? _audio;
+    private MfH264SinkWriter? _writer;
+    private D3D11On12Bridge.EncoderSurface _encoderSurface;
+    private GpuTextureRef _encoderTexture;
     private readonly EffectRegistry _registry;
     private readonly RenderLoop _loop;
+    private string _target = string.Empty;
     private bool _disposed;
 
     public ViewportSession(nint childHwnd, int width, int height, Action<FrameMetrics> onMetrics)
@@ -117,6 +124,35 @@ internal sealed class ViewportSession : IDisposable
 
         _loop.Start();
 
+        // Probe harness (spec §10.2): OPENVJ_RECORD_SECONDS=N records N seconds from startup and prints the file,
+        // so an automated run proves the encoder end to end without a click.
+        if (int.TryParse(Environment.GetEnvironmentVariable("OPENVJ_RECORD_SECONDS"), out int recordSeconds)
+            && recordSeconds > 0)
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    // The harness starts with the app, so it waits for the first layout: the viewport is 1x1 until
+                    // Avalonia measures it, and a recording of a 1x1 surface is not a test of anything.
+                    for (int attempt = 0; attempt < 60 && _swapchain.Width < 16; attempt++)
+                        await Task.Delay(50).ConfigureAwait(false);
+
+                    string path = StartRecording();
+                    Console.WriteLine($"[record] started {path}");
+                    await Task.Delay(TimeSpan.FromSeconds(recordSeconds)).ConfigureAwait(false);
+                    int frames = _loop.RecordedFrames;
+                    StopRecording();
+                    Console.WriteLine($"[record] stopped after {frames} frames");
+                }
+                catch (Exception exception)
+                {
+                    Console.WriteLine($"[record] failed: {exception.GetType().Name}: {exception.Message}"
+                        + $" (swap {_swapchain.Width}x{_swapchain.Height})");
+                }
+            });
+        }
+
         // Probe harness (spec §9.1): OPENVJ_OPEN_FILE=<path> imports a file at startup, so an automated run proves
         // the decode path with a pixel probe instead of a click. A file that cannot be decoded keeps the camera.
         if (Environment.GetEnvironmentVariable("OPENVJ_OPEN_FILE") is { Length: > 0 } filePath)
@@ -163,6 +199,93 @@ internal sealed class ViewportSession : IDisposable
     /// <summary>[Command] Freezes or resumes the frame loop; the last presented frame stays on screen meanwhile.</summary>
     public void SetPaused(bool paused) => _loop.Paused = paused;
 
+    /// <summary>[Query] True while the encoder is open; the shell labels the record button from it.</summary>
+    public bool IsRecording => _writer is not null;
+
+    /// <summary>[Query] Frames the encoder accepted since the recording started.</summary>
+    public int RecordedFrames => _loop.RecordedFrames;
+
+    /// <summary>
+    /// [Command] Starts an H.264 recording of the presented frames (spec §10.2): the encoder owns its D3D12 surfaces,
+    /// Skia has no part in the copy, and the back buffer goes to the SinkWriter through an 11on12 wrap — the composite
+    /// never reaches the CPU. Throws when Media Foundation refuses, so the shell can report it.
+    /// </summary>
+    public string StartRecording(string? path = null)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_writer is not null)
+            return _target;
+
+        string target = path ?? DefaultRecordingPath();
+        // The viewport is 1x1 until Avalonia lays it out; encoding that would either fail in MF or record a speck.
+        if (_swapchain.Width < 16 || _swapchain.Height < 16)
+            throw new InvalidOperationException("Виджет ещё не разложен: запись можно начать после первого кадра.");
+
+        // H.264 4:2:0 halves chroma on both axes, so an odd viewport side is cropped by one pixel; the encoder is
+        // created for the even geometry and the copy subresource follows it.
+        int width = _swapchain.Width & ~1;
+        int height = _swapchain.Height & ~1;
+        D3D11On12Bridge.EncoderSurface surface = _bridge.CreateEncoderSurface(width, height);
+        MfH264SinkWriter writer = new(_bridge.Device11Pointer, target, width, height, fps: 60);
+        try
+        {
+            writer.Start();
+        }
+        catch
+        {
+            surface.Dispose();
+            writer.Dispose();
+            throw;
+        }
+
+        _encoderSurface = surface;
+        _writer = writer;
+        _target = target;
+        _loop.StartRecording((resource, frame) =>
+        {
+            // The stop path takes the same gate, so a surface is never freed under a copy in flight.
+            lock (_recordGate)
+            {
+                MfH264SinkWriter? active = _writer;
+                if (active is null)
+                    return;
+
+                _bridge.CopyIntoEncoder(resource, width, height, _encoderSurface);
+                active.WriteFrame(_encoderSurface.View11, MfH264SinkWriter.TimestampHns(frame, 60));
+            }
+        });
+
+        return target;
+    }
+
+    /// <summary>[Command] Finalizes the MP4 and releases the encoder surfaces; safe to call when idle.</summary>
+    public void StopRecording()
+    {
+        if (_writer is null)
+            return;
+
+        _loop.StopRecording();
+        lock (_recordGate)
+        {
+            _writer.Stop();
+            _writer.Dispose();
+            _writer = null;
+            _encoderSurface.Dispose();
+            _encoderSurface = default;
+        }
+    }
+
+    /// <summary>[Query] Where a recording lands when the shell does not name a file: the user's Videos folder.</summary>
+    private static string DefaultRecordingPath()
+    {
+        string folder = Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
+        if (folder.Length == 0)
+            folder = Path.GetTempPath();
+
+        return Path.Combine(folder,
+            "OpenVJ-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + ".mp4");
+    }
+
     /// <summary>
     /// [Command] Opens a video file as the live source (spec §9.1) and throws when it cannot be decoded, so the shell
     /// can report it instead of showing a black frame. The decoder borrows this session's pool and bridge.
@@ -206,7 +329,9 @@ internal sealed class ViewportSession : IDisposable
         _disposed = true;
 
         _loop.Dispose();
+        StopRecording();
         _midi?.Dispose();
+        _audio?.Dispose();
         _audio?.Dispose();
         _audio = null;
         // Instances only reference shaders the backend owns: drop them before the backend tears its cache down.
