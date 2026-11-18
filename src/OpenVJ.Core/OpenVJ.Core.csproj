@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>OpenVJ.Core</RootNamespace>
+  </PropertyGroup>
+
+  <!--
+    Step-3 P0 wiring: VideoFrame carries GpuTextureRef + the contract colour enums. The ABI quarantine
+    forbids SkiaSharp/Avalonia references, not project references (Core still links no platform package).
+  -->
+  <ItemGroup>
+    <ProjectReference Include="..\OpenVJ.Plugin.Contract\OpenVJ.Plugin.Contract.csproj" />
+  </ItemGroup>
+
+</Project>

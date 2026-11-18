@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>OpenVJ.Inference</RootNamespace>
+  </PropertyGroup>
+
+  <!--
+    Step-4 §0: the DirectML package is the ONLY ORT reference — it brings the runtime, the DML EP and the
+    default CPU EP. Adding the plain Microsoft.ML.OnnxRuntime package next to it leaves DML unregistered,
+    which is why that package must never appear in this project.
+  -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.ML.OnnxRuntime.DirectML" Version="1.24.4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\OpenVJ.Core\OpenVJ.Core.csproj" />
+    <ProjectReference Include="..\OpenVJ.Plugin.Contract\OpenVJ.Plugin.Contract.csproj" />
+  </ItemGroup>
+
+</Project>

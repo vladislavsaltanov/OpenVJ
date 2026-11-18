@@ -1,0 +1,42 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <OutputType>WinExe</OutputType>
+    <RootNamespace>OpenVJ.Desktop</RootNamespace>
+    <!-- requiredOS manifest: without it the Win32 NativeControlHost child window creation fails -->
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+  </PropertyGroup>
+
+  <!--
+    Imperative shell package set (step 2 §1). Vortice.DXGI arrives transitively via Vortice.Direct3D12.
+    SkiaSharp is pinned to the 4.157.x line: that is the current shipping line and the only one with a
+    Direct3D-12 GRContext backend (SkiaSharp.Direct3D.Vortice).
+  -->
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="12.0.5" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.0.5" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.0.5" />
+    <PackageReference Include="SkiaSharp" Version="4.157.0" />
+    <PackageReference Include="SkiaSharp.Direct3D.Vortice" Version="4.157.0" />
+    <PackageReference Include="Vortice.Direct3D12" Version="3.8.3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\OpenVJ.Plugin.Contract\OpenVJ.Plugin.Contract.csproj" />
+    <ProjectReference Include="..\OpenVJ.Core\OpenVJ.Core.csproj" />
+    <ProjectReference Include="..\OpenVJ.Effects\OpenVJ.Effects.csproj" />
+    <!-- Step-3 §3: the capture rig (D3D11On12 bridge + sources) is the platform seam the viewport wires up. -->
+    <ProjectReference Include="..\OpenVJ.Platform.Win\OpenVJ.Platform.Win.csproj" />
+    <!-- Step-4 §3: the ORT mask service behind IMaskSource (OpenVJ.Core.Inference). -->
+    <ProjectReference Include="..\OpenVJ.Inference\OpenVJ.Inference.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Spec §8.2: the stand-in segmentation model ships as a declarative resource next to the exe. -->
+    <Content Include="..\..\models\segmentation_standin.onnx"
+             Link="models\segmentation_standin.onnx"
+             CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>
