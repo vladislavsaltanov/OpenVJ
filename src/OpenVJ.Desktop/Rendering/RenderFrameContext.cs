@@ -13,7 +13,8 @@ internal sealed class RenderFrameContext : IRenderContext
     public RenderFrameContext(SkiaRenderBackend backend)
         => _backend = backend ?? throw new ArgumentNullException(nameof(backend));
 
-    // ponytail: no history ring until the feedback phase; effects that ask for history get an invalid ref.
+    // ponytail: history ring lands with the feedback slice; effects asking for it get an invalid ref and
+    // must treat that as "no history yet" (degrade, never fail).
     public GpuTextureRef GetHistoryFrame(int framesAgo) => default;
 
     public GpuTextureRef GetMaskTexture() => _backend.MaskTexture;
@@ -24,6 +25,14 @@ internal sealed class RenderFrameContext : IRenderContext
     public void DrawShader(ICompiledShader shader, GpuTextureRef target, ReadOnlySpan<byte> uniformBlock)
         => _backend.DrawShader(shader, target, uniformBlock);
 
+    public void DrawPass(ICompiledShader shader, GpuTextureRef source, GpuTextureRef destination,
+        ReadOnlySpan<byte> uniformBlock)
+        => _backend.DrawPass(shader, source, destination, uniformBlock);
+
     public void Blit(GpuTextureRef source, GpuTextureRef target, BlendMode blend = BlendMode.Normal)
         => _backend.Blit(source, target, blend);
+
+    public void Merge(GpuTextureRef target, ReadOnlySpan<GpuTextureRef> inputs, BlendMode blend, float opacity,
+        bool swapInputs)
+        => _backend.Merge(target, inputs, blend, opacity, swapInputs);
 }

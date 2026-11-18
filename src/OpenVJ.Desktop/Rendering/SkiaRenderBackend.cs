@@ -321,10 +321,64 @@ internal sealed class SkiaRenderBackend : IRenderBackend
 
     public void Blit(GpuTextureRef source, GpuTextureRef target, BlendMode blend)
     {
+        _blitPaint.BlendMode = ToSkBlendMode(blend);
+        BlitInto(source, target);
+    }
+
+    /// <summary>Maximum merge ports (<c>core.merge</c> input count, spec §7.1).</summary>
+    public const int MaxMergeInputs = 4;
+
+    /// <summary>
+    /// [Command] <c>core.merge</c> (spec §7.4): ports blend in span order. The first bound port replaces the
+    /// target, the rest blend into it with <paramref name="blend"/> at <paramref name="opacity"/>. Invalid port
+    /// refs are skipped rather than painted black (an unbound port is not a failure). The cached paint is
+    /// restored to opaque white, otherwise every later blit in the frame inherits the merge alpha.
+    /// </summary>
+    public void Merge(GpuTextureRef target, ReadOnlySpan<GpuTextureRef> inputs, BlendMode blend, float opacity,
+        bool swapInputs)
+    {
+        ThrowIfDisposed();
+        if (inputs.IsEmpty)
+            return;
+
+        int count = Math.Min(inputs.Length, MaxMergeInputs);
+        byte alpha = (byte)MathF.Round(Math.Clamp(opacity, 0f, 1f) * 255f);
+        int bound = 0;
+        try
+        {
+            for (int i = 0; i < count; i++)
+            {
+                GpuTextureRef source = inputs[swapInputs ? count - 1 - i : i];
+                if (!source.IsValid)
+                    continue;
+
+                if (bound == 0)
+                {
+                    _blitPaint.BlendMode = SKBlendMode.Src; // port 1 is the base, not a blend against stale pixels
+                    _blitPaint.Color = SKColors.White;
+                }
+                else
+                {
+                    _blitPaint.BlendMode = ToSkBlendMode(blend);
+                    _blitPaint.Color = new SKColor(255, 255, 255, alpha);
+                }
+
+                BlitInto(source, target);
+                bound++;
+            }
+        }
+        finally
+        {
+            _blitPaint.Color = SKColors.White;
+            _blitPaint.BlendMode = SKBlendMode.SrcOver;
+        }
+    }
+
+    /// <summary>Draws one slot into another through the cached blit paint, scaling when sizes differ.</summary>
+    private void BlitInto(GpuTextureRef source, GpuTextureRef target)
+    {
         TextureSlot sourceSlot = RequireSlot(source, nameof(source));
         TextureSlot targetSlot = RequireSlot(target, nameof(target));
-
-        _blitPaint.BlendMode = ToSkBlendMode(blend);
         DrawScaled(sourceSlot.Surface, sourceSlot.Width, sourceSlot.Height, targetSlot.Surface.Canvas, _blitPaint,
             targetSlot.Width, targetSlot.Height);
     }

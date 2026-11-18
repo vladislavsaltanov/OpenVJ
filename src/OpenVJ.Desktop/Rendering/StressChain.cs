@@ -32,7 +32,7 @@ internal sealed class StressChain
         PassEffect[] passes = PassEffects.CreatePasses(compileShader, DrawPass);
         _instances = new PassEffect.Instance[passes.Length];
 
-        EffectHost host = new();
+        EffectHost host = new(backend);
         for (int i = 0; i < passes.Length; i++)
             _instances[i] = (PassEffect.Instance)passes[i].Create(host);
     }

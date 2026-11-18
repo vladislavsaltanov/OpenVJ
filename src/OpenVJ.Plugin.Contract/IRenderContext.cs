@@ -10,5 +10,21 @@ public interface IRenderContext
     GpuTextureRef RentTempTexture(int width, int height, TexturePixelFormat format = TexturePixelFormat.Rgba8);
 
     void DrawShader(ICompiledShader shader, GpuTextureRef target, ReadOnlySpan<byte> uniformBlock);
+
+    /// <summary>
+    /// One fullscreen pass: binds <paramref name="source"/> to the shader child named <c>srcTex</c> and draws
+    /// over the whole <paramref name="destination"/>. This is the seam every catalog effect draws through.
+    /// </summary>
+    void DrawPass(ICompiledShader shader, GpuTextureRef source, GpuTextureRef destination,
+        ReadOnlySpan<byte> uniformBlock);
+
     void Blit(GpuTextureRef source, GpuTextureRef target, BlendMode blend = BlendMode.Normal);
+
+    /// <summary>
+    /// <c>core.merge</c> (spec §7.4): port order is the span order. Port 1 is written flat, ports 2..N blend
+    /// into it with <paramref name="blend"/> at <paramref name="opacity"/>. <paramref name="swapInputs"/>
+    /// reverses the span first. Empty span leaves <paramref name="target"/> untouched; one input is a blit.
+    /// </summary>
+    void Merge(GpuTextureRef target, ReadOnlySpan<GpuTextureRef> inputs, BlendMode blend, float opacity,
+        bool swapInputs);
 }

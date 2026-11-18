@@ -32,9 +32,6 @@ public sealed class GenPlasmaEffect : IEffect
 
     public IReadOnlyList<EffectParam> Params { get; } = [new EffectParam("speed", ParamType.Float, "Speed", 1f, 0f, 4f)];
 
-    /// <summary>[Command] Generator speed multiplier applied to iTime; the Phase-1 control path writes this.</summary>
-    public float Speed { get; set; } = 1f;
-
     /// <summary>Uniform layout the runtime effect expects, shared with the uniform-blob cache.</summary>
     public static ReadOnlySpan<UniformField> Layout => LayoutFields;
 
@@ -58,6 +55,7 @@ public sealed class GenPlasmaEffect : IEffect
         private ICompiledShader? _shader;
         private int _width;
         private int _height;
+        private float _speed = 1f;
 
         public Instance(GenPlasmaEffect owner, Func<string, ShaderLanguage, UniformField[], ICompiledShader> compileShader)
         {
@@ -68,6 +66,13 @@ public sealed class GenPlasmaEffect : IEffect
         public int HistoryFramesRequired => 0;
 
         public bool RequiresPersonMask => false;
+
+        /// <summary>[Command] Declared order is (speed); the engine drives it from the scene node.</summary>
+        public void SetParams(ReadOnlySpan<ParamValue> values)
+        {
+            if (!values.IsEmpty)
+                _speed = values[0].X;
+        }
 
         public void Initialize(in FrameInfo frame)
         {
@@ -83,7 +88,7 @@ public sealed class GenPlasmaEffect : IEffect
             ICompiledShader shader = _shader ??= _compileShader(SkSl, ShaderLanguage.SkSl, LayoutFields);
 
             Span<byte> block = stackalloc byte[UniformBlockSize];
-            BinaryPrimitives.WriteSingleLittleEndian(block[..sizeof(float)], (float)(ctx.TimeSeconds * _owner.Speed));
+            BinaryPrimitives.WriteSingleLittleEndian(block[..sizeof(float)], (float)(ctx.TimeSeconds * _speed));
             BinaryPrimitives.WriteSingleLittleEndian(block.Slice(4, sizeof(float)), _width);
             BinaryPrimitives.WriteSingleLittleEndian(block.Slice(8, sizeof(float)), _height);
 

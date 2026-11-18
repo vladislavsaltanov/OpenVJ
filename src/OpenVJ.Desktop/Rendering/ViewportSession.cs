@@ -39,7 +39,7 @@ internal sealed class ViewportSession : IDisposable
         _mask = StartMaskSource();
 
         GenPlasmaEffect effect = new((source, language, layout) => _backend.CompileShader(source, language, layout));
-        IEffectInstance instance = effect.Create(new EffectHost());
+        IEffectInstance instance = effect.Create(new EffectHost(_backend));
 
         _loop = new RenderLoop(_swapchain, _backend, (GenPlasmaEffect.Instance)instance, onMetrics, _source, _mask);
 

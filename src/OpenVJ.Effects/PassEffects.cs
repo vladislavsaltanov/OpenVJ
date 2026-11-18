@@ -83,6 +83,13 @@ public sealed class PassEffect : IEffect
 
         public bool RequiresPersonMask => false;
 
+        /// <summary>[Command] Declared order is (phase); the stress chain drives it directly.</summary>
+        public void SetParams(ReadOnlySpan<ParamValue> values)
+        {
+            if (!values.IsEmpty)
+                Phase = values[0].X;
+        }
+
         // Passes carry no resolution-dependent state: uPhase is their only uniform.
         public void Initialize(in FrameInfo frame)
         {
