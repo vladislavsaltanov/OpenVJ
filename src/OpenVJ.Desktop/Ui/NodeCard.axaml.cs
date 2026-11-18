@@ -63,7 +63,14 @@ public sealed partial class NodeCard : UserControl
             return;
 
         e.Pointer.Capture(null);
-        Canvas?.EndDrag();
+        if (Canvas is { } canvas && Node is { } node)
+        {
+            // Card-local coordinates are pre-transform, so adding them to the card origin yields the scene point
+            // the drop lands on — without dividing by the canvas zoom.
+            Point release = e.GetPosition(this);
+            canvas.EndDrag(node.X + release.X, node.Y + release.Y);
+        }
+
         e.Handled = true;
     }
 

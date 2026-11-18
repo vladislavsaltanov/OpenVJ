@@ -386,14 +386,17 @@ public sealed class NodeCanvasViewModel : ObservableObject
     }
 
     /// <summary>
-    /// [Command] Ends a card drag: the position becomes scene data (a pinned <c>pos</c>), so the engine and the next
-    /// preset keep it. A reload is what persists it into the card list, so it happens once, on release.
+    /// [Command] Ends a card drag. Dropping an effect ON a cable re-orders the chain (the node is cut out and spliced
+    /// into that cable); anywhere else the drop pin the position as scene data, so the engine and the preset keep it.
     /// </summary>
-    public void EndDrag()
+    public void EndDrag(double x, double y)
     {
         NodeViewModel? node = _dragging;
         _dragging = null;
         if (node is null)
+            return;
+
+        if (TrySplice(node, x, y))
             return;
 
         SceneGraph updated;
@@ -411,6 +414,68 @@ public sealed class NodeCanvasViewModel : ObservableObject
 
         Load(updated);
         SceneChanged?.Invoke(updated);
+    }
+
+    /// <summary>
+    /// [Command] Re-order gesture: an effect dropped within snap distance of a cable is removed from its place and
+    /// spliced into that cable. False when there is no cable under the pointer or the splice would be invalid.
+    /// </summary>
+    private bool TrySplice(NodeViewModel node, double x, double y)
+    {
+        if (node.Kind != NodeKind.Effect)
+            return false;
+
+        const double SnapDistance = 18d;
+        EdgeViewModel? target = null;
+        double best = SnapDistance;
+        IReadOnlyList<EdgeViewModel> edges = Edges;
+        for (int i = 0; i < edges.Count; i++)
+        {
+            if (edges[i].FromId.Length == 0)
+                continue;
+            // A cable that already touches this node cannot receive it: that is the cycle the splice would make.
+            if (string.Equals(edges[i].FromId, node.InstanceId, StringComparison.Ordinal)
+                || string.Equals(edges[i].ToId, node.InstanceId, StringComparison.Ordinal))
+                continue;
+
+            double distance = edges[i].DistanceTo(x, y);
+            if (distance >= best)
+                continue;
+            best = distance;
+            target = edges[i];
+        }
+
+        if (target is null)
+            return false;
+
+        SceneNode? spliced = null;
+        IReadOnlyList<SceneNode> nodes = _graph.Nodes;
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            if (string.Equals(nodes[i].InstanceId, node.InstanceId, StringComparison.Ordinal))
+                spliced = nodes[i];
+        }
+
+        if (spliced is null)
+            return false;
+
+        SceneGraph updated;
+        try
+        {
+            SceneGraph without = SceneEdit.RemoveNode(_graph, node.InstanceId);
+            updated = SceneEdit.InsertOnEdge(without, target.FromId, target.ToId, target.ToPort, spliced);
+        }
+        catch (SceneValidationException)
+        {
+            return false;
+        }
+
+        if (ReferenceEquals(updated, _graph))
+            return false;
+
+        Load(updated);
+        SceneChanged?.Invoke(updated);
+        return true;
     }
 
     /// <summary>[Command] Cancels a drag and puts the card back where the scene says it is.</summary>
