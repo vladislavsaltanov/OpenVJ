@@ -37,6 +37,14 @@ internal sealed class SkiaRenderBackend : IRenderBackend
     private readonly List<RentedTemp> _frameRented = new();
     private GpuTextureRef _maskTexture;
 
+    // History ring (spec §6.2.4): the index rules live in HistoryRing, the refs here. Ring textures are created
+    // on the first commit after a size change, never before, so a session that reads no history holds none.
+    private readonly HistoryRing _history = new();
+    private GpuTextureRef[] _historyTextures = Array.Empty<GpuTextureRef>();
+
+    /// <summary>Frame the shell published as history 0 for this frame (the raw input, pre-scene).</summary>
+    private GpuTextureRef _currentInput;
+
     /// <summary>1x1 white slot bound as <c>srcTex</c> when a port has no producer (generators, partial graphs).</summary>
     private GpuTextureRef _emptyTexture;
 
@@ -318,6 +326,77 @@ internal sealed class SkiaRenderBackend : IRenderBackend
 
         _externalTextures.Remove(external.Key);
         external.Dispose();
+    }
+
+    /// <summary>
+    /// [Command] Publishes the frame history 0 resolves to. The raw input, not the composited frame: a feedback
+    /// effect asks for "what came in", and the shell may overwrite its presentation target later in the frame.
+    /// </summary>
+    public void SetCurrentInput(GpuTextureRef frame) => _currentInput = frame;
+
+    /// <summary>
+    /// [Command] Copies the finished frame into the ring and advances the write head. A size change drops the
+    /// old ring first: sampling a texture of the previous geometry is a wrong-image defect, not a visual glitch.
+    /// Runs after Present, so the op is flushed at the next frame's submit — still ahead of any ring read.
+    /// </summary>
+    public void CommitHistory(GpuTextureRef frame)
+    {
+        if (_disposed || !frame.IsValid)
+            return;
+
+        if (_history.Remember(frame.Width, frame.Height))
+            ReleaseHistoryTextures(); // also frees the "nothing allocated yet" case, which is a no-op
+
+        if (!_slots.TryGetValue(frame.SlotId, out TextureSlot? source))
+            return; // an external wrap or a released slot: nothing to copy, no throw on the frame path
+
+        EnsureHistoryTextures(frame.Width, frame.Height);
+        int index = _history.Advance();
+        GpuTextureRef target = _historyTextures[index];
+        if (!_slots.TryGetValue(target.SlotId, out TextureSlot? targetSlot))
+            return;
+
+        _blitPaint.BlendMode = SKBlendMode.Src; // the ring frame is replaced, not blended over the older one
+        try
+        {
+            DrawScaled(source.Surface, source.Width, source.Height, targetSlot.Surface.Canvas, _blitPaint,
+                targetSlot.Width, targetSlot.Height);
+        }
+        finally
+        {
+            _blitPaint.BlendMode = SKBlendMode.SrcOver;
+        }
+    }
+
+    /// <summary>
+    /// [Query] Ring frame <paramref name="framesAgo"/> back (0 = current input, 1..16 = committed frames) or an
+    /// invalid ref. Never throws and never hands out a released slot: effects treat an invalid frame as "no
+    /// history yet" (degrade, never fail).
+    /// </summary>
+    public GpuTextureRef HistoryFrame(int framesAgo)
+    {
+        if (_disposed)
+            return default;
+
+        if (framesAgo == 0)
+            return IsAlive(_currentInput) ? _currentInput : default;
+
+        if (!_history.TrySlotFor(framesAgo, out int index) || index >= _historyTextures.Length)
+            return default;
+
+        GpuTextureRef texture = _historyTextures[index];
+        return IsAlive(texture) ? texture : default;
+    }
+
+    /// <summary>
+    /// [Command] Drops the ring contents and its textures; the next commit allocates at the new frame size. Called
+    /// on a viewport resize, before the ring is ever re-read at the new geometry.
+    /// </summary>
+    public void ResetHistory()
+    {
+        ReleaseHistoryTextures();
+        _history.Reset();
+        _currentInput = default;
     }
 
     public void DrawShader(ICompiledShader shader, GpuTextureRef target, ReadOnlySpan<byte> uniformBlock)
@@ -691,6 +770,46 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         }
 
         _maskTexture = CreateSlot(size, size, TexturePixelFormat.R8, shared: true, temp: false);
+    }
+
+    /// <summary>[Query] True when the slot behind a ref is still alive; history reads must never hand out a dead one.</summary>
+    private bool IsAlive(GpuTextureRef texture) => texture.IsValid && _slots.ContainsKey(texture.SlotId);
+
+    /// <summary>
+    /// Allocates the ring for one geometry, lazily. Ring textures are session-owned (shared), not pooled per
+    /// frame: a pooled slot would be handed to the next frame's graph and a history read would alias it.
+    /// </summary>
+    private void EnsureHistoryTextures(int width, int height)
+    {
+        if (_historyTextures.Length == _history.Capacity)
+            return;
+
+        GpuTextureRef[] textures = new GpuTextureRef[_history.Capacity];
+        for (int i = 0; i < textures.Length; i++)
+        {
+            textures[i] = CreateSlot(width, height, TexturePixelFormat.Rgba8, shared: true, temp: false);
+            // A feedback pass may sample a ring slot before the first commit lands in it; transparent black
+            // makes that read "no history", an uninitialised surface would show driver garbage.
+            _slots[textures[i].SlotId].Surface.Canvas.Clear(SKColors.Transparent);
+        }
+
+        _historyTextures = textures;
+    }
+
+    /// <summary>Frees every ring texture back to the slot table; a second call is a no-op.</summary>
+    private void ReleaseHistoryTextures()
+    {
+        for (int i = 0; i < _historyTextures.Length; i++)
+        {
+            int slotId = _historyTextures[i].SlotId;
+            if (!_slots.Remove(slotId, out TextureSlot? slot))
+                continue;
+
+            slot.Dispose();
+            _freeSlots.Push(slotId);
+        }
+
+        _historyTextures = Array.Empty<GpuTextureRef>();
     }
 
     /// <summary>Clamped sampler over the mask surface; callers own the returned wrapper.</summary>

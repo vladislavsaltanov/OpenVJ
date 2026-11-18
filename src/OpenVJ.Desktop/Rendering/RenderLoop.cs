@@ -15,10 +15,11 @@ internal readonly record struct FrameMetrics(double Fps, double MsAvg, double Ms
     string SourceSuffix, double? MaskHertz, string MaskProvider, double? StressMs);
 
 /// <summary>
-/// Frame loop on its own MTA thread: BeginFrame -> effect.Process (or capture CONV) -> Present -> EndFrame.
+/// Frame loop on its own MTA thread: BeginFrame -> scene DAG (or capture CONV) -> Present -> EndFrame.
 /// Pacing comes from the blocking vsync Present, so there is no timer and no sleep in the loop.
-/// A capture source is optional: with one, camera frames replace the generator; without one, plasma stays
-/// (degrade-never-fail, spec §5).
+/// A capture source is optional: with one, camera frames feed the scene; without one, plasma stays
+/// (degrade-never-fail, spec §5). A scene is optional too — no scene, or a graph that yields no output,
+/// leaves the generator as the producer.
 /// </summary>
 internal sealed class RenderLoop : IDisposable
 {
@@ -36,6 +37,7 @@ internal sealed class RenderLoop : IDisposable
     private readonly IVideoSource? _source;
     private readonly IMaskSource? _mask;
     private readonly StressChain _stress;
+    private readonly SceneRenderer? _scene;
     private readonly string _sourceSuffix;
     private readonly Action<FrameMetrics> _onMetrics;
     private readonly ManualResetEventSlim _stopSignal = new(false);
@@ -51,6 +53,7 @@ internal sealed class RenderLoop : IDisposable
     private readonly List<GpuTextureRef> _planeWraps = new(8);
 
     private GpuTextureRef _frameTexture;
+    private GpuTextureRef _sourceTexture;
     private long _pendingResize;
     private long _frameIndex;
     private long _lastAllocBytes;
@@ -59,11 +62,14 @@ internal sealed class RenderLoop : IDisposable
     private int _ringIndex;
     private int _ringCount;
     private double _windowStart;
+    private bool _hasCapture;
+    private bool _sceneBroken;
     private bool _started;
     private bool _disposed;
 
     public RenderLoop(D3D12Swapchain swapchain, SkiaRenderBackend backend, GenPlasmaEffect.Instance effect,
-        Action<FrameMetrics> onMetrics, IVideoSource? source = null, IMaskSource? mask = null)
+        Action<FrameMetrics> onMetrics, IVideoSource? source = null, IMaskSource? mask = null,
+        SceneRenderer? scene = null)
     {
         _swapchain = swapchain ?? throw new ArgumentNullException(nameof(swapchain));
         _backend = backend ?? throw new ArgumentNullException(nameof(backend));
@@ -71,6 +77,7 @@ internal sealed class RenderLoop : IDisposable
         _onMetrics = onMetrics ?? throw new ArgumentNullException(nameof(onMetrics));
         _source = source;
         _mask = mask;
+        _scene = scene;
         _sourceSuffix = BuildSourceSuffix(source);
 
         // Pass shaders compile through the same backend cache generators use; nothing is compiled here.
@@ -143,17 +150,28 @@ internal sealed class RenderLoop : IDisposable
                 // Non-blocking pull (spec §6.1): a slow renderer drops frames on the capture side only.
                 acquired = _source is not null && _source.TryAcquireLatestFrame(out frame);
                 if (acquired && frame.IsValid)
+                {
                     ConvertFrame(frame);
-                else
-                    _effect.Process(ctx, render, default, _frameTexture);
+                    _hasCapture = true;
+                    PublishSceneSources();
+                }
 
-                // Mask bus runs before the stress chain, so the cutout never feeds itself into inference.
+                // History 0 is the raw input: the scene overwrites the presentation target later in this frame.
+                _backend.SetCurrentInput(_sourceTexture);
+
+                RenderSceneOrPlasma(ctx, render);
+
+                // Mask bus runs before the stress chain, and off the RAW capture: the scene already applied the
+                // cutout, so reading the composited frame back would feed the mask its own output.
                 PublishMaskFrame(frameNumber, clock);
                 ApplyLatestMask();
 
                 _stress.Run(ctx, render, _frameTexture, _swapchain.Width, _swapchain.Height);
 
                 _backend.Present(_frameTexture, OutputTargets.Preview);
+                // Commit what the audience just saw: a feedback node replays the presented frame, not the graph
+                // input. The copy is recorded after Present's submit and flushes ahead of the next ring read.
+                _backend.CommitHistory(_frameTexture);
             }
             finally
             {
@@ -171,11 +189,61 @@ internal sealed class RenderLoop : IDisposable
         _planeWraps.Clear();
         _backend.ReleaseTexture(_frameTexture);
         _frameTexture = default;
+        _backend.ReleaseTexture(_sourceTexture);
+        _sourceTexture = default;
     }
 
-    /// <summary>Frame pass: the hardware-converted RGBA plane is blitted into the frame texture.</summary>
+    /// <summary>
+    /// Scene first, generator as the fallback (spec §6.1). The graph output is copied into the frame texture so the
+    /// mask readback, the stress chain and Present keep reading one presentation target instead of three call
+    /// sites learning about the scene. Before the first capture frame arrives the scene has nothing to show, so the
+    /// generator keeps the viewport alive exactly as it did before the graph existed.
+    /// </summary>
+    private void RenderSceneOrPlasma(in FrameContext ctx, IRenderContext render)
+    {
+        if (_scene is not null && !_sceneBroken && _hasCapture)
+        {
+            GpuTextureRef sceneFrame;
+            try
+            {
+                sceneFrame = _scene.Render(in ctx, render);
+            }
+            catch (Exception exception)
+            {
+                // A device failure inside the graph is not a per-frame condition: park the scene and keep the
+                // show running on the generator (degrade, never fail).
+                _sceneBroken = true;
+                Trace.WriteLine($"[scene] frame failed, falling back to the generator: {exception.Message}");
+                sceneFrame = default;
+            }
+
+            if (sceneFrame.IsValid)
+            {
+                _backend.Blit(sceneFrame, _frameTexture, BlendMode.Normal);
+                return;
+            }
+        }
+
+        _effect.Process(in ctx, render, default, _frameTexture);
+    }
+
+    /// <summary>
+    /// Publishes the capture under every camera id: this build has one physical source, so "Камера 1" and
+    /// "Фон камера" sample the same converted plane (a second device arrives with the phase-2 capture rig). Only
+    /// called when a frame arrived — the engine keeps the last texture of a source that stopped producing.
+    /// </summary>
+    private void PublishSceneSources()
+    {
+        if (_scene is null)
+            return;
+
+        _scene.SetSource(SceneRenderer.CameraSourceId, _sourceTexture);
+        _scene.SetSource(SceneRenderer.BackgroundCameraSourceId, _sourceTexture);
+    }
+
+    /// <summary>Frame pass: the hardware-converted RGBA plane is blitted into the source texture.</summary>
     private void ConvertFrame(in VideoFrame frame)
-        => _backend.BlitExternal(WrapPlane(frame.Texture), _frameTexture);
+        => _backend.BlitExternal(WrapPlane(frame.Texture), _sourceTexture);
 
     /// <summary>
     /// Spec §6.1 downscale stage: every <see cref="MaskSubmitInterval"/> frames the frame is read back at
@@ -184,12 +252,12 @@ internal sealed class RenderLoop : IDisposable
     /// </summary>
     private void PublishMaskFrame(long frameNumber, Stopwatch clock)
     {
-        if (_mask is null || !_mask.Enabled || !_frameTexture.IsValid || frameNumber % MaskSubmitInterval != 0)
+        if (_mask is null || !_mask.Enabled || !_hasCapture || frameNumber % MaskSubmitInterval != 0)
             return;
 
         try
         {
-            _backend.CaptureRgb256(_frameTexture, _maskRgb, MaskSize);
+            _backend.CaptureRgb256(_sourceTexture, _maskRgb, MaskSize);
         }
         catch (Exception exception)
         {
@@ -257,7 +325,10 @@ internal sealed class RenderLoop : IDisposable
 
     private void CreateFrameTarget(int width, int height)
     {
+        // Two targets: the scene reads the capture from _sourceTexture and writes its output into _frameTexture, so
+        // a frame without a new capture can never feed the previous composite back in as the camera.
         _frameTexture = _backend.CreateTexture(width, height, TexturePixelFormat.Rgba8);
+        _sourceTexture = _backend.CreateTexture(width, height, TexturePixelFormat.Rgba8);
         _effect.Initialize(new FrameInfo(width, height, TargetFps, ColorMatrix.Bt709, ColorRange.Full));
     }
 
@@ -274,6 +345,11 @@ internal sealed class RenderLoop : IDisposable
 
         _backend.ReleaseTexture(_frameTexture);
         _frameTexture = default;
+        _backend.ReleaseTexture(_sourceTexture);
+        _sourceTexture = default;
+        // Ring frames hold the old geometry: a feedback node must never sample a stale-size texture.
+        _backend.ResetHistory();
+        _hasCapture = false;
         _backend.InvalidateBackBuffers(); // wraps pin the current back-buffer COM objects; ResizeBuffers fails while alive
         _swapchain.Resize(width, height);
         CreateFrameTarget(width, height);

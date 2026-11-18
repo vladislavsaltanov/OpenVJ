@@ -13,9 +13,9 @@ internal sealed class RenderFrameContext : IRenderContext
     public RenderFrameContext(SkiaRenderBackend backend)
         => _backend = backend ?? throw new ArgumentNullException(nameof(backend));
 
-    // ponytail: history ring lands with the feedback slice; effects asking for it get an invalid ref and
-    // must treat that as "no history yet" (degrade, never fail).
-    public GpuTextureRef GetHistoryFrame(int framesAgo) => default;
+    // History 0 is the raw input the shell published, 1..16 are the ring frames; an invalid ref means "no
+    // history yet" and effects must treat it that way (degrade, never fail).
+    public GpuTextureRef GetHistoryFrame(int framesAgo) => _backend.HistoryFrame(framesAgo);
 
     public GpuTextureRef GetMaskTexture() => _backend.MaskTexture;
 

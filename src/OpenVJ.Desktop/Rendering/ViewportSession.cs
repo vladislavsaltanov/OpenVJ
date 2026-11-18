@@ -1,6 +1,7 @@
 ﻿using System.Diagnostics;
 using OpenVJ.Core.Capture;
 using OpenVJ.Core.Inference;
+using OpenVJ.Core.Scene;
 using OpenVJ.Effects;
 using OpenVJ.Inference;
 using OpenVJ.Platform.Win.Capture;
@@ -22,6 +23,7 @@ internal sealed class ViewportSession : IDisposable
     private readonly IVideoSource _source;
     // Mask bus: started here, consumed by the render loop; null when ORT or the model is unavailable.
     private readonly IMaskSource? _mask;
+    private readonly SceneRenderer _scene;
     private readonly RenderLoop _loop;
     private bool _disposed;
 
@@ -39,9 +41,21 @@ internal sealed class ViewportSession : IDisposable
         _mask = StartMaskSource();
 
         GenPlasmaEffect effect = new((source, language, layout) => _backend.CompileShader(source, language, layout));
-        IEffectInstance instance = effect.Create(new EffectHost(_backend));
+        IEffectHost host = new EffectHost(_backend);
+        IEffectInstance instance = effect.Create(host);
 
-        _loop = new RenderLoop(_swapchain, _backend, (GenPlasmaEffect.Instance)instance, onMetrics, _source, _mask);
+        // One catalog registry for the live scene and, later, the palette: both must describe the same effects.
+        EffectRegistry registry = new();
+        foreach (IEffect declared in EffectCatalog.CreateAll(host))
+            registry.Register(declared);
+
+        // The mockup DAG is the live scene (Камера 1 → Glitch, Фон камера → Cut out → Объединение → Smear →
+        // Выход 1); the generator above stays the fallback when the graph yields no output.
+        _scene = new SceneRenderer(_backend, host, registry);
+        _scene.SetScene(SceneRenderer.ReferenceScene);
+
+        _loop = new RenderLoop(_swapchain, _backend, (GenPlasmaEffect.Instance)instance, onMetrics, _source, _mask,
+            _scene);
 
         // Measurement harness (spec §17.1.4): OPENVJ_STRESS=1 arms the DoD chain for automated runs,
         // exactly like OPENVJ_METRICS_STDOUT does for the metrics echo. F9 stays the interactive toggle.
@@ -67,6 +81,8 @@ internal sealed class ViewportSession : IDisposable
         _disposed = true;
 
         _loop.Dispose();
+        // Instances only reference shaders the backend owns: drop them before the backend tears its cache down.
+        _scene.Dispose();
         DisposeDetached(_source.DisposeAsync(), "capture");
         if (_mask is not null)
             DisposeDetached(_mask.DisposeAsync(), "mask");
