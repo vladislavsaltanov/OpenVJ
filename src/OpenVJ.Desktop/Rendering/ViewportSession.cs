@@ -1,0 +1,143 @@
+﻿using System.Diagnostics;
+using OpenVJ.Core.Capture;
+using OpenVJ.Core.Inference;
+using OpenVJ.Effects;
+using OpenVJ.Inference;
+using OpenVJ.Platform.Win.Capture;
+using OpenVJ.Plugin.Contract;
+
+namespace OpenVJ.Desktop.Rendering;
+
+/// <summary>
+/// Owns the GPU object graph for one native viewport (swapchain -> backend -> capture rig -> render loop) and
+/// tears it down in reverse order. Lives outside MainWindow.axaml.cs so the UI file never names a backend type.
+/// </summary>
+internal sealed class ViewportSession : IDisposable
+{
+    private const string MaskModelPath = "models/segmentation_standin.onnx";
+
+    private readonly D3D12Swapchain _swapchain;
+    private readonly SkiaRenderBackend _backend;
+    private readonly D3D11On12Bridge _bridge;
+    private readonly IVideoSource _source;
+    // Mask bus: started here, consumed by the render loop; null when ORT or the model is unavailable.
+    private readonly IMaskSource? _mask;
+    private readonly RenderLoop _loop;
+    private bool _disposed;
+
+    public ViewportSession(nint childHwnd, int width, int height, Action<FrameMetrics> onMetrics)
+    {
+        ArgumentNullException.ThrowIfNull(onMetrics);
+
+        _swapchain = new D3D12Swapchain(childHwnd, width, height);
+        _backend = new SkiaRenderBackend(_swapchain);
+
+        // One device universe (spec §1): Media Foundation writes the NV12 pool through the 11On12 bridge over
+        // the same D3D12 adapter/device/queue Skia renders with, so a captured frame never crosses the CPU.
+        _bridge = new D3D11On12Bridge(_swapchain.AdapterPointer, _swapchain.DevicePointer, _swapchain.QueuePointer);
+        _source = StartSource(_bridge);
+        _mask = StartMaskSource();
+
+        GenPlasmaEffect effect = new((source, language, layout) => _backend.CompileShader(source, language, layout));
+        IEffectInstance instance = effect.Create(new EffectHost());
+
+        _loop = new RenderLoop(_swapchain, _backend, (GenPlasmaEffect.Instance)instance, onMetrics, _source, _mask);
+
+        // Measurement harness (spec §17.1.4): OPENVJ_STRESS=1 arms the DoD chain for automated runs,
+        // exactly like OPENVJ_METRICS_STDOUT does for the metrics echo. F9 stays the interactive toggle.
+        if (Environment.GetEnvironmentVariable("OPENVJ_STRESS") is not null)
+            _loop.ToggleStress();
+
+        _loop.Start();
+    }
+
+    public void RequestResize(int width, int height) => _loop.RequestResize(width, height);
+
+    /// <summary>[Command] F9: toggles the DoD stress chain (ten passes + merge + cutout).</summary>
+    public void ToggleStress() => _loop.ToggleStress();
+
+    /// <summary>
+    /// Teardown order (spec §3): stop the render thread and release its plane wraps, stop the capture side,
+    /// drop the Skia objects, unwrap the 11On12 resources, then release the swapchain.
+    /// </summary>
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+        _disposed = true;
+
+        _loop.Dispose();
+        DisposeDetached(_source.DisposeAsync(), "capture");
+        if (_mask is not null)
+            DisposeDetached(_mask.DisposeAsync(), "mask");
+
+        _backend.Dispose();
+        _bridge.Dispose();
+        _swapchain.Dispose();
+    }
+
+    /// <summary>
+    /// [Command] Opens the camera path and degrades to the synthetic NV12 pattern when no device exists
+    /// (spec §4). Both sources write the identical pool, so the render path is blind to which one won.
+    /// </summary>
+    private static IVideoSource StartSource(D3D11On12Bridge bridge)
+    {
+        MfCameraSource camera = new(bridge);
+        try
+        {
+            RunDetached(() => camera.StartAsync(SourceSettings.Default720p, CancellationToken.None));
+            return camera;
+        }
+        catch (NoCameraException)
+        {
+            Trace.WriteLine("[capture] no camera device; using the synthetic NV12 source.");
+            RunDetached(() => camera.DisposeAsync().AsTask());
+        }
+
+        SyntheticNv12Source synthetic = new(bridge);
+        RunDetached(() => synthetic.StartAsync(SourceSettings.Default720p, CancellationToken.None));
+        return synthetic;
+    }
+
+    // Source lifecycle runs on the pool: Media Foundation blocks and may await inside StartAsync/DisposeAsync,
+    // so the UI thread must never be the one waiting on a continuation it would have to resume itself.
+    private static void RunDetached(Func<Task> operation) => Task.Run(operation).GetAwaiter().GetResult();
+
+    // Teardown must continue even when a worker refuses to stop: a failed dispose never strands the swapchain.
+    private static void DisposeDetached(ValueTask teardown, string label)
+    {
+        try
+        {
+            RunDetached(() => teardown.AsTask());
+        }
+        catch (Exception exception)
+        {
+            Trace.WriteLine($"[{label}] teardown failed: {exception.Message}");
+        }
+    }
+
+    /// <summary>
+    /// [Command] Opens the mask bus (spec §3): ORT resolves its EP, loads the stand-in model and starts an MTA
+    /// worker. Any failure degrades to no mask source — the viewport keeps rendering with the white stand-in.
+    /// </summary>
+    private static IMaskSource? StartMaskSource()
+    {
+        string modelPath = Path.Combine(AppContext.BaseDirectory, MaskModelPath);
+        OrtMaskSource? source = null;
+        try
+        {
+            source = new OrtMaskSource(modelPath);
+            RunDetached(() => source.StartAsync(CancellationToken.None));
+            return source;
+        }
+        catch (Exception exception)
+        {
+            // ponytail: ORT failures surface as a family (DllNotFound, BadImageFormat, session init), so the
+            // tolerant path catches the base type: degrade-never-fail (invariant 8) beats a dead viewport.
+            Trace.WriteLine($"[mask] unavailable from {modelPath}: {exception.Message}");
+            if (source is not null)
+                DisposeDetached(source.DisposeAsync(), "mask");
+            return null;
+        }
+    }
+}

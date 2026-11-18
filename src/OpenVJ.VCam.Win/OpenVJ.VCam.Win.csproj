@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- NativeAOT COM proxy for the Media Foundation Frame Server (spec §5.3). -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <PublishAot>true</PublishAot>
+    <RootNamespace>OpenVJ.VCam.Win</RootNamespace>
+  </PropertyGroup>
+
+</Project>

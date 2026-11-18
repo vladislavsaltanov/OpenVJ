@@ -1,0 +1,14 @@
+namespace OpenVJ.Plugin.Contract;
+
+/// <summary>Render-pass context supplied by the engine to the effect.</summary>
+public interface IRenderContext
+{
+    GpuTextureRef GetHistoryFrame(int framesAgo); // 0 = current input, 1..16 = history ring
+    GpuTextureRef GetMaskTexture();               // R8 mask from the mask bus (white 1x1 when inactive)
+
+    /// <summary>Rents a temp texture from the pool for the current frame (released in EndFrame).</summary>
+    GpuTextureRef RentTempTexture(int width, int height, TexturePixelFormat format = TexturePixelFormat.Rgba8);
+
+    void DrawShader(ICompiledShader shader, GpuTextureRef target, ReadOnlySpan<byte> uniformBlock);
+    void Blit(GpuTextureRef source, GpuTextureRef target, BlendMode blend = BlendMode.Normal);
+}
