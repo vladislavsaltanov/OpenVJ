@@ -63,6 +63,10 @@ internal sealed class RenderLoop : IDisposable
     private int _ringCount;
     private double _windowStart;
     private bool _hasCapture;
+
+    // Temporary diagnostic buffer (OPENVJ_PROBE): 16x16 RGB readback of the source and the composite.
+    private readonly byte[]? _probeRgb =
+        Environment.GetEnvironmentVariable("OPENVJ_PROBE") is null ? null : new byte[16 * 16 * 4];
     private bool _sceneBroken;
     private bool _started;
     private bool _disposed;
@@ -167,6 +171,8 @@ internal sealed class RenderLoop : IDisposable
                 ApplyLatestMask();
 
                 _stress.Run(ctx, render, _frameTexture, _swapchain.Width, _swapchain.Height);
+
+                ProbeOnce(frameNumber);
 
                 _backend.Present(_frameTexture, OutputTargets.Preview);
                 // Commit what the audience just saw: a feedback node replays the presented frame, not the graph
@@ -321,6 +327,42 @@ internal sealed class RenderLoop : IDisposable
 
         SourceInfo info = source.Info;
         return info.Label.Length == 0 ? $"{info.Height}p" : $"{info.Label} {info.Height}p";
+    }
+
+    /// <summary>
+    /// Temporary diagnostic (OPENVJ_PROBE=1): mean RGB of the capture and of the composited frame, so a black
+    /// viewport can be attributed to a missing source or to a transparent composite instead of being guessed.
+    /// </summary>
+    private void ProbeOnce(long frameNumber)
+    {
+        if (_probeRgb is null || frameNumber % 30 != 0)
+            return;
+
+        Report("src", _sourceTexture);
+        Report("out", _frameTexture);
+        return;
+
+        void Report(string label, GpuTextureRef texture)
+        {
+            if (!texture.IsValid)
+            {
+                Console.WriteLine($"[probe] {label} invalid");
+                return;
+            }
+
+            _backend.DebugCaptureRgba(texture, _probeRgb, 16);
+            long r = 0, g = 0, b = 0, a = 0;
+            for (int i = 0; i < _probeRgb.Length; i += 4)
+            {
+                r += _probeRgb[i];
+                g += _probeRgb[i + 1];
+                b += _probeRgb[i + 2];
+                a += _probeRgb[i + 3];
+            }
+
+            int pixels = _probeRgb.Length / 4;
+            Console.WriteLine($"[probe] {label} mean=({r / pixels},{g / pixels},{b / pixels},{a / pixels})");
+        }
     }
 
     private void CreateFrameTarget(int width, int height)

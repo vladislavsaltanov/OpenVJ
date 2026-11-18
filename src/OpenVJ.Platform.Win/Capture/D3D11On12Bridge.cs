@@ -39,6 +39,10 @@ public sealed class D3D11On12Bridge : IDisposable
     // STEP 2 discipline: a wedged device must surface as a bounded failure, never an infinite stall.
     private const uint FenceTimeoutMilliseconds = 2000;
 
+    // Temporary probe (OPENVJ_PROBE_ROUTING): a 16x16 grid per stage separates a zero plane from a wrong
+    // row pitch or a shifted ramp, and is cheap enough to never matter on a two-shot diagnostic.
+    private const int ProbeSamples = 16;
+
     // Plane slots are entry-parity encoded (luma = 2n + 1, chroma = 2n + 2) so a released frame maps back to
     // its entry without a side table, and every slot id stays positive for GpuTextureRef.IsValid.
     // External wraps are keyed by entry: one converted texture per pool slot, slot ids stay positive.
@@ -62,6 +66,17 @@ public sealed class D3D11On12Bridge : IDisposable
     private readonly FramePool _pool;
     private readonly int _width;
     private readonly int _height;
+
+    // TEMPORARY diagnostic state (OPENVJ_PROBE_ROUTING / OPENVJ_PROBE_ROUTING_DUMP): staging readbacks that
+    // split the NV12 -> Rgba8 conversion into its three GPU stages. The dump flag implies the probe.
+    private readonly bool _probeRouting =
+        Environment.GetEnvironmentVariable("OPENVJ_PROBE_ROUTING") is not null ||
+        Environment.GetEnvironmentVariable("OPENVJ_PROBE_ROUTING_DUMP") is not null;
+    private readonly bool _probeRoutingDump = Environment.GetEnvironmentVariable("OPENVJ_PROBE_ROUTING_DUMP") is not null;
+    private ID3D11Texture2D? _probeLumaStaging;
+    private ID3D11Texture2D? _probeRgbaStaging;
+    private long _uploadsSeen;
+    private long _conversionsSeen;
 
     private ulong _fenceValue;
     private bool _disposed;
@@ -147,6 +162,15 @@ public sealed class D3D11On12Bridge : IDisposable
             YCbCr_xvYCC = 0,
             Nominal_Range = 2, // 0-255
         });
+        // Geometry is processor state that is NOT defaulted to the surface: an unset stream/output rectangle
+        // blits nothing and leaves the target untouched, which reads back as a black frame. Pin both to the
+        // frame, and pin the output rate to Normal (no rate conversion; only Custom/Half depend on the caps).
+        // RawRect exposes readonly fields only, so the documented Rectangle -> RawRect conversion builds it.
+        RawRect frameRect = new System.Drawing.Rectangle(0, 0, _width, _height);
+        _videoContext.VideoProcessorSetOutputTargetRect(_videoProcessor, new RawBool(true), frameRect);
+        _videoContext.VideoProcessorSetStreamDestRect(_videoProcessor, 0, new RawBool(true), frameRect);
+        _videoContext.VideoProcessorSetStreamOutputRate(_videoProcessor, 0, VideoProcessorOutputRate.Normal,
+            new RawBool(false), null);
         // The processor cannot render into a wrapped resource (output views need RenderTarget bind),
         // so frames land on this plain D3D11 target and are copied into the sampled texture below.
         _bltTarget = _device11.CreateTexture2D(new Texture2DDescription(
@@ -229,6 +253,8 @@ public sealed class D3D11On12Bridge : IDisposable
 
         // Same-queue GPU copy into the wrapped texture Skia samples; ordered by the EndD3D11 fence.
         CopyPlane(_bltTarget, 0, _width, _height, target.Rgba.View11, _width, _height);
+
+        ProbeConversion(entry); // TEMPORARY (OPENVJ_PROBE_ROUTING)
     }
 
     /// <summary>
@@ -328,6 +354,16 @@ public sealed class D3D11On12Bridge : IDisposable
         PoolEntry target = AcquiredEntry(entry);
 
         _context11.UpdateSubresource(bytes, target.Staging, (uint)StrideMath.Subresource(plane), (uint)rowPitch, 0u, null);
+
+        // Every Vortice UpdateSubresource overload is void, so a rejected upload is silent. The device removal
+        // reason is the one HRESULT the upload can surface; the staging readback in ProbeConversion is the proof.
+        _uploadsSeen++;
+        if (_probeRouting && _uploadsSeen == 1)
+        {
+            Result removed = _device11.DeviceRemovedReason;
+            if (removed.Failure)
+                Console.WriteLine($"[gpu] upload device-removed hr=0x{removed.Code:X8}");
+        }
     }
 
     /// <summary>[Query] Newest Ready entry for the renderer, or false when capture has not published one.</summary>
@@ -376,6 +412,8 @@ public sealed class D3D11On12Bridge : IDisposable
         foreach (PoolEntry entry in _entries)
             entry.Dispose();
 
+        _probeLumaStaging?.Dispose();
+        _probeRgbaStaging?.Dispose();
         _bltTargetView.Dispose();
         _bltTarget.Dispose();
         _videoProcessor.Dispose();
@@ -457,6 +495,102 @@ public sealed class D3D11On12Bridge : IDisposable
             source,
             (uint)sourceSubresource,
             new Box(box.Left, box.Top, 0, box.Right, box.Bottom, 1));
+    }
+
+    /// <summary>
+    /// [Command] TEMPORARY (OPENVJ_PROBE_ROUTING): reads the three conversion stages back on the first and the
+    /// 61st converted frame, so a black frame is attributed to the upload, the blt or the 11on12 copy instead
+    /// of guessed. A staging copy plus Map is a CPU readback: probe only, never on the shipped frame path.
+    /// </summary>
+    private void ProbeConversion(int entry)
+    {
+        _conversionsSeen++;
+        if (!_probeRouting || (_conversionsSeen != 1 && _conversionsSeen != 61))
+            return;
+
+        PoolEntry target = EntryAt(entry);
+        EnsureProbeStaging();
+        Console.WriteLine($"[gpu] probe frame={_conversionsSeen - 1} {_width}x{_height}");
+
+        // Stage 1: did the CPU upload land in the NV12 staging luma plane?
+        CopyPlane(target.Staging, StrideMath.LumaSubresource, _width, _height, _probeLumaStaging!, _width, _height);
+        ReadMean("nv12-luma", _probeLumaStaging!, 0, _width, _height, 1, _probeRoutingDump);
+
+        // Stage 2: did VideoProcessorBlt write its output target?
+        CopyPlane(_bltTarget, 0, _width, _height, _probeRgbaStaging!, _width, _height);
+        ReadMean("blt-target", _probeRgbaStaging!, 0, _width, _height, 4, false);
+
+        // Stage 3: did the 11on12 copy land in the plane Skia samples?
+        CopyPlane(target.Rgba.View11, 0, _width, _height, _probeRgbaStaging!, _width, _height);
+        ReadMean("wrapped-rgba", _probeRgbaStaging!, 0, _width, _height, 4, false);
+    }
+
+    // Staging mirrors of the three stages, created on the first probe only.
+    private void EnsureProbeStaging()
+    {
+        _probeLumaStaging ??= _device11.CreateTexture2D(new Texture2DDescription(
+            Format.NV12, (uint)_width, (uint)_height, 1, 1,
+            BindFlags.None, ResourceUsage.Staging, CpuAccessFlags.Read, 1, 0, ResourceOptionFlags.None));
+        _probeRgbaStaging ??= _device11.CreateTexture2D(new Texture2DDescription(
+            Format.R8G8B8A8_UNorm, (uint)_width, (uint)_height, 1, 1,
+            BindFlags.None, ResourceUsage.Staging, CpuAccessFlags.Read, 1, 0, ResourceOptionFlags.None));
+    }
+
+    // Maps a staging subresource, averages a ProbeSamples grid and always unmaps, so the probe never leaves a
+    // surface mapped behind it. `hr` stays on the line: Map is the one call here that can refuse.
+    private void ReadMean(string stage, ID3D11Texture2D staging, uint subresource, int width, int height,
+        int bytesPerTexel, bool dumpRow)
+    {
+        // Vortice.DXGI.MapFlags shares the name, so the D3D11 enum is spelled out here.
+        Result mappedHr = _context11.Map(staging, subresource, MapMode.Read, Vortice.Direct3D11.MapFlags.None,
+            out MappedSubresource mapped);
+        if (mappedHr.Failure)
+        {
+            Console.WriteLine($"[gpu] {stage} {width}x{height} map-failed hr=0x{mappedHr.Code:X8}");
+            return;
+        }
+
+        long r = 0, g = 0, b = 0, a = 0;
+        for (int row = 0; row < ProbeSamples; row++)
+        {
+            nint rowStart = IntPtr.Add(mapped.DataPointer, (int)((long)(row * height / ProbeSamples) * mapped.RowPitch));
+            for (int col = 0; col < ProbeSamples; col++)
+            {
+                nint texel = IntPtr.Add(rowStart, col * width / ProbeSamples * bytesPerTexel);
+                byte first = Marshal.ReadByte(texel);
+                if (bytesPerTexel == 1)
+                {
+                    // Single plane: the luma value is mirrored into RGB so a non-zero mean is unambiguous.
+                    r += first;
+                    g += first;
+                    b += first;
+                    a += 255;
+                    continue;
+                }
+
+                r += first;
+                g += Marshal.ReadByte(texel, 1);
+                b += Marshal.ReadByte(texel, 2);
+                a += Marshal.ReadByte(texel, 3);
+            }
+        }
+
+        string row0 = dumpRow && bytesPerTexel == 1 ? $" row0={DumpRow(mapped, width)}" : string.Empty;
+        _context11.Unmap(staging, subresource);
+
+        int pixels = ProbeSamples * ProbeSamples;
+        Console.WriteLine($"[gpu] {stage} {width}x{height} mean=({r / pixels},{g / pixels},{b / pixels},{a / pixels}) hr=0x{mappedHr.Code:X8}{row0}");
+    }
+
+    // First bytes of the top-left row: a wrong row pitch or a shifted ramp shows up here immediately.
+    private static string DumpRow(in MappedSubresource mapped, int width)
+    {
+        const int DumpBytes = 8;
+        string[] hex = new string[Math.Min(DumpBytes, width)];
+        for (int i = 0; i < hex.Length; i++)
+            hex[i] = Marshal.ReadByte(mapped.DataPointer, i).ToString("x2");
+
+        return string.Join(' ', hex);
     }
 
     private void Unwrap(PoolEntry entry)

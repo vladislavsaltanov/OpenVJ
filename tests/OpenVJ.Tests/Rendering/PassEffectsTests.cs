@@ -89,6 +89,34 @@ public sealed class PassEffectsTests
         Assert.Throws<ArgumentException>(() => shader.BindChild("srcMissing", child));
     }
 
+    [Fact]
+    public void BindChild_RebindingTheSameWrapperAllocatesNothing()
+    {
+        // The backend binds one cached sampler per slot on every pass that reads it, so the child re-bind has to
+        // short-circuit: one native children write per pass is what the 2 KB/frame budget (spec §17.1) cannot pay.
+        PassEffect pass = PassEffects.CreatePasses(StubCompile, StubDraw)[1];
+        using SKRuntimeEffect effect = SKRuntimeEffect.CreateShader(pass.SkSl, out string errors);
+        Assert.True(string.IsNullOrEmpty(errors));
+
+        using CompiledSkShader shader = new(effect, PassEffect.Layout.ToArray());
+        using SKImage image = SKImage.FromPixelCopy(
+            new SKImageInfo(4, 4, SKColorType.Rgba8888, SKAlphaType.Premul), new byte[4 * 4 * 4]);
+        using SKShader child = image.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp, SKMatrix.Identity);
+
+        // Warm: the first bind validates the child name and may allocate the container's slots.
+        shader.BindChild(PassEffect.SourceChild, child);
+
+        const int binds = 16;
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < binds; i++)
+            shader.BindChild(PassEffect.SourceChild, child);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(0L, allocated);
+        using SKShader built = shader.Build(new byte[sizeof(float)]);
+        Assert.NotNull(built);
+    }
+
     private static ICompiledShader StubCompile(string source, ShaderLanguage language, UniformField[] layout)
         => new StubShader();
 

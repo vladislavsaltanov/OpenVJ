@@ -33,6 +33,7 @@ internal sealed class SkiaRenderBackend : IRenderBackend
     private readonly Dictionary<int, TextureSlot> _slots = new();
     private readonly Stack<int> _freeSlots = new();
     private readonly Dictionary<long, CompiledSkShader> _shaders = new();
+    private readonly Dictionary<CompiledSkShader, bool> _declaresMaskChild = new();
     private readonly Dictionary<TempKey, List<GpuTextureRef>> _tempPools = new();
     private readonly List<RentedTemp> _frameRented = new();
     private GpuTextureRef _maskTexture;
@@ -48,9 +49,8 @@ internal sealed class SkiaRenderBackend : IRenderBackend
     /// <summary>1x1 white slot bound as <c>srcTex</c> when a port has no producer (generators, partial graphs).</summary>
     private GpuTextureRef _emptyTexture;
 
-    // Mask bus seam: one sampler rebuilt per upload (<= 8 Hz) and reused by every cutout call, plus the
-    // offscreen surface and readback scratch CaptureRgb256 needs for the 256x256 inference feed.
-    private SKShader? _maskShader;
+    // Mask bus seam: the sampler lives on the mask slot's image cache, rebuilt only by UploadMask (<= 8 Hz) and
+    // re-bound by every cutout call; plus the offscreen surface and readback scratch CaptureRgb256 needs.
     private SKSurface? _captureSurface;
     private int _captureSize;
     private byte[] _captureRgba = Array.Empty<byte>();
@@ -91,12 +91,12 @@ internal sealed class SkiaRenderBackend : IRenderBackend
             ?? throw new InvalidOperationException("GRContext.CreateDirect3D returned null: the D3D12 device could not back a Skia context.");
 
         _maskTexture = CreateSlot(1, 1, TexturePixelFormat.Rgba8, shared: true, temp: false);
-        _slots[_maskTexture.SlotId].Surface.Canvas.Clear(SKColors.White);
+        ClearSlot(_slots[_maskTexture.SlotId], SKColors.White);
 
         // Neutral sampler for an unbound input port: a generator declares texSrc but never samples it, and a
         // half-wired graph must render rather than throw out of the frame loop.
         _emptyTexture = CreateSlot(1, 1, TexturePixelFormat.Rgba8, shared: true, temp: false);
-        _slots[_emptyTexture.SlotId].Surface.Canvas.Clear(SKColors.White);
+        ClearSlot(_slots[_emptyTexture.SlotId], SKColors.White);
     }
 
     /// <summary>
@@ -202,6 +202,7 @@ internal sealed class SkiaRenderBackend : IRenderBackend
     /// <summary>
     /// Drops the cached back-buffer wraps. MUST run before D3D12Swapchain.Resize: the wraps hold COM
     /// references to the current ID3D12Resources and ResizeBuffers fails while those are alive.
+    /// Back buffers are not slots, so no cached slot image is dropped here.
     /// </summary>
     internal void InvalidateBackBuffers()
     {
@@ -234,6 +235,7 @@ internal sealed class SkiaRenderBackend : IRenderBackend
 
         if (frame.IsValid && _slots.TryGetValue(frame.SlotId, out TextureSlot? slot))
         {
+            // Read, not write: the back buffer is not a slot, so nothing cached is invalidated here.
             _blitPaint.BlendMode = SKBlendMode.SrcOver;
             DrawScaled(slot.Surface, slot.Width, slot.Height, _backBufferSurface.Canvas, _blitPaint,
                 _swapchain.Width, _swapchain.Height);
@@ -366,6 +368,8 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         {
             _blitPaint.BlendMode = SKBlendMode.SrcOver;
         }
+
+        MarkWritten(targetSlot); // write site: the ring slot now holds this frame
     }
 
     /// <summary>
@@ -414,6 +418,7 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         slot.Surface.Canvas.DrawRect(0, 0, slot.Width, slot.Height, _shaderPaint);
         _shaderPaint.Shader = null; // unref before the frame shader wrapper is disposed
         _shaderPaint.BlendMode = SKBlendMode.SrcOver;
+        MarkWritten(slot); // write site: the DrawRect replaced the whole slot
     }
 
     public void Blit(GpuTextureRef source, GpuTextureRef target, BlendMode blend)
@@ -427,7 +432,7 @@ internal sealed class SkiaRenderBackend : IRenderBackend
     {
         ThrowIfDisposed();
         TextureSlot slot = RequireSlot(target, nameof(target));
-        slot.Surface.Canvas.Clear(SKColors.Transparent);
+        ClearSlot(slot, SKColors.Transparent);
     }
 
     /// <summary>Maximum merge ports (<c>core.merge</c> input count, spec §7.1).</summary>
@@ -474,7 +479,7 @@ internal sealed class SkiaRenderBackend : IRenderBackend
 
             // No port produced a texture this frame: a pooled target still holds the previous frame's pixels.
             if (bound == 0)
-                RequireSlot(target, nameof(target)).Surface.Canvas.Clear(SKColors.Transparent);
+                ClearSlot(RequireSlot(target, nameof(target)), SKColors.Transparent);
         }
         finally
         {
@@ -490,13 +495,14 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         TextureSlot targetSlot = RequireSlot(target, nameof(target));
         DrawScaled(sourceSlot.Surface, sourceSlot.Width, sourceSlot.Height, targetSlot.Surface.Canvas, _blitPaint,
             targetSlot.Width, targetSlot.Height);
+        MarkWritten(targetSlot); // write site
     }
 
     /// <summary>
     /// [Command] Publishes one CPU mask (R8, <paramref name="size"/> squared) on the mask bus slot.
     /// Masks arrive at <= 8 Hz, so the pixel upload here is the sanctioned upload, not a frame copy: the
-    /// frame path still never copies pixels. The cutout sampler is rebuilt from the fresh content in the
-    /// same call (a surface snapshot is immutable, so a per-frame rebuild would also be a per-frame alloc).
+    /// frame path still never copies pixels. The slot's cached sampler is invalidated and rebuilt here, so the
+    /// cutout passes read the fresh mask instead of rebuilding a sampler per pass.
     /// </summary>
     public void UploadMask(ReadOnlySpan<byte> r8, int size)
     {
@@ -521,12 +527,8 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         slot.Surface.Canvas.DrawImage(image, 0, 0, _blitPaint); // slot is exactly size x size (EnsureMaskSlot)
         _blitPaint.BlendMode = SKBlendMode.SrcOver;
 
-        SKShader? rebuilt = CreateMaskShader(slot);
-        if (rebuilt is null)
-            return; // ponytail: keep the previous sampler; a lost update beats a black frame
-
-        _maskShader?.Dispose();
-        _maskShader = rebuilt;
+        MarkWritten(slot); // write site: the bus content changed, the cached sampler is now stale
+        _ = SlotShader(slot); // warm: a null result degrades the cutout to the white stand-in, never to black
     }
 
     /// <summary>
@@ -540,11 +542,10 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         TextureSlot target = RequireSlot(destination, nameof(destination));
         TextureSlot maskSlot = RequireSlot(mask, nameof(mask));
 
-        SKShader? shader = _maskShader ?? CreateMaskShader(maskSlot);
+        SKShader? shader = SlotShader(maskSlot);
         if (shader is null)
             return; // no usable sampler: leave the frame untouched instead of failing the frame
 
-        _maskShader = shader;
         _maskPaint.Shader = shader;
         _maskPaint.BlendMode = SKBlendMode.DstIn;
 
@@ -558,7 +559,8 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         canvas.DrawRect(0, 0, maskSlot.Width, maskSlot.Height, _maskPaint);
         canvas.Restore();
 
-        _maskPaint.Shader = null; // unref before the cached sampler is replaced by the next upload
+        _maskPaint.Shader = null; // the slot owns the sampler: never dispose it here
+        MarkWritten(target); // write site: DstIn changed the destination's alpha
     }
 
     /// <summary>
@@ -594,9 +596,31 @@ internal sealed class SkiaRenderBackend : IRenderBackend
     }
 
     /// <summary>
+    /// [Command] TEMPORARY diagnostic: RGBA readback of one slot at <paramref name="size"/> squared, so a black
+    /// viewport can be attributed to zero pixels or to zero alpha. Runs at most a few times per session.
+    /// </summary>
+    public void DebugCaptureRgba(GpuTextureRef source, Span<byte> rgba, int size)
+    {
+        ThrowIfDisposed();
+        TextureSlot sourceSlot = RequireSlot(source, nameof(source));
+        SKSurface surface = EnsureCaptureSurface(size);
+        surface.Canvas.Clear(SKColors.Transparent);
+        _blitPaint.BlendMode = SKBlendMode.Src; // copy pixels as they are, alpha included
+        DrawScaled(sourceSlot.Surface, sourceSlot.Width, sourceSlot.Height, surface.Canvas, _blitPaint, size, size);
+        _blitPaint.BlendMode = SKBlendMode.SrcOver;
+
+        byte[] scratch = EnsureCaptureScratch(size * size * 4);
+        SKImageInfo info = new(size, size, SKColorType.Rgba8888, SKAlphaType.Unpremul);
+        if (!surface.ReadPixels(info, _capturePin.AddrOfPinnedObject(), size * 4, 0, 0))
+            throw new InvalidOperationException("RGBA readback of the capture surface failed.");
+
+        scratch.AsSpan(0, size * size * 4).CopyTo(rgba);
+    }
+
+    /// <summary>
     /// [Command] Runs one SkSL pass: binds <paramref name="source"/> as the shader's srcTex child and draws
-    /// the pass over the whole destination. A pass reads its source through a snapshot, so the child wrapper
-    /// is per call; the container it is registered in stays cached on the compiled shader.
+    /// the pass over the whole destination. Both children come from the slot caches: one snapshot per write of a
+    /// slot, one sampler per snapshot, re-bound by every read (BindChild short-circuits the same wrapper).
     /// </summary>
     public void DrawPass(ICompiledShader shader, GpuTextureRef source, GpuTextureRef destination,
         ReadOnlySpan<byte> uniformBlock)
@@ -610,11 +634,10 @@ internal sealed class SkiaRenderBackend : IRenderBackend
             : _slots[_emptyTexture.SlotId];
         TextureSlot targetSlot = RequireSlot(destination, nameof(destination));
 
-        using SKImage image = sourceSlot.Surface.Snapshot();
-        using SKShader child = SKShader.CreateImage(image, SKShaderTileMode.Clamp, SKShaderTileMode.Clamp, LinearSampling)
+        SKShader child = SlotShader(sourceSlot)
             ?? throw new InvalidOperationException("SKShader.CreateImage returned null for a pass source texture.");
 
-        compiled.BindChild(PassSourceChild, child);
+        compiled.BindChild(PassSourceChild, child); // the slot owns the wrapper: never dispose it here
         BindMaskChildIfDeclared(compiled);
         using SKShader pass = compiled.Build(uniformBlock);
 
@@ -623,8 +646,9 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         _shaderPaint.Shader = pass;
         _shaderPaint.BlendMode = SKBlendMode.Src;
         targetSlot.Surface.Canvas.DrawRect(0, 0, targetSlot.Width, targetSlot.Height, _shaderPaint);
-        _shaderPaint.Shader = null; // unref before the compiled child wrapper is disposed
+        _shaderPaint.Shader = null; // unref before this frame's pass shader is disposed
         _shaderPaint.BlendMode = SKBlendMode.SrcOver;
+        MarkWritten(targetSlot); // write site
     }
 
     /// <summary>
@@ -645,18 +669,14 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         TextureSlot targetSlot = RequireSlot(destination, nameof(destination));
         TextureSlot historySlot = history.IsValid ? RequireSlot(history, nameof(history)) : sourceSlot;
 
-        using SKImage sourceImage = sourceSlot.Surface.Snapshot();
-        using SKShader sourceChild = SKShader.CreateImage(sourceImage, SKShaderTileMode.Clamp,
-            SKShaderTileMode.Clamp, LinearSampling)
+        // Both children are the slots' cached samplers. A history bound to the source shares one wrapper under
+        // two child names: the container indexes children by name, and both sample the same cached image.
+        SKShader sourceChild = SlotShader(sourceSlot)
             ?? throw new InvalidOperationException("SKShader.CreateImage returned null for a pass source texture.");
 
-        compiled.BindChild(PassSourceChild, sourceChild);
+        compiled.BindChild(PassSourceChild, sourceChild); // the slots own the wrappers: never dispose them here
 
-        // A history bound to the source still needs its own wrapper: the container maps names to wrappers and
-        // re-registering one wrapper under two names would alias the child slots in SkSL.
-        using SKImage historyImage = historySlot.Surface.Snapshot();
-        using SKShader historyChild = SKShader.CreateImage(historyImage, SKShaderTileMode.Clamp,
-            SKShaderTileMode.Clamp, LinearSampling)
+        SKShader historyChild = SlotShader(historySlot)
             ?? throw new InvalidOperationException("SKShader.CreateImage returned null for a history texture.");
 
         compiled.BindChild(HistoryChild, historyChild);
@@ -666,8 +686,9 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         _shaderPaint.Shader = pass;
         _shaderPaint.BlendMode = SKBlendMode.Src; // replace, never composite over recycled pixels
         targetSlot.Surface.Canvas.DrawRect(0, 0, targetSlot.Width, targetSlot.Height, _shaderPaint);
-        _shaderPaint.Shader = null; // unref before the compiled child wrappers are disposed
+        _shaderPaint.Shader = null; // unref before this frame's pass shader is disposed
         _shaderPaint.BlendMode = SKBlendMode.SrcOver;
+        MarkWritten(targetSlot); // write site
     }
 
     /// <summary>
@@ -684,6 +705,7 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         _shaderPaint.Shader = external.Shader;
         target.Surface.Canvas.DrawRect(0, 0, target.Width, target.Height, _shaderPaint);
         _shaderPaint.Shader = null; // unref before the cached shader wrapper is reused
+        MarkWritten(target); // write site: the captured plane overwrote the destination slot
     }
 
     public void Dispose()
@@ -698,8 +720,6 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         _shaderPaint.Dispose();
         _blitPaint.Dispose();
         _maskPaint.Dispose();
-        _maskShader?.Dispose();
-        _maskShader = null;
         _captureSurface?.Dispose();
         _captureSurface = null;
         if (_capturePin.IsAllocated)
@@ -721,6 +741,7 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         foreach (CompiledSkShader shader in _shaders.Values)
             shader.Dispose();
         _shaders.Clear();
+        _declaresMaskChild.Clear();
 
         _gr.Dispose();
     }
@@ -790,7 +811,7 @@ internal sealed class SkiaRenderBackend : IRenderBackend
             textures[i] = CreateSlot(width, height, TexturePixelFormat.Rgba8, shared: true, temp: false);
             // A feedback pass may sample a ring slot before the first commit lands in it; transparent black
             // makes that read "no history", an uninitialised surface would show driver garbage.
-            _slots[textures[i].SlotId].Surface.Canvas.Clear(SKColors.Transparent);
+            ClearSlot(_slots[textures[i].SlotId], SKColors.Transparent);
         }
 
         _historyTextures = textures;
@@ -812,11 +833,47 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         _historyTextures = Array.Empty<GpuTextureRef>();
     }
 
-    /// <summary>Clamped sampler over the mask surface; callers own the returned wrapper.</summary>
-    private static SKShader? CreateMaskShader(TextureSlot slot)
+    /// <summary>
+    /// [Command] Clears a slot to <paramref name="color"/> and drops its cached image: the ONLY clear seam.
+    /// </summary>
+    private static void ClearSlot(TextureSlot slot, SKColor color)
     {
-        using SKImage snapshot = slot.Surface.Snapshot();
-        return SKShader.CreateImage(snapshot, SKShaderTileMode.Clamp, SKShaderTileMode.Clamp, LinearSampling);
+        slot.Surface.Canvas.Clear(color);
+        MarkWritten(slot);
+    }
+
+    /// <summary>
+    /// [Query] The slot's content as an immutable image, snapshotted once and cached until the next write. A
+    /// snapshot is a GPU copy-on-write: a later write leaves the cached image on the OLD pixels, which is exactly
+    /// why every write calls <see cref="MarkWritten"/>.
+    /// </summary>
+    private static SKImage SlotImage(TextureSlot slot) => slot.Image ??= slot.Surface.Snapshot();
+
+    /// <summary>
+    /// [Query] Clamped bilinear sampler over <see cref="SlotImage"/>: one wrapper per write, shared by every pass
+    /// that reads the slot. A stable wrapper also lets CompiledSkShader.BindChild skip its native children write.
+    /// Null only when Skia refuses the image; the caller owns nothing, the slot owns the wrapper.
+    /// </summary>
+    private static SKShader? SlotShader(TextureSlot slot)
+    {
+        if (slot.Shader is not null)
+            return slot.Shader;
+
+        slot.Shader = SKShader.CreateImage(SlotImage(slot), SKShaderTileMode.Clamp, SKShaderTileMode.Clamp,
+            LinearSampling);
+        return slot.Shader;
+    }
+
+    /// <summary>
+    /// [Command] The ONE invalidation seam: every write into a slot's surface goes through it. Disposing here is
+    /// safe while child containers still hold the wrappers - they own native references of their own.
+    /// </summary>
+    private static void MarkWritten(TextureSlot slot)
+    {
+        slot.Shader?.Dispose();
+        slot.Shader = null;
+        slot.Image?.Dispose();
+        slot.Image = null;
     }
 
     /// <summary>
@@ -825,15 +882,32 @@ internal sealed class SkiaRenderBackend : IRenderBackend
     /// </summary>
     private void BindMaskChildIfDeclared(CompiledSkShader compiled)
     {
-        if (!compiled.DeclaresChild(MaskChild))
+        if (!DeclaresMaskChild(compiled))
             return;
 
-        SKShader? maskChild = CreateMaskShader(_slots[_maskTexture.SlotId]);
+        // The bus sampler, rebuilt only by UploadMask (<= 8 Hz): building one per pass was a per-frame alloc on
+        // every cutout draw. The white stand-in keeps the child bound when the bus sampler is unusable - Build
+        // returns null for an unbound declared child, and a null paint shader paints black, not "no cutout".
+        SKShader? maskChild = SlotShader(_slots[_maskTexture.SlotId])
+            ?? SlotShader(_slots[_emptyTexture.SlotId]);
         if (maskChild is null)
-            return; // ponytail: no sampler, no cutout; the frame keeps the unmasked pass this frame
+            return; // ponytail: no sampler at all; the pass degrades rather than failing the frame
 
-        compiled.BindChild(MaskChild, maskChild);
-        maskChild.Dispose(); // the children container holds its own reference for the next Build
+        compiled.BindChild(MaskChild, maskChild); // the slot owns the wrapper: never dispose it here
+    }
+
+    /// <summary>
+    /// [Query] Memoized <c>DeclaresChild(maskTex)</c>: the native lookup re-marshals the effect's child names on
+    /// every call, while the answer cannot change for a compiled effect. One dictionary probe per pass instead.
+    /// </summary>
+    private bool DeclaresMaskChild(CompiledSkShader compiled)
+    {
+        if (_declaresMaskChild.TryGetValue(compiled, out bool declared))
+            return declared;
+
+        declared = compiled.DeclaresChild(MaskChild);
+        _declaresMaskChild.Add(compiled, declared);
+        return declared;
     }
 
     /// <summary>Offscreen downscale target for CaptureRgb256, created once per size.</summary>
@@ -891,7 +965,9 @@ internal sealed class SkiaRenderBackend : IRenderBackend
             : throw new ArgumentException(
                 $"Texture slot {texture.SlotId} is not a wrapped plane; call CreateExternalTexture first.", parameterName);
 
-    // Zero-copy blit: SKSurface.Draw snapshots the source texture on the GPU, so no SKImage and no CPU pixels.
+    // Zero-copy blit: SKSurface.Draw snapshots the source on the GPU inside the native call, so these paths take
+    // no managed SKImage and stay out of the slot image cache. Reading them through SlotImage would add a managed
+    // wrapper per blit (and change the filter on the scaled path) without saving a byte of GC allocation.
     // Surface dimensions are tracked per slot: SKSurface exposes no verified size accessor on this SkiaSharp line.
     private static void DrawScaled(SKSurface source, int sourceWidth, int sourceHeight, SKCanvas canvas, SKPaint paint,
         int targetWidth, int targetHeight)
@@ -1042,6 +1118,20 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         /// <summary>Pooled temp: released by EndFrame, not by ReleaseTexture.</summary>
         public bool IsTemp { get; }
 
-        public void Dispose() => Surface.Dispose();
+        /// <summary>Cached content snapshot; null means "take one on the next read" (see MarkWritten).</summary>
+        public SKImage? Image { get; set; }
+
+        /// <summary>Cached clamped sampler over <see cref="Image"/>; recreated together with it.</summary>
+        public SKShader? Shader { get; set; }
+
+        // Shader first: it references the image, and the image references the surface texture.
+        public void Dispose()
+        {
+            Shader?.Dispose();
+            Shader = null;
+            Image?.Dispose();
+            Image = null;
+            Surface.Dispose();
+        }
     }
 }
