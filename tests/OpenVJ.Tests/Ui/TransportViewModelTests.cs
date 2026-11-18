@@ -25,7 +25,7 @@ public sealed class TransportViewModelTests
         for (int i = 0; i < count; i++)
         {
             string number = (i + 1).ToString(CultureInfo.InvariantCulture);
-            banks[i] = new SceneBank("bank_" + number, "Банк " + number, SceneGraph.Empty, Array.Empty<Modulator>());
+            banks[i] = new SceneBank("bank_" + number, "Банк " + number, SceneGraph.Empty);
         }
 
         return banks;

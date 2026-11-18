@@ -1,5 +1,5 @@
 using OpenVJ.Control.Banks;
-using OpenVJ.Control.Modulation;
+using OpenVJ.Core.Modulation;
 using OpenVJ.Core.Scene;
 using OpenVJ.Plugin.Contract;
 
@@ -8,8 +8,8 @@ namespace OpenVJ.Desktop.Rendering;
 /// <summary>
 /// The eight bank slots of a fresh show (spec §12.3): each is a whole scene, so a pad or a key press swaps the
 /// look off air instead of editing the running graph in place. Every bank reads the same capture ids the shell
-/// publishes, and the ones that carry modulators route an LFO at the transport, which is what makes the bank grid
-/// visibly different from a preset list.
+/// publishes, and the ones that carry modulation declare a shared <see cref="ModSource"/> plus the routes that read
+/// it — bank 2 already fans one sine onto two parameters, which is the shape the editor offers.
 /// </summary>
 internal static class StarterBanks
 {
@@ -21,11 +21,15 @@ internal static class StarterBanks
     {
         return
         [
-            new SceneBank("bank_01", "Основной", SceneRenderer.ReferenceScene, Array.Empty<Modulator>()),
+            new SceneBank("bank_01", "Основной", SceneRenderer.ReferenceScene),
             Glitch(), Scanlines(), Trails(), Chroma(), PixelSort(), Vhs(), Blend(),
         ];
     }
 
+    /// <summary>
+    /// One tempo-locked sine onto two parameters of the same node: the fan-out the owner asked for, visible without
+    /// opening an editor.
+    /// </summary>
     private static SceneBank Glitch() => new("bank_02", "Глитч", Chain(
         Effect("n_glitch", "fx.block_glitch", new Dictionary<string, ParamValue>
         {
@@ -34,9 +38,11 @@ internal static class StarterBanks
             ["shift"] = 0.2f,
             ["rgbSplit"] = 0.6f,
         })),
+        [Lfo("sin_1", LfoShape.Sine, rate: 2.0, tempo: true), Audio("audio_low", band: 1, threshold: 0.15f)],
         [
-            Lfo("n_glitch/probability", LfoShape.Sine, rate: 2.0, depth: 0.35f, tempo: true),
-            Lfo("n_glitch/shift", LfoShape.Saw, rate: 0.5, depth: 0.25f, tempo: true),
+            Route("sin_1", "n_glitch/probability", depth: 0.35f),
+            Route("sin_1", "n_glitch/shift", depth: 0.25f),
+            Route("audio_low", "n_glitch/rgbSplit", depth: 0.6f),
         ]);
 
     private static SceneBank Scanlines() => new("bank_03", "Строб", Chain(
@@ -46,7 +52,8 @@ internal static class StarterBanks
             ["intensity"] = 0.9f,
             ["roll"] = 0.2f,
         })),
-        [Lfo("n_scan/intensity", LfoShape.Square, rate: 4.0, depth: 0.5f, tempo: true)]);
+        [Lfo("square_1", LfoShape.Square, rate: 4.0, tempo: true)],
+        [Route("square_1", "n_scan/intensity", depth: 0.5f)]);
 
     private static SceneBank Trails() => new("bank_04", "След", Chain(
         Effect("n_trails", "fx.trails", new Dictionary<string, ParamValue>
@@ -56,8 +63,10 @@ internal static class StarterBanks
             ["rotate"] = 0.2f,
             ["blend"] = 1f,
         })),
-        [Lfo("n_trails/rotate", LfoShape.Sine, rate: 0.25, depth: 0.3f, tempo: true)]);
+        [Lfo("sin_1", LfoShape.Sine, rate: 0.25, tempo: true)],
+        [Route("sin_1", "n_trails/rotate", depth: 0.3f)]);
 
+    /// <summary>Free-running triangle (not tempo-locked): the slow drift a VJ uses under a beat-locked glitch.</summary>
     private static SceneBank Chroma() => new("bank_05", "Хрома", Chain(
         Effect("n_chroma", "fx.chroma_bleed", new Dictionary<string, ParamValue>
         {
@@ -65,7 +74,8 @@ internal static class StarterBanks
             ["softness"] = 0.4f,
             ["thickness"] = 0.5f,
         })),
-        [Lfo("n_chroma/amount", LfoShape.Triangle, rate: 0.5, depth: 0.3f, tempo: false)]);
+        [Lfo("tri_1", LfoShape.Triangle, rate: 0.5, tempo: false, title: "Треугольник · свободный")],
+        [Route("tri_1", "n_chroma/amount", depth: 0.3f)]);
 
     private static SceneBank PixelSort() => new("bank_06", "Пиксель", Chain(
         Effect("n_sort", "fx.pixel_sort", new Dictionary<string, ParamValue>
@@ -73,18 +83,18 @@ internal static class StarterBanks
             ["threshold"] = 0.35f,
             ["direction"] = 1f,
             ["maxRun"] = 0.15f,
-        })),
-        Array.Empty<Modulator>());
+        })));
 
     private static SceneBank Vhs() => new("bank_07", "VHS", Chain(
         Effect("n_vhs", "fx.vhs", new Dictionary<string, ParamValue>
         {
             ["jitter"] = 0.5f,
-            ["bleed"] = 0.6f,
             ["noise"] = 0.35f,
             ["vignette"] = 0.4f,
         })),
-        Array.Empty<Modulator>());
+        [new ModSource("rnd_1", ModSourceKind.Random, "Случайный · smooth", Random: RandomMode.Smooth,
+            RateHz: 0.7, Seed: 11)],
+        [Route("rnd_1", "n_vhs/jitter", depth: 0.5f)]);
 
     /// <summary>Both capture ids into one merge: the mockup's topology with two stylize passes on the branches.</summary>
     private static SceneBank Blend() => new("bank_08", "Сведение", SceneGraph.Create(
@@ -103,8 +113,7 @@ internal static class StarterBanks
             new SceneEdge("n_poster", "n_merge", 0),
             new SceneEdge("n_halftone", "n_merge", 1),
             new SceneEdge("n_merge", "n_out", 0),
-        ]),
-        Array.Empty<Modulator>());
+        ]));
 
     /// <summary>[Query] camera 1 -> effect -> output, the single-chain shape every simple bank shares.</summary>
     private static SceneGraph Chain(SceneNode effect) => SceneGraph.Create(
@@ -126,6 +135,14 @@ internal static class StarterBanks
         ["swapInputs"] = 0f,
     };
 
-    private static Modulator Lfo(string address, LfoShape shape, double rate, float depth, bool tempo)
-        => new(address, shape, rate, depth, tempo);
+    private static ModSource Lfo(string id, LfoShape shape, double rate, bool tempo, string? title = null)
+        => new(id, ModSourceKind.Lfo, title ?? (shape + (tempo ? " · такт" : string.Empty)), shape, rate, tempo);
+
+    /// <summary>[Query] An audio band with an activation threshold: quiet input leaves the parameter alone.</summary>
+    private static ModSource Audio(string id, int band, float threshold)
+        => new(id, ModSourceKind.Audio, "Аудио · " + (band + 1), Band: band, Threshold: threshold);
+
+    /// <summary>[Query] One target of a source; every starter route swings symmetrically around the base value.</summary>
+    private static ModRoute Route(string sourceId, string targetAddress, float depth)
+        => new(sourceId, targetAddress, Depth: depth);
 }

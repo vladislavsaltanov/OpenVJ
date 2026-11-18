@@ -1,7 +1,7 @@
 using OpenVJ.Control.Banks;
 using OpenVJ.Control.Commands;
-using OpenVJ.Control.Modulation;
 using OpenVJ.Control.Transport;
+using OpenVJ.Core.Modulation;
 using OpenVJ.Core.Scene;
 using OpenVJ.Effects;
 using OpenVJ.Plugin.Contract;
@@ -40,8 +40,9 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
 
     // The bank grid: starter scenes the shell can load, edited in place as the user edits a deck.
     private readonly SceneBank[] _banks;
-    private IReadOnlyList<Modulator> _pendingModulators = Array.Empty<Modulator>();
-    private bool _modulatorsPending;
+    private IReadOnlyList<ModSource> _pendingSources = Array.Empty<ModSource>();
+    private IReadOnlyList<ModRoute> _pendingRoutes = Array.Empty<ModRoute>();
+    private bool _routesPending;
     private int _sourceCount;
     private bool _disposed;
 
@@ -94,6 +95,12 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
 
     /// <summary>[Query] A/B fader position, 0 = deck A only.</summary>
     public float Crossfader => _decks.Crossfader;
+
+    /// <summary>
+    /// [Command] The probe audio/MIDI routes read (spec §13); the session installs the loopback analyzer before the
+    /// first frame, so a band source is live as soon as a bank routes it.
+    /// </summary>
+    public void SetModulationInput(IModulationInput? input) => _decks.Input = input;
 
     /// <summary>[Query] True when the bank grid slot currently loaded on <paramref name="deck"/> is <paramref name="index"/>.</summary>
     public bool IsBankOn(Deck deck, int index)
@@ -162,27 +169,30 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
 
         _decks.FlushEdits();
 
-        if (!_modulatorsPending)
+        if (!_routesPending)
             return;
 
-        // Routes are bank data: reloading the bank re-binds the matrix in one place, the same way a parameter edit
-        // rebuilds the plan at the frame boundary.
-        _modulatorsPending = false;
-        SceneBank bank = CurrentBank() with { Modulators = _pendingModulators };
+        // Sources and routes are bank data: reloading the bank re-binds the matrix in one place, the same way a
+        // parameter edit rebuilds the plan at the frame boundary.
+        _routesPending = false;
+        SceneBank bank = CurrentBank() with { Sources = _pendingSources, Routes = _pendingRoutes };
         _banks[IndexOf(bank)] = bank;
         _decks.Load(_decks.EditDeck, bank);
     }
 
     /// <summary>
-    /// [Command] UI thread: replaces the LFO routes of the edited deck. The list is applied at the next frame
-    /// boundary as one immutable swap; a route that addresses an unknown node or parameter is dropped there.
+    /// [Command] UI thread: replaces the edited deck's modulation table — shared sources plus the routes that read
+    /// them, so one source can drive several parameters. Applied at the next frame boundary as one immutable reload;
+    /// a route that names an unknown node or parameter is dropped there.
     /// </summary>
-    public void SetModulators(IReadOnlyList<Modulator> modulators)
+    public void SetModulation(IReadOnlyList<ModSource> sources, IReadOnlyList<ModRoute> routes)
     {
-        ArgumentNullException.ThrowIfNull(modulators);
+        ArgumentNullException.ThrowIfNull(sources);
+        ArgumentNullException.ThrowIfNull(routes);
 
-        Volatile.Write(ref _pendingModulators, modulators);
-        _modulatorsPending = true;
+        Volatile.Write(ref _pendingSources, sources);
+        Volatile.Write(ref _pendingRoutes, routes);
+        _routesPending = true;
     }
 
     /// <summary>[Command] Publishes one source texture for the coming frame; an invalid ref means "not producing".</summary>

@@ -1,15 +1,17 @@
 ﻿using System.Diagnostics;
 using OpenVJ.Control.Banks;
 using OpenVJ.Control.Commands;
-using OpenVJ.Control.Modulation;
 using OpenVJ.Control.Transport;
 using OpenVJ.Core.Capture;
 using OpenVJ.Core.Inference;
+using OpenVJ.Core.Modulation;
 using OpenVJ.Core.Scene;
 using OpenVJ.Effects;
 using OpenVJ.Inference;
+using OpenVJ.Audio;
 using OpenVJ.Platform.Win.Capture;
 using OpenVJ.Platform.Win.Decode;
+using OpenVJ.Platform.Win.Audio;
 using OpenVJ.Plugin.Contract;
 
 namespace OpenVJ.Desktop.Rendering;
@@ -29,6 +31,8 @@ internal sealed class ViewportSession : IDisposable
     // Mask bus: started here, consumed by the render loop; null when ORT or the model is unavailable.
     private readonly IMaskSource? _mask;
     private readonly SceneRenderer _scene;
+    private readonly SpectrumAnalyzer _analyzer;
+    private WasapiLoopbackSource? _audio;
     private readonly EffectRegistry _registry;
     private readonly RenderLoop _loop;
     private bool _disposed;
@@ -61,8 +65,24 @@ internal sealed class ViewportSession : IDisposable
         _scene = new SceneRenderer(_backend, host, registry);
         _scene.SetScene(SceneRenderer.ReferenceScene);
 
+        // Audio reactivity (spec §13): one loopback analyzer feeds every band route. A machine without a render
+        // endpoint keeps the analyzer silent, which reads as "no modulation" — the show is unaffected.
+        _analyzer = new SpectrumAnalyzer();
+        _scene.SetModulationInput(new AudioModulationInput(_analyzer));
+        _audio = new WasapiLoopbackSource(_analyzer);
+        try
+        {
+            _audio.Start();
+        }
+        catch (Exception exception)
+        {
+            Trace.WriteLine($"[audio] loopback unavailable, band modulation stays silent: {exception.Message}");
+            _audio.Dispose();
+            _audio = null;
+        }
+
         _loop = new RenderLoop(_swapchain, _backend, (GenPlasmaEffect.Instance)instance, onMetrics, _source, _mask,
-            _scene, Commands);
+            _scene, Commands, _analyzer);
 
         // Measurement harness (spec §17.1.4): OPENVJ_STRESS=1 arms the DoD chain for automated runs,
         // exactly like OPENVJ_METRICS_STDOUT does for the metrics echo. F9 stays the interactive toggle.
@@ -108,10 +128,11 @@ internal sealed class ViewportSession : IDisposable
     public Deck EditDeck => _scene.EditDeck;
 
     /// <summary>
-    /// [Command] UI thread: replaces the LFO routes of the edited deck. The engine applies the immutable list at the
-    /// next frame boundary; an address that names nothing is dropped there instead of throwing.
+    /// [Command] UI thread: replaces the edited deck's modulation table (shared sources + routes). The engine applies
+    /// the immutable lists at the next frame boundary; an address that names nothing is dropped there.
     /// </summary>
-    public void SetModulators(IReadOnlyList<Modulator> modulators) => _scene.SetModulators(modulators);
+    public void SetModulation(IReadOnlyList<ModSource> sources, IReadOnlyList<ModRoute> routes)
+        => _scene.SetModulation(sources, routes);
 
     /// <summary>[Command] Freezes or resumes the frame loop; the last presented frame stays on screen meanwhile.</summary>
     public void SetPaused(bool paused) => _loop.Paused = paused;
@@ -159,6 +180,8 @@ internal sealed class ViewportSession : IDisposable
         _disposed = true;
 
         _loop.Dispose();
+        _audio?.Dispose();
+        _audio = null;
         // Instances only reference shaders the backend owns: drop them before the backend tears its cache down.
         _scene.Dispose();
         DisposeDetached(_source.DisposeAsync(), "capture");

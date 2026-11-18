@@ -57,7 +57,6 @@ public sealed partial class MainWindow : Window
         // The drawer mirrors the session's clock and bank grid; the LFO editor publishes routes back into it.
         _shell.AttachTransport(_session.Transport);
         _shell.LoadBanks(_session.Banks, _session.EditDeck);
-        _shell.ModulatorSink = routes => _session?.SetModulators(routes);
     }
 
     private void OnViewportResized(int width, int height) => _session?.RequestResize(width, height);
@@ -156,6 +155,8 @@ public sealed partial class MainWindow : Window
             line += string.Format(" | mask {0} {1:0} Hz", provider, hertz);
         if (metrics.StressMs is { } stressMs)
             line += string.Format(" | stress {0:0.00} ms", stressMs);
+        if (metrics.AudioPeak is { } audio)
+            line += string.Format(" | aud {0:0.00}", audio);
 
         return line;
     }

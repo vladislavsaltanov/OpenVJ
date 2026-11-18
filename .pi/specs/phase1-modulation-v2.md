@@ -57,7 +57,9 @@ allocation, no dictionary on the frame path.
 Audio and MIDI values arrive from outside Control:
 
 ```csharp
-namespace OpenVJ.Control.Modulation;
+// src/OpenVJ.Core/Modulation/ — Core owns the data, because the preset model lives here and Core cannot
+// reference Control. Control/Modulation keeps only the evaluator (Lfo, ModMap, SourceResolver, ModulationMatrix).
+namespace OpenVJ.Core.Modulation;
 
 /// Per-frame inputs a probe-fed source reads. Implementations update on their own thread and publish the latest
 /// frame of values; a missing input makes its sources contribute nothing (degrade, never fail).
@@ -101,3 +103,16 @@ public interface IModulationInput
 - Build 0 errors, tests green, `Load`-time route binding still covers the deck path.
 - A live run where (a) one LFO drives two parameters of one node, (b) a random source drives a third, and
   (c) the audio bands move a fourth once the analyzer lands.
+
+## Desktop migration checklist (wave 2, Main — closes the build)
+
+`src/OpenVJ.Desktop` is the only consumer of the old `Modulator`; it is migrated in one pass right after the
+engine wave lands:
+
+1. `Rendering/SceneRenderer.cs` — `_pendingModulators` becomes `(IReadOnlyList<ModSource> Sources, IReadOnlyList<ModRoute> Routes)`; `SetModulators` becomes `SetModulation(sources, routes)`; `FlushEdits` reloads the current bank with both lists.
+2. `Rendering/StarterBanks.cs` — the `Lfo(...)` helper splits into a shared `ModSource` per bank plus `ModRoute`s (this is the first fan-out example: one `Sin 1` into two parameters in banks 2 and 4).
+3. `Ui/ShellViewModel.cs` — `RoutesFor`/`SetNodeModulators`/`ModulatorSink` are replaced by a deck-level source list plus per-node route map, flattened into one `SetModulation` call.
+4. `Ui/NodeParamsViewModel.cs` — delete `LfoViewModel` (the old lane); the editor wave installs `ModulationEditorViewModel` in its place.
+5. `Ui/NodeCanvasViewModel.cs` — ctor loses the route delegates; `OpenParams` passes the node address only.
+6. `MainWindow.axaml.cs` — `ModulatorSink` wiring removed; the editor's sink replaces it.
+7. `tests/OpenVJ.Tests/Ui/TransportViewModelTests.cs` — `SceneBank(... Array.Empty<Modulator>())` becomes `Array.Empty<ModSource>(), Array.Empty<ModRoute>()`.

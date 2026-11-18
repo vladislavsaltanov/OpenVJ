@@ -14,7 +14,8 @@ namespace OpenVJ.Desktop.Rendering;
 /// <param name="MaskProvider">Mask provider name ("DmlExecutionProvider"); empty while inactive.</param>
 /// <param name="StressMs">Stress-chain issue time; null while the chain is off.</param>
 internal readonly record struct FrameMetrics(double Fps, double MsAvg, double MsP95, long AllocBytesPerFrame,
-    string SourceSuffix, double? MaskHertz, string MaskProvider, double? StressMs, double Bpm, string DeckText);
+    string SourceSuffix, double? MaskHertz, string MaskProvider, double? StressMs, double Bpm, string DeckText,
+    double? AudioPeak);
 
 /// <summary>
 /// Frame loop on its own MTA thread: BeginFrame -> scene DAG (or capture CONV) -> Present -> EndFrame.
@@ -41,6 +42,7 @@ internal sealed class RenderLoop : IDisposable
     private readonly StressChain _stress;
     private readonly SceneRenderer? _scene;
     private readonly CommandQueue? _commands;
+    private readonly OpenVJ.Audio.SpectrumAnalyzer? _analyzer;
     private readonly string _sourceSuffix;
     private readonly Action<FrameMetrics> _onMetrics;
     private readonly ManualResetEventSlim _stopSignal = new(false);
@@ -86,7 +88,8 @@ internal sealed class RenderLoop : IDisposable
 
     public RenderLoop(D3D12Swapchain swapchain, SkiaRenderBackend backend, GenPlasmaEffect.Instance effect,
         Action<FrameMetrics> onMetrics, IVideoSource? source = null, IMaskSource? mask = null,
-        SceneRenderer? scene = null, CommandQueue? commands = null)
+        SceneRenderer? scene = null, CommandQueue? commands = null,
+        OpenVJ.Audio.SpectrumAnalyzer? analyzer = null)
     {
         _swapchain = swapchain ?? throw new ArgumentNullException(nameof(swapchain));
         _backend = backend ?? throw new ArgumentNullException(nameof(backend));
@@ -96,6 +99,7 @@ internal sealed class RenderLoop : IDisposable
         _mask = mask;
         _scene = scene;
         _commands = commands;
+        _analyzer = analyzer;
         _sourceSuffix = BuildSourceSuffix(source);
 
         // Pass shaders compile through the same backend cache generators use; nothing is compiled here.
@@ -584,7 +588,8 @@ internal sealed class RenderLoop : IDisposable
             MaskProvider(),
             _stress.Enabled ? _stress.MsAverage : null,
             _scene?.Transport.Bpm ?? 0d,
-            DeckText());
+            DeckText(),
+            _analyzer is null ? null : _analyzer.Peak);
 
         _framesInWindow = 0;
         _allocBytesInWindow = 0;

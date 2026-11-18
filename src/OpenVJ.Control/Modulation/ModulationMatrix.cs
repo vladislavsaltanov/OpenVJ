@@ -1,48 +1,65 @@
 using OpenVJ.Control.Transport;
+using OpenVJ.Core.Modulation;
 using OpenVJ.Core.Scene;
 using OpenVJ.Plugin.Contract;
 
 namespace OpenVJ.Control.Modulation;
 
 /// <summary>
-/// Turns a preset's modulation routes into per-node offsets (spec §7.3). Addresses are resolved once, when a bank
-/// loads, into one flat table indexed by graph node, so the frame path is a bounded loop of struct reads: no
-/// allocation, no LINQ, no dictionary lookup and no exception.
+/// Applies a bank's <see cref="ModSource"/>es and <see cref="ModRoute"/>s as per-node offsets (spec §7.3 and
+/// phase-1 modulation v2). Addresses and source ids are resolved once, when a bank loads, into one flat table
+/// indexed by graph node; every source is then resolved once per frame into a preallocated array, so fan-out is
+/// free: N routes reading one LFO cost one evaluation, zero allocation, no dictionary and no exception.
 /// <para>
-/// The beat is read once per <see cref="FrameContext.FrameIndex"/> and cached, so every node of one frame sees an
-/// identical phase and an offline render with fixed timesteps is reproducible. Runs on the render thread.
+/// Per route the pipeline is fixed for every kind: normalized <c>0..1</c> value → <c>[RangeMin, RangeMax]</c> window
+/// → <see cref="ModCurve"/> → bipolar <c>-1..1</c> / unipolar <c>0..1</c> → <c>* Depth * (Max-Min) * (Bipolar ? 0.5
+/// : 1)</c> → added to the resolved component → <c>ParamLayout.ClampTo</c>. A route whose source cannot produce this
+/// frame contributes nothing, so a missing analyzer or controller degrades the look instead of freezing it.
+/// </para>
+/// <para>
+/// Runs on the render thread. <see cref="SetRoutes"/> and <see cref="Input"/> are set between frames; the compiled
+/// table is swapped whole with <see cref="Volatile"/>, so a frame always sees one coherent set of routes.
 /// </para>
 /// </summary>
 public sealed class ModulationMatrix : IParamModulator
 {
-    private readonly ITransportClock _clock;
+    private readonly SourceResolver _resolver;
 
     private CompiledTable _table = CompiledTable.Empty;
-    private IReadOnlyList<Modulator> _source = Array.Empty<Modulator>();
+    private IReadOnlyList<ModRoute> _routeSource = Array.Empty<ModRoute>();
 
-    // Render-thread cache: one transport read per frame, shared by every node.
-    private long _cachedFrameIndex = -1;
-    private BeatState _cachedBeat;
+    public ModulationMatrix(ITransportClock clock) => _resolver = new SourceResolver(clock);
 
-    public ModulationMatrix(ITransportClock clock)
-        => _clock = clock ?? throw new ArgumentNullException(nameof(clock));
+    /// <summary>[Query] The sources in index order, sanitised, exactly as the frame path reads them.</summary>
+    public IReadOnlyList<ModSource> Sources => _resolver.Sources;
 
-    /// <summary>[Query] The routes as given, unknown addresses included: the preset writer stores what was shown.</summary>
-    public IReadOnlyList<Modulator> Source => Volatile.Read(ref _source);
+    /// <summary>[Query] The routes as given, unknown addresses and unknown sources included: the preset writer stores what was shown.</summary>
+    public IReadOnlyList<ModRoute> Routes => Volatile.Read(ref _routeSource);
+
+    /// <summary>[Command] Audio bands and MIDI values, settable from any thread between frames; null means "no probe".</summary>
+    public IModulationInput? Input
+    {
+        get => _resolver.Input;
+        set => _resolver.Input = value;
+    }
 
     /// <summary>
-    /// [Command] Replaces the routes between frames. <paramref name="catalog"/> supplies the declarations that turn
-    /// a param id into a declaration index; an address that names no node, no param or no uniform slot is skipped.
+    /// [Command] Binds a bank's sources and routes between frames. <paramref name="catalog"/> supplies the
+    /// declarations that turn a param id into a declaration index; a route naming no node, no param, no uniform slot
+    /// or no source of this bank is dropped here, never on the frame path.
     /// </summary>
-    public void SetModulators(SceneGraph graph, IReadOnlyList<IEffect> catalog, IReadOnlyList<Modulator> modulators)
+    public void SetRoutes(SceneGraph graph, IReadOnlyList<IEffect> catalog, IReadOnlyList<ModSource> sources,
+        IReadOnlyList<ModRoute> routes)
     {
         ArgumentNullException.ThrowIfNull(graph);
         ArgumentNullException.ThrowIfNull(catalog);
-        ArgumentNullException.ThrowIfNull(modulators);
+        ArgumentNullException.ThrowIfNull(sources);
+        ArgumentNullException.ThrowIfNull(routes);
 
-        CompiledTable table = Compile(graph, catalog, modulators);
+        _resolver.Bind(sources);
+        CompiledTable table = Compile(graph, catalog, _resolver.Sources, routes);
         Volatile.Write(ref _table, table);
-        Volatile.Write(ref _source, modulators);
+        Volatile.Write(ref _routeSource, routes);
     }
 
     public void Modulate(int nodeIndex, ParamLayout layout, Span<ParamValue> values, in FrameContext ctx)
@@ -54,37 +71,28 @@ public sealed class ModulationMatrix : IParamModulator
         int begin = table.Start[nodeIndex];
         int end = table.Start[nodeIndex + 1];
         if (begin == end)
-            return;
+            return; // nothing addresses this node
 
-        BeatState beat = BeatFor(in ctx);
+        // One resolution for the whole frame: every route below reads the same values and the same beat.
+        _resolver.Resolve(in ctx);
+        ReadOnlySpan<float> resolved = _resolver.Values;
+        ReadOnlySpan<bool> producing = _resolver.Validity;
+
         for (int i = begin; i < end; i++)
         {
             Route route = table.Routes[i];
+            if ((uint)route.SourceIndex >= (uint)producing.Length || !producing[route.SourceIndex])
+                continue; // no analyzer, no controller, or a gated-to-silence band: no contribution
+
             // A layout rebuilt since the routes were compiled would make ClampTo throw; skip instead.
             if ((uint)route.ParamIndex >= (uint)layout.Count || route.ParamIndex >= values.Length)
                 continue;
 
-            // Tempo-synced routes ride the transport grid, the rest the render clock; rate is cycles per unit.
-            double cycles = (route.TempoSynced ? beat.ContinuousBeats : ctx.TimeSeconds) * route.RateHz;
-            long cycleIndex = (long)Math.Floor(cycles);
-            double phase = cycles - cycleIndex;
-            float offset = (float)(Lfo.Evaluate(route.Shape, phase, cycleIndex) * route.HalfSpan);
-
+            float windowed = ModMap.Window(resolved[route.SourceIndex], route.RangeMin, route.RangeMax);
+            float offset = ModMap.Signed(ModMap.Apply(route.Curve, windowed), route.Bipolar) * route.Scale;
             values[route.ParamIndex] = layout.ClampTo(route.ParamIndex,
                 AddOffset(values[route.ParamIndex], route.Component, offset));
         }
-    }
-
-    /// <summary>[Query] Transport state for this frame; one clock read, however many nodes ask.</summary>
-    private BeatState BeatFor(in FrameContext ctx)
-    {
-        if (ctx.FrameIndex != _cachedFrameIndex)
-        {
-            _cachedBeat = _clock.CurrentBeat;
-            _cachedFrameIndex = ctx.FrameIndex;
-        }
-
-        return _cachedBeat;
     }
 
     private static ParamValue AddOffset(ParamValue value, int component, float offset) => component switch
@@ -100,18 +108,21 @@ public sealed class ModulationMatrix : IParamModulator
     /// <c>Routes[Start[n]..Start[n + 1])</c>. Unknown addresses are counted out here, never on the frame path.
     /// </summary>
     private static CompiledTable Compile(SceneGraph graph, IReadOnlyList<IEffect> catalog,
-        IReadOnlyList<Modulator> modulators)
+        IReadOnlyList<ModSource> sources, IReadOnlyList<ModRoute> routes)
     {
+        if (graph.Nodes.Count == 0)
+            return CompiledTable.Empty;
+
         IReadOnlyList<SceneNode> nodes = graph.Nodes;
         int nodeCount = nodes.Count;
-        int limit = modulators.Count;
+        int limit = routes.Count;
 
         Route[] resolved = new Route[limit];
         int[] owner = new int[limit];
         int found = 0;
         for (int i = 0; i < limit; i++)
         {
-            if (!TryResolve(nodes, catalog, modulators[i], out int node, out Route route))
+            if (!TryResolve(nodes, catalog, sources, routes[i], out int node, out Route route))
                 continue;
 
             resolved[found] = route;
@@ -127,27 +138,32 @@ public sealed class ModulationMatrix : IParamModulator
             start[i] += start[i - 1];
 
         int[] cursor = (int[])start.Clone();
-        Route[] routes = new Route[found];
+        Route[] compiled = new Route[found];
         for (int i = 0; i < found; i++)
-            routes[cursor[owner[i]]++] = resolved[i];
+            compiled[cursor[owner[i]]++] = resolved[i];
 
-        return new CompiledTable(start, routes);
+        return new CompiledTable(start, compiled);
     }
 
+    /// <summary>[Query] Resolves one route's address and source; false drops it from the frame table.</summary>
     private static bool TryResolve(IReadOnlyList<SceneNode> nodes, IReadOnlyList<IEffect> catalog,
-        Modulator modulator, out int nodeIndex, out Route route)
+        IReadOnlyList<ModSource> sources, ModRoute route, out int nodeIndex, out Route resolved)
     {
         nodeIndex = -1;
-        route = default;
-        if (modulator is null || string.IsNullOrEmpty(modulator.TargetAddress))
+        resolved = default;
+        if (route is null || string.IsNullOrEmpty(route.SourceId) || string.IsNullOrEmpty(route.TargetAddress))
             return false;
 
-        int split = modulator.TargetAddress.IndexOf('/');
-        if (split <= 0 || split == modulator.TargetAddress.Length - 1)
+        int sourceIndex = IndexOfSource(sources, route.SourceId);
+        if (sourceIndex < 0)
+            return false; // a route to a deleted source is dropped like an unknown address
+
+        int split = route.TargetAddress.IndexOf('/');
+        if (split <= 0 || split == route.TargetAddress.Length - 1)
             return false;
 
-        string instanceId = modulator.TargetAddress[..split];
-        string paramId = modulator.TargetAddress[(split + 1)..];
+        string instanceId = route.TargetAddress[..split];
+        string paramId = route.TargetAddress[(split + 1)..];
 
         for (int i = 0; i < nodes.Count; i++)
         {
@@ -161,7 +177,7 @@ public sealed class ModulationMatrix : IParamModulator
             return false;
 
         IEffect? effect = FindEffect(catalog, nodes[nodeIndex].EffectId);
-        if (effect is null || !double.IsFinite(modulator.RateHz) || !float.IsFinite(modulator.Depth))
+        if (effect is null)
             return false;
 
         ParamLayout layout = new(effect.Params);
@@ -170,12 +186,32 @@ public sealed class ModulationMatrix : IParamModulator
             return false;
 
         ParamDescriptor descriptor = layout.Describe(index);
-        if (descriptor.SlotCount <= 0 || modulator.Component < 0 || modulator.Component >= descriptor.SlotCount)
+        if (descriptor.SlotCount <= 0 || route.Component < 0 || route.Component >= descriptor.SlotCount)
             return false; // Texture/Curve carry no uniform slot, and a narrower declaration has no such component
 
-        route = new Route(index, modulator.Component, modulator.Shape, modulator.RateHz,
-            modulator.Depth * (descriptor.Max - descriptor.Min) * 0.5f, modulator.TempoSynced);
+        if (!float.IsFinite(route.Depth) || !float.IsFinite(route.RangeMin) || !float.IsFinite(route.RangeMax))
+            return false;
+
+        // Depth and the declared span are folded in once: the frame path only multiplies by the signed curve value.
+        float scale = ModMap.Scale(route.Depth, descriptor.Max - descriptor.Min, route.Bipolar);
+        if (!float.IsFinite(scale))
+            return false;
+
+        resolved = new Route(sourceIndex, index, route.Component, scale, route.RangeMin, route.RangeMax,
+            route.Curve, route.Bipolar);
         return true;
+    }
+
+    private static int IndexOfSource(IReadOnlyList<ModSource> sources, string sourceId)
+    {
+        for (int i = 0; i < sources.Count; i++)
+        {
+            ModSource? candidate = sources[i];
+            if (candidate is not null && string.Equals(candidate.Id, sourceId, StringComparison.Ordinal))
+                return i;
+        }
+
+        return -1;
     }
 
     private static IEffect? FindEffect(IReadOnlyList<IEffect> catalog, string effectId)
@@ -193,19 +229,21 @@ public sealed class ModulationMatrix : IParamModulator
     /// <summary>Immutable route table; swapped whole, so the frame path always sees one coherent set of routes.</summary>
     private sealed class CompiledTable(int[] start, Route[] routes)
     {
-        public static CompiledTable Empty { get; } = new(new int[1], Array.Empty<Route>());
+        public static CompiledTable Empty { get; } = new([0], Array.Empty<Route>());
 
         public int[] Start { get; } = start;
 
         public Route[] Routes { get; } = routes;
     }
 
-    /// <summary>One resolved route: everything the frame path needs, with the range already folded into the span.</summary>
+    /// <summary>One resolved route: everything the frame path needs, with depth and declared span already folded in.</summary>
     private readonly record struct Route(
+        int SourceIndex,
         int ParamIndex,
         int Component,
-        LfoShape Shape,
-        double RateHz,
-        float HalfSpan,
-        bool TempoSynced);
+        float Scale,
+        float RangeMin,
+        float RangeMax,
+        ModCurve Curve,
+        bool Bipolar);
 }

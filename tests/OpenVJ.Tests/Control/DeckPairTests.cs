@@ -8,6 +8,8 @@ using OpenVJ.Plugin.Contract;
 using OpenVJ.Tests.Scene;
 using Xunit;
 
+using OpenVJ.Core.Modulation;
+
 namespace OpenVJ.Tests.Control;
 
 /// <summary>
@@ -168,7 +170,7 @@ public sealed class DeckPairTests
         // No output node: the compiler rejects it, and the deck on air must keep rendering.
         SceneGraph headless = SceneGraph.Create(
             [SceneFixtures.Source("s", CameraSource)], Array.Empty<SceneEdge>());
-        pair.Load(Deck.A, new SceneBank("broken", "Broken", headless, Array.Empty<Modulator>()));
+        pair.Load(Deck.A, new SceneBank("broken", "Broken", headless));
 
         Assert.Equal("a", pair.BankOf(Deck.A)!.Id);
         Assert.Equal(3, pair.GraphOf(Deck.A).Nodes.Count);
@@ -205,23 +207,25 @@ public sealed class DeckPairTests
             [SceneFixtures.Source("s", CameraSource), SceneFixtures.Output("out")],
             [SceneFixtures.Edge("s", "out")]);
         using DeckPair starved = NewPair(effectA);
-        starved.Load(Deck.A, new SceneBank("bare", "Bare", bare, Array.Empty<Modulator>()));
+        starved.Load(Deck.A, new SceneBank("bare", "Bare", bare));
 
         Assert.False(starved.Render(in Frame, render, new FakeSourceProvider(), Target()));
     }
 
     [Fact]
-    public void BankRoutes_ShackleTheDeclaredParameterToTheClock()
+    public void BankRoutes_BindTheirSourceAndModulateTheDeclaredParameter()
     {
         FakeEffect effect = new("fx.a", parameters: [Gain()]);
         FakeTimeProvider time = new();
         using TransportClock clock = new(time);
         using DeckPair pair = new(SceneFixtures.Compiler(effect), clock);
-        Modulator lfo = new("e/gain", LfoShape.Sine, RateHz: 1.0, Depth: 1f, TempoSynced: true);
+        ModSource lfo = new("lfo", ModSourceKind.Lfo, "LFO", RateHz: 1.0, TempoSynced: true);
+        ModRoute route = new("lfo", "e/gain", Depth: 1f);
 
-        pair.Load(Deck.A, Bank("a", effect) with { Modulators = [lfo] });
+        pair.Load(Deck.A, Bank("a", effect) with { Sources = [lfo], Routes = [route] });
 
-        Assert.Same(lfo, Assert.Single(pair.BankOf(Deck.A)!.Modulators));
+        Assert.Same(lfo, Assert.Single(pair.BankOf(Deck.A)!.Sources!));
+        Assert.Same(route, Assert.Single(pair.BankOf(Deck.A)!.Routes!));
 
         // A quarter beat: the sine is at its top, so the default 0 sits at the middle of the 0..1 range.
         time.Advance(TimeSpan.FromMilliseconds(125));
@@ -243,7 +247,7 @@ public sealed class DeckPairTests
                 SceneFixtures.Output("out"),
             ],
             [SceneFixtures.Edge("s", "e"), SceneFixtures.Edge("e", "out")]);
-        return new SceneBank(id, $"Bank {id}", graph, Array.Empty<Modulator>());
+        return new SceneBank(id, $"Bank {id}", graph);
     }
 
     private static EffectParam Gain() => new("gain", ParamType.Float, "Gain", 0f, 0f, 1f);

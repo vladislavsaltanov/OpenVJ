@@ -1,5 +1,6 @@
 using OpenVJ.Control.Commands;
 using OpenVJ.Control.Modulation;
+using OpenVJ.Core.Modulation;
 using OpenVJ.Control.Transport;
 using OpenVJ.Core.Scene;
 using OpenVJ.Plugin.Contract;
@@ -58,8 +59,8 @@ public sealed class DeckPair : IDisposable
     public void SetEditDeck(Deck deck) => Volatile.Write(ref _editDeck, deck == Deck.B ? 1 : 0);
 
     /// <summary>
-    /// [Command] Compiles the bank and binds its routes atomically. A bank the engine rejects keeps the previous
-    /// one running and is logged: a bad preset must not black a deck out.
+    /// [Command] Compiles the bank and binds its sources and routes atomically. A bank the engine rejects keeps the
+    /// previous one running and is logged: a bad preset must not black a deck out.
     /// </summary>
     public void Load(Deck deck, SceneBank bank)
     {
@@ -78,7 +79,7 @@ public sealed class DeckPair : IDisposable
             return;
         }
 
-        slot.Matrix.SetModulators(bank.Graph, _compiler.Registry.All, bank.Modulators ?? Array.Empty<Modulator>());
+        slot.Matrix.SetRoutes(bank.Graph, _compiler.Registry.All, bank.Sources ?? [], bank.Routes ?? []);
         slot.AppliedGraph = bank.Graph;
         Volatile.Write(ref slot.Graph, bank.Graph);
         Volatile.Write(ref slot.Bank, bank);
@@ -118,6 +119,20 @@ public sealed class DeckPair : IDisposable
 
     /// <summary>[Query] Deck gain: <c>1 - crossfader</c> for A, <c>crossfader</c> for B.</summary>
     public float LevelFor(Deck deck) => deck == Deck.A ? 1f - Crossfader : Crossfader;
+
+    /// <summary>
+    /// [Command] The probe every audio and MIDI route reads (spec §13). One input serves both decks: bands and
+    /// controller values are a property of the show, not of the scene on air. Set between frames.
+    /// </summary>
+    public IModulationInput? Input
+    {
+        get => _a.Matrix.Input;
+        set
+        {
+            _a.Matrix.Input = value;
+            _b.Matrix.Input = value;
+        }
+    }
 
     /// <summary>
     /// [Command] Applies one queued command: parameter and bypass edits address the edit deck (staged for

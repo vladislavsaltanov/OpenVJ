@@ -56,6 +56,9 @@ public sealed class TransportViewModel : ObservableObject
     /// <summary>[Query] Slot the pads and the <c>[</c> <c>]</c> keys step around.</summary>
     public int SelectedBank => _selectedBank;
 
+    /// <summary>Raised when the edited bank changes, so the shell can reload that bank's modulation table.</summary>
+    public event Action<int>? BankSelected;
+
     /// <summary>[Command] One tempo tap; the clock averages the last eight intervals.</summary>
     public ICommand TapCommand { get; }
 
@@ -218,6 +221,7 @@ public sealed class TransportViewModel : ObservableObject
         OnPropertyChanged(nameof(SelectedBank));
         SyncActive();
         _send(new FrameCommand(CommandKind.SelectBank, index, 0, 0f, float.NaN));
+        BankSelected?.Invoke(index);
     }
 
     private void StepBank(int delta)

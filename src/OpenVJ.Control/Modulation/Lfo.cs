@@ -1,3 +1,5 @@
+using OpenVJ.Core.Modulation;
+
 namespace OpenVJ.Control.Modulation;
 
 /// <summary>
