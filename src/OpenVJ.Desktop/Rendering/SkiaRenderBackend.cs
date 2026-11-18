@@ -23,6 +23,9 @@ internal sealed class SkiaRenderBackend : IRenderBackend
     /// <summary>History child slot a feedback pass reads its previous frame through (spec §7.4).</summary>
     private const string HistoryChild = "histTex";
 
+    /// <summary>Mask child slot a cutout/replace pass reads the mask bus through (spec §7.4, §8).</summary>
+    private const string MaskChild = "maskTex";
+
     private static readonly SKSamplingOptions LinearSampling = new(SKFilterMode.Linear);
 
     private readonly D3D12Swapchain _swapchain;
@@ -507,6 +510,7 @@ internal sealed class SkiaRenderBackend : IRenderBackend
             ?? throw new InvalidOperationException("SKShader.CreateImage returned null for a pass source texture.");
 
         compiled.BindChild(PassSourceChild, child);
+        BindMaskChildIfDeclared(compiled);
         using SKShader pass = compiled.Build(uniformBlock);
 
         // Passes cover every pixel with opaque output, so SrcOver == replace: no extra clear per pass.
@@ -546,6 +550,7 @@ internal sealed class SkiaRenderBackend : IRenderBackend
             ?? throw new InvalidOperationException("SKShader.CreateImage returned null for a history texture.");
 
         compiled.BindChild(HistoryChild, historyChild);
+        BindMaskChildIfDeclared(compiled);
         using SKShader pass = compiled.Build(uniformBlock);
 
         _shaderPaint.Shader = pass;
@@ -660,6 +665,23 @@ internal sealed class SkiaRenderBackend : IRenderBackend
     {
         using SKImage snapshot = slot.Surface.Snapshot();
         return SKShader.CreateImage(snapshot, SKShaderTileMode.Clamp, SKShaderTileMode.Clamp, LinearSampling);
+    }
+
+    /// <summary>
+    /// Binds the mask bus as the <c>maskTex</c> child for the effects that declare it (fx.cutout,
+    /// fx.bg_replace). Effects without that child are untouched, so the ordinary pass path pays nothing.
+    /// </summary>
+    private void BindMaskChildIfDeclared(CompiledSkShader compiled)
+    {
+        if (!compiled.DeclaresChild(MaskChild))
+            return;
+
+        SKShader? maskChild = CreateMaskShader(_slots[_maskTexture.SlotId]);
+        if (maskChild is null)
+            return; // ponytail: no sampler, no cutout; the frame keeps the unmasked pass this frame
+
+        compiled.BindChild(MaskChild, maskChild);
+        maskChild.Dispose(); // the children container holds its own reference for the next Build
     }
 
     /// <summary>Offscreen downscale target for CaptureRgb256, created once per size.</summary>

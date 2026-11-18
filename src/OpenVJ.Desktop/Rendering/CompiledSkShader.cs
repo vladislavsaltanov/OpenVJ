@@ -100,6 +100,17 @@ public sealed class CompiledSkShader : ICompiledShader, IDisposable
     }
 
     /// <summary>
+    /// [Query] True when the SkSL source declares a child shader with this name. The backend uses it to bind
+    /// optional children (mask, history) only for the effects that actually read them.
+    /// </summary>
+    public bool DeclaresChild(string name)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        SKRuntimeEffectChildren children = _children ??= new SKRuntimeEffectChildren(_effect);
+        return children.Contains(name);
+    }
+
+    /// <summary>
     /// [Command] Drops every child registration (the validated names stay, so a re-bind never re-validates).
     /// Must run before the bound wrappers are disposed, otherwise the container keeps them alive.
     /// </summary>
