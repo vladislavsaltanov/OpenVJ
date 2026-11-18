@@ -107,9 +107,10 @@ public sealed class GraphSchedulerTests
 
         scheduler.Execute(Frame, render, sources);
 
-        MergeCall merge = Assert.Single(render.Merges);
-        Assert.Equal(0, merge.InputCount);
-        Assert.Empty(merge.InputSlots);
+        // A merge with no bound port renders black: a rented slot still holds the previous frame's pixels, so
+        // "leave the target untouched" would present stale garbage as the graph output.
+        Assert.Empty(render.Merges);
+        Assert.Single(render.Cleared);
     }
 
     [Fact]
@@ -363,6 +364,69 @@ public sealed class GraphSchedulerTests
 
         Assert.Equal(1, effect.Instances[0].DisposeCount);
     }
+    [Fact]
+    public void DisabledSource_StopsPresentingItsLastFrame()
+    {
+        using GraphScheduler scheduler = new(SceneFixtures.Compiler());
+        scheduler.Apply(SceneGraph.Create(
+            [
+                new SceneNode("s", NodeKind.Source, "src.camera.1", false, SceneNode.EmptyParams),
+                SceneFixtures.Output("out"),
+            ],
+            [SceneFixtures.Edge("s", "out")]));
+
+        FakeRenderContext render = new();
+        FakeSourceProvider sources = new();
+        sources.Sources["src.camera.1"] = FakeRenderContext.Texture(7, 64, 64);
+
+        GpuTextureRef frame = scheduler.Execute(Frame, render, sources);
+
+        // A disabled camera must render black, never freeze the frame it delivered before the toggle.
+        Assert.False(frame.IsValid);
+    }
+
+    [Fact]
+    public void BypassedEffectWithUnboundInput_ClearsInsteadOfBlittingGarbage()
+    {
+        FakeEffect effect = new("fx.glitch");
+        using GraphScheduler scheduler = new(SceneFixtures.Compiler(effect));
+        scheduler.Apply(SceneGraph.Create(
+            [
+                SceneFixtures.Source("s", "src.camera.1"),
+                SceneFixtures.Effect("e", "fx.glitch", enabled: false),
+                SceneFixtures.Output("out"),
+            ],
+            [SceneFixtures.Edge("e", "out")])); // the effect has no producer on port 0
+
+        FakeRenderContext render = new();
+        FakeSourceProvider sources = new();
+        sources.Sources["src.camera.1"] = FakeRenderContext.Texture(7, 64, 64);
+
+        GpuTextureRef frame = scheduler.Execute(Frame, render, sources);
+
+        Assert.True(frame.IsValid);
+        Assert.Empty(render.Blits);            // Blit(invalid) would take the frame loop down
+        Assert.Equal([frame.SlotId], render.Cleared);
+    }
+
+    [Fact]
+    public void MergeWithoutInputs_ClearsItsOutput()
+    {
+        using GraphScheduler scheduler = new(SceneFixtures.Compiler());
+        scheduler.Apply(SceneGraph.Create(
+            [SceneFixtures.Source("s", "src.camera.1"), SceneFixtures.Merge("m"), SceneFixtures.Output("out")],
+            [SceneFixtures.Edge("m", "out")])); // no port wired
+
+        FakeRenderContext render = new();
+        FakeSourceProvider sources = new();
+        sources.Sources["src.camera.1"] = FakeRenderContext.Texture(7, 64, 64);
+
+        GpuTextureRef frame = scheduler.Execute(Frame, render, sources);
+
+        Assert.True(frame.IsValid);
+        Assert.Empty(render.Merges);
+        Assert.Equal([frame.SlotId], render.Cleared); // a rented slot still holds the previous frame's pixels
+    }
 }
 
 // Shared headless doubles for the Scene suite live in this file so the plan's file list stays exact.
@@ -517,6 +581,7 @@ internal sealed class FakeRenderContext : IRenderContext
     public List<(int Source, int Target)> Blits { get; } = [];
 
     public List<MergeCall> Merges { get; } = [];
+    public List<int> Cleared { get; } = [];
 
     public int PassCount { get; private set; }
 
@@ -540,6 +605,8 @@ internal sealed class FakeRenderContext : IRenderContext
 
     public void DrawPass2(ICompiledShader shader, GpuTextureRef source, GpuTextureRef history,
         GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock) => PassCount++;
+
+    public void Clear(GpuTextureRef target) => Cleared.Add(target.SlotId);
 
     public void Blit(GpuTextureRef source, GpuTextureRef target, BlendMode blend = BlendMode.Normal)
         => Blits.Add((source.SlotId, target.SlotId));

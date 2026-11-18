@@ -29,6 +29,12 @@ public interface IRenderContext
     void Blit(GpuTextureRef source, GpuTextureRef target, BlendMode blend = BlendMode.Normal);
 
     /// <summary>
+    /// Clears a texture to transparent black. A freshly rented slot still holds a previous frame's pixels, so
+    /// a node with no usable producer must clear its output instead of presenting stale garbage.
+    /// </summary>
+    void Clear(GpuTextureRef target);
+
+    /// <summary>
     /// <c>core.merge</c> (spec §7.4): port order is the span order. Port 1 is written flat, ports 2..N blend
     /// into it with <paramref name="blend"/> at <paramref name="opacity"/>. <paramref name="swapInputs"/>
     /// reverses the span first. Empty span leaves <paramref name="target"/> untouched; one input is a blit.

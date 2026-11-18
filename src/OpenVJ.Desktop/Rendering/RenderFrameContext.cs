@@ -36,6 +36,8 @@ internal sealed class RenderFrameContext : IRenderContext
     public void Blit(GpuTextureRef source, GpuTextureRef target, BlendMode blend = BlendMode.Normal)
         => _backend.Blit(source, target, blend);
 
+    public void Clear(GpuTextureRef target) => _backend.Clear(target);
+
     public void Merge(GpuTextureRef target, ReadOnlySpan<GpuTextureRef> inputs, BlendMode blend, float opacity,
         bool swapInputs)
         => _backend.Merge(target, inputs, blend, opacity, swapInputs);

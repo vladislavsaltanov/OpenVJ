@@ -129,7 +129,7 @@ public sealed class GraphScheduler : IDisposable
         if (instance is null || layout is null)
         {
             // Registry lost the effect between compile and apply: passthrough keeps the graph rendering.
-            render.Blit(input, output);
+            BlitOrClear(render, input, output);
             return;
         }
 
@@ -138,13 +138,23 @@ public sealed class GraphScheduler : IDisposable
 
         if (!step.Enabled)
         {
-            render.Blit(input, output); // bypass is the identity: consumers see the input unchanged
+            // Bypass is the identity: consumers see the input unchanged. An unbound input has no texture to
+            // pass through, and a freshly rented slot holds the previous frame's pixels, so it is cleared.
+            BlitOrClear(render, input, output);
             return;
         }
 
         instance.Process(in ctx, render, input, output);
     }
 
+    /// <summary>Passes the input through, or clears the target when the port has no producer.</summary>
+    private static void BlitOrClear(IRenderContext render, GpuTextureRef input, GpuTextureRef output)
+    {
+        if (input.IsValid)
+            render.Blit(input, output);
+        else
+            render.Clear(output);
+    }
     private void ExecuteMerge(ExecutionPlan plan, in PlanStep step, int stepIndex, IRenderContext render,
         Span<GpuTextureRef> inputs)
     {
@@ -163,12 +173,20 @@ public sealed class GraphScheduler : IDisposable
             // A bypassed merge is the identity of its first port, mirroring an effect bypass.
             if (count > 0)
                 render.Blit(inputs[0], output);
+            else
+                render.Clear(output);
             return;
         }
 
         ReadMergeParams(_runtimes[stepIndex].Params, out BlendMode blend, out float opacity, out bool swap);
-        // Zero bound ports call through with an empty span and leave the target untouched (contract, §7.4):
-        // a half-built cable in the UI must not stall the frame.
+        if (count == 0)
+        {
+            // A half-built cable in the UI must not stall the frame, and a rented slot still holds the last
+            // frame's pixels: render black rather than presenting stale garbage as the graph output.
+            render.Clear(output);
+            return;
+        }
+
         render.Merge(output, inputs[..count], blend, opacity, swap);
     }
 
@@ -206,9 +224,19 @@ public sealed class GraphScheduler : IDisposable
         for (int step = 0; step < plan.Steps.Count; step++)
         {
             PlanStep current = plan.Steps[step];
-            if (current.Kind != NodeKind.Source || !current.Enabled)
+            if (current.Kind != NodeKind.Source)
                 continue;
 
+            // A disabled source must not keep presenting the frame it delivered before the toggle:
+            // clearing the alias makes the branch render black instead of freezing the last capture.
+            if (!current.Enabled)
+            {
+                _sourceTextures[step] = default;
+                continue;
+            }
+
+            // A source that stopped producing is a different case: an unplugged camera keeps the last texture
+            // it delivered (degrade, never fail) instead of blacking the show out.
             if (sources.TryGetSource(current.EffectId, out GpuTextureRef texture) && texture.IsValid)
                 _sourceTextures[step] = texture;
         }

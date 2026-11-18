@@ -18,6 +18,7 @@ public sealed class SkSlEffect : IEffect
     private readonly UniformField[] _layout;
     private readonly int _uniformSize;
     private readonly int _tempDivisor;
+    private readonly int[] _resolutionSlots;
     private int _historyFrames;
 
     /// <summary>Declares a single-pass effect; compilation happens in <see cref="Create"/>.</summary>
@@ -70,6 +71,29 @@ public sealed class SkSlEffect : IEffect
         _tempDivisor = tempDivisor;
         _layout = BuildLayout(Params, out int uniformSize);
         _uniformSize = uniformSize;
+        _resolutionSlots = ResolutionSlotsOf(Params);
+    }
+
+    /// <summary>
+    /// Declarations the instance keeps in sync with the frame size: <c>uResolution</c> is a Vec2 the engine
+    /// cannot derive from <c>FrameContext</c> alone, so the node writes it on <c>Initialize</c>. A pixel-space
+    /// effect that normalises by it stays resolution-independent instead of baking 720p constants.
+    /// </summary>
+    public const string ResolutionId = "uResolution";
+
+    private static int[] ResolutionSlotsOf(IReadOnlyList<EffectParam> parameters)
+    {
+        List<int> slots = [];
+        for (int i = 0; i < parameters.Count; i++)
+        {
+            if (parameters[i] is { Type: ParamType.Vec2, AutoDriven: true } parameter
+                && string.Equals(parameter.Id, ResolutionId, StringComparison.Ordinal))
+            {
+                slots.Add(i);
+            }
+        }
+
+        return [.. slots];
     }
 
     public string Id { get; }
@@ -211,6 +235,20 @@ public sealed class SkSlEffect : IEffect
         {
             _width = Math.Max(1, frame.Width);
             _height = Math.Max(1, frame.Height);
+
+            bool changed = false;
+            foreach (int slot in _owner._resolutionSlots)
+            {
+                ParamValue resolution = new(_width, _height);
+                if (_values[slot].X == resolution.X && _values[slot].Y == resolution.Y)
+                    continue;
+
+                _values[slot] = resolution;
+                changed = true;
+            }
+
+            if (changed)
+                Repack();
         }
 
         public void Process(in FrameContext ctx, IRenderContext render, GpuTextureRef src, GpuTextureRef dst)

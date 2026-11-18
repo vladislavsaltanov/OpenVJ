@@ -250,6 +250,10 @@ internal sealed class RecordingRenderContext : IRenderContext
         GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock)
         => DrawPass(shader, source, destination, uniformBlock);
 
+    public void Clear(GpuTextureRef target)
+    {
+    }
+
     public void Blit(GpuTextureRef source, GpuTextureRef target, BlendMode blend = BlendMode.Normal)
     {
     }
@@ -290,6 +294,10 @@ internal sealed class CountingRenderContext : IRenderContext
 
     public void Merge(GpuTextureRef target, ReadOnlySpan<GpuTextureRef> inputs, BlendMode blend, float opacity,
         bool swapInputs)
+    {
+    }
+
+    public void Clear(GpuTextureRef target)
     {
     }
 }

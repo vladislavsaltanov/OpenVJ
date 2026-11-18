@@ -1,0 +1,413 @@
+using System.Text.Json;
+using OpenVJ.Core.Presets;
+using OpenVJ.Core.Scene;
+using OpenVJ.Plugin.Contract;
+using Xunit;
+
+namespace OpenVJ.Tests.Presets;
+
+/// <summary>
+/// Preset round-trip (plan task 4, spec §14). The <c>scene/2</c> wire shape is pinned for the UI and for the
+/// Phase-2 tools, so these tests assert the bytes of the format — not merely that a graph survives a save.
+/// </summary>
+public sealed class ScenePresetTests
+{
+    // The pinned document from the plan: the shape the UI and Phase-2 tools read.
+    private const string SampleJson = """
+        {
+          "schema": "scene/2",
+          "schemaVersion": 2,
+          "id": "vhs-singer",
+          "title": "VHS сингер",
+          "nodes": [
+            {
+              "instanceId": "n_cam1",
+              "kind": "source",
+              "effectId": "src.camera.1",
+              "enabled": true
+            },
+            {
+              "instanceId": "n_glitch",
+              "kind": "effect",
+              "effectId": "fx.rgb_shift",
+              "enabled": true,
+              "params": {
+                "amount": 0.02,
+                "splitMode": 1
+              }
+            },
+            {
+              "instanceId": "n_merge",
+              "kind": "merge",
+              "effectId": "core.merge",
+              "enabled": false,
+              "params": {
+                "blendMode": 0,
+                "opacity": 1,
+                "offset": [
+                  0.5,
+                  0.25
+                ],
+                "tint": [
+                  1,
+                  0.5,
+                  0.25,
+                  0.75
+                ]
+              }
+            },
+            {
+              "instanceId": "n_out",
+              "kind": "output",
+              "effectId": "core.output",
+              "enabled": true
+            }
+          ],
+          "edges": [
+            {
+              "from": "n_cam1",
+              "to": "n_glitch",
+              "toPort": 0
+            },
+            {
+              "from": "n_glitch",
+              "to": "n_merge",
+              "toPort": 0
+            },
+            {
+              "from": "n_merge",
+              "to": "n_out",
+              "toPort": 0
+            }
+          ]
+        }
+        """;
+
+    [Fact]
+    public void RoundTrip_PreservesNodesEdgesAndParams()
+    {
+        ScenePreset preset = Sample();
+
+        ScenePreset loaded = ScenePresetSerializer.Deserialize(ScenePresetSerializer.Serialize(preset));
+
+        Assert.Equal(preset.Id, loaded.Id);
+        Assert.Equal(preset.Title, loaded.Title);
+        Assert.Equal(ScenePreset.CurrentSchemaVersion, loaded.SchemaVersion);
+        AssertGraphEqual(preset.Graph, loaded.Graph);
+    }
+
+    [Fact]
+    public void Serialize_WritesThePinnedShapeInKeyOrder()
+    {
+        string json = ScenePresetSerializer.Serialize(Sample());
+
+        using JsonDocument document = JsonDocument.Parse(json);
+        Assert.Equal("schema,schemaVersion,id,title,nodes,edges", JoinNames(document.RootElement));
+        Assert.Equal(ScenePreset.SchemaId, document.RootElement.GetProperty("schema").GetString());
+
+        // Indented two-space output with the title left as real UTF-8: a saved preset has to diff by line.
+        Assert.StartsWith("{\n  \"schema\": \"scene/2\",\n  \"schemaVersion\": 2,\n", json);
+        Assert.Contains("\"title\": \"VHS сингер\"", json);
+
+        JsonElement merge = NodeElement(json, "n_merge");
+        Assert.Equal("instanceId,kind,effectId,enabled,params", JoinNames(merge));
+
+        JsonElement edge = document.RootElement.GetProperty("edges")[0];
+        Assert.Equal("from,to,toPort", JoinNames(edge));
+    }
+
+    [Fact]
+    public void Serialize_IsDeterministic()
+    {
+        ScenePreset preset = Sample();
+        Assert.Equal(ScenePresetSerializer.Serialize(preset), ScenePresetSerializer.Serialize(preset));
+
+        // Param maps are written in ordinal key order, so insertion order cannot leak into the file.
+        string first = ScenePresetSerializer.Serialize(PresetWithParams(("zz", ParamValue.Of(2f)), ("aa", ParamValue.Of(1f))));
+        string second = ScenePresetSerializer.Serialize(PresetWithParams(("aa", ParamValue.Of(1f)), ("zz", ParamValue.Of(2f))));
+
+        Assert.Equal(first, second);
+        Assert.True(first.IndexOf("\"aa\"", StringComparison.Ordinal) < first.IndexOf("\"zz\"", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Serialize_KeepsParamVectorsAsArraysAndScalarsAsNumbers()
+    {
+        using JsonDocument sample = JsonDocument.Parse(SampleJson);
+        using JsonDocument written = JsonDocument.Parse(ScenePresetSerializer.Serialize(Sample()));
+
+        JsonElement expectedGlitch = NodeElement(sample.RootElement, "n_glitch").GetProperty("params");
+        JsonElement actualGlitch = NodeElement(written.RootElement, "n_glitch").GetProperty("params");
+        Assert.Equal(JsonValueKind.Number, actualGlitch.GetProperty("amount").ValueKind);
+        Assert.Equal(expectedGlitch.GetProperty("amount").GetSingle(), actualGlitch.GetProperty("amount").GetSingle());
+
+        JsonElement merge = NodeElement(written.RootElement, "n_merge").GetProperty("params");
+        Assert.Equal(JsonValueKind.Number, merge.GetProperty("blendMode").ValueKind);
+
+        JsonElement offset = merge.GetProperty("offset");
+        Assert.Equal(2, offset.GetArrayLength());
+        Assert.Equal(0.5f, offset[0].GetSingle());
+        Assert.Equal(0.25f, offset[1].GetSingle());
+
+        Assert.Equal(4, merge.GetProperty("tint").GetArrayLength());
+    }
+
+    [Fact]
+    public void Deserialize_AcceptsScalarAndArrayParamForms()
+    {
+        const string json = """
+            {
+              "schema": "scene/2",
+              "schemaVersion": 2,
+              "id": "forms",
+              "title": "forms",
+              "nodes": [
+                {
+                  "instanceId": "n_fx",
+                  "kind": "effect",
+                  "effectId": "fx.rgb_shift",
+                  "enabled": true,
+                  "params": {
+                    "scalarFromArray": [0.5],
+                    "vectorFromScalar": 0.25,
+                    "vector": [0.5, 0.25, 0.125],
+                    "color": [1, 0.5, 0.25, 0.75]
+                  }
+                }
+              ],
+              "edges": []
+            }
+            """;
+
+        SceneNode node = ScenePresetSerializer.Deserialize(json).Graph.Nodes[0];
+
+        Assert.Equal(ParamValue.Of(0.5f), node.Params["scalarFromArray"]);
+        Assert.Equal(ParamValue.Of(0.25f), node.Params["vectorFromScalar"]);
+        Assert.Equal(new ParamValue(0.5f, 0.25f, 0.125f), node.Params["vector"]);
+        Assert.Equal(new ParamValue(1f, 0.5f, 0.25f, 0.75f), node.Params["color"]);
+    }
+
+    [Fact]
+    public void Deserialize_RejectsUnsupportedSchemaVersion()
+    {
+        string json = SampleJson.Replace("\"schemaVersion\": 2", "\"schemaVersion\": 3", StringComparison.Ordinal);
+        Assert.NotEqual(SampleJson, json);
+
+        ScenePresetException error = Assert.Throws<ScenePresetException>(() => ScenePresetSerializer.Deserialize(json));
+
+        Assert.Contains("schemaVersion 3", error.Message);
+        Assert.Contains("schemaVersion 2", error.Message);
+        Assert.Contains(ScenePreset.SchemaId, error.Message);
+    }
+
+    [Fact]
+    public void Deserialize_RejectsUnknownSchema()
+    {
+        string json = SampleJson.Replace("\"schema\": \"scene/2\"", "\"schema\": \"scene/9\"", StringComparison.Ordinal);
+        Assert.NotEqual(SampleJson, json);
+
+        ScenePresetException error = Assert.Throws<ScenePresetException>(() => ScenePresetSerializer.Deserialize(json));
+
+        Assert.Contains("scene/9", error.Message);
+        Assert.Contains(ScenePreset.SchemaId, error.Message);
+    }
+
+    [Fact]
+    public void Deserialize_RejectsUnknownNodeKind()
+    {
+        const string json = """
+            {
+              "schema": "scene/2",
+              "schemaVersion": 2,
+              "id": "bad-kind",
+              "title": "bad-kind",
+              "nodes": [
+                { "instanceId": "n_warp", "kind": "warp_drive", "effectId": "fx.rgb_shift", "enabled": true }
+              ],
+              "edges": []
+            }
+            """;
+
+        ScenePresetException error = Assert.Throws<ScenePresetException>(() => ScenePresetSerializer.Deserialize(json));
+
+        Assert.Contains("warp_drive", error.Message);
+        Assert.Contains("n_warp", error.Message);
+    }
+
+    [Fact]
+    public void Deserialize_RejectsDuplicateInstanceIds()
+    {
+        const string json = """
+            {
+              "schema": "scene/2",
+              "schemaVersion": 2,
+              "id": "dup-ids",
+              "title": "dup-ids",
+              "nodes": [
+                { "instanceId": "dup", "kind": "source", "effectId": "src.camera.1", "enabled": true },
+                { "instanceId": "dup", "kind": "effect", "effectId": "fx.rgb_shift", "enabled": true }
+              ],
+              "edges": []
+            }
+            """;
+
+        ScenePresetException error = Assert.Throws<ScenePresetException>(() => ScenePresetSerializer.Deserialize(json));
+
+        Assert.Contains("duplicate", error.Message);
+        Assert.Contains("dup", error.Message);
+        Assert.IsType<SceneValidationException>(error.InnerException);
+    }
+
+    [Fact]
+    public void Deserialize_RejectsEdgeToMissingNode()
+    {
+        const string json = """
+            {
+              "schema": "scene/2",
+              "schemaVersion": 2,
+              "id": "ghost-edge",
+              "title": "ghost-edge",
+              "nodes": [
+                { "instanceId": "n_cam", "kind": "source", "effectId": "src.camera.1", "enabled": true }
+              ],
+              "edges": [
+                { "from": "n_cam", "to": "ghost", "toPort": 0 }
+              ]
+            }
+            """;
+
+        ScenePresetException error = Assert.Throws<ScenePresetException>(() => ScenePresetSerializer.Deserialize(json));
+
+        Assert.Contains("ghost", error.Message);
+        Assert.IsType<SceneValidationException>(error.InnerException);
+    }
+
+    [Fact]
+    public void Deserialize_RejectsMalformedJson()
+    {
+        Assert.Throws<ScenePresetException>(() => ScenePresetSerializer.Deserialize("{"));
+        Assert.Throws<ScenePresetException>(() => ScenePresetSerializer.Deserialize(""));
+    }
+
+    [Fact]
+    public void RoundTrip_EmptyGraph()
+    {
+        ScenePreset loaded = ScenePresetSerializer.Deserialize(
+            ScenePresetSerializer.Serialize(new ScenePreset { Id = "empty", Title = "empty", Graph = SceneGraph.Empty }));
+
+        Assert.Empty(loaded.Graph.Nodes);
+        Assert.Empty(loaded.Graph.Edges);
+    }
+
+    [Fact]
+    public void SaveThenLoad_FromTempFile_IsGraphEqual()
+    {
+        ScenePreset preset = Sample();
+        string path = Path.Combine(Path.GetTempPath(), $"openvj-preset-{Guid.NewGuid():N}.json");
+        try
+        {
+            ScenePresetSerializer.Save(preset, path);
+
+            Assert.Equal(ScenePresetSerializer.Serialize(preset), File.ReadAllText(path));
+            ScenePreset loaded = ScenePresetSerializer.Load(path);
+            Assert.Equal(preset.Title, loaded.Title);
+            AssertGraphEqual(preset.Graph, loaded.Graph);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    private static ScenePreset Sample() => new()
+    {
+        Id = "vhs-singer",
+        Title = "VHS сингер",
+        Graph = SceneGraph.Create(
+            [
+                new SceneNode("n_cam1", NodeKind.Source, "src.camera.1", true, SceneNode.EmptyParams),
+                new SceneNode("n_glitch", NodeKind.Effect, "fx.rgb_shift", true,
+                    Params(("amount", ParamValue.Of(0.02f)), ("splitMode", ParamValue.Of(1f)))),
+                new SceneNode("n_merge", NodeKind.Merge, "core.merge", false,
+                    Params(
+                        ("blendMode", ParamValue.Of(0f)),
+                        ("opacity", ParamValue.Of(1f)),
+                        ("offset", new ParamValue(0.5f, 0.25f)),
+                        ("tint", new ParamValue(1f, 0.5f, 0.25f, 0.75f)))),
+                new SceneNode("n_out", NodeKind.Output, "core.output", true, SceneNode.EmptyParams),
+            ],
+            [
+                new SceneEdge("n_cam1", "n_glitch", 0),
+                new SceneEdge("n_glitch", "n_merge", 0),
+                new SceneEdge("n_merge", "n_out", 0),
+            ]),
+    };
+
+    private static ScenePreset PresetWithParams(params (string Id, ParamValue Value)[] entries) => new()
+    {
+        Id = "order",
+        Title = "order",
+        Graph = SceneGraph.Create(
+            [new SceneNode("n_fx", NodeKind.Effect, "fx.rgb_shift", true, Params(entries))],
+            Array.Empty<SceneEdge>()),
+    };
+
+    private static IReadOnlyDictionary<string, ParamValue> Params(params (string Id, ParamValue Value)[] entries)
+    {
+        Dictionary<string, ParamValue> map = new(StringComparer.Ordinal);
+        foreach ((string id, ParamValue value) in entries)
+            map.Add(id, value);
+        return map;
+    }
+
+    /// <summary>Field-by-field graph comparison: record equality on the params map is reference-based.</summary>
+    private static void AssertGraphEqual(SceneGraph expected, SceneGraph actual)
+    {
+        Assert.Equal(expected.Nodes.Count, actual.Nodes.Count);
+        for (int i = 0; i < expected.Nodes.Count; i++)
+        {
+            SceneNode expectedNode = expected.Nodes[i];
+            SceneNode actualNode = actual.Nodes[i];
+
+            Assert.Equal(expectedNode.InstanceId, actualNode.InstanceId);
+            Assert.Equal(expectedNode.Kind, actualNode.Kind);
+            Assert.Equal(expectedNode.EffectId, actualNode.EffectId);
+            Assert.Equal(expectedNode.Enabled, actualNode.Enabled);
+            Assert.Equal(expectedNode.Params.Count, actualNode.Params.Count);
+            foreach ((string id, ParamValue value) in expectedNode.Params)
+            {
+                Assert.True(actualNode.Params.TryGetValue(id, out ParamValue actualValue), $"param '{id}' is missing");
+                Assert.Equal(value, actualValue);
+            }
+        }
+
+        Assert.Equal(expected.Edges.Count, actual.Edges.Count);
+        for (int i = 0; i < expected.Edges.Count; i++)
+            Assert.Equal(expected.Edges[i], actual.Edges[i]);
+    }
+
+    private static JsonElement NodeElement(string json, string instanceId)
+    {
+        using JsonDocument document = JsonDocument.Parse(json);
+        return NodeElement(document.RootElement, instanceId);
+    }
+
+    private static JsonElement NodeElement(JsonElement root, string instanceId)
+    {
+        foreach (JsonElement node in root.GetProperty("nodes").EnumerateArray())
+        {
+            if (string.Equals(node.GetProperty("instanceId").GetString(), instanceId, StringComparison.Ordinal))
+                return node.Clone();
+        }
+
+        throw new InvalidOperationException($"node '{instanceId}' is missing from the document");
+    }
+
+    private static string JoinNames(JsonElement element)
+    {
+        List<string> names = new();
+        foreach (JsonProperty property in element.EnumerateObject())
+            names.Add(property.Name);
+        return string.Join(",", names);
+    }
+}

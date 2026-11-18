@@ -37,6 +37,9 @@ internal sealed class SkiaRenderBackend : IRenderBackend
     private readonly List<RentedTemp> _frameRented = new();
     private GpuTextureRef _maskTexture;
 
+    /// <summary>1x1 white slot bound as <c>srcTex</c> when a port has no producer (generators, partial graphs).</summary>
+    private GpuTextureRef _emptyTexture;
+
     // Mask bus seam: one sampler rebuilt per upload (<= 8 Hz) and reused by every cutout call, plus the
     // offscreen surface and readback scratch CaptureRgb256 needs for the 256x256 inference feed.
     private SKShader? _maskShader;
@@ -81,6 +84,11 @@ internal sealed class SkiaRenderBackend : IRenderBackend
 
         _maskTexture = CreateSlot(1, 1, TexturePixelFormat.Rgba8, shared: true, temp: false);
         _slots[_maskTexture.SlotId].Surface.Canvas.Clear(SKColors.White);
+
+        // Neutral sampler for an unbound input port: a generator declares texSrc but never samples it, and a
+        // half-wired graph must render rather than throw out of the frame loop.
+        _emptyTexture = CreateSlot(1, 1, TexturePixelFormat.Rgba8, shared: true, temp: false);
+        _slots[_emptyTexture.SlotId].Surface.Canvas.Clear(SKColors.White);
     }
 
     /// <summary>
@@ -331,6 +339,14 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         BlitInto(source, target);
     }
 
+    /// <summary>[Command] Clears a slot to transparent black; the pool recycles slots between frames.</summary>
+    public void Clear(GpuTextureRef target)
+    {
+        ThrowIfDisposed();
+        TextureSlot slot = RequireSlot(target, nameof(target));
+        slot.Surface.Canvas.Clear(SKColors.Transparent);
+    }
+
     /// <summary>Maximum merge ports (<c>core.merge</c> input count, spec §7.1).</summary>
     public const int MaxMergeInputs = 4;
 
@@ -502,7 +518,9 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         if (shader is not CompiledSkShader compiled)
             throw new ArgumentException("The shader was not compiled by this backend.", nameof(shader));
 
-        TextureSlot sourceSlot = RequireSlot(source, nameof(source));
+        TextureSlot sourceSlot = source.IsValid
+            ? RequireSlot(source, nameof(source))
+            : _slots[_emptyTexture.SlotId];
         TextureSlot targetSlot = RequireSlot(destination, nameof(destination));
 
         using SKImage image = sourceSlot.Surface.Snapshot();
@@ -531,7 +549,9 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         if (shader is not CompiledSkShader compiled)
             throw new ArgumentException("The shader was not compiled by this backend.", nameof(shader));
 
-        TextureSlot sourceSlot = RequireSlot(source, nameof(source));
+        TextureSlot sourceSlot = source.IsValid
+            ? RequireSlot(source, nameof(source))
+            : _slots[_emptyTexture.SlotId];
         TextureSlot targetSlot = RequireSlot(destination, nameof(destination));
         TextureSlot historySlot = history.IsValid ? RequireSlot(history, nameof(history)) : sourceSlot;
 
