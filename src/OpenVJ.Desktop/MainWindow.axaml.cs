@@ -37,7 +37,12 @@ public sealed partial class MainWindow : Window
     }
 
     private static string FormatMetrics(FrameMetrics metrics)
-        => $"{metrics.Fps:0.0} fps   {metrics.MsAvg:0.00} ms avg   {metrics.MsP95:0.00} ms p95   {metrics.AllocBytesPerFrame} B/frame";
+    {
+        string line = $"{metrics.Fps:0.0} fps   {metrics.MsAvg:0.00} ms avg   {metrics.MsP95:0.00} ms p95   {metrics.AllocBytesPerFrame} B/frame";
+
+        // Source label travels on the metrics snapshot (spec §5): the HUD never queries the capture source.
+        return metrics.SourceSuffix.Length == 0 ? line : $"{line}   + {metrics.SourceSuffix}";
+    }
 
     // Teardown order: stop and join the render thread, release backend, then the swapchain, and only then
     // does Avalonia destroy the child HWND (DestroyNativeControlCore).

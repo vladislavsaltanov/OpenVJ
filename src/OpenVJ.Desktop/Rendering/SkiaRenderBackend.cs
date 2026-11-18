@@ -1,4 +1,4 @@
-using OpenVJ.Plugin.Contract;
+﻿using OpenVJ.Plugin.Contract;
 using SkiaSharp;
 
 namespace OpenVJ.Desktop.Rendering;
@@ -10,6 +10,12 @@ namespace OpenVJ.Desktop.Rendering;
 /// </summary>
 internal sealed class SkiaRenderBackend : IRenderBackend
 {
+    /// <summary>D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE: the state the 12-side hands a sampled plane back in.</summary>
+    private const uint PlaneResourceState = 0x80;
+
+    /// <summary>DXGI_FORMAT_R8G8B8A8_UNORM: the only external format (spec §5 F1 output).</summary>
+    private const uint DxgiRgba8Unorm = 28;
+
     private readonly D3D12Swapchain _swapchain;
     private readonly GRContext _gr;
     private readonly Dictionary<int, TextureSlot> _slots = new();
@@ -18,6 +24,11 @@ internal sealed class SkiaRenderBackend : IRenderBackend
     private readonly Dictionary<TempKey, List<GpuTextureRef>> _tempPools = new();
     private readonly List<RentedTemp> _frameRented = new();
     private readonly GpuTextureRef _maskTexture;
+
+    // Sampled capture planes live outside the slot table: Skia references the D3D12 resource but never owns it
+    // (no releaseProc), so a wrap is cached per (resource, size, format) and dropped when the session ends.
+    private readonly Dictionary<ExternalKey, ExternalTexture> _externalTextures = new();
+    private readonly Dictionary<int, ExternalTexture> _externalBySlot = new();
 
     private int _nextSlot = 1;
     // Per-buffer-index wraps reused across frames: the ID3D12Resource is stable until ResizeBuffers,
@@ -212,6 +223,71 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         return created;
     }
 
+    /// <summary>
+    /// [Command] Wraps an external ID3D12Resource (the converted RGBA plane owned by the capture pool)
+    /// into the slot universe for the frame pass. Skia gets no releaseProc: the pool owns the resource and
+    /// unwraps it only after this wrap is released. Cached per (resource, size, format), because a pool entry
+    /// keeps its resource for the whole source lifetime.
+    /// </summary>
+    public GpuTextureRef CreateExternalTexture(nint resource, int width, int height, TexturePixelFormat format)
+    {
+        ThrowIfDisposed();
+        if (resource == 0)
+            throw new ArgumentException("An external texture needs a native ID3D12Resource pointer.", nameof(resource));
+        ValidateSize(width, height);
+        if (format != TexturePixelFormat.Rgba8)
+            throw new ArgumentOutOfRangeException(nameof(format), format,
+                "Only the converted Rgba8 plane can be wrapped as an external texture (spec §5 F1).");
+        const uint dxgiFormat = DxgiRgba8Unorm;
+        const SKColorType colorType = SKColorType.Rgba8888;
+
+        ExternalKey key = new(resource, width, height, format);
+        if (_externalTextures.TryGetValue(key, out ExternalTexture? cached))
+            return cached.Ref;
+
+        using GRD3DTextureResourceInfo info = new()
+        {
+            Resource = resource,
+            ResourceState = PlaneResourceState,
+            Format = dxgiFormat,
+            SampleCount = 1,
+            LevelCount = 1,
+        };
+
+        GRBackendTexture backendTexture = new(width, height, info);
+        SKImage? image = SKImage.FromTexture(_gr, backendTexture, GRSurfaceOrigin.TopLeft, colorType, SKAlphaType.Opaque);
+        if (image is null)
+        {
+            backendTexture.Dispose();
+            throw new InvalidOperationException(
+                $"Skia rejected the external {width}x{height} {format} texture: the handle must be a live ID3D12Resource*.");
+        }
+
+        // Slot ids are monotonic across both tables, so an external id can never alias a persistent slot.
+        int slotId = _nextSlot++;
+        GpuTextureRef reference = new(slotId, slotId, width, height, format);
+        ExternalTexture external = new(reference, key, backendTexture, image,
+            image.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp, SKMatrix.Identity));
+        _externalTextures.Add(key, external);
+        _externalBySlot.Add(slotId, external);
+        return reference;
+    }
+
+    /// <summary>
+    /// [Command] Drops one plane wrap: disposes the Skia image, its cached shader and the backend texture, but
+    /// never the native resource (the pool owns it). Unknown and already released refs are silent no-ops.
+    /// </summary>
+    public void ReleaseExternalTexture(GpuTextureRef texture)
+    {
+        if (texture.SlotId <= 0)
+            return;
+        if (!_externalBySlot.Remove(texture.SlotId, out ExternalTexture? external))
+            return;
+
+        _externalTextures.Remove(external.Key);
+        external.Dispose();
+    }
+
     public void DrawShader(ICompiledShader shader, GpuTextureRef target, ReadOnlySpan<byte> uniformBlock)
     {
         if (shader is not CompiledSkShader compiled)
@@ -235,6 +311,22 @@ internal sealed class SkiaRenderBackend : IRenderBackend
             targetSlot.Width, targetSlot.Height);
     }
 
+    /// <summary>
+    /// [Command] Blits a wrapped external texture (spec §5 F1 output) into a slot. External wraps live
+    /// outside the persistent slot table, so this resolves them through the external cache instead of
+    /// RequireSlot. The cached image shader samples 1:1; the engine owns any scaling upstream.
+    /// </summary>
+    public void BlitExternal(GpuTextureRef source, GpuTextureRef destination)
+    {
+        ThrowIfDisposed();
+        ExternalTexture external = RequireExternal(source, nameof(source));
+        TextureSlot target = RequireSlot(destination, nameof(destination));
+
+        _shaderPaint.Shader = external.Shader;
+        target.Surface.Canvas.DrawRect(0, 0, target.Width, target.Height, _shaderPaint);
+        _shaderPaint.Shader = null; // unref before the cached shader wrapper is reused
+    }
+
     public void Dispose()
     {
         if (_disposed)
@@ -253,6 +345,12 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         _slots.Clear();
         _tempPools.Clear();
         _frameRented.Clear();
+
+        // External wraps must go before the GRContext: the capture bridge unwraps their resources afterwards.
+        foreach (ExternalTexture external in _externalTextures.Values)
+            external.Dispose();
+        _externalTextures.Clear();
+        _externalBySlot.Clear();
 
         foreach (CompiledSkShader shader in _shaders.Values)
             shader.Dispose();
@@ -295,6 +393,12 @@ internal sealed class SkiaRenderBackend : IRenderBackend
             ? slot
             : throw new ArgumentException($"Texture slot {texture.SlotId} is not alive.", parameterName);
 
+    private ExternalTexture RequireExternal(GpuTextureRef texture, string parameterName)
+        => _externalBySlot.TryGetValue(texture.SlotId, out ExternalTexture? external)
+            ? external
+            : throw new ArgumentException(
+                $"Texture slot {texture.SlotId} is not a wrapped plane; call CreateExternalTexture first.", parameterName);
+
     // Zero-copy blit: SKSurface.Draw snapshots the source texture on the GPU, so no SKImage and no CPU pixels.
     // Surface dimensions are tracked per slot: SKSurface exposes no verified size accessor on this SkiaSharp line.
     private static void DrawScaled(SKSurface source, int sourceWidth, int sourceHeight, SKCanvas canvas, SKPaint paint,
@@ -319,6 +423,7 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         TexturePixelFormat.R8 => SKColorType.Alpha8,
         _ => throw new ArgumentOutOfRangeException(nameof(format), format, "Unmapped texture pixel format."),
     };
+
 
     private static SKBlendMode ToSkBlendMode(BlendMode blend) => blend switch
     {
@@ -375,6 +480,39 @@ internal sealed class SkiaRenderBackend : IRenderBackend
     private readonly record struct TempKey(int Width, int Height, TexturePixelFormat Format);
 
     private readonly record struct RentedTemp(GpuTextureRef Texture, TempKey Key);
+
+    /// <summary>Identity of a wrapped plane: the resource plus the geometry the wrap was built for.</summary>
+    private readonly record struct ExternalKey(nint Resource, int Width, int Height, TexturePixelFormat Format);
+
+    /// <summary>One live plane wrap: backend texture, sampled image and the child shader cached for it.</summary>
+    private sealed class ExternalTexture : IDisposable
+    {
+        private readonly GRBackendTexture _backendTexture;
+        private readonly SKImage _image;
+
+        public ExternalTexture(GpuTextureRef reference, ExternalKey key, GRBackendTexture backendTexture,
+            SKImage image, SKShader shader)
+        {
+            Ref = reference;
+            Key = key;
+            _backendTexture = backendTexture;
+            _image = image;
+            Shader = shader;
+        }
+
+        public GpuTextureRef Ref { get; }
+
+        public ExternalKey Key { get; }
+
+        public SKShader Shader { get; }
+
+        public void Dispose()
+        {
+            Shader.Dispose();
+            _image.Dispose();
+            _backendTexture.Dispose();
+        }
+    }
 
     private sealed class TextureSlot : IDisposable
     {

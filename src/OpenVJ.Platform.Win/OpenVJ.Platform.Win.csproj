@@ -6,4 +6,24 @@
     <RootNamespace>OpenVJ.Platform.Win</RootNamespace>
   </PropertyGroup>
 
+  <!--
+    Step-3 §6: Media Foundation arrives through CsWin32 source generation (NativeMethods.txt); the
+    D3D11on12 bridge is pure Vortice. Direct3D12 is explicit (Direct3D11 does NOT pull it transitively).
+    CsWin32 is PrivateAssets=all: the generated P/Invokes never leak into referencing projects.
+  -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Windows.CsWin32" Version="0.3.333" PrivateAssets="all" />
+    <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" />
+    <PackageReference Include="Vortice.Direct3D12" Version="3.8.3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AdditionalFiles Include="NativeMethods.txt" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\OpenVJ.Core\OpenVJ.Core.csproj" />
+    <ProjectReference Include="..\OpenVJ.Plugin.Contract\OpenVJ.Plugin.Contract.csproj" />
+  </ItemGroup>
+
 </Project>

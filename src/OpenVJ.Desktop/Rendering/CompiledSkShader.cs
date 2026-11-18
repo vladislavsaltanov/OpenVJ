@@ -1,4 +1,4 @@
-using System.Runtime.InteropServices;
+﻿using System.Runtime.InteropServices;
 using OpenVJ.Plugin.Contract;
 using SkiaSharp;
 
@@ -67,8 +67,8 @@ public sealed class CompiledSkShader : ICompiledShader, IDisposable
 
     /// <summary>
     /// Copies the caller's uniform block into the cached fields, pushes only the changed fields into the
-    /// cached uniforms instance and returns ONE shader for this frame. ToData()/Children.ToArray() are
-    /// never called here (trap mono/SkiaSharp#3859: both allocate per call).
+    /// cached uniforms instance and returns ONE shader for this frame. ToData() is never called here
+    /// (trap mono/SkiaSharp#3859: it allocates per call).
     /// </summary>
     public SKShader Build(ReadOnlySpan<byte> uniformBlock)
     {
@@ -86,7 +86,7 @@ public sealed class CompiledSkShader : ICompiledShader, IDisposable
             UniformField field = _layout[i];
             ReadOnlySpan<byte> source = _blob.AsSpan(field.ByteOffset, field.ByteSize);
 
-            // Scalar/vec2 uniforms need their dedicated implicit conversions: span-based values
+            // Scalar/vec2/vec3 uniforms need their dedicated implicit conversions: span-based values
             // register as arrays and Skia rejects the type mismatch.
             switch (field.ByteSize)
             {
@@ -98,9 +98,15 @@ public sealed class CompiledSkShader : ICompiledShader, IDisposable
                         MemoryMarshal.Read<float>(source),
                         MemoryMarshal.Read<float>(source[sizeof(float)..]));
                     break;
+                case 3 * sizeof(float):
+                    _uniforms[field.Name] = new SKPoint3(
+                        MemoryMarshal.Read<float>(source),
+                        MemoryMarshal.Read<float>(source[sizeof(float)..]),
+                        MemoryMarshal.Read<float>(source[(2 * sizeof(float))..]));
+                    break;
                 default:
                     throw new NotSupportedException(
-                        $"Field '{field.Name}' has {field.ByteSize} bytes; Phase-0 supports only Float and Vec2 uniforms.");
+                        $"Field '{field.Name}' has {field.ByteSize} bytes; Phase-0 supports only Float, Vec2 and Vec3 uniforms.");
             }
 
             _dirty[i] = false;
@@ -139,4 +145,5 @@ public sealed class CompiledSkShader : ICompiledShader, IDisposable
 
         return size;
     }
+
 }
