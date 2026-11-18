@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>OpenVJ.Effects</RootNamespace>
+  </PropertyGroup>
+
+  <!-- Effects are functional core: plugin contract only, no SkiaSharp/Avalonia (arch test invariant 1). -->
+  <ItemGroup>
+    <ProjectReference Include="..\OpenVJ.Plugin.Contract\OpenVJ.Plugin.Contract.csproj" />
+  </ItemGroup>
+
+</Project>

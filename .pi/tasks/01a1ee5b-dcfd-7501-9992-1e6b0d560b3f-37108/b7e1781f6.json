@@ -1,0 +1,32 @@
+{
+  "id": "b7e1781f6",
+  "name": "OpenVJ plasma viewport v3",
+  "command": "dotnet run --project src/OpenVJ.Desktop",
+  "description": "Phase-0 STEP 2 live smoke, attempt 3 (adapter fix + reviewer findings applied): Avalonia window, D3D12/plasma viewport, HUD. Close the window to exit cleanly.",
+  "status": "failed",
+  "outputPath": ".pi\\tasks\\01a1ee5b-dcfd-7501-9992-1e6b0d560b3f-37108\\b7e1781f6.output",
+  "cwd": "E:\\OtherProjects\\OpenVJ",
+  "startTime": 1795003982090,
+  "endTime": 1795004282729,
+  "exitCode": 0,
+  "signal": null,
+  "pid": 18804,
+  "bytesWritten": 811,
+  "isAgent": false,
+  "surviveReload": false,
+  "error": "Timed out after 300s",
+  "notified": true,
+  "notifyOnCompletion": true,
+  "triggerOnCompletion": true,
+  "timeoutSeconds": 300,
+  "shellPolicy": {
+    "policy": "cmd",
+    "executable": "C:\\WINDOWS\\system32\\cmd.exe",
+    "argvPrefix": [
+      "/d",
+      "/s",
+      "/c"
+    ],
+    "dialect": "cmd"
+  }
+}

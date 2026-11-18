@@ -1,0 +1,4 @@
+
+[background task timeout: Timed out after 300s]
+
+[background task Windows termination: taskkill terminate reported process not found for pid 18804 (exit=128 signal=null stdout="SUCCESS: Sent termination signal to process with PID 37072, child of PID 38668.\r\n" stderr="ERROR: The process with PID 24880 (child process of PID 18804) could not be terminated.\r\nReason: This process can only be terminated forcefully (with /F option).\r\nERROR: The process with PID 38668 (child process of PID 18804) could not be terminated.\r\nReason: This process can only be terminated forcefully (with /F option).\r\nERROR: The process with PID 18804 (child process of PID 37108) could not be terminated.\r\nReason: One or more child processes of this process were still running.\r\n"); treating as an already-exited race]
