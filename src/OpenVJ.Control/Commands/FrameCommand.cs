@@ -21,6 +21,9 @@ public enum CommandKind
 
     /// <summary>Register one tempo tap.</summary>
     TapTempo,
+
+    /// <summary>Choose which deck the parameter and bypass commands address.</summary>
+    SelectDeck,
 }
 
 /// <summary>

@@ -34,6 +34,29 @@
     <Style Selector="Button.icon:disabled">
       <Setter Property="Opacity" Value="0.45" />
     </Style>
+    <!-- Drawer pads (decks, bank slots): hairline chips whose active state inverts to light-on-dark. -->
+    <Style Selector="Button.pill">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderBrush" Value="#3A3A3A" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Foreground" Value="#C8C8C8" />
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="Padding" Value="6,3" />
+      <Setter Property="MinWidth" Value="0" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.pill.on">
+      <Setter Property="Background" Value="#E8E8E8" />
+      <Setter Property="BorderBrush" Value="#E8E8E8" />
+      <Setter Property="Foreground" Value="#0A0A0A" />
+    </Style>
+    <!-- Drawer captions: the muted secondary grey of the shell, never a new colour. -->
+    <Style Selector="TextBlock.caption">
+      <Setter Property="Foreground" Value="#9A9A9A" />
+      <Setter Property="FontSize" Value="10" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
   </UserControl.Styles>
 
   <Grid ColumnDefinitions="*,330" Background="#0A0A0A">
@@ -55,17 +78,117 @@
                 ToolTip.Tip="Мультивью появится в следующем срезе" />
       </Grid>
 
-      <Border Grid.Row="1" BorderBrush="#3A3A3A" BorderThickness="1" Margin="0,16,0,16">
-        <local:ViewportHost x:Name="Viewport" MinWidth="320" MinHeight="180" />
-      </Border>
+      <Grid Grid.Row="1" RowDefinitions="*,Auto">
+        <Border Grid.Row="0" BorderBrush="#3A3A3A" BorderThickness="1" Margin="0,16,0,16">
+          <local:ViewportHost x:Name="Viewport" MinWidth="320" MinHeight="180" />
+        </Border>
+
+        <!-- VJ drawer (spec §11.4): docked at the bottom of the viewport row instead of floating over it — a
+             NativeControlHost child HWND cannot be composited under Avalonia content. The Auto row collapses
+             while closed, so the viewport keeps its full height. -->
+        <Border Grid.Row="1"
+                IsVisible="{Binding Transport.IsOpen}"
+                VerticalAlignment="Bottom"
+                Background="#101010"
+                BorderBrush="#3A3A3A"
+                BorderThickness="1"
+                Padding="10,8"
+                Margin="0,0,0,16">
+          <Grid ColumnDefinitions="Auto,Auto,*,Auto">
+            <!-- 1. Deck being edited: A or B. -->
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+              <TextBlock Classes="caption" Text="ДЕКА" Margin="0,0,6,0" />
+              <Button Classes="pill" Classes.on="{Binding Transport.IsDeckA}" Content="A"
+                      MinWidth="26" Command="{Binding Transport.DeckACommand}"
+                      ToolTip.Tip="Редактируемая дека A" />
+              <Button Classes="pill" Classes.on="{Binding Transport.IsDeckB}" Content="B"
+                      MinWidth="26" Margin="4,0,0,0" Command="{Binding Transport.DeckBCommand}"
+                      ToolTip.Tip="Редактируемая дека B" />
+            </StackPanel>
+
+            <!-- 2. A/B crossfader; the text names what the fader currently lets through. -->
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
+              <TextBlock Classes="caption" Text="A" Margin="0,0,4,0" />
+              <Slider Width="130"
+                      Minimum="0"
+                      Maximum="1"
+                      TickFrequency="0.01"
+                      Value="{Binding Transport.Crossfader, Mode=TwoWay}" />
+              <TextBlock Classes="caption" Text="B" Margin="4,0,6,0" />
+              <TextBlock Classes="caption" Text="{Binding Transport.CrossfaderText}" Width="30" FontSize="11"
+                         Foreground="#E8E8E8" />
+            </StackPanel>
+
+            <!-- 3. Bank grid: one pad per slot, the active one inverted. -->
+            <ItemsControl Grid.Column="2"
+                          ItemsSource="{Binding Transport.Banks}"
+                          VerticalAlignment="Center"
+                          Margin="14,0,0,0">
+              <ItemsControl.ItemsPanel>
+                <ItemsPanelTemplate>
+                  <UniformGrid Columns="4" />
+                </ItemsPanelTemplate>
+              </ItemsControl.ItemsPanel>
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="ui:BankSlotViewModel">
+                  <Button Classes="pill"
+                          Classes.on="{Binding IsActive}"
+                          Content="{Binding Caption}"
+                          Command="{Binding SelectCommand}"
+                          HorizontalAlignment="Stretch"
+                          Margin="0,0,4,4"
+                          ToolTip.Tip="Банк сцены" />
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+
+            <!-- 4. Transport readout: tempo, tap, position, grid source, autopilot. -->
+            <StackPanel Grid.Column="3" VerticalAlignment="Center" Margin="14,0,0,0">
+              <StackPanel Orientation="Horizontal">
+                <TextBlock Text="{Binding Transport.BpmText}"
+                           Foreground="#E8E8E8"
+                           FontSize="12"
+                           FontFamily="Consolas"
+                           VerticalAlignment="Center"
+                           Width="76" />
+                <Button Classes="pill" Content="Tap" MinWidth="34"
+                        Command="{Binding Transport.TapCommand}"
+                        ToolTip.Tip="Space — тап темпом" />
+                <TextBlock Classes="caption" Text="{Binding Transport.SourceText}" Margin="8,0,0,0" />
+              </StackPanel>
+              <TextBlock Text="{Binding Transport.BeatText}"
+                         Foreground="#B8B8B8"
+                         FontSize="11"
+                         Margin="0,3,0,0" />
+              <CheckBox Content="{Binding Transport.AutopilotText}"
+                        IsChecked="{Binding Transport.AutopilotEnabled, Mode=OneWay}"
+                        IsEnabled="False"
+                        FontSize="10"
+                        Foreground="#9A9A9A"
+                        Margin="0,2,0,0"
+                        ToolTip.Tip="Автопилот — фаза 2" />
+            </StackPanel>
+          </Grid>
+        </Border>
+      </Grid>
 
       <Grid Grid.Row="2" ColumnDefinitions="*,Auto,Auto">
-        <Button Classes="chrome"
-                Content="{Binding PauseLabel}"
-                Width="200"
-                HorizontalAlignment="Left"
-                Command="{Binding PauseCommand}"
-                ToolTip.Tip="Останавливает рендер; последний кадр остаётся на экране" />
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Left">
+          <Button Classes="chrome"
+                  Content="{Binding PauseLabel}"
+                  Width="200"
+                  HorizontalAlignment="Left"
+                  Command="{Binding PauseCommand}"
+                  ToolTip.Tip="Останавливает рендер; последний кадр остаётся на экране" />
+          <!-- Always-visible chip: the B key and the mouse land on the same drawer toggle. -->
+          <Button Classes="chrome"
+                  Content="{Binding Transport.ToggleLabel}"
+                  Padding="8,8"
+                  FontSize="11"
+                  Margin="8,0,0,0"
+                  Command="{Binding Transport.ToggleCommand}"
+                  ToolTip.Tip="B — панель дек и банков" />
+        </StackPanel>
         <StackPanel Grid.Column="1" Orientation="Horizontal"
                     ToolTip.Tip="Запись недоступна в этом срезе: нет аппаратного кодировщика (фаза 2)">
           <Button Classes="chrome"

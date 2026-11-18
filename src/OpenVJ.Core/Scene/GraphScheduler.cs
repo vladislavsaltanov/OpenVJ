@@ -36,6 +36,12 @@ public sealed class GraphScheduler : IDisposable
     public ExecutionPlan Plan => _plan;
 
     /// <summary>
+    /// [Command] Modulation applied to every effect step after the layout resolve, before the instance sees its
+    /// values (spec §7.3). Set between frames; null means the scene runs unmodulated.
+    /// </summary>
+    public IParamModulator? Modulator { get; set; }
+
+    /// <summary>
     /// [Command] Compiles the scene and rebuilds its instances (UI thread, between frames). A rejected scene
     /// leaves the previous plan and its instances running, so a bad preset cannot black the output.
     /// </summary>
@@ -139,6 +145,7 @@ public sealed class GraphScheduler : IDisposable
         }
 
         layout.Resolve(_runtimes[stepIndex].Params, in ctx, _runtimes[stepIndex].Buffer);
+        Modulator?.Modulate(step.NodeIndex, layout, _runtimes[stepIndex].Buffer, in ctx);
         instance.SetParams(_runtimes[stepIndex].Buffer); // contract: once per frame, bypassed or not
 
         if (!step.Enabled)

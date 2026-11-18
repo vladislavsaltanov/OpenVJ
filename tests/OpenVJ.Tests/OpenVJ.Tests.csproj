@@ -31,6 +31,8 @@
     </PackageReference>
     <!-- Tests are not under ABI quarantine: the headless SkSL compile test needs SkiaSharp directly. -->
     <PackageReference Include="SkiaSharp" Version="4.157.0" />
+    <!-- Transport and modulation are pinned to System.TimeProvider; FakeTimeProvider drives them in tests. -->
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" Version="9.10.0" />
   </ItemGroup>
 
 </Project>

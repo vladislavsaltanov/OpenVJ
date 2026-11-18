@@ -1,6 +1,8 @@
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using OpenVJ.Desktop.Rendering;
 using OpenVJ.Desktop.Ui;
 
@@ -51,18 +53,75 @@ public sealed partial class MainWindow : Window
         _session = new ViewportSession(childHwnd, width, height, OnMetrics);
         // The palette lists what the engine actually registered: titles, params and categories come from there.
         _shell.LoadCatalog(_session.Effects);
+
+        // The drawer mirrors the session's clock and bank grid; the LFO editor publishes routes back into it.
+        _shell.AttachTransport(_session.Transport);
+        _shell.LoadBanks(_session.Banks, _session.EditDeck);
+        _shell.ModulatorSink = routes => _session?.SetModulators(routes);
     }
 
     private void OnViewportResized(int width, int height) => _session?.RequestResize(width, height);
 
-    // [Command] F9 arms the DoD stress chain; the session forwards it to the render thread and nothing else moves.
+    // [Command] VJ shortcuts (spec §11.4): tap, bank stepping, direct bank pads and the drawer. F9 stays the perf
+    // monitor. A focused text or numeric field owns the keyboard, and only an acted-on key is marked handled.
     private void OnKeyDown(object? sender, KeyEventArgs e)
     {
-        if (e.Key != Key.F9)
+        if (e.Key == Key.F9)
+        {
+            _session?.ToggleStress();
+            e.Handled = true;
+            return;
+        }
+
+        if (e.Handled || IsEditingText())
             return;
 
-        _session?.ToggleStress();
-        e.Handled = true;
+        if (e.KeyModifiers == KeyModifiers.Alt && e.Key >= Key.D1 && e.Key <= Key.D8)
+        {
+            _shell.Transport.SetFlaggedBank(e.Key - Key.D1);
+            e.Handled = true;
+            return;
+        }
+
+        if (e.KeyModifiers != KeyModifiers.None)
+            return;
+
+        switch (e.Key)
+        {
+            case Key.Space:
+                _shell.Transport.TapCommand.Execute(null);
+                e.Handled = true;
+                break;
+            case Key.OemOpenBrackets:
+                _shell.Transport.PreviousBankCommand.Execute(null);
+                e.Handled = true;
+                break;
+            case Key.OemCloseBrackets:
+                _shell.Transport.NextBankCommand.Execute(null);
+                e.Handled = true;
+                break;
+            case Key.B:
+                _shell.Transport.ToggleCommand.Execute(null);
+                e.Handled = true;
+                break;
+        }
+    }
+
+    /// <summary>
+    /// [Query] True while the keyboard focus sits in a text or numeric field, or in a descendant of one (the
+    /// TextBox inside a NumericUpDown), which is the one case where VJ keys must stay out of the way.
+    /// </summary>
+    private bool IsEditingText()
+    {
+        Visual? current = FocusManager?.GetFocusedElement() as Visual;
+        while (current is not null)
+        {
+            if (current is TextBox or NumericUpDown)
+                return true;
+            current = current.GetVisualParent();
+        }
+
+        return false;
     }
 
     // [Command] metrics travel render thread -> Dispatcher -> status row; no GPU object crosses this boundary.
@@ -74,7 +133,12 @@ public sealed partial class MainWindow : Window
         if (Environment.GetEnvironmentVariable("OPENVJ_METRICS_STDOUT") is not null)
             Console.WriteLine(line);
 
-        Dispatcher.UIThread.Post(() => _shell.Status.HudText = line);
+        // One dispatcher hop for both readouts: the status row and the transport drawer share the metrics tick.
+        Dispatcher.UIThread.Post(() =>
+        {
+            _shell.Status.HudText = line;
+            _shell.RefreshTransport();
+        });
     }
 
     private static string FormatMetrics(FrameMetrics metrics)

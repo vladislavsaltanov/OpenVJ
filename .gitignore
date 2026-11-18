@@ -58,3 +58,6 @@ nunit-*.xml
 
 # Agent runtime task logs (transient)
 .pi/tasks/
+
+# Agent scratch: task state, specs and the generated media fixtures used for live checks
+.pi/media/

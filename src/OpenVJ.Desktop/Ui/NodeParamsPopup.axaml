@@ -15,6 +15,40 @@
     <Style Selector="Slider.param">
       <Setter Property="Margin" Value="0,2,0,0" />
     </Style>
+    <!-- LFO chips are hairline Borders, not CheckBoxes: the themed box paints the accent colour in :checked and
+         ignores Background. The flat Button inside is only the click surface. -->
+    <Style Selector="Border.lfo">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderBrush" Value="#3A3A3A" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="HorizontalAlignment" Value="Left" />
+    </Style>
+    <Style Selector="Border.lfo.on">
+      <Setter Property="Background" Value="#E8E8E8" />
+      <Setter Property="BorderBrush" Value="#E8E8E8" />
+    </Style>
+    <Style Selector="Border.lfo Button">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="6,1" />
+      <Setter Property="MinWidth" Value="0" />
+      <Setter Property="FontSize" Value="10" />
+      <Setter Property="Foreground" Value="#9A9A9A" />
+    </Style>
+    <Style Selector="Border.lfo.on Button">
+      <Setter Property="Foreground" Value="#0A0A0A" />
+    </Style>
+    <Style Selector="TextBlock.lane">
+      <Setter Property="Foreground" Value="#9A9A9A" />
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
+    <Style Selector="TextBlock.value">
+      <Setter Property="Foreground" Value="#A8A8A8" />
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="FontFamily" Value="Consolas" />
+      <Setter Property="VerticalAlignment" Value="Center" />
+    </Style>
   </UserControl.Styles>
 
   <Grid RowDefinitions="Auto,*">
@@ -42,7 +76,7 @@
 
         <ItemsControl ItemsSource="{Binding Params}">
           <ItemsControl.ItemTemplate>
-            <DataTemplate>
+            <DataTemplate x:DataType="ui:ParamViewModel">
               <Border BorderBrush="#242424" BorderThickness="0,0,0,1" Padding="12,8">
                 <StackPanel>
                   <Grid ColumnDefinitions="*,Auto">
@@ -84,7 +118,7 @@
                       </ItemsPanelTemplate>
                     </ItemsControl.ItemsPanel>
                     <ItemsControl.ItemTemplate>
-                      <DataTemplate>
+                      <DataTemplate x:DataType="ui:ParamComponentViewModel">
                         <StackPanel Orientation="Horizontal" Margin="0,0,8,0">
                           <TextBlock Text="{Binding Label}"
                                      Foreground="#8A8A8A"
@@ -103,6 +137,53 @@
                       </DataTemplate>
                     </ItemsControl.ItemTemplate>
                   </ItemsControl>
+
+                  <!-- LFO lane (spec §7.3): off by default, seeded from a route the node already declares. -->
+                  <StackPanel IsVisible="{Binding HasLfo}" Margin="0,6,0,0">
+                    <Border Classes="lfo" Classes.on="{Binding Lfo.Enabled}">
+                      <Button Content="LFO" Command="{Binding Lfo.ToggleCommand}"
+                              ToolTip.Tip="Модуляция параметра (LFO)" />
+                    </Border>
+
+                    <StackPanel IsVisible="{Binding Lfo.Enabled}" Margin="0,4,0,0">
+                      <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,2,0,0">
+                        <TextBlock Classes="lane" Text="Форма" Width="58" />
+                        <ComboBox Grid.Column="1"
+                                  ItemsSource="{Binding Lfo.Shapes}"
+                                  SelectedIndex="{Binding Lfo.ShapeIndex, Mode=TwoWay}"
+                                  FontSize="11"
+                                  Padding="6,2"
+                                  MinHeight="22"
+                                  HorizontalAlignment="Stretch" />
+                        <Border Grid.Column="2" Classes="lfo" Classes.on="{Binding Lfo.TempoSynced}" Margin="4,0,0,0">
+                          <Button Content="темп" Command="{Binding Lfo.TempoCommand}" ToolTip.Tip="Синхронизация с темпом" />
+                        </Border>
+                      </Grid>
+
+                      <Grid ColumnDefinitions="Auto,*,Auto,Auto" Margin="0,4,0,0">
+                        <TextBlock Classes="lane" Text="Частота" Width="58" />
+                        <Slider Grid.Column="1"
+                                Classes="param"
+                                Minimum="{Binding Lfo.RateMinimum}"
+                                Maximum="{Binding Lfo.RateMaximum}"
+                                Value="{Binding Lfo.Rate, Mode=TwoWay}"
+                                TickFrequency="0.01" />
+                        <TextBlock Grid.Column="2" Classes="value" Text="{Binding Lfo.RateText}" Width="40" />
+                        <TextBlock Grid.Column="3" Classes="lane" Text="{Binding Lfo.RateLabel}" FontSize="10" />
+                      </Grid>
+
+                      <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,2,0,0">
+                        <TextBlock Classes="lane" Text="Глубина" Width="58" />
+                        <Slider Grid.Column="1"
+                                Classes="param"
+                                Minimum="{Binding Lfo.DepthMinimum}"
+                                Maximum="{Binding Lfo.DepthMaximum}"
+                                Value="{Binding Lfo.Depth, Mode=TwoWay}"
+                                TickFrequency="0.01" />
+                        <TextBlock Grid.Column="2" Classes="value" Text="{Binding Lfo.DepthText}" Width="44" />
+                      </Grid>
+                    </StackPanel>
+                  </StackPanel>
                 </StackPanel>
               </Border>
             </DataTemplate>

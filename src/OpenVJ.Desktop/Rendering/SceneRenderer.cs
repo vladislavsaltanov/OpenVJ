@@ -1,4 +1,7 @@
+using OpenVJ.Control.Banks;
 using OpenVJ.Control.Commands;
+using OpenVJ.Control.Modulation;
+using OpenVJ.Control.Transport;
 using OpenVJ.Core.Scene;
 using OpenVJ.Effects;
 using OpenVJ.Plugin.Contract;
@@ -6,9 +9,10 @@ using OpenVJ.Plugin.Contract;
 namespace OpenVJ.Desktop.Rendering;
 
 /// <summary>
-/// Drives one scene DAG on the frame path: applies a compiled scene between frames, publishes this frame's source
-/// textures and returns the terminal texture. No Skia type crosses the seam — the graph talks to the scheduler
-/// through <see cref="IRenderContext"/> only, so the shell can be swapped without touching the engine.
+/// Desktop adapter over the A/B deck pair: it owns the source table and the bank grid, and hands the render thread
+/// one call per frame. No Skia type crosses this seam — the decks talk to <see cref="IRenderContext"/> only — and
+/// the shell reaches the engine exclusively through <see cref="ApplyCommand"/> (queued) or <see cref="SetScene"/>
+/// (structural), both applied between frames.
 /// </summary>
 internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
 {
@@ -18,24 +22,27 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
     /// <summary>Capture id the reference scene's "Фон камера" node addresses; one physical capture in this build.</summary>
     public const string BackgroundCameraSourceId = "src.camera.bg";
 
+    /// <summary>Prefix that turns a scene source node's effect id into a decoded file source (spec §9.1).</summary>
+    public const string FileSourcePrefix = "src.file:";
+
     /// <summary>
     /// Fixed source table: a scene addresses a handful of capture ids and <see cref="SetSource"/> fills it at the
     /// frame boundary, so a linear scan over those ids costs less than a dictionary hash and adds no allocation to
     /// the frame path. Ids are literals owned by the shell, hence <c>string.Equals(Ordinal)</c> and no comparer.
     /// </summary>
-    private const int SourceCapacity = 8;
+    private const int SourceCapacity = 16;
 
     private readonly IEffectHost _host;
     private readonly EffectRegistry _registry;
-    private readonly GraphScheduler _scheduler;
+    private readonly DeckPair _decks;
+    private readonly TransportClock _transport;
     private readonly SourceEntry[] _sources = new SourceEntry[SourceCapacity];
 
-    // The graph model the panel edits. Replaced, never mutated, so a UI read of Graph is always a consistent
-    // snapshot of a validated scene.
-    private SceneGraph _graph = SceneGraph.Empty;
+    // The bank grid: starter scenes the shell can load, edited in place as the user edits a deck.
+    private readonly SceneBank[] _banks;
+    private IReadOnlyList<Modulator> _pendingModulators = Array.Empty<Modulator>();
+    private bool _modulatorsPending;
     private int _sourceCount;
-    private bool _editsPending;
-    private bool _hasScene;
     private bool _disposed;
 
     /// <summary>Registry from the shipped catalog; used by the shell that wires no registry of its own.</summary>
@@ -56,8 +63,18 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
         ArgumentNullException.ThrowIfNull(registry);
         _host = host ?? throw new ArgumentNullException(nameof(host));
         _registry = registry;
-        _scheduler = new GraphScheduler(new SceneCompiler(registry, host));
-        SetScene(ReferenceScene);
+        _transport = new TransportClock(TimeProvider.System);
+        _decks = new DeckPair(new SceneCompiler(registry, host), _transport);
+
+        // Load the grid in slot order so a bank index is a grid index: slot 1 lands on deck A (the one the shell
+        // edits), the rest go to deck B, which starts asleep and costs nothing until the fader moves.
+        IReadOnlyList<SceneBank> starter = StarterBanks.Create();
+        _banks = new SceneBank[StarterBanks.Count];
+        for (int i = 0; i < _banks.Length; i++)
+        {
+            _banks[i] = starter[i];
+            _decks.Load(i == 0 ? Deck.A : Deck.B, _banks[i]);
+        }
     }
 
     /// <summary>
@@ -66,85 +83,106 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
     /// </summary>
     public static SceneGraph ReferenceScene { get; } = CreateReferenceScene();
 
-    /// <summary>True when the live scene asks for the person mask (fx.cutout, fx.bg_replace).</summary>
-    public bool RequiresPersonMask => _scheduler.Plan.RequiresPersonMask;
+    /// <summary>[Query] The single clock every tempo-dependent consumer reads (spec §12.4).</summary>
+    public ITransportClock Transport => _transport;
+
+    /// <summary>[Query] The bank grid in slot order; the shell lists these and the pads address them by index.</summary>
+    public IReadOnlyList<SceneBank> Banks => _banks;
+
+    /// <summary>[Query] The deck the shell edits and the canvas draws.</summary>
+    public Deck EditDeck => _decks.EditDeck;
+
+    /// <summary>[Query] A/B fader position, 0 = deck A only.</summary>
+    public float Crossfader => _decks.Crossfader;
+
+    /// <summary>[Query] True when the bank grid slot currently loaded on <paramref name="deck"/> is <paramref name="index"/>.</summary>
+    public bool IsBankOn(Deck deck, int index)
+        => index >= 0 && index < _banks.Length
+            && string.Equals(_decks.BankOf(deck)?.Id, _banks[index].Id, StringComparison.Ordinal);
+
+    /// <summary>True when an awake deck asks for the person mask (fx.cutout, fx.bg_replace).</summary>
+    public bool RequiresPersonMask => _decks.RequiresPersonMask;
 
     /// <summary>Ring depth the live scene reads; 0 means no node samples history this frame.</summary>
-    public int HistoryFramesRequired => _scheduler.Plan.HistoryFramesRequired;
+    public int HistoryFramesRequired => _decks.HistoryFramesRequired;
 
-    /// <summary>[Query] The scene the panel edits; the same node order the engine runs, so a node index is an address.</summary>
-    public SceneGraph Graph => Volatile.Read(ref _graph);
+    /// <summary>[Query] The scene the panel edits: the graph of the deck being edited, in engine node order.</summary>
+    public SceneGraph Graph => _decks.GraphOf(_decks.EditDeck);
+
+    /// <summary>[Query] Source id for a scene node backed by a video file.</summary>
+    public static string FileSourceId(string path) => FileSourcePrefix + path;
+
+    /// <summary>[Query] The minimal scene for an imported file: the decoded source wired straight to the output.</summary>
+    public static SceneGraph CreateFileScene(string path) => SceneGraph.Create(
+        [
+            new SceneNode("n_file", NodeKind.Source, FileSourceId(path), true, SceneNode.EmptyParams),
+            new SceneNode("n_out", NodeKind.Output, "core.output", true, SceneNode.EmptyParams),
+        ],
+        [new SceneEdge("n_file", "n_out", 0)]);
 
     /// <summary>
-    /// [Command] Compiles and applies a scene (frame boundary, between frames). A rejected scene keeps the previous
-    /// graph running and is logged: a bad preset must not black the show out.
+    /// [Command] Compiles and applies a scene (frame boundary, between frames) as the current bank of the edit deck.
+    /// A rejected scene keeps the previous graph running and is logged: a bad preset must not black the show out.
     /// </summary>
     public void SetScene(SceneGraph graph)
     {
         ArgumentNullException.ThrowIfNull(graph);
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        if (ApplyGraph(graph))
-        {
-            _host.Log($"scene applied: {_scheduler.Plan.Steps.Count} nodes, {_scheduler.Plan.SlotCount} slots, "
-                + $"history {_scheduler.Plan.HistoryFramesRequired}");
-        }
+        SceneBank bank = CurrentBank() with { Graph = graph };
+        _banks[IndexOf(bank)] = bank;
+        _decks.Load(_decks.EditDeck, bank);
+        _host.Log($"scene applied: {_decks.GraphOf(_decks.EditDeck).Nodes.Count} nodes on deck {_decks.EditDeck}");
     }
 
     /// <summary>
-    /// [Command] Render thread, frame boundary: stages one queued UI edit into the graph model. True when the model
-    /// changed; the caller flushes once per frame, so a slider drag costs one rebuild per frame, not one per tick.
+    /// [Command] Render thread, frame boundary: applies one queued command — parameter, bypass, bank, crossfader,
+    /// deck or tap. True when the command changed anything; the loop flushes once per frame, so a slider drag costs
+    /// one rebuild per frame, not one per tick.
     /// </summary>
     public bool ApplyCommand(in FrameCommand command)
     {
         if (_disposed)
             return false;
 
-        // ponytail: SetBypass and SetParam both rebuild the plan, because Enabled is baked into PlanStep and the
-        // params are captured per runtime. The fine-grained path (mutable per-node override applied in place)
-        // arrives with the automation lane; until then one rebuild per frame is the ceiling, and that is bounded.
-        if (command.Kind is not (CommandKind.SetParam or CommandKind.SetBypass))
-            return false; // the transport kinds arrive with the transport slice
+        if (command.Kind == CommandKind.SelectBank)
+            return SelectBank(command.Slot);
 
-        IReadOnlyList<SceneNode> nodes = _graph.Nodes;
-        if ((uint)command.Slot >= (uint)nodes.Count)
-            return false;
-
-        SceneNode node = nodes[command.Slot];
-        SceneNode edited = command.Kind == CommandKind.SetBypass
-            ? node with { Enabled = command.Value >= 0.5f }
-            : WithParam(node, command.ParamIndex, command.Value, command.Value2);
-
-        if (edited == node)
-            return false;
-
-        SceneNode[] copy = new SceneNode[nodes.Count];
-        for (int i = 0; i < copy.Length; i++)
-            copy[i] = i == command.Slot ? edited : nodes[i];
-
-        SceneGraph next;
-        try
-        {
-            next = SceneGraph.Create(copy, _graph.Edges);
-        }
-        catch (SceneValidationException)
-        {
-            return false; // an edit that invalidates the graph is dropped: the running scene keeps rendering
-        }
-
-        Volatile.Write(ref _graph, next);
-        _editsPending = true;
-        return true;
+        return _decks.ApplyCommand(in command);
     }
 
-    /// <summary>[Command] Applies the staged edits once, at the frame boundary (render thread).</summary>
+    /// <summary>
+    /// [Command] Applies the staged edits and the pending modulation routes once, at the frame boundary (render
+    /// thread). A route set is a whole immutable list, so the matrix never sees a half-written table.
+    /// </summary>
     public void FlushEdits()
     {
-        if (!_editsPending || _disposed)
+        if (_disposed)
             return;
 
-        _editsPending = false;
-        ApplyGraph(_graph);
+        _decks.FlushEdits();
+
+        if (!_modulatorsPending)
+            return;
+
+        // Routes are bank data: reloading the bank re-binds the matrix in one place, the same way a parameter edit
+        // rebuilds the plan at the frame boundary.
+        _modulatorsPending = false;
+        SceneBank bank = CurrentBank() with { Modulators = _pendingModulators };
+        _banks[IndexOf(bank)] = bank;
+        _decks.Load(_decks.EditDeck, bank);
+    }
+
+    /// <summary>
+    /// [Command] UI thread: replaces the LFO routes of the edited deck. The list is applied at the next frame
+    /// boundary as one immutable swap; a route that addresses an unknown node or parameter is dropped there.
+    /// </summary>
+    public void SetModulators(IReadOnlyList<Modulator> modulators)
+    {
+        ArgumentNullException.ThrowIfNull(modulators);
+
+        Volatile.Write(ref _pendingModulators, modulators);
+        _modulatorsPending = true;
     }
 
     /// <summary>[Command] Publishes one source texture for the coming frame; an invalid ref means "not producing".</summary>
@@ -168,13 +206,14 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
     }
 
     /// <summary>
-    /// [Command] Renders one frame and hands back the graph output. An invalid ref means "nothing to present"
-    /// (no scene applied, or a scene that never had a usable source): the shell then falls back to its generator.
+    /// [Command] Draws both awake decks into <paramref name="target"/> and reports whether the frame has a picture.
+    /// An invalid target or no usable deck output means "nothing to present": the shell then falls back to its
+    /// generator.
     /// </summary>
-    public GpuTextureRef Render(in FrameContext ctx, IRenderContext render)
+    public bool Render(in FrameContext ctx, IRenderContext render, GpuTextureRef target)
     {
         ArgumentNullException.ThrowIfNull(render);
-        return _hasScene ? _scheduler.Execute(in ctx, render, this) : default;
+        return _decks.Render(in ctx, render, this, target);
     }
 
     /// <summary>[Query] Table scan; false for an unknown or non-producing source, which the engine reads as "keep the last frame".</summary>
@@ -199,13 +238,45 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
             return;
 
         _disposed = true;
-        _scheduler.Dispose();
+        _decks.Dispose();
+        _transport.Dispose();
         Array.Clear(_sources);
         _sourceCount = 0;
-        _hasScene = false;
     }
 
-    private static SceneGraph CreateReferenceScene()    {
+    /// <summary>[Command] Loads bank <paramref name="index"/> onto the deck being edited; false when the slot is empty.</summary>
+    private bool SelectBank(int index)
+    {
+        if ((uint)index >= (uint)_banks.Length)
+            return false;
+
+        _decks.Load(_decks.EditDeck, _banks[index]);
+        return true;
+    }
+
+    /// <summary>[Query] The bank record of the slot the edit deck runs, so an edit can be written back into the grid.</summary>
+    private SceneBank CurrentBank()
+    {
+        string id = _decks.BankOf(_decks.EditDeck)?.Id ?? _banks[0].Id;
+        int index = IndexOf(id);
+        return index >= 0 ? _banks[index] : _banks[0];
+    }
+
+    private int IndexOf(SceneBank bank) => IndexOf(bank.Id);
+
+    private int IndexOf(string id)
+    {
+        for (int i = 0; i < _banks.Length; i++)
+        {
+            if (string.Equals(_banks[i].Id, id, StringComparison.Ordinal))
+                return i;
+        }
+
+        return -1;
+    }
+
+    private static SceneGraph CreateReferenceScene()
+    {
         Dictionary<string, ParamValue> mergeParams = new(StringComparer.Ordinal)
         {
             ["blendMode"] = 0f, // BlendMode.Normal
@@ -241,79 +312,6 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
         foreach (IEffect effect in EffectCatalog.CreateAll(host))
             registry.Register(effect);
         return registry;
-    }
-
-    /// <summary>[Command] Applies a validated graph or keeps the previous one; false when the engine rejected it.</summary>
-    private bool ApplyGraph(SceneGraph graph)
-    {
-        try
-        {
-            _scheduler.Apply(graph);
-            Volatile.Write(ref _graph, graph);
-            _editsPending = false;
-            _hasScene = true;
-            return true;
-        }
-        catch (Exception exception)
-        {
-            // A scene is user data: compiling it or instantiating an effect can fail, and the frame loop must
-            // survive either way (degrade, never fail).
-            _host.Log($"scene rejected, keeping the previous one: {exception.Message}");
-            return false;
-        }
-    }
-
-    /// <summary>
-    /// [Query] One node with one uniform slot replaced. <paramref name="slot"/> addresses the node's flattened
-    /// declaration slots (Float=1, Vec2=2, ...), and a <see cref="float.NaN"/> second value leaves the sibling
-    /// component untouched.
-    /// </summary>
-    private SceneNode WithParam(SceneNode node, int slot, float value, float second)
-    {
-        if (!_registry.TryGet(node.EffectId, out IEffect effect))
-            return node;
-
-        int first = 0;
-        for (int i = 0; i < effect.Params.Count; i++)
-        {
-            EffectParam declaration = effect.Params[i];
-            int width = ParamValue.SlotCountOf(declaration.Type);
-            if (width == 0)
-                continue; // Texture/Curve carry no uniform slot
-
-            if (slot >= first && slot < first + width)
-            {
-                ParamValue current = node.Params.TryGetValue(declaration.Id, out ParamValue stored)
-                    ? stored
-                    : ParamLayout.ToParamValue(declaration.Default);
-                ParamValue updated = ReplaceComponent(current, slot - first, value, second, width);
-                if (updated == current)
-                    return node;
-
-                Dictionary<string, ParamValue> parameters = new(node.Params.Count + 1, StringComparer.Ordinal);
-                foreach (KeyValuePair<string, ParamValue> pair in node.Params)
-                    parameters[pair.Key] = pair.Value;
-                parameters[declaration.Id] = updated;
-                return node with { Params = parameters };
-            }
-
-            first += width;
-        }
-
-        return node;
-    }
-
-    private static ParamValue ReplaceComponent(ParamValue current, int component, float value, float second,
-        int width)
-    {
-        bool hasSecond = !float.IsNaN(second);
-        return component switch
-        {
-            0 => new ParamValue(value, hasSecond && width > 1 ? second : current.Y, current.Z, current.W),
-            1 => new ParamValue(current.X, value, current.Z, current.W),
-            2 => new ParamValue(current.X, current.Y, value, current.W),
-            _ => new ParamValue(current.X, current.Y, current.Z, value),
-        };
     }
 
     private readonly record struct SourceEntry(string Id, GpuTextureRef Texture);

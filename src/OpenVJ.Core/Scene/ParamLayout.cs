@@ -22,6 +22,7 @@ public sealed class ParamLayout
     private readonly float[] _max;
     private readonly string[] _ids;
     private readonly AutoDrive[] _auto;
+    private readonly int[] _slotBase;
 
     public ParamLayout(IReadOnlyList<EffectParam> declarations)
     {
@@ -34,12 +35,16 @@ public sealed class ParamLayout
         _max = new float[count];
         _ids = new string[count];
         _auto = new AutoDrive[count];
+        _slotBase = new int[count];
+        int slot = 0;
 
         for (int i = 0; i < count; i++)
         {
             EffectParam declaration = declarations[i];
             _ids[i] = declaration.Id ?? string.Empty;
             _types[i] = declaration.Type;
+            _slotBase[i] = slot;
+            slot += ParamValue.SlotCountOf(declaration.Type);
             _defaults[i] = ToParamValue(declaration.Default);
             // A misdeclared range would make Math.Clamp throw on the frame path, so normalise it here.
             _min[i] = MathF.Min(declaration.Min, declaration.Max);
@@ -86,6 +91,44 @@ public sealed class ParamLayout
 
             destination[i] = value;
         }
+    }
+
+    /// <summary>
+    /// [Query] Everything a modulator or a preset editor needs about one declaration: its uniform slot base, its
+    /// width and its declared range. Index-addressed; callers resolve ids through <see cref="IndexOf"/> once, when
+    /// a bank loads, not on the frame path.
+    /// </summary>
+    public ParamDescriptor Describe(int index)
+    {
+        if ((uint)index >= (uint)_defaults.Length)
+            throw new ArgumentOutOfRangeException(nameof(index));
+
+        return new ParamDescriptor(index, _ids[index], _types[index], _slotBase[index],
+            ParamValue.SlotCountOf(_types[index]), _min[index], _max[index]);
+    }
+
+    /// <summary>[Query] Declaration index of <paramref name="paramId"/>, or -1 when the effect declares none.</summary>
+    public int IndexOf(string paramId)
+    {
+        if (string.IsNullOrEmpty(paramId))
+            return -1;
+
+        for (int i = 0; i < _ids.Length; i++)
+        {
+            if (string.Equals(_ids[i], paramId, StringComparison.Ordinal))
+                return i;
+        }
+
+        return -1;
+    }
+
+    /// <summary>[Query] Clamps every component of a value to the declaration's range, the same rule <see cref="Resolve"/> applies.</summary>
+    public ParamValue ClampTo(int index, ParamValue value)
+    {
+        if ((uint)index >= (uint)_defaults.Length)
+            throw new ArgumentOutOfRangeException(nameof(index));
+
+        return Clamp(value, _types[index], _min[index], _max[index]);
     }
 
     /// <summary>[Query] Converts a declaration default (scalar or float array) into packed slots.</summary>

@@ -26,11 +26,9 @@ public sealed partial class MfCameraSource : IVideoSource
     private const uint StreamFlagEndOfStream = 0x2; // MF_SOURCE_READERF_ENDOFSTREAM
     private const uint ShutdownTimeoutMilliseconds = 2000;
 
-    // IIDs the CsWin32 surface does not carry as symbols: IID_IMFMediaSource, IID_ID3D11Texture2D,
-    // IID_ID3D10Multithread (midl-hosted GUIDs, stable since Vista).
+    // IIDs the CsWin32 surface does not carry as symbols: IID_IMFMediaSource and IID_ID3D10Multithread
+    // (midl-hosted GUIDs, stable since Vista). The sample-transfer IIDs live with MfSampleTransfer.
     private static readonly Guid MediaSourceId = new("279a808d-aec7-40c8-9c6b-a6b492c78a66");
-    private static readonly Guid DxgiBufferId = new("e7174cfa-1c9e-48b1-898a-6b0cf3e2f3ce");
-    private static readonly Guid Texture2DId = new("6f15aaf2-d208-4e89-9ab4-489535d34f9c");
     private static readonly Guid MultithreadId = new("9b7e4e00-342c-4106-a19f-4f2704f689f0");
 
     private readonly nint _adapter;
@@ -236,8 +234,7 @@ public sealed partial class MfCameraSource : IVideoSource
 
             try
             {
-                if (CopySampleToEntry(bridge, sample))
-                    _framesCopied++;
+                PublishSample(bridge, sample);
             }
             finally
             {
@@ -246,75 +243,17 @@ public sealed partial class MfCameraSource : IVideoSource
         }
     }
 
-    private static bool CopySampleToEntry(D3D11On12Bridge bridge, IMFSample sample)
+    // [Command] One sample -> pool entry: the shared transfer resolves the DXGI buffer and box-copies its
+    // NV12 planes. A sample without a D3D11 buffer is a dropped frame, never an error.
+    private void PublishSample(D3D11On12Bridge bridge, IMFSample sample)
     {
-        IMFMediaBuffer buffer;
-        try
-        {
-            // CsWin32 void-returning methods throw on failure: a missing buffer is a dropped frame.
-            sample.GetBufferByIndex(0, out buffer);
-        }
-        catch (COMException)
-        {
-            return false;
-        }
+        if (!MfSampleTransfer.TryResolveTexture(sample, out ID3D11Texture2D? texture))
+            return;
 
-        try
-        {
-            nint bufferPointer = Marshal.GetIUnknownForObject(buffer);
-            try
-            {
-                Guid dxgiBufferId = DxgiBufferId;
-                if (Marshal.QueryInterface(bufferPointer, in dxgiBufferId, out nint dxgiBuffer) != 0 || dxgiBuffer == 0)
-                    return false;
+        using (texture)
+            MfSampleTransfer.PublishTexture(bridge, texture);
 
-            try
-            {
-                // CsWin32 0.3.333 does not project IMFDXGIBuffer: slot 3 of its vtable (GetResource
-                // in mfobjects.idl order) is called by hand. No RCW is created, so the CsWin32 wrappers
-                // keep sole ownership of every lifetime.
-                nint texturePointer = GetDxgiResource(dxgiBuffer, Texture2DId);
-                if (texturePointer == 0)
-                    return false;
-
-                // The Vortice wrapper takes ownership of the QueryInterface reference without AddRef.
-                using var texture = new ID3D11Texture2D(texturePointer);
-                PublishTexture(bridge, texture);
-                return true;
-            }
-            finally
-            {
-                Marshal.Release(dxgiBuffer);
-            }
-        }
-        finally
-        {
-            Marshal.Release(bufferPointer);
-        }
-        }
-        finally
-        {
-            ReleaseCom(buffer);
-        }
-    }
-
-    private static void PublishTexture(D3D11On12Bridge bridge, ID3D11Texture2D texture)
-    {
-        int entry = bridge.PublishEntry();
-        if (entry == FramePool.NoEntry)
-            return; // the renderer holds every entry: newest-wins drop instead of a stall
-
-        try
-        {
-            bridge.BeginD3D11(entry);
-            bridge.CopyPlanesFrom(texture, entry);
-            bridge.EndD3D11(entry);
-        }
-        catch
-        {
-            bridge.AbandonEntry(entry);
-            throw;
-        }
+        _framesCopied++;
     }
 
     private static IMFMediaSource CreateDeviceSource()
@@ -531,22 +470,11 @@ public sealed partial class MfCameraSource : IVideoSource
         => attributes.SetUnknown(&key, value);
 
     // CsWin32 0.3.x projects COM types as interfaces backed by plain RCWs (verified: the runtime
-    // type is System.__ComObject). Lifetimes use ReleaseComObject; raw pointers cross only the two
-    // hand-declared boundaries (MFEnumDeviceSources, IMFDXGIBuffer vtable).
+    // type is System.__ComObject). Lifetimes use ReleaseComObject; raw pointers cross only the
+    // hand-declared MFEnumDeviceSources boundary and the MfSampleTransfer vtable call.
     private static void ReleaseCom(object com)
     {
         if (com is not null)
             Marshal.ReleaseComObject(com);
-    }
-
-    // Manual vtable call for the single IMFDXGIBuffer slot the capture path needs: vtable[3] is
-    // GetResource in mfobjects.idl order. A negative HRESULT surfaces as a zero handle, so the
-    // caller keeps its boolean contract instead of catching.
-    private static unsafe nint GetDxgiResource(nint buffer, Guid iid)
-    {
-        nint result = 0;
-        nint* vtable = *(nint**)buffer;
-        var getResource = (delegate* unmanaged[Stdcall]<nint, Guid*, nint*, int>)vtable[3];
-        return getResource(buffer, &iid, &result) < 0 ? 0 : result;
     }
 }

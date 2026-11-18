@@ -3,9 +3,10 @@ using OpenVJ.Core.Scene;
 namespace OpenVJ.Desktop.Ui;
 
 /// <summary>
-/// Pure scene surgery for the canvas. One insertion point today: an effect between whatever feeds the output and
-/// the output itself. The new graph is built through <see cref="SceneGraph.Create"/>, so an edit that the engine
-/// would reject is rejected here, by the same validator, instead of reaching the frame loop.
+/// Pure scene surgery for the canvas: every gesture (wire, cut, palette drop, delete, drag) takes a graph and
+/// returns the next one. Arguments are never mutated, and each result is built through
+/// <see cref="SceneGraph.Create"/>, so an edit that the engine would reject is rejected here, by the same
+/// validator, instead of reaching the frame loop.
 /// </summary>
 public static class SceneEdit
 {
@@ -53,6 +54,251 @@ public static class SceneEdit
         for (int i = 0; i < graph.Nodes.Count; i++)
         {
             if (graph.Nodes[i].Kind == NodeKind.Output)
+                return i;
+        }
+
+        return -1;
+    }
+
+    /// <summary>
+    /// [Command] Wires <paramref name="fromId"/> into <paramref name="toPort"/> of <paramref name="toId"/>,
+    /// replacing whatever cable that port carried: one stream per port, so a drop on an occupied port rewires it
+    /// instead of growing a second cable. The same instance comes back when that exact cable is already drawn.
+    /// A drop that would close a cycle throws <see cref="SceneValidationException"/> from the builder, so the
+    /// canvas keeps painting the scene it had instead of a half-wired one.
+    /// </summary>
+    public static SceneGraph Connect(SceneGraph graph, string fromId, string toId, int toPort)
+    {
+        ArgumentNullException.ThrowIfNull(graph);
+        ArgumentException.ThrowIfNullOrEmpty(fromId);
+        ArgumentException.ThrowIfNullOrEmpty(toId);
+
+        int occupied = IndexOfCableOnPort(graph, toId, toPort);
+        if (occupied >= 0 && string.Equals(graph.Edges[occupied].FromInstanceId, fromId, StringComparison.Ordinal))
+            return graph; // the canvas asked for the cable it already draws
+
+        SceneEdge cable = new(fromId, toId, toPort);
+        SceneEdge[] edges = new SceneEdge[occupied >= 0 ? graph.Edges.Count : graph.Edges.Count + 1];
+        for (int i = 0; i < graph.Edges.Count; i++)
+            edges[i] = graph.Edges[i];
+
+        // In place when a cable was replaced, so the untouched cables keep their draw order.
+        if (occupied >= 0)
+            edges[occupied] = cable;
+        else
+            edges[graph.Edges.Count] = cable;
+
+        return SceneGraph.Create(graph.Nodes, edges);
+    }
+
+    /// <summary>
+    /// [Command] Cuts exactly that cable and leaves every other cable on the same port alone. The same instance
+    /// comes back when the cable is not there, so cutting a cable that has already gone is a no-op.
+    /// </summary>
+    public static SceneGraph Disconnect(SceneGraph graph, string fromId, string toId, int toPort)
+    {
+        ArgumentNullException.ThrowIfNull(graph);
+        ArgumentException.ThrowIfNullOrEmpty(fromId);
+        ArgumentException.ThrowIfNullOrEmpty(toId);
+
+        int cut = IndexOfCable(graph, fromId, toId, toPort);
+        if (cut < 0)
+            return graph;
+
+        SceneEdge[] edges = new SceneEdge[graph.Edges.Count - 1];
+        for (int i = 0; i < cut; i++)
+            edges[i] = graph.Edges[i];
+        for (int i = cut + 1; i < graph.Edges.Count; i++)
+            edges[i - 1] = graph.Edges[i];
+
+        return SceneGraph.Create(graph.Nodes, edges);
+    }
+
+    /// <summary>
+    /// [Command] The palette drop on a cable: cuts <paramref name="fromId"/> -> <paramref name="toId"/> and puts
+    /// <paramref name="node"/> in its place, the producer feeding port 0 of the new node and the new node feeding
+    /// the consumer's original port. When that cable is not drawn the node still lands on the port between the
+    /// two endpoints — an unwired merge input is a legal scene, a silently skipped drop is not.
+    /// </summary>
+    public static SceneGraph InsertOnEdge(SceneGraph graph, string fromId, string toId, int toPort, SceneNode node)
+    {
+        ArgumentNullException.ThrowIfNull(graph);
+        ArgumentException.ThrowIfNullOrEmpty(fromId);
+        ArgumentException.ThrowIfNullOrEmpty(toId);
+        ArgumentNullException.ThrowIfNull(node);
+
+        List<SceneNode> nodes = new(graph.Nodes.Count + 1);
+        nodes.AddRange(graph.Nodes);
+        nodes.Add(node);
+
+        int cut = IndexOfCable(graph, fromId, toId, toPort);
+        List<SceneEdge> edges = new(graph.Edges.Count + 2);
+        for (int i = 0; i < graph.Edges.Count; i++)
+        {
+            if (i != cut)
+                edges.Add(graph.Edges[i]);
+        }
+
+        // The producer cable takes the cut cable's slot, the consumer cable goes last: draw order stays stable.
+        edges.Insert(cut < 0 ? edges.Count : cut, new SceneEdge(fromId, node.InstanceId, 0));
+        edges.Add(new SceneEdge(node.InstanceId, toId, toPort));
+
+        return SceneGraph.Create(nodes, edges);
+    }
+
+    /// <summary>
+    /// [Command] Drops one card and every cable that touched it. Removing the only output node is allowed here:
+    /// the editor edits, and the compiler is what refuses a scene with nothing left to present.
+    /// </summary>
+    public static SceneGraph RemoveNode(SceneGraph graph, string instanceId)
+    {
+        ArgumentNullException.ThrowIfNull(graph);
+        ArgumentException.ThrowIfNullOrEmpty(instanceId);
+
+        int removed = IndexOfNode(graph, instanceId);
+        if (removed < 0)
+            return graph;
+
+        List<SceneNode> nodes = new(graph.Nodes.Count - 1);
+        for (int i = 0; i < graph.Nodes.Count; i++)
+        {
+            if (i != removed)
+                nodes.Add(graph.Nodes[i]);
+        }
+
+        List<SceneEdge> edges = new(graph.Edges.Count);
+        for (int i = 0; i < graph.Edges.Count; i++)
+        {
+            SceneEdge edge = graph.Edges[i];
+            if (string.Equals(edge.FromInstanceId, instanceId, StringComparison.Ordinal))
+                continue; // the card produced this stream
+            if (string.Equals(edge.ToInstanceId, instanceId, StringComparison.Ordinal))
+                continue; // the card consumed it
+
+            edges.Add(edge);
+        }
+
+        return SceneGraph.Create(nodes, edges);
+    }
+
+    /// <summary>
+    /// [Command] Pins where the shell draws one card; rank layout only fills in the nodes nobody has dragged.
+    /// Negative coordinates clamp to the origin corner, and the same instance comes back when the pin did not
+    /// move, so a drag that ends where it started does not repaint the canvas.
+    /// </summary>
+    public static SceneGraph MoveNode(SceneGraph graph, string instanceId, double x, double y)
+    {
+        ArgumentNullException.ThrowIfNull(graph);
+        ArgumentException.ThrowIfNullOrEmpty(instanceId);
+
+        int moved = IndexOfNode(graph, instanceId);
+        if (moved < 0)
+            return graph;
+
+        SceneNode node = graph.Nodes[moved];
+        CanvasPosition pinned = new((float)Math.Max(0d, x), (float)Math.Max(0d, y));
+        if (node.Position == pinned)
+            return graph;
+
+        SceneNode[] nodes = new SceneNode[graph.Nodes.Count];
+        for (int i = 0; i < nodes.Length; i++)
+            nodes[i] = graph.Nodes[i];
+        nodes[moved] = node with { Position = pinned };
+
+        return SceneGraph.Create(nodes, graph.Edges);
+    }
+
+    /// <summary>
+    /// [Query] True when a cable from <paramref name="fromId"/> into <paramref name="toId"/> would close a loop:
+    /// the canvas paints the dragged cable red before the drop lands. Walks forward from the consumer, and an
+    /// id the scene does not have answers false, so a drag over a node that just vanished cannot throw mid-paint.
+    /// </summary>
+    public static bool WouldCycle(SceneGraph graph, string fromId, string toId)
+    {
+        ArgumentNullException.ThrowIfNull(graph);
+
+        if (string.IsNullOrEmpty(fromId) || string.IsNullOrEmpty(toId))
+            return false;
+
+        Dictionary<string, int> indexById = new(graph.Nodes.Count, StringComparer.Ordinal);
+        for (int i = 0; i < graph.Nodes.Count; i++)
+            indexById[graph.Nodes[i].InstanceId] = i;
+
+        if (!indexById.TryGetValue(fromId, out int from) || !indexById.TryGetValue(toId, out int to))
+            return false;
+        if (from == to)
+            return true; // a node feeding itself is the shortest loop there is
+
+        List<int>?[] outgoing = new List<int>?[graph.Nodes.Count];
+        for (int i = 0; i < graph.Edges.Count; i++)
+        {
+            int producer = indexById[graph.Edges[i].FromInstanceId];
+            (outgoing[producer] ??= new List<int>(1)).Add(indexById[graph.Edges[i].ToInstanceId]);
+        }
+
+        // Iterative rather than recursive: a long chain of effects must not overflow the stack on a pointer move.
+        bool[] seen = new bool[graph.Nodes.Count];
+        Stack<int> pending = new();
+        seen[to] = true;
+        pending.Push(to);
+        while (pending.Count > 0)
+        {
+            List<int>? consumers = outgoing[pending.Pop()];
+            if (consumers is null)
+                continue; // a sink: nothing downstream of an output but the presenters
+
+            for (int i = 0; i < consumers.Count; i++)
+            {
+                int candidate = consumers[i];
+                if (candidate == from)
+                    return true;
+                if (seen[candidate])
+                    continue;
+
+                seen[candidate] = true;
+                pending.Push(candidate);
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>[Query] Index of one node by instance id, -1 when the scene has no such card.</summary>
+    private static int IndexOfNode(SceneGraph graph, string instanceId)
+    {
+        for (int i = 0; i < graph.Nodes.Count; i++)
+        {
+            if (string.Equals(graph.Nodes[i].InstanceId, instanceId, StringComparison.Ordinal))
+                return i;
+        }
+
+        return -1;
+    }
+
+    /// <summary>[Query] Index of the cable into <paramref name="toPort"/> of <paramref name="toId"/>, -1 when free.</summary>
+    private static int IndexOfCableOnPort(SceneGraph graph, string toId, int toPort)
+    {
+        for (int i = 0; i < graph.Edges.Count; i++)
+        {
+            SceneEdge edge = graph.Edges[i];
+            if (edge.ToPort == toPort && string.Equals(edge.ToInstanceId, toId, StringComparison.Ordinal))
+                return i;
+        }
+
+        return -1;
+    }
+
+    /// <summary>[Query] Index of that exact cable, -1 when it is not drawn (a stale drop, a second cut).</summary>
+    private static int IndexOfCable(SceneGraph graph, string fromId, string toId, int toPort)
+    {
+        for (int i = 0; i < graph.Edges.Count; i++)
+        {
+            SceneEdge edge = graph.Edges[i];
+            if (edge.ToPort != toPort)
+                continue;
+            if (!string.Equals(edge.ToInstanceId, toId, StringComparison.Ordinal))
+                continue;
+            if (string.Equals(edge.FromInstanceId, fromId, StringComparison.Ordinal))
                 return i;
         }
 

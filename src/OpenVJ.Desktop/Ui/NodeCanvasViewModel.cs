@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Windows.Input;
 using OpenVJ.Control.Commands;
+using OpenVJ.Control.Modulation;
 using OpenVJ.Core.Scene;
 using OpenVJ.Plugin.Contract;
 
@@ -30,6 +31,8 @@ public sealed class NodeCanvasViewModel : ObservableObject
     public const double MinimumWidth = 310;
 
     private readonly Action<FrameCommand> _send;
+    private readonly Func<string, IReadOnlyList<Modulator>> _routesFor;
+    private readonly Action<string, IReadOnlyList<Modulator>> _setRoutes;
     private readonly List<IEffect> _catalog = new();
     private SceneGraph _graph = SceneGraph.Empty;
     private NodeParamsViewModel? _params;
@@ -37,9 +40,15 @@ public sealed class NodeCanvasViewModel : ObservableObject
     private double _canvasHeight;
     private int _addedNodes;
 
-    public NodeCanvasViewModel(Action<FrameCommand> send)
+    /// <param name="routesFor">Lookup the parameter popover seeds its LFO editors from; empty when omitted.</param>
+    /// <param name="setRoutes">Sink the popover publishes a node's rebuilt route list to; a no-op when omitted.</param>
+    public NodeCanvasViewModel(Action<FrameCommand> send,
+        Func<string, IReadOnlyList<Modulator>>? routesFor = null,
+        Action<string, IReadOnlyList<Modulator>>? setRoutes = null)
     {
         _send = send ?? throw new ArgumentNullException(nameof(send));
+        _routesFor = routesFor ?? EmptyRoutes;
+        _setRoutes = setRoutes ?? IgnoreRoutes;
         Nodes = new ObservableCollection<NodeViewModel>();
         Edges = Array.Empty<EdgeViewModel>();
         CloseParamsCommand = new RelayCommand(CloseParams);
@@ -197,7 +206,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
     {
         ArgumentNullException.ThrowIfNull(node);
 
-        Params = new NodeParamsViewModel(node, Find(node.EffectId), _send, CloseParams);
+        Params = new NodeParamsViewModel(node, Find(node.EffectId), _send, CloseParams, _routesFor, _setRoutes);
     }
 
     public void CloseParams() => Params = null;
@@ -295,6 +304,13 @@ public sealed class NodeCanvasViewModel : ObservableObject
     }
 
     private string? TitleOf(string effectId) => Find(effectId)?.Title;
+
+    // Defaults for a canvas built without a shell (tests, previews): no routes in, edits nowhere out.
+    private static IReadOnlyList<Modulator> EmptyRoutes(string instanceId) => Array.Empty<Modulator>();
+
+    private static void IgnoreRoutes(string instanceId, IReadOnlyList<Modulator> routes)
+    {
+    }
 
     private IEffect? Find(string effectId)
     {

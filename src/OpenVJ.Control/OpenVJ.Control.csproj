@@ -5,4 +5,14 @@
     <RootNamespace>OpenVJ.Control</RootNamespace>
   </PropertyGroup>
 
+  <!--
+    Transport, modulation and bank/deck state live here, above the scene engine and below the shell.
+    Control -> Core is allowed (both are quarantine-clean); Core never references Control, which is why the
+    modulation hook is an interface declared in Core and implemented here.
+  -->
+  <ItemGroup>
+    <ProjectReference Include="..\OpenVJ.Plugin.Contract\OpenVJ.Plugin.Contract.csproj" />
+    <ProjectReference Include="..\OpenVJ.Core\OpenVJ.Core.csproj" />
+  </ItemGroup>
+
 </Project>

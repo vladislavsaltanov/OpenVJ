@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Windows.Input;
 using OpenVJ.Control.Commands;
+using OpenVJ.Control.Modulation;
 using OpenVJ.Core.Scene;
 using OpenVJ.Plugin.Contract;
 
@@ -13,13 +14,21 @@ namespace OpenVJ.Desktop.Ui;
 /// </summary>
 public sealed class NodeParamsViewModel
 {
-    public NodeParamsViewModel(NodeViewModel node, IEffect? effect, Action<FrameCommand> send, Action close)
+    private readonly Action<string, IReadOnlyList<Modulator>> _setRoutes;
+
+    /// <param name="routesFor">Routes the node already declared; a matching route seeds one LFO editor.</param>
+    /// <param name="setRoutes">Sink for the rebuilt route list. Both default to no-ops so the popover can be
+    /// built without a shell (tests, previews).</param>
+    public NodeParamsViewModel(NodeViewModel node, IEffect? effect, Action<FrameCommand> send, Action close,
+        Func<string, IReadOnlyList<Modulator>>? routesFor = null,
+        Action<string, IReadOnlyList<Modulator>>? setRoutes = null)
     {
         ArgumentNullException.ThrowIfNull(node);
         ArgumentNullException.ThrowIfNull(send);
 
         Node = node;
         Title = node.Title;
+        _setRoutes = setRoutes ?? IgnoreRoutes;
         CloseCommand = new RelayCommand(close);
 
         List<ParamViewModel> parameters = new();
@@ -31,7 +40,10 @@ public sealed class NodeParamsViewModel
                 EffectParam declaration = effect.Params[i];
                 int width = ParamValue.SlotCountOf(declaration.Type);
                 if (width > 0 && !declaration.AutoDriven)
-                    parameters.Add(ParamViewModel.Create(node.Slot, slot, declaration, node.Params, send));
+                {
+                    parameters.Add(ParamViewModel.Create(node.Slot, slot, declaration, node.Params, send,
+                        node.InstanceId, routesFor));
+                }
 
                 slot += width; // auto-driven slots stay addressable even though they have no control
             }
@@ -42,6 +54,13 @@ public sealed class NodeParamsViewModel
         Hint = effect is null
             ? "У этого узла нет параметров"
             : HasParams ? string.Empty : "Нет редактируемых параметров";
+
+        // One subscription per float param: any LFO edit republishes the node's whole route list.
+        for (int i = 0; i < parameters.Count; i++)
+        {
+            if (parameters[i].Lfo is { } lfo)
+                lfo.ModulationsChanged += PublishRoutes;
+        }
     }
 
     public NodeViewModel Node { get; }
@@ -58,12 +77,33 @@ public sealed class NodeParamsViewModel
     public bool HasHint => Hint.Length > 0;
 
     public ICommand CloseCommand { get; }
+
+    /// <summary>
+    /// [Command] Rebuilds this node's routes from the enabled LFO editors and hands them to the shell as one
+    /// immutable list; a node with every LFO off publishes an empty list, which removes its entry.
+    /// </summary>
+    private void PublishRoutes()
+    {
+        List<Modulator> routes = new();
+        for (int i = 0; i < Params.Count; i++)
+        {
+            if (Params[i].Lfo is { Enabled: true } lfo)
+                routes.Add(lfo.ToModulator());
+        }
+
+        _setRoutes(Node.InstanceId, routes);
+    }
+
+    private static void IgnoreRoutes(string instanceId, IReadOnlyList<Modulator> routes)
+    {
+    }
 }
 
 /// <summary>
 /// One declared parameter as a control: slider for Float, ComboBox for Enum, CheckBox for Toggle and labelled numeric
 /// fields for Vec2/Vec3/Color. Every edit is a <see cref="CommandKind.SetParam"/> command, so the render thread owns
-/// the apply point.
+/// the apply point. A Float also owns an <see cref="LfoViewModel"/> — the only type the LFO lane drives in this
+/// slice.
 /// </summary>
 public sealed class ParamViewModel : ObservableObject
 {
@@ -77,7 +117,7 @@ public sealed class ParamViewModel : ObservableObject
     private bool _isChecked;
 
     private ParamViewModel(int nodeSlot, int slot, EffectParam declaration, ParamValue current,
-        Action<FrameCommand> send)
+        Action<FrameCommand> send, LfoViewModel? lfo)
     {
         _send = send;
         _nodeSlot = nodeSlot;
@@ -85,6 +125,7 @@ public sealed class ParamViewModel : ObservableObject
 
         Title = declaration.Title;
         Type = declaration.Type;
+        Lfo = lfo;
         _min = MathF.Min(declaration.Min, declaration.Max);
         _max = MathF.Max(declaration.Min, declaration.Max);
         Min = _min;
@@ -114,6 +155,11 @@ public sealed class ParamViewModel : ObservableObject
     public bool ShowToggle => Type == ParamType.Toggle;
 
     public bool ShowVector => Components.Count > 0;
+
+    /// <summary>Editor of this parameter's LFO route; null for every type the lane does not drive.</summary>
+    public LfoViewModel? Lfo { get; }
+
+    public bool HasLfo => Lfo is not null;
 
     public IReadOnlyList<string> Options { get; }
 
@@ -164,10 +210,14 @@ public sealed class ParamViewModel : ObservableObject
 
     /// <summary>
     /// [Query] Builds the control for one declaration, seeded from the node's override or the declared default, at
-    /// the declaration's flattened slot so a vector component is addressable on its own.
+    /// the declaration's flattened slot so a vector component is addressable on its own. A Float also gets its LFO
+    /// editor, seeded from the route the node already declares for that address.
     /// </summary>
+    /// <param name="instanceId">Node instance id, the first half of the LFO target address.</param>
+    /// <param name="routesFor">Lookup of the node's declared routes; null means "no modulation yet".</param>
     public static ParamViewModel Create(int nodeSlot, int slot, EffectParam declaration,
-        IReadOnlyDictionary<string, ParamValue> overrides, Action<FrameCommand> send)
+        IReadOnlyDictionary<string, ParamValue> overrides, Action<FrameCommand> send,
+        string instanceId = "", Func<string, IReadOnlyList<Modulator>>? routesFor = null)
     {
         ArgumentNullException.ThrowIfNull(declaration);
         ArgumentNullException.ThrowIfNull(send);
@@ -175,7 +225,15 @@ public sealed class ParamViewModel : ObservableObject
         ParamValue current = overrides is not null && overrides.TryGetValue(declaration.Id, out ParamValue stored)
             ? stored
             : ParamLayout.ToParamValue(declaration.Default);
-        return new ParamViewModel(nodeSlot, slot, declaration, current, send);
+
+        LfoViewModel? lfo = null;
+        if (declaration.Type == ParamType.Float)
+        {
+            string address = instanceId + "/" + declaration.Id;
+            lfo = new LfoViewModel(address, SeedRoute(routesFor, instanceId, address));
+        }
+
+        return new ParamViewModel(nodeSlot, slot, declaration, current, send, lfo);
     }
 
     /// <summary>[Query] Option labels: the blend-mode enum by name where the contract defines it, ordinal otherwise.</summary>
@@ -200,6 +258,24 @@ public sealed class ParamViewModel : ObservableObject
     /// <summary>[Query] Declared option count, clamped: an Enum with a wild range still renders a usable list.</summary>
     private static int EnumCount(EffectParam declaration)
         => Math.Clamp((int)MathF.Round(MathF.Abs(declaration.Max - declaration.Min)) + 1, 1, 16);
+
+    /// <summary>[Query] The route already declared for this address, or null; the first component-0 match wins.</summary>
+    private static Modulator? SeedRoute(Func<string, IReadOnlyList<Modulator>>? routesFor, string instanceId,
+        string address)
+    {
+        if (routesFor is null || instanceId.Length == 0)
+            return null;
+
+        IReadOnlyList<Modulator> routes = routesFor(instanceId);
+        for (int i = 0; i < routes.Count; i++)
+        {
+            Modulator route = routes[i];
+            if (route.Component == 0 && string.Equals(route.TargetAddress, address, StringComparison.Ordinal))
+                return route;
+        }
+
+        return null;
+    }
 
     private static IReadOnlyList<ParamComponentViewModel> CreateComponents(int nodeSlot, int slot,
         EffectParam declaration, ParamValue current, Action<FrameCommand> send)
@@ -256,4 +332,151 @@ public sealed class ParamComponentViewModel : ObservableObject
                 _send(new FrameCommand(CommandKind.SetParam, _nodeSlot, _slot, parsed, float.NaN));
         }
     }
+}
+
+/// <summary>
+/// The LFO lane of one Float parameter (spec §7.3): shape, tempo sync, rate and depth of the single route that
+/// addresses <c>"{instanceId}/{paramId}"</c>. Every setter raises <see cref="ModulationsChanged"/>, which makes the
+/// owning popover rebuild the node's route list and publish it as one immutable table.
+/// </summary>
+public sealed class LfoViewModel : ObservableObject
+{
+    private const double RateFloor = 0.01;
+    private const double RateCeiling = 20.0;
+    private const double DepthFloor = 0.0;
+    private const double DepthCeiling = 1.0;
+
+    /// <summary>Shape labels in <see cref="LfoShape"/> declaration order, so the index is the enum value.</summary>
+    private static readonly string[] ShapeNames = ["Синус", "Треугольник", "Пила", "Квадрат", "Шум"];
+
+    private readonly string _targetAddress;
+    private bool _enabled;
+    private int _shapeIndex;
+    private bool _tempoSynced = true;
+    private double _rate = 1.0;
+    private double _depth = 0.25;
+
+    /// <param name="targetAddress">Route address, <c>"{instanceId}/{paramId}"</c>.</param>
+    /// <param name="seed">Route the node already declares for this address; null starts the lane switched off.</param>
+    public LfoViewModel(string targetAddress, Modulator? seed = null)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(targetAddress);
+
+        _targetAddress = targetAddress;
+        ToggleCommand = new RelayCommand(() => Enabled = !Enabled);
+        TempoCommand = new RelayCommand(() => TempoSynced = !TempoSynced);
+
+        if (seed is null)
+            return;
+
+        _enabled = true;
+        _shapeIndex = Math.Clamp((int)seed.Shape, 0, ShapeNames.Length - 1);
+        _tempoSynced = seed.TempoSynced;
+        _rate = ClampRate(seed.RateHz);
+        _depth = ClampDepth(seed.Depth);
+    }
+
+    /// <summary>Raised by every setter: the popover own the route list, the lane only describes its entry.</summary>
+    public event Action? ModulationsChanged;
+
+    public string TargetAddress => _targetAddress;
+
+    public IReadOnlyList<string> Shapes => ShapeNames;
+
+    /// <summary>[Command] The <c>LFO</c> chip: an enabled lane emits one route on the next publish.</summary>
+    public ICommand ToggleCommand { get; }
+
+    /// <summary>[Command] The <c>темп</c> chip: rate reads as cycles per beat instead of hertz.</summary>
+    public ICommand TempoCommand { get; }
+
+    public bool Enabled
+    {
+        get => _enabled;
+        set
+        {
+            if (SetProperty(ref _enabled, value))
+                RaiseChanged();
+        }
+    }
+
+    /// <summary>Index into <see cref="Shapes"/>; clamped so a slider or a stale preset cannot address a shape.</summary>
+    public int ShapeIndex
+    {
+        get => _shapeIndex;
+        set
+        {
+            if (SetProperty(ref _shapeIndex, Math.Clamp(value, 0, ShapeNames.Length - 1)))
+                RaiseChanged();
+        }
+    }
+
+    public bool TempoSynced
+    {
+        get => _tempoSynced;
+        set
+        {
+            if (!SetProperty(ref _tempoSynced, value))
+                return;
+
+            OnPropertyChanged(nameof(RateLabel));
+            RaiseChanged();
+        }
+    }
+
+    /// <summary>Rate in hertz, or cycles per beat while <see cref="TempoSynced"/>; clamped to 0.01..20.</summary>
+    public double Rate
+    {
+        get => _rate;
+        set
+        {
+            if (!SetProperty(ref _rate, ClampRate(value)))
+                return;
+
+            OnPropertyChanged(nameof(RateText));
+            RaiseChanged();
+        }
+    }
+
+    /// <summary>Depth 0..1; the engine scales it by half the declared range around the parameter value.</summary>
+    public double Depth
+    {
+        get => _depth;
+        set
+        {
+            if (!SetProperty(ref _depth, ClampDepth(value)))
+                return;
+
+            OnPropertyChanged(nameof(DepthText));
+            RaiseChanged();
+        }
+    }
+
+    public double RateMinimum => RateFloor;
+
+    public double RateMaximum => RateCeiling;
+
+    public double DepthMinimum => DepthFloor;
+
+    public double DepthMaximum => DepthCeiling;
+
+    /// <summary>[Query] Slider readout, invariant culture like every other numeric label in the shell.</summary>
+    public string RateText => _rate.ToString("F2", CultureInfo.InvariantCulture);
+
+    /// <summary>[Query] The <c>35 %</c> label next to the depth slider.</summary>
+    public string DepthText => (_depth * 100d).ToString("F0", CultureInfo.InvariantCulture) + " %";
+
+    /// <summary>[Query] Unit of the rate slider: the beat grid or the render clock.</summary>
+    public string RateLabel => _tempoSynced ? "цикл/такт" : "Гц";
+
+    /// <summary>[Query] This lane as one route; component 0 is the only component a Float has.</summary>
+    public Modulator ToModulator()
+        => new(_targetAddress, (LfoShape)_shapeIndex, _rate, (float)_depth, _tempoSynced, 0);
+
+    private static double ClampRate(double value)
+        => double.IsFinite(value) ? Math.Clamp(value, RateFloor, RateCeiling) : RateFloor;
+
+    private static double ClampDepth(double value)
+        => double.IsFinite(value) ? Math.Clamp(value, DepthFloor, DepthCeiling) : DepthFloor;
+
+    private void RaiseChanged() => ModulationsChanged?.Invoke();
 }

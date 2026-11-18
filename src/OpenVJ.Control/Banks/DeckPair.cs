@@ -1,0 +1,372 @@
+using OpenVJ.Control.Commands;
+using OpenVJ.Control.Modulation;
+using OpenVJ.Control.Transport;
+using OpenVJ.Core.Scene;
+using OpenVJ.Plugin.Contract;
+
+namespace OpenVJ.Control.Banks;
+
+/// <summary>
+/// The A/B output stage (spec §12.3): two independent decks over one compiler, each with its own scheduler and
+/// modulation matrix, blended through the crossfader. The sleeping deck is never executed — zero passes, zero
+/// rentals, no mask, no history — so a bank switch is a load off air plus a fader move.
+/// <para>
+/// Every mutator runs on the render thread at the frame boundary; getters publish safe snapshots for the UI
+/// thread. Parameter and bypass commands stage a cloned node and are compiled once per frame in
+/// <see cref="FlushEdits"/>, so a slider drag costs one rebuild per frame instead of one per tick.
+/// </para>
+/// </summary>
+public sealed class DeckPair : IDisposable
+{
+    private readonly SceneCompiler _compiler;
+    private readonly ITransportClock _clock;
+    private readonly DeckSlot _a;
+    private readonly DeckSlot _b;
+
+    /// <summary>Banks this pair has been shown, in first-successful-load order: <see cref="CommandKind.SelectBank"/> addresses this list.</summary>
+    private readonly List<SceneBank> _banks = new();
+
+    private int _editDeck;
+    private float _crossfader;
+    private bool _disposed;
+
+    public DeckPair(SceneCompiler compiler, ITransportClock clock)
+    {
+        _compiler = compiler ?? throw new ArgumentNullException(nameof(compiler));
+        _clock = clock ?? throw new ArgumentNullException(nameof(clock));
+
+        _a = new DeckSlot(compiler, clock);
+        _b = new DeckSlot(compiler, clock);
+    }
+
+    public Deck EditDeck => Volatile.Read(ref _editDeck) == 0 ? Deck.A : Deck.B;
+
+    /// <summary>[Query] The deck the A/B fader lets through right now.</summary>
+    public float Crossfader => Volatile.Read(ref _crossfader);
+
+    /// <summary>[Query] True when either awake deck wants the person mask; a sleeping deck costs nothing.</summary>
+    public bool RequiresPersonMask =>
+        (!IsSleeping(Deck.A) && _a.Scheduler.Plan.RequiresPersonMask)
+        || (!IsSleeping(Deck.B) && _b.Scheduler.Plan.RequiresPersonMask);
+
+    /// <summary>[Query] Deepest history ring the awake decks read; 0 means no node samples history this frame.</summary>
+    public int HistoryFramesRequired => Math.Max(
+        IsSleeping(Deck.A) ? 0 : _a.Scheduler.Plan.HistoryFramesRequired,
+        IsSleeping(Deck.B) ? 0 : _b.Scheduler.Plan.HistoryFramesRequired);
+
+    /// <summary>[Command] Chooses the deck that parameter and bypass commands edit.</summary>
+    public void SetEditDeck(Deck deck) => Volatile.Write(ref _editDeck, deck == Deck.B ? 1 : 0);
+
+    /// <summary>
+    /// [Command] Compiles the bank and binds its routes atomically. A bank the engine rejects keeps the previous
+    /// one running and is logged: a bad preset must not black a deck out.
+    /// </summary>
+    public void Load(Deck deck, SceneBank bank)
+    {
+        ArgumentNullException.ThrowIfNull(bank);
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        DeckSlot slot = SlotOf(deck);
+        try
+        {
+            slot.Scheduler.Apply(bank.Graph);
+        }
+        catch (Exception exception)
+        {
+            // A bank is user data: compiling it or instantiating an effect can fail, and the show must survive.
+            _compiler.Host.Log($"bank '{bank.Id}' rejected, keeping the previous one: {exception.Message}");
+            return;
+        }
+
+        slot.Matrix.SetModulators(bank.Graph, _compiler.Registry.All, bank.Modulators ?? Array.Empty<Modulator>());
+        slot.AppliedGraph = bank.Graph;
+        Volatile.Write(ref slot.Graph, bank.Graph);
+        Volatile.Write(ref slot.Bank, bank);
+        slot.EditsPending = false; // the loaded bank replaces whatever was staged for the old one
+
+        Remember(bank);
+    }
+
+    /// <summary>[Query] The bank last loaded into <paramref name="deck"/>, or null before the first successful load.</summary>
+    public SceneBank? BankOf(Deck deck)
+    {
+        DeckSlot slot = SlotOf(deck);
+        return Volatile.Read(ref slot.Bank);
+    }
+
+    /// <summary>
+    /// [Query] The graph that deck renders — the same node order the scheduler walks, so a node index is an
+    /// address. Edits are staged here before <see cref="FlushEdits"/> compiles them.
+    /// </summary>
+    public SceneGraph GraphOf(Deck deck)
+    {
+        DeckSlot slot = SlotOf(deck);
+        return Volatile.Read(ref slot.Graph);
+    }
+
+    /// <summary>[Command] Moves the fader; the extremes put the inaudible deck to sleep.</summary>
+    public void SetCrossfader(float value)
+    {
+        if (float.IsNaN(value))
+            return; // a NaN fader would leave both decks awake at an undefined level
+
+        Volatile.Write(ref _crossfader, Math.Clamp(value, 0f, 1f));
+    }
+
+    /// <summary>[Query] True when the fader sits exactly on the other deck and this one is not executed at all.</summary>
+    public bool IsSleeping(Deck deck) => deck == Deck.A ? Crossfader >= 1f : Crossfader <= 0f;
+
+    /// <summary>[Query] Deck gain: <c>1 - crossfader</c> for A, <c>crossfader</c> for B.</summary>
+    public float LevelFor(Deck deck) => deck == Deck.A ? 1f - Crossfader : Crossfader;
+
+    /// <summary>
+    /// [Command] Applies one queued command: parameter and bypass edits address the edit deck (staged for
+    /// <see cref="FlushEdits"/>), tap tempo the clock, and the transport kinds the fader and the deck choice.
+    /// False when the command names nothing this pair can do.
+    /// </summary>
+    public bool ApplyCommand(in FrameCommand command)
+    {
+        if (_disposed)
+            return false;
+
+        switch (command.Kind)
+        {
+            case CommandKind.TapTempo:
+                _clock.Tap();
+                return true;
+            case CommandKind.SetCrossfader:
+                SetCrossfader(command.Value);
+                return true;
+            case CommandKind.SelectDeck:
+                if (command.Slot is not (0 or 1))
+                    return false;
+                SetEditDeck(command.Slot == 0 ? Deck.A : Deck.B);
+                return true;
+            case CommandKind.SelectBank:
+                return SelectBank(command.Slot);
+            case CommandKind.SetParam:
+            case CommandKind.SetBypass:
+                return StageEdit(SlotOf(EditDeck), in command);
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>[Command] Compiles the staged edits of both decks once for this frame.</summary>
+    public void FlushEdits()
+    {
+        if (_disposed)
+            return;
+
+        Flush(_a);
+        Flush(_b);
+    }
+
+    /// <summary>
+    /// [Command] Draws both awake decks into <paramref name="target"/> and returns false when neither produced a
+    /// texture. One awake deck writes the target directly; two are blended, port 1 flat, port 2 at the fader level.
+    /// </summary>
+    public bool Render(in FrameContext ctx, IRenderContext render, ISourceFrameProvider sources, GpuTextureRef target)
+    {
+        ArgumentNullException.ThrowIfNull(render);
+        ArgumentNullException.ThrowIfNull(sources);
+
+        float crossfader = Crossfader;
+        bool awakeA = crossfader < 1f;
+        bool awakeB = crossfader > 0f;
+
+        GpuTextureRef a = awakeA ? _a.Scheduler.Execute(in ctx, render, sources) : default;
+        GpuTextureRef b = awakeB ? _b.Scheduler.Execute(in ctx, render, sources) : default;
+
+        if (awakeA && awakeB)
+        {
+            Span<GpuTextureRef> inputs = stackalloc GpuTextureRef[2];
+            int count = 0;
+            if (a.IsValid)
+                inputs[count++] = a;
+            if (b.IsValid)
+                inputs[count++] = b;
+            if (count == 0)
+                return false;
+
+            // A deck with no usable output this frame narrows the span instead of handing Merge a dead texture:
+            // the show keeps the deck that can present.
+            render.Merge(target, inputs[..count], BlendMode.Normal, crossfader, swapInputs: false);
+            return true;
+        }
+
+        GpuTextureRef single = awakeA ? a : b;
+        if (!single.IsValid)
+            return false;
+
+        render.Blit(single, target);
+        return true;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+
+        _disposed = true;
+        _a.Scheduler.Dispose();
+        _b.Scheduler.Dispose();
+        _banks.Clear();
+    }
+
+    private DeckSlot SlotOf(Deck deck) => deck == Deck.B ? _b : _a;
+
+    /// <summary>[Command] Resolves a bank index; a rejected bank keeps the previous one, as <see cref="Load"/> documents.</summary>
+    private bool SelectBank(int index)
+    {
+        if ((uint)index >= (uint)_banks.Count)
+            return false;
+
+        Load(EditDeck, _banks[index]);
+        return true;
+    }
+
+    /// <summary>[Command] Stages one node edit into a clone and validates the result before it becomes the model.</summary>
+    private bool StageEdit(DeckSlot slot, in FrameCommand command)
+    {
+        SceneGraph graph = slot.Graph;
+        IReadOnlyList<SceneNode> nodes = graph.Nodes;
+        if ((uint)command.Slot >= (uint)nodes.Count)
+            return false;
+
+        SceneNode node = nodes[command.Slot];
+        SceneNode edited = command.Kind == CommandKind.SetBypass
+            ? node with { Enabled = command.Value >= 0.5f }
+            : WithParam(node, command.ParamIndex, command.Value, command.Value2);
+        if (edited == node)
+            return false;
+
+        SceneNode[] copy = new SceneNode[nodes.Count];
+        for (int i = 0; i < copy.Length; i++)
+            copy[i] = i == command.Slot ? edited : nodes[i];
+
+        SceneGraph next;
+        try
+        {
+            next = SceneGraph.Create(copy, graph.Edges);
+        }
+        catch (SceneValidationException)
+        {
+            return false; // an edit that invalidates the graph is dropped: the running scene keeps rendering
+        }
+
+        Volatile.Write(ref slot.Graph, next);
+        slot.EditsPending = true;
+        return true;
+    }
+
+    private void Flush(DeckSlot slot)
+    {
+        if (!slot.EditsPending)
+            return;
+
+        slot.EditsPending = false;
+        SceneGraph staged = slot.Graph;
+        try
+        {
+            slot.Scheduler.Apply(staged);
+            slot.AppliedGraph = staged;
+        }
+        catch (Exception exception)
+        {
+            // The staged edit cannot render: put the model back on what is actually scheduled, so an address the
+            // UI shows always names a live node.
+            _compiler.Host.Log($"edit rejected, keeping the previous scene: {exception.Message}");
+            Volatile.Write(ref slot.Graph, slot.AppliedGraph);
+        }
+    }
+
+    private void Remember(SceneBank bank)
+    {
+        for (int i = 0; i < _banks.Count; i++)
+        {
+            if (!string.Equals(_banks[i].Id, bank.Id, StringComparison.Ordinal))
+                continue;
+            _banks[i] = bank; // same identity, refreshed content: the index a playlist holds stays valid
+            return;
+        }
+
+        _banks.Add(bank);
+    }
+
+    /// <summary>
+    /// [Query] One node with one uniform slot replaced. <paramref name="slot"/> addresses the node's flattened
+    /// declaration slots (Float = 1, Vec2 = 2, ...); a <see cref="float.NaN"/> second value leaves the sibling
+    /// component untouched. Same mapping the desktop shell used before the deck split.
+    /// </summary>
+    private SceneNode WithParam(SceneNode node, int slot, float value, float second)
+    {
+        if (!_compiler.Registry.TryGet(node.EffectId, out IEffect effect))
+            return node;
+
+        int first = 0;
+        for (int i = 0; i < effect.Params.Count; i++)
+        {
+            EffectParam declaration = effect.Params[i];
+            int width = ParamValue.SlotCountOf(declaration.Type);
+            if (width == 0)
+                continue; // Texture/Curve carry no uniform slot
+
+            int component = slot - first;
+            bool addresses = component >= 0 && component < width;
+            first += width;
+            if (!addresses)
+                continue;
+
+            ParamValue current = node.Params.TryGetValue(declaration.Id, out ParamValue stored)
+                ? stored
+                : ParamLayout.ToParamValue(declaration.Default);
+            ParamValue updated = ReplaceComponent(current, component, value, second, width);
+            if (updated == current)
+                return node;
+
+            Dictionary<string, ParamValue> parameters = new(node.Params.Count + 1, StringComparer.Ordinal);
+            foreach (KeyValuePair<string, ParamValue> pair in node.Params)
+                parameters[pair.Key] = pair.Value;
+            parameters[declaration.Id] = updated;
+            return node with { Params = parameters };
+        }
+
+        return node; // the slot addresses nothing this effect declares
+    }
+
+    private static ParamValue ReplaceComponent(ParamValue current, int component, float value, float second, int width)
+    {
+        bool hasSecond = !float.IsNaN(second);
+        return component switch
+        {
+            0 => new ParamValue(value, hasSecond && width > 1 ? second : current.Y, current.Z, current.W),
+            1 => new ParamValue(current.X, value, current.Z, current.W),
+            2 => new ParamValue(current.X, current.Y, value, current.W),
+            _ => new ParamValue(current.X, current.Y, current.Z, value),
+        };
+    }
+
+    /// <summary>One deck's live state: scheduler, routes, the model the UI edits and the graph actually scheduled.</summary>
+    private sealed class DeckSlot
+    {
+        public DeckSlot(SceneCompiler compiler, ITransportClock clock)
+        {
+            Scheduler = new GraphScheduler(compiler);
+            Matrix = new ModulationMatrix(clock);
+            Scheduler.Modulator = Matrix;
+        }
+
+        public GraphScheduler Scheduler { get; }
+
+        public ModulationMatrix Matrix { get; }
+
+        // Published to the UI thread with Volatile; only the render thread writes them.
+        public SceneGraph Graph = SceneGraph.Empty;
+        public SceneBank? Bank;
+
+        // Render-thread only.
+        public SceneGraph AppliedGraph = SceneGraph.Empty;
+        public bool EditsPending;
+    }
+}

@@ -1,11 +1,15 @@
 ﻿using System.Diagnostics;
+using OpenVJ.Control.Banks;
 using OpenVJ.Control.Commands;
+using OpenVJ.Control.Modulation;
+using OpenVJ.Control.Transport;
 using OpenVJ.Core.Capture;
 using OpenVJ.Core.Inference;
 using OpenVJ.Core.Scene;
 using OpenVJ.Effects;
 using OpenVJ.Inference;
 using OpenVJ.Platform.Win.Capture;
+using OpenVJ.Platform.Win.Decode;
 using OpenVJ.Plugin.Contract;
 
 namespace OpenVJ.Desktop.Rendering;
@@ -66,6 +70,21 @@ internal sealed class ViewportSession : IDisposable
             _loop.ToggleStress();
 
         _loop.Start();
+
+        // Probe harness (spec §9.1): OPENVJ_OPEN_FILE=<path> imports a file at startup, so an automated run proves
+        // the decode path with a pixel probe instead of a click. A file that cannot be decoded keeps the camera.
+        if (Environment.GetEnvironmentVariable("OPENVJ_OPEN_FILE") is { Length: > 0 } filePath)
+        {
+            try
+            {
+                OpenFile(filePath);
+                _loop.RequestScene(SceneRenderer.CreateFileScene(filePath));
+            }
+            catch (Exception exception)
+            {
+                Trace.WriteLine($"[file] import failed, keeping the camera: {exception.Message}");
+            }
+        }
     }
 
     public void RequestResize(int width, int height) => _loop.RequestResize(width, height);
@@ -79,8 +98,49 @@ internal sealed class ViewportSession : IDisposable
     /// <summary>[Query] Declarations the session registered; the palette lists exactly what the engine can run.</summary>
     public IReadOnlyList<IEffect> Effects => _registry.All;
 
+    /// <summary>[Query] The clock every tempo-dependent consumer reads; the UI mirrors BPM and beat state from it.</summary>
+    public ITransportClock Transport => _scene.Transport;
+
+    /// <summary>[Query] Bank grid in slot order, so a pad index is a bank index.</summary>
+    public IReadOnlyList<SceneBank> Banks => _scene.Banks;
+
+    /// <summary>[Query] Deck the shell edits and the canvas draws.</summary>
+    public Deck EditDeck => _scene.EditDeck;
+
+    /// <summary>
+    /// [Command] UI thread: replaces the LFO routes of the edited deck. The engine applies the immutable list at the
+    /// next frame boundary; an address that names nothing is dropped there instead of throwing.
+    /// </summary>
+    public void SetModulators(IReadOnlyList<Modulator> modulators) => _scene.SetModulators(modulators);
+
     /// <summary>[Command] Freezes or resumes the frame loop; the last presented frame stays on screen meanwhile.</summary>
     public void SetPaused(bool paused) => _loop.Paused = paused;
+
+    /// <summary>
+    /// [Command] Opens a video file as the live source (spec §9.1) and throws when it cannot be decoded, so the shell
+    /// can report it instead of showing a black frame. The decoder borrows this session's pool and bridge.
+    /// </summary>
+    public void OpenFile(string path)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+
+        MfVideoFileSource source = new(_bridge, path);
+        try
+        {
+            RunDetached(() => source.StartAsync(SourceSettings.Default720p, CancellationToken.None));
+        }
+        catch
+        {
+            RunDetached(() => source.DisposeAsync().AsTask());
+            throw;
+        }
+
+        _loop.SetFileSource(source, SceneRenderer.FileSourceId(path));
+    }
+
+    /// <summary>[Command] Stops the decoder; the camera (or the generator) takes the viewport back.</summary>
+    public void CloseFile() => _loop.CloseFile();
 
     /// <summary>[Command] Hands a new scene to the render thread (a palette insertion), applied between frames.</summary>
     public void SetScene(SceneGraph graph) => _loop.RequestScene(graph);

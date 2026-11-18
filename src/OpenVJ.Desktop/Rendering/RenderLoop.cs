@@ -14,7 +14,7 @@ namespace OpenVJ.Desktop.Rendering;
 /// <param name="MaskProvider">Mask provider name ("DmlExecutionProvider"); empty while inactive.</param>
 /// <param name="StressMs">Stress-chain issue time; null while the chain is off.</param>
 internal readonly record struct FrameMetrics(double Fps, double MsAvg, double MsP95, long AllocBytesPerFrame,
-    string SourceSuffix, double? MaskHertz, string MaskProvider, double? StressMs);
+    string SourceSuffix, double? MaskHertz, string MaskProvider, double? StressMs, double Bpm, string DeckText);
 
 /// <summary>
 /// Frame loop on its own MTA thread: BeginFrame -> scene DAG (or capture CONV) -> Present -> EndFrame.
@@ -57,8 +57,16 @@ internal sealed class RenderLoop : IDisposable
 
     private GpuTextureRef _frameTexture;
     private GpuTextureRef _sourceTexture;
+
+    /// <summary>Decode target of the video file source; a separate slot so a camera frame is never overwritten.</summary>
+    private GpuTextureRef _fileTexture;
+
     private long _pendingResize;
     private SceneGraph? _pendingScene;
+    private IVideoSource? _fileSource;
+    private IVideoSource? _pendingFileSource;
+    private string _fileSourceId = string.Empty;
+    private bool _closeFileRequested;
     private volatile bool _paused;
     private long _frameIndex;
     private long _lastAllocBytes;
@@ -67,7 +75,7 @@ internal sealed class RenderLoop : IDisposable
     private int _ringIndex;
     private int _ringCount;
     private double _windowStart;
-    private bool _hasCapture;
+    private bool _hasInput;
 
     // Temporary diagnostic buffer (OPENVJ_PROBE): 16x16 RGB readback of the source and the composite.
     private readonly byte[]? _probeRgb =
@@ -137,6 +145,21 @@ internal sealed class RenderLoop : IDisposable
         Interlocked.Exchange(ref _pendingScene, graph);
     }
 
+    /// <summary>
+    /// [Command] Swaps in a video-file source (spec §9.1) at the next frame boundary; the previous decoder is disposed
+    /// off the render thread. While a file plays it owns the shared pool and the camera is not pulled.
+    /// </summary>
+    public void SetFileSource(IVideoSource? source, string sourceId)
+    {
+        _fileSourceId = source is null ? string.Empty : sourceId;
+        IVideoSource? previous = Interlocked.Exchange(ref _pendingFileSource, source);
+        if (previous is not null && !ReferenceEquals(previous, source))
+            DisposeDetached(previous);
+    }
+
+    /// <summary>[Command] Stops decoding the current file; the scene keeps its last frame until the node goes away.</summary>
+    public void CloseFile() => SetFileSource(null, string.Empty);
+
     /// <summary>Signals the loop and waits up to 2 s for the render thread to leave the frame.</summary>
     public void Stop()
     {
@@ -175,20 +198,32 @@ internal sealed class RenderLoop : IDisposable
             FrameContext ctx = new(frameNumber, clock.Elapsed.TotalSeconds);
             IRenderContext render = _backend.BeginFrame();
             VideoFrame frame = default;
+            VideoFrame fileFrame = default;
+            IVideoSource? fileSource = _fileSource;
             bool acquired = false;
+            bool fileAcquired = false;
             try
             {
-                // Non-blocking pull (spec §6.1): a slow renderer drops frames on the capture side only.
-                acquired = _source is not null && _source.TryAcquireLatestFrame(out frame);
+                // One producer feeds the shared pool at a time: while a file plays, the camera is not pulled.
+                acquired = fileSource is null && _source is not null && _source.TryAcquireLatestFrame(out frame);
                 if (acquired && frame.IsValid)
                 {
                     ConvertFrame(frame);
-                    _hasCapture = true;
+                    _hasInput = true;
                     PublishSceneSources();
                 }
 
+                // Non-blocking pull (spec §6.1): a slow renderer drops frames on the decoder side only.
+                fileAcquired = fileSource is not null && fileSource.TryAcquireLatestFrame(out fileFrame);
+                if (fileAcquired && fileFrame.IsValid)
+                {
+                    _backend.BlitExternal(WrapPlane(fileFrame.Texture), _fileTexture);
+                    _hasInput = true;
+                    _scene?.SetSource(_fileSourceId, _fileTexture);
+                }
+
                 // History 0 is the raw input: the scene overwrites the presentation target later in this frame.
-                _backend.SetCurrentInput(_sourceTexture);
+                _backend.SetCurrentInput(fileSource is null ? _sourceTexture : _fileTexture);
 
                 RenderSceneOrPlasma(ctx, render);
 
@@ -212,6 +247,8 @@ internal sealed class RenderLoop : IDisposable
                 // Spec §5: the pool entry stays busy until the frame has been submitted and presented.
                 if (acquired && _source is not null)
                     _source.ReleaseFrame(frame);
+                if (fileAcquired && fileSource is not null)
+                    fileSource.ReleaseFrame(fileFrame);
             }
 
             RecordFrame(clock, frameStart);
@@ -224,6 +261,10 @@ internal sealed class RenderLoop : IDisposable
         _frameTexture = default;
         _backend.ReleaseTexture(_sourceTexture);
         _sourceTexture = default;
+        _backend.ReleaseTexture(_fileTexture);
+        _fileTexture = default;
+        if (_fileSource is { } file)
+            DisposeDetached(file);
     }
 
     /// <summary>
@@ -234,12 +275,14 @@ internal sealed class RenderLoop : IDisposable
     /// </summary>
     private void RenderSceneOrPlasma(in FrameContext ctx, IRenderContext render)
     {
-        if (_scene is not null && !_sceneBroken && _hasCapture)
+        if (_scene is not null && !_sceneBroken && _hasInput)
         {
-            GpuTextureRef sceneFrame;
+            bool drawn;
             try
             {
-                sceneFrame = _scene.Render(in ctx, render);
+                // The deck pair writes the composite into the presentation target itself: one awake deck is a blit,
+                // two are blended at the crossfader level (spec §12.3).
+                drawn = _scene.Render(in ctx, render, _frameTexture);
             }
             catch (Exception exception)
             {
@@ -247,14 +290,11 @@ internal sealed class RenderLoop : IDisposable
                 // show running on the generator (degrade, never fail).
                 _sceneBroken = true;
                 Trace.WriteLine($"[scene] frame failed, falling back to the generator: {exception.Message}");
-                sceneFrame = default;
+                drawn = false;
             }
 
-            if (sceneFrame.IsValid)
-            {
-                _backend.Blit(sceneFrame, _frameTexture, BlendMode.Normal);
+            if (drawn)
                 return;
-            }
         }
 
         _effect.Process(in ctx, render, default, _frameTexture);
@@ -274,6 +314,29 @@ internal sealed class RenderLoop : IDisposable
         _scene.SetSource(SceneRenderer.BackgroundCameraSourceId, _sourceTexture);
     }
 
+    /// <summary>[Query] The texture the mask bus and history 0 sample: the decoder while a file plays, the camera otherwise.</summary>
+    private GpuTextureRef CurrentInputTexture => _fileSource is null ? _sourceTexture : _fileTexture;
+
+    /// <summary>[Command] Retires a swapped-out decoder off the render thread; MF blocks while it joins its thread.</summary>
+    private static void DisposeDetached(IVideoSource source)
+        => _ = Task.Run(async () => await source.DisposeAsync().ConfigureAwait(false));
+
+    /// <summary>
+    /// Frame boundary: promotes a requested file source. A decoder that failed to start never reaches this seam (the
+    /// caller does not hand it over), so the swap is a pointer move.
+    /// </summary>
+    private void ApplyPendingFileSource()
+    {
+        IVideoSource? requested = Interlocked.Exchange(ref _pendingFileSource, null);
+        if (requested is null)
+            return;
+
+        IVideoSource? replaced = _fileSource;
+        _fileSource = requested;
+        if (replaced is not null && !ReferenceEquals(replaced, requested))
+            DisposeDetached(replaced);
+    }
+
     /// <summary>Frame pass: the hardware-converted RGBA plane is blitted into the source texture.</summary>
     private void ConvertFrame(in VideoFrame frame)
         => _backend.BlitExternal(WrapPlane(frame.Texture), _sourceTexture);
@@ -285,12 +348,12 @@ internal sealed class RenderLoop : IDisposable
     /// </summary>
     private void PublishMaskFrame(long frameNumber, Stopwatch clock)
     {
-        if (_mask is null || !_mask.Enabled || !_hasCapture || frameNumber % MaskSubmitInterval != 0)
+        if (_mask is null || !_mask.Enabled || !_hasInput || frameNumber % MaskSubmitInterval != 0)
             return;
 
         try
         {
-            _backend.CaptureRgb256(_sourceTexture, _maskRgb, MaskSize);
+            _backend.CaptureRgb256(CurrentInputTexture, _maskRgb, MaskSize);
         }
         catch (Exception exception)
         {
@@ -365,7 +428,7 @@ internal sealed class RenderLoop : IDisposable
         if (_probeRgb is null || frameNumber % 30 != 0)
             return;
 
-        Report("src", _sourceTexture);
+        Report("src", CurrentInputTexture);
         Report("out", _frameTexture);
         return;
 
@@ -394,10 +457,12 @@ internal sealed class RenderLoop : IDisposable
 
     private void CreateFrameTarget(int width, int height)
     {
-        // Two targets: the scene reads the capture from _sourceTexture and writes its output into _frameTexture, so
-        // a frame without a new capture can never feed the previous composite back in as the camera.
+        // Three targets: the scene reads a source and writes its output into _frameTexture, so a frame without a new
+        // capture can never feed the previous composite back in as the camera. The file decoder gets its own slot so
+        // a camera frame and a file frame can never overwrite each other.
         _frameTexture = _backend.CreateTexture(width, height, TexturePixelFormat.Rgba8);
         _sourceTexture = _backend.CreateTexture(width, height, TexturePixelFormat.Rgba8);
+        _fileTexture = _backend.CreateTexture(width, height, TexturePixelFormat.Rgba8);
         _effect.Initialize(new FrameInfo(width, height, TargetFps, ColorMatrix.Bt709, ColorRange.Full));
     }
 
@@ -425,6 +490,8 @@ internal sealed class RenderLoop : IDisposable
     /// </summary>
     private void ApplySceneAndCommands()
     {
+        ApplyPendingFileSource();
+
         SceneGraph? requested = Interlocked.Exchange(ref _pendingScene, null);
         if (requested is not null)
             _scene?.SetScene(requested);
@@ -459,9 +526,11 @@ internal sealed class RenderLoop : IDisposable
         _frameTexture = default;
         _backend.ReleaseTexture(_sourceTexture);
         _sourceTexture = default;
+        _backend.ReleaseTexture(_fileTexture);
+        _fileTexture = default;
         // Ring frames hold the old geometry: a feedback node must never sample a stale-size texture.
         _backend.ResetHistory();
-        _hasCapture = false;
+        _hasInput = false;
         _backend.InvalidateBackBuffers(); // wraps pin the current back-buffer COM objects; ResizeBuffers fails while alive
         _swapchain.Resize(width, height);
         CreateFrameTarget(width, height);
@@ -484,6 +553,20 @@ internal sealed class RenderLoop : IDisposable
             Report(clock, elapsed);
     }
 
+    /// <summary>[Query] Which deck is on air for the HUD: "A", "B" or "A+B" while the fader is in between.</summary>
+    private string DeckText()
+    {
+        if (_scene is null)
+            return string.Empty;
+
+        float fader = _scene.Crossfader;
+        if (fader <= 0f)
+            return "A";
+        if (fader >= 1f)
+            return "B";
+        return "A+B";
+    }
+
     private void Report(Stopwatch clock, double elapsedSeconds)
     {
         int frames = _framesInWindow;
@@ -499,7 +582,9 @@ internal sealed class RenderLoop : IDisposable
             _sourceSuffix,
             MaskHertz(),
             MaskProvider(),
-            _stress.Enabled ? _stress.MsAverage : null);
+            _stress.Enabled ? _stress.MsAverage : null,
+            _scene?.Transport.Bpm ?? 0d,
+            DeckText());
 
         _framesInWindow = 0;
         _allocBytesInWindow = 0;
@@ -508,8 +593,7 @@ internal sealed class RenderLoop : IDisposable
     }
 
     // Provider label and throughput come from the mask service; both are fixed once StartAsync selected one.
-    private double? MaskHertz()
-    {
+    private double? MaskHertz()    {
         if (_mask is null)
             return null;
 
