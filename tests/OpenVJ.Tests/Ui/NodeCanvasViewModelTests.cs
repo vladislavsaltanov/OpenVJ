@@ -192,4 +192,26 @@ public sealed class NodeCanvasViewModelTests
         Assert.Equal(8, updated.Edges.Count);
         Assert.Equal(9, updated.Nodes.Count);
     }
+
+    [Fact]
+    public void Load_PlacesPinnedNodesAtTheirPositionAndOthersByRank()
+    {
+        NodeCanvasViewModel canvas = new(_ => { });
+        canvas.SetCatalog(Catalog);
+        SceneGraph graph = SceneGraph.Create(
+            [
+                new SceneNode("n_src", NodeKind.Source, "src.camera.1", true, SceneNode.EmptyParams,
+                    new CanvasPosition(120f, 30f)),
+                new SceneNode("n_out", NodeKind.Output, "core.output", true, SceneNode.EmptyParams),
+            ],
+            [new SceneEdge("n_src", "n_out", 0)]);
+
+        canvas.Load(graph);
+
+        Assert.Equal(120f, canvas.Nodes[0].X);
+        Assert.Equal(30f, canvas.Nodes[0].Y);
+        // The output has no position: it keeps the rank layout and starts at the row padding.
+        Assert.True(canvas.Nodes[1].X < 120f);
+        Assert.True(canvas.Nodes[1].Y > 30f);
+    }
 }

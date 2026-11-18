@@ -144,6 +144,16 @@ public sealed class NodeCanvasViewModel : ObservableObject
             double y = Padding + rank * (NodeHeight + RowGap);
             placed[rank]++;
 
+            // A pinned position wins over the rank layout; the canvas grows to fit either way.
+            if (node.Position is { } pinned)
+            {
+                x = Math.Max(Padding, pinned.X);
+                y = Math.Max(Padding, pinned.Y);
+                widest = Math.Max(widest, x + NodeWidth + Padding);
+                width = Math.Max(width, x + NodeWidth + Padding);
+                height = Math.Max(height, y + NodeHeight + Padding);
+            }
+
             IEffect? effect = Find(node.EffectId);
             Nodes.Add(new NodeViewModel(i, node, NodeLabels.For(node, TitleOf), effect is not null, _send, OpenParams)
             {

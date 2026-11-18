@@ -211,7 +211,31 @@ public static class ScenePresetSerializer
         bool enabled = !element.TryGetProperty("enabled", out JsonElement enabledElement)
             || ReadEnabled(enabledElement, instanceId);
 
-        return new SceneNode(instanceId, kind, effectId, enabled, ReadParams(element, instanceId));
+        return new SceneNode(instanceId, kind, effectId, enabled, ReadParams(element, instanceId),
+            ReadPosition(element, instanceId));
+    }
+
+    private static CanvasPosition? ReadPosition(JsonElement node, string instanceId)
+    {
+        if (!node.TryGetProperty("pos", out JsonElement position))
+            return null;
+        if (position.ValueKind != JsonValueKind.Array || position.GetArrayLength() != 2)
+            throw new ScenePresetException($"node '{instanceId}' has a 'pos' that is not a [x, y] pair");
+
+        float x = ReadCoordinate(position[0], instanceId);
+        float y = ReadCoordinate(position[1], instanceId);
+        return new CanvasPosition(x, y);
+    }
+
+    private static float ReadCoordinate(JsonElement element, string instanceId)
+    {
+        if (element.ValueKind != JsonValueKind.Number || !element.TryGetSingle(out float value)
+            || !float.IsFinite(value))
+        {
+            throw new ScenePresetException($"node '{instanceId}' has a non-numeric 'pos' coordinate");
+        }
+
+        return value;
     }
 
     private static bool ReadEnabled(JsonElement element, string instanceId) => element.ValueKind switch
@@ -330,6 +354,15 @@ public static class ScenePresetSerializer
         writer.WriteString("kind", KindName(node.Kind));
         writer.WriteString("effectId", node.EffectId);
         writer.WriteBoolean("enabled", node.Enabled);
+
+        if (node.Position is { } position)
+        {
+            // Optional: a scene laid out by rank carries no "pos", so the file stays free of shell state.
+            writer.WriteStartArray("pos");
+            writer.WriteNumberValue(position.X);
+            writer.WriteNumberValue(position.Y);
+            writer.WriteEndArray();
+        }
 
         if (node.Params is { Count: > 0 })
         {

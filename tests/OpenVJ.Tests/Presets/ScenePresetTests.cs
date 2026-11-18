@@ -290,6 +290,46 @@ public sealed class ScenePresetTests
     }
 
     [Fact]
+    public void RoundTrip_PinnedCanvasPositionsArePreservedAndOmittedWhenAbsent()
+    {
+        ScenePreset preset = new()
+        {
+            Id = "positioned",
+            Title = "Positioned",
+            Graph = SceneGraph.Create(
+                [
+                    new SceneNode("n_src", NodeKind.Source, "src.camera.1", true, SceneNode.EmptyParams,
+                        new CanvasPosition(40f, 12f)),
+                    new SceneNode("n_out", NodeKind.Output, "core.output", true, SceneNode.EmptyParams),
+                ],
+                [new SceneEdge("n_src", "n_out", 0)]),
+        };
+
+        string json = ScenePresetSerializer.Serialize(preset);
+        ScenePreset restored = ScenePresetSerializer.Deserialize(json);
+
+        Assert.Contains("\"pos\"", json, StringComparison.Ordinal);
+        Assert.Equal(new CanvasPosition(40f, 12f), restored.Graph.Nodes[0].Position);
+        // The unpositioned node must stay layout-driven: a null position, no "pos" key of its own.
+        Assert.Null(restored.Graph.Nodes[1].Position);
+        Assert.DoesNotContain("[ 40, 12 ]", json.Replace(" ", string.Empty), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Deserialize_MalformedPosition_IsRejected()
+    {
+        const string json = """
+            { "schema": "scene/2", "schemaVersion": 2, "id": "bad", "title": "Bad",
+              "nodes": [ { "instanceId": "n", "kind": "source", "effectId": "src.camera.1",
+                           "enabled": true, "pos": [1, 2, 3] } ],
+              "edges": [] }
+            """;
+
+        ScenePresetException error = Assert.Throws<ScenePresetException>(() => ScenePresetSerializer.Deserialize(json));
+        Assert.Contains("pos", error.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public void RoundTrip_EmptyGraph()
     {
         ScenePreset loaded = ScenePresetSerializer.Deserialize(

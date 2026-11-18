@@ -13,7 +13,8 @@ public sealed record SceneNode(
     NodeKind Kind,
     string EffectId,
     bool Enabled,
-    IReadOnlyDictionary<string, ParamValue> Params)
+    IReadOnlyDictionary<string, ParamValue> Params,
+    CanvasPosition? Position = null)
 {
     /// <summary>
     /// Shared empty override map: a node without parameter overrides never allocates a dictionary, and a
