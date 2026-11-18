@@ -1,0 +1,248 @@
+using System.Buffers.Binary;
+using OpenVJ.Plugin.Contract;
+
+namespace OpenVJ.Effects;
+
+/// <summary>
+/// Generic param-driven catalog effect: one or two fullscreen SkSL passes plus a uniform block derived from
+/// the declared params (declaration order, std140-aligned slot widths). Skia stays out of this assembly:
+/// compilation arrives as <see cref="IEffectHost.CompileShader"/> when a node is instantiated, drawing as
+/// <see cref="IRenderContext.DrawPass"/> once per frame.
+/// </summary>
+public sealed class SkSlEffect : IEffect
+{
+    /// <summary>Child slot every pass source declares and <c>DrawPass</c> binds.</summary>
+    private const string SourceChild = "srcTex";
+
+    private readonly string[] _passes;
+    private readonly UniformField[] _layout;
+    private readonly int _uniformSize;
+    private readonly int _tempDivisor;
+
+    /// <summary>Declares a single-pass effect; compilation happens in <see cref="Create"/>.</summary>
+    public SkSlEffect(string id, string title, EffectCategory category, string sksl, params EffectParam[] parameters)
+        : this(id, title, category, [sksl], parameters, 1)
+    {
+    }
+
+    /// <summary>
+    /// Two-pass declaration. <paramref name="tempDivisor"/> resizes the intermediate: 1 keeps the destination
+    /// size, 2 rents a half-res texture (the pass sources scale their samples by the inverse factor).
+    /// </summary>
+    internal SkSlEffect(string id, string title, EffectCategory category, string[] passes,
+        EffectParam[] parameters, int tempDivisor)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(id);
+        ArgumentException.ThrowIfNullOrEmpty(title);
+        ArgumentNullException.ThrowIfNull(passes);
+        ArgumentNullException.ThrowIfNull(parameters);
+        if (passes.Length is < 1 or > 2)
+            throw new ArgumentException("An SkSL effect has one or two passes.", nameof(passes));
+        if (tempDivisor < 1)
+            throw new ArgumentOutOfRangeException(nameof(tempDivisor), tempDivisor, "Temp divisor must be positive.");
+
+        foreach (string? pass in passes)
+        {
+            ArgumentException.ThrowIfNullOrEmpty(pass);
+            // Fail at declaration time instead of rendering a black frame: DrawPass only binds this child.
+            if (!pass.Contains(SourceChild, StringComparison.Ordinal))
+            {
+                throw new ArgumentException(
+                    $"Every pass source must declare and use the '{SourceChild}' shader child: {id}.",
+                    nameof(passes));
+            }
+        }
+
+        HashSet<string> ids = new(StringComparer.Ordinal);
+        foreach (EffectParam parameter in parameters)
+        {
+            ArgumentNullException.ThrowIfNull(parameter);
+            if (!ids.Add(parameter.Id))
+                throw new ArgumentException($"Duplicate parameter id '{parameter.Id}' in {id}.", nameof(parameters));
+        }
+
+        Id = id;
+        Title = title;
+        Category = category;
+        Params = [.. parameters];
+        _passes = [.. passes];
+        _tempDivisor = tempDivisor;
+        _layout = BuildLayout(Params, out int uniformSize);
+        _uniformSize = uniformSize;
+    }
+
+    public string Id { get; }
+
+    public string Title { get; }
+
+    public EffectCategory Category { get; }
+
+    public IReadOnlyList<EffectParam> Params { get; }
+
+    /// <summary>First pass source; the headless catalog test compiles it with <c>SKRuntimeEffect</c>.</summary>
+    public string SkSl => _passes[0];
+
+    /// <summary>
+    /// Uniform fields in declaration order. Offsets use the std140 alignment SkSL applies to runtime-effect
+    /// uniforms (float 4, float2 8, float3/float4 16); Texture/Curve params own no field.
+    /// </summary>
+    public ReadOnlySpan<UniformField> Layout => _layout;
+
+    /// <summary>[Command] Compiles every pass through the host and returns the per-node instance.</summary>
+    public IEffectInstance Create(IEffectHost host)
+    {
+        ArgumentNullException.ThrowIfNull(host);
+        if (!host.SupportsShaderLanguage(ShaderLanguage.SkSl))
+            throw new NotSupportedException($"The active backend cannot compile SkSL, so {Id} cannot run.");
+
+        ICompiledShader[] shaders = new ICompiledShader[_passes.Length];
+        for (int i = 0; i < shaders.Length; i++)
+            shaders[i] = host.CompileShader(_passes[i], ShaderLanguage.SkSl, _layout);
+
+        return new Instance(this, shaders);
+    }
+
+    private static UniformField[] BuildLayout(IReadOnlyList<EffectParam> parameters, out int size)
+    {
+        List<UniformField> fields = new(parameters.Count);
+        int offset = 0;
+        foreach (EffectParam parameter in parameters)
+        {
+            int slots = ParamValue.SlotCountOf(parameter.Type);
+            if (slots == 0)
+                continue;
+
+            int alignment = AlignmentOf(parameter.Type);
+            offset = (offset + alignment - 1) / alignment * alignment;
+            fields.Add(new UniformField(parameter.Id, parameter.Type, offset, slots * sizeof(float)));
+            offset += slots * sizeof(float);
+        }
+
+        size = offset;
+        return [.. fields];
+    }
+
+    private static int AlignmentOf(ParamType type) => type switch
+    {
+        ParamType.Vec2 => 2 * sizeof(float),
+        ParamType.Vec3 or ParamType.Color => 4 * sizeof(float),
+        _ => sizeof(float),
+    };
+
+    /// <summary>
+    /// Per-node instance: one cached uniform block, repacked only when a declared slot actually changed, so the
+    /// frame path allocates nothing.
+    /// </summary>
+    private sealed class Instance : IEffectInstance
+    {
+        private readonly SkSlEffect _owner;
+        private readonly ICompiledShader[] _shaders;
+        private readonly ParamValue[] _values;
+        private readonly byte[] _block;
+        private int _width = 1;
+        private int _height = 1;
+
+        public Instance(SkSlEffect owner, ICompiledShader[] shaders)
+        {
+            _owner = owner;
+            _shaders = shaders;
+            _values = new ParamValue[owner.Params.Count];
+            for (int i = 0; i < _values.Length; i++)
+                _values[i] = ToValue(owner.Params[i]);
+
+            _block = new byte[owner._uniformSize];
+            Repack();
+        }
+
+        public int HistoryFramesRequired => 0;
+
+        public bool RequiresPersonMask => false;
+
+        /// <summary>[Command] Declared order; a short span leaves the remaining params on their defaults.</summary>
+        public void SetParams(ReadOnlySpan<ParamValue> values)
+        {
+            int count = Math.Min(values.Length, _values.Length);
+            bool changed = false;
+            for (int i = 0; i < count; i++)
+            {
+                ParamValue value = values[i];
+                ParamValue current = _values[i];
+                if (current.X == value.X && current.Y == value.Y && current.Z == value.Z && current.W == value.W)
+                    continue;
+
+                _values[i] = value;
+                changed = true;
+            }
+
+            if (changed)
+                Repack();
+        }
+
+        public void Initialize(in FrameInfo frame)
+        {
+            _width = Math.Max(1, frame.Width);
+            _height = Math.Max(1, frame.Height);
+        }
+
+        public void Process(in FrameContext ctx, IRenderContext render, GpuTextureRef src, GpuTextureRef dst)
+        {
+            ArgumentNullException.ThrowIfNull(render);
+
+            if (_shaders.Length == 1)
+            {
+                render.DrawPass(_shaders[0], src, dst, _block);
+                return;
+            }
+
+            int width = Math.Max(1, _width / _owner._tempDivisor);
+            int height = Math.Max(1, _height / _owner._tempDivisor);
+            GpuTextureRef temp = render.RentTempTexture(width, height);
+            if (!temp.IsValid)
+            {
+                // Degrade, never fail: without a pooled intermediate, pass 2 still produces a frame.
+                render.DrawPass(_shaders[1], src, dst, _block);
+                return;
+            }
+
+            render.DrawPass(_shaders[0], src, temp, _block);
+            render.DrawPass(_shaders[1], temp, dst, _block);
+        }
+
+        // Shaders are owned by the backend's compile cache; the instance owns nothing disposable.
+        public void Dispose()
+        {
+        }
+
+        private static ParamValue ToValue(EffectParam parameter) => parameter.Default switch
+        {
+            ParamValue value => value,
+            float value => ParamValue.Of(value),
+            int value => ParamValue.Of(value),
+            double value => ParamValue.Of((float)value),
+            bool value => ParamValue.Of(value ? 1f : 0f),
+            _ => default,
+        };
+
+        private void Repack()
+        {
+            ReadOnlySpan<UniformField> layout = _owner._layout;
+            int field = 0;
+            for (int i = 0; i < _values.Length; i++)
+            {
+                int bytes = ParamValue.SlotCountOf(_owner.Params[i].Type) * sizeof(float);
+                if (bytes == 0)
+                    continue;
+
+                int offset = layout[field++].ByteOffset;
+                ParamValue value = _values[i];
+                BinaryPrimitives.WriteSingleLittleEndian(_block.AsSpan(offset), value.X);
+                if (bytes >= 2 * sizeof(float))
+                    BinaryPrimitives.WriteSingleLittleEndian(_block.AsSpan(offset + sizeof(float)), value.Y);
+                if (bytes >= 3 * sizeof(float))
+                    BinaryPrimitives.WriteSingleLittleEndian(_block.AsSpan(offset + 2 * sizeof(float)), value.Z);
+                if (bytes >= 4 * sizeof(float))
+                    BinaryPrimitives.WriteSingleLittleEndian(_block.AsSpan(offset + 3 * sizeof(float)), value.W);
+            }
+        }
+    }
+}

@@ -20,6 +20,9 @@ internal sealed class SkiaRenderBackend : IRenderBackend
     /// <summary>Child slot every pass shader declares for its source texture (spec §3, PassEffects contract).</summary>
     private const string PassSourceChild = "srcTex";
 
+    /// <summary>History child slot a feedback pass reads its previous frame through (spec §7.4).</summary>
+    private const string HistoryChild = "histTex";
+
     private static readonly SKSamplingOptions LinearSampling = new(SKFilterMode.Linear);
 
     private readonly D3D12Swapchain _swapchain;
@@ -510,6 +513,44 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         _shaderPaint.Shader = pass;
         targetSlot.Surface.Canvas.DrawRect(0, 0, targetSlot.Width, targetSlot.Height, _shaderPaint);
         _shaderPaint.Shader = null; // unref before the compiled child wrapper is disposed
+    }
+
+    /// <summary>
+    /// [Command] Two-child pass for feedback effects (spec §7.4): <c>srcTex</c> is the node input, <c>histTex</c>
+    /// is the history frame. An unusable history ref is bound as the source, so a feedback node on its first
+    /// frame renders its input instead of failing (degrade, never fail).
+    /// </summary>
+    public void DrawPass2(ICompiledShader shader, GpuTextureRef source, GpuTextureRef history,
+        GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock)
+    {
+        ThrowIfDisposed();
+        if (shader is not CompiledSkShader compiled)
+            throw new ArgumentException("The shader was not compiled by this backend.", nameof(shader));
+
+        TextureSlot sourceSlot = RequireSlot(source, nameof(source));
+        TextureSlot targetSlot = RequireSlot(destination, nameof(destination));
+        TextureSlot historySlot = history.IsValid ? RequireSlot(history, nameof(history)) : sourceSlot;
+
+        using SKImage sourceImage = sourceSlot.Surface.Snapshot();
+        using SKShader sourceChild = SKShader.CreateImage(sourceImage, SKShaderTileMode.Clamp,
+            SKShaderTileMode.Clamp, LinearSampling)
+            ?? throw new InvalidOperationException("SKShader.CreateImage returned null for a pass source texture.");
+
+        compiled.BindChild(PassSourceChild, sourceChild);
+
+        // A history bound to the source still needs its own wrapper: the container maps names to wrappers and
+        // re-registering one wrapper under two names would alias the child slots in SkSL.
+        using SKImage historyImage = historySlot.Surface.Snapshot();
+        using SKShader historyChild = SKShader.CreateImage(historyImage, SKShaderTileMode.Clamp,
+            SKShaderTileMode.Clamp, LinearSampling)
+            ?? throw new InvalidOperationException("SKShader.CreateImage returned null for a history texture.");
+
+        compiled.BindChild(HistoryChild, historyChild);
+        using SKShader pass = compiled.Build(uniformBlock);
+
+        _shaderPaint.Shader = pass;
+        targetSlot.Surface.Canvas.DrawRect(0, 0, targetSlot.Width, targetSlot.Height, _shaderPaint);
+        _shaderPaint.Shader = null; // unref before the compiled child wrappers are disposed
     }
 
     /// <summary>

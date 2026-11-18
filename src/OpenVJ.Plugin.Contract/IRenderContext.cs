@@ -18,6 +18,14 @@ public interface IRenderContext
     void DrawPass(ICompiledShader shader, GpuTextureRef source, GpuTextureRef destination,
         ReadOnlySpan<byte> uniformBlock);
 
+    /// <summary>
+    /// Two-child pass for feedback effects (spec §7.4): binds <paramref name="source"/> to <c>srcTex</c> and
+    /// <paramref name="history"/> to <c>histTex</c>. A missing history texture is bound as the source, so a
+    /// feedback node on its first frame renders like its input instead of failing.
+    /// </summary>
+    void DrawPass2(ICompiledShader shader, GpuTextureRef source, GpuTextureRef history,
+        GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock);
+
     void Blit(GpuTextureRef source, GpuTextureRef target, BlendMode blend = BlendMode.Normal);
 
     /// <summary>

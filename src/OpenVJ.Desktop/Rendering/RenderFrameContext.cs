@@ -29,6 +29,10 @@ internal sealed class RenderFrameContext : IRenderContext
         ReadOnlySpan<byte> uniformBlock)
         => _backend.DrawPass(shader, source, destination, uniformBlock);
 
+    public void DrawPass2(ICompiledShader shader, GpuTextureRef source, GpuTextureRef history,
+        GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock)
+        => _backend.DrawPass2(shader, source, history, destination, uniformBlock);
+
     public void Blit(GpuTextureRef source, GpuTextureRef target, BlendMode blend = BlendMode.Normal)
         => _backend.Blit(source, target, blend);
 
