@@ -1,6 +1,8 @@
 ﻿using System.Diagnostics;
 using OpenVJ.Control.Banks;
 using OpenVJ.Control.Commands;
+using OpenVJ.Control.Midi;
+using OpenVJ.Core.Modulation;
 using OpenVJ.Control.Transport;
 using OpenVJ.Core.Capture;
 using OpenVJ.Core.Inference;
@@ -12,6 +14,7 @@ using OpenVJ.Audio;
 using OpenVJ.Platform.Win.Capture;
 using OpenVJ.Platform.Win.Decode;
 using OpenVJ.Platform.Win.Audio;
+using OpenVJ.Platform.Win.Midi;
 using OpenVJ.Plugin.Contract;
 
 namespace OpenVJ.Desktop.Rendering;
@@ -32,6 +35,8 @@ internal sealed class ViewportSession : IDisposable
     private readonly IMaskSource? _mask;
     private readonly SceneRenderer _scene;
     private readonly SpectrumAnalyzer _analyzer;
+    private readonly MidiModulationInput _midiInput = new();
+    private readonly WinMmMidiSource? _midi;
     private WasapiLoopbackSource? _audio;
     private readonly EffectRegistry _registry;
     private readonly RenderLoop _loop;
@@ -68,7 +73,28 @@ internal sealed class ViewportSession : IDisposable
         // Audio reactivity (spec §13): one loopback analyzer feeds every band route. A machine without a render
         // endpoint keeps the analyzer silent, which reads as "no modulation" — the show is unaffected.
         _analyzer = new SpectrumAnalyzer();
-        _scene.SetModulationInput(new AudioModulationInput(_analyzer));
+        IModulationInput audioInput = new AudioModulationInput(_analyzer);
+
+        // MIDI in (spec §12.5): WinMM carries Note/CC/PC byte-identically to MIDI 2.0 for this model. A machine
+        // without a controller, or a driver that refuses to open, leaves the MIDI sources silent.
+        WinMmMidiSource? midi = null;
+        if (Environment.GetEnvironmentVariable("OPENVJ_NO_MIDI") is null)
+        {
+            try
+            {
+                midi = new WinMmMidiSource();
+                midi.Start();
+            }
+            catch (Exception exception)
+            {
+                Trace.WriteLine($"[midi] no controller, MIDI sources stay silent: {exception.Message}");
+                midi?.Dispose();
+                midi = null;
+            }
+        }
+
+        _midi = midi;
+        _scene.SetModulationInput(midi is null ? audioInput : new CompositeModulationInput(audioInput, _midiInput));
         _audio = new WasapiLoopbackSource(_analyzer);
         try
         {
@@ -82,7 +108,7 @@ internal sealed class ViewportSession : IDisposable
         }
 
         _loop = new RenderLoop(_swapchain, _backend, (GenPlasmaEffect.Instance)instance, onMetrics, _source, _mask,
-            _scene, Commands, _analyzer);
+            _scene, Commands, _analyzer, _midi, _midiInput);
 
         // Measurement harness (spec §17.1.4): OPENVJ_STRESS=1 arms the DoD chain for automated runs,
         // exactly like OPENVJ_METRICS_STDOUT does for the metrics echo. F9 stays the interactive toggle.
@@ -180,6 +206,7 @@ internal sealed class ViewportSession : IDisposable
         _disposed = true;
 
         _loop.Dispose();
+        _midi?.Dispose();
         _audio?.Dispose();
         _audio = null;
         // Instances only reference shaders the backend owns: drop them before the backend tears its cache down.

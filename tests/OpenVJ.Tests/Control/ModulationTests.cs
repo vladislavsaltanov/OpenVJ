@@ -1,6 +1,8 @@
 using Microsoft.Extensions.Time.Testing;
+using OpenVJ.Control.Midi;
 using OpenVJ.Control.Modulation;
 using OpenVJ.Control.Transport;
+using OpenVJ.Core.Midi;
 using OpenVJ.Core.Modulation;
 using OpenVJ.Core.Scene;
 using OpenVJ.Plugin.Contract;
@@ -155,6 +157,28 @@ public sealed class ModulationTests
 
         AssertNear(0.4, Sample(matrix, layout, values, new FrameContext(0, 0.0), 0));
         AssertNear(0.9, values[1].X);
+    }
+
+    [Fact]
+    public void MidiContinuous_MovesTheParameterWithAValueAndStaysPutWithoutInput()
+    {
+        FakeEffect effect = new("fx.osc", parameters: [Gain(0.2f)]);
+        SceneGraph graph = Graph(effect);
+        using TransportClock clock = new(new FakeTimeProvider());
+        ModulationMatrix matrix = Matrix(clock, effect, graph, [Midi("cc")],
+            [Route("cc", "osc/gain", depth: 1f, bipolar: false)]);
+        ParamLayout layout = new(effect.Params);
+        ParamValue[] values = layout.CreateBuffer();
+
+        // No probe at all: the MIDI source is bound, but with no input it contributes nothing and the value survives.
+        AssertNear(0.2, Sample(matrix, layout, values, new FrameContext(0, 0.0)));
+
+        // A live CC replaces that view: the source's channel 0 is omni, so the wire channel does not matter.
+        MidiModulationInput input = new();
+        input.Apply([new MidiMessage(0, MidiKind.ControlChange, 4, 74, 64)], 0.0);
+        matrix.Input = input;
+
+        AssertNear(0.2 + (64.0 / 127.0), Sample(matrix, layout, values, new FrameContext(1, 0.0)));
     }
 
     [Fact]

@@ -43,6 +43,8 @@ internal sealed class RenderLoop : IDisposable
     private readonly SceneRenderer? _scene;
     private readonly CommandQueue? _commands;
     private readonly OpenVJ.Audio.SpectrumAnalyzer? _analyzer;
+    private readonly OpenVJ.Core.Midi.IMidiIn? _midi;
+    private readonly OpenVJ.Control.Midi.MidiModulationInput? _midiInput;
     private readonly string _sourceSuffix;
     private readonly Action<FrameMetrics> _onMetrics;
     private readonly ManualResetEventSlim _stopSignal = new(false);
@@ -77,6 +79,7 @@ internal sealed class RenderLoop : IDisposable
     private int _ringIndex;
     private int _ringCount;
     private double _windowStart;
+    private double _lastMidiSeconds;
     private bool _hasInput;
 
     // Temporary diagnostic buffer (OPENVJ_PROBE): 16x16 RGB readback of the source and the composite.
@@ -89,7 +92,8 @@ internal sealed class RenderLoop : IDisposable
     public RenderLoop(D3D12Swapchain swapchain, SkiaRenderBackend backend, GenPlasmaEffect.Instance effect,
         Action<FrameMetrics> onMetrics, IVideoSource? source = null, IMaskSource? mask = null,
         SceneRenderer? scene = null, CommandQueue? commands = null,
-        OpenVJ.Audio.SpectrumAnalyzer? analyzer = null)
+        OpenVJ.Audio.SpectrumAnalyzer? analyzer = null, OpenVJ.Core.Midi.IMidiIn? midi = null,
+        OpenVJ.Control.Midi.MidiModulationInput? midiInput = null)
     {
         _swapchain = swapchain ?? throw new ArgumentNullException(nameof(swapchain));
         _backend = backend ?? throw new ArgumentNullException(nameof(backend));
@@ -100,6 +104,8 @@ internal sealed class RenderLoop : IDisposable
         _scene = scene;
         _commands = commands;
         _analyzer = analyzer;
+        _midi = midi;
+        _midiInput = midiInput;
         _sourceSuffix = BuildSourceSuffix(source);
 
         // Pass shaders compile through the same backend cache generators use; nothing is compiled here.
@@ -196,6 +202,7 @@ internal sealed class RenderLoop : IDisposable
 
             ApplyPendingResize();
             ApplySceneAndCommands();
+            DrainMidi();
 
             long frameStart = Stopwatch.GetTimestamp();
             long frameNumber = _frameIndex++;
@@ -316,6 +323,25 @@ internal sealed class RenderLoop : IDisposable
 
         _scene.SetSource(SceneRenderer.CameraSourceId, _sourceTexture);
         _scene.SetSource(SceneRenderer.BackgroundCameraSourceId, _sourceTexture);
+    }
+
+    /// <summary>
+    /// Frame boundary: drains the controller and advances the note pulses. A batch is bounded (a human cannot exceed
+    /// 64 events per frame), and the drain loop keeps going until the ring is empty so nothing is left behind.
+    /// </summary>
+    private void DrainMidi()
+    {
+        if (_midi is null || _midiInput is null)
+            return;
+
+        double now = Stopwatch.GetTimestamp() * MillisecondsPerTick / 1000.0;
+        double delta = _lastMidiSeconds <= 0 ? 0 : Math.Clamp(now - _lastMidiSeconds, 0, 0.25);
+        _lastMidiSeconds = now;
+
+        Span<OpenVJ.Core.Midi.MidiMessage> batch = stackalloc OpenVJ.Core.Midi.MidiMessage[64];
+        int drained;
+        while ((drained = _midi.DrainMessages(batch)) > 0)
+            _midiInput.Apply(batch[..drained], delta);
     }
 
     /// <summary>[Query] The texture the mask bus and history 0 sample: the decoder while a file plays, the camera otherwise.</summary>
