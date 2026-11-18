@@ -2,7 +2,8 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:ui="using:OpenVJ.Desktop.Ui"
              x:Class="OpenVJ.Desktop.Ui.NodeCanvas"
-             x:DataType="ui:NodeCanvasViewModel">
+             x:DataType="ui:NodeCanvasViewModel"
+             Focusable="True">
   <UserControl.Styles>
     <!-- Cards and port labels are absolutely placed on the canvas; both keep their coordinates on the view model. -->
     <Style Selector="ItemsControl.cards ContentPresenter" x:DataType="ui:NodeViewModel">
@@ -15,39 +16,61 @@
     </Style>
   </UserControl.Styles>
 
-  <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
-    <Grid Width="{Binding CanvasWidth}" Height="{Binding CanvasHeight}">
-      <ui:EdgeLayer Edges="{Binding Edges}" />
+  <!-- Zoom is a LAYOUT transform: the ScrollViewer then scrolls the scaled extent instead of clipping it, and
+       positions inside the transformed grid are already in scene coordinates. -->
+  <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
+    <LayoutTransformControl>
+      <LayoutTransformControl.LayoutTransform>
+        <ScaleTransform ScaleX="{Binding Zoom}" ScaleY="{Binding Zoom}" />
+      </LayoutTransformControl.LayoutTransform>
 
-      <ItemsControl Classes="cards" ItemsSource="{Binding Nodes}">
-        <ItemsControl.ItemsPanel>
-          <ItemsPanelTemplate>
-            <Canvas />
-          </ItemsPanelTemplate>
-        </ItemsControl.ItemsPanel>
-        <ItemsControl.ItemTemplate>
-          <DataTemplate x:DataType="ui:NodeViewModel">
-            <ui:NodeCard />
-          </DataTemplate>
-        </ItemsControl.ItemTemplate>
-      </ItemsControl>
+      <Grid x:Name="Surface"
+            Width="{Binding CanvasWidth}"
+            Height="{Binding CanvasHeight}"
+            Background="Transparent"
+            Focusable="True"
+            DragDrop.AllowDrop="True"
+            PointerPressed="OnSurfacePressed"
+            PointerMoved="OnSurfaceMoved"
+            PointerReleased="OnSurfaceReleased"
+            PointerWheelChanged="OnWheel"
+            KeyDown="OnKeyDown"
+            DragDrop.DragOver="OnDragOver"
+            DragDrop.Drop="OnDrop">
+        <ui:EdgeLayer Edges="{Binding Edges}"
+                      PendingEdge="{Binding PendingEdge}"
+                      PendingInvalid="{Binding PendingEdgeInvalid}" />
 
-      <ItemsControl Classes="labels" ItemsSource="{Binding Edges}">
-        <ItemsControl.ItemsPanel>
-          <ItemsPanelTemplate>
-            <Canvas />
-          </ItemsPanelTemplate>
-        </ItemsControl.ItemsPanel>
-        <ItemsControl.ItemTemplate>
-          <DataTemplate x:DataType="ui:EdgeViewModel">
-            <TextBlock Text="{Binding Label}"
-                       IsVisible="{Binding HasLabel}"
-                       Foreground="#B0B0B0"
-                       FontSize="10"
-                       IsHitTestVisible="False" />
-          </DataTemplate>
-        </ItemsControl.ItemTemplate>
-      </ItemsControl>
-    </Grid>
+        <ItemsControl Classes="cards" ItemsSource="{Binding Nodes}">
+          <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate>
+              <Canvas />
+            </ItemsPanelTemplate>
+          </ItemsControl.ItemsPanel>
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="ui:NodeViewModel">
+              <ui:NodeCard />
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+
+        <ItemsControl Classes="labels" ItemsSource="{Binding Edges}">
+          <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate>
+              <Canvas />
+            </ItemsPanelTemplate>
+          </ItemsControl.ItemsPanel>
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="ui:EdgeViewModel">
+              <TextBlock Text="{Binding Label}"
+                         IsVisible="{Binding HasLabel}"
+                         Foreground="#B0B0B0"
+                         FontSize="10"
+                         IsHitTestVisible="False" />
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </Grid>
+    </LayoutTransformControl>
   </ScrollViewer>
 </UserControl>

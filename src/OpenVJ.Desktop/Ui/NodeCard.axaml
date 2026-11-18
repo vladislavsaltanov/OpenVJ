@@ -39,43 +39,68 @@
     <Style Selector="Border.bypass.on > TextBlock">
       <Setter Property="IsVisible" Value="True" />
     </Style>
+    <Style Selector="Border.selected">
+      <Setter Property="BorderBrush" Value="#E8E8E8" />
+    </Style>
+
+    <!-- Output port: the cable starts here. Hairline circle, monochrome, reachable at any zoom. -->
+    <Style Selector="Ellipse.port">
+      <Setter Property="Width" Value="9" />
+      <Setter Property="Height" Value="9" />
+      <Setter Property="Stroke" Value="#6E6E6E" />
+      <Setter Property="StrokeThickness" Value="1" />
+      <Setter Property="Fill" Value="#0A0A0A" />
+      <Setter Property="HorizontalAlignment" Value="Center" />
+      <Setter Property="VerticalAlignment" Value="Bottom" />
+      <Setter Property="Margin" Value="0,0,0,-5" />
+      <Setter Property="Cursor" Value="Cross" />
+      <Setter Property="ToolTip.Tip" Value="Потяните от точки, чтобы соединить с другой нодой" />
+    </Style>
   </UserControl.Styles>
 
-  <Border Width="{Binding Width}"
-          Height="{Binding Height}"
-          Background="#0F0F0F"
-          BorderBrush="#3A3A3A"
-          BorderThickness="1">
-    <Grid RowDefinitions="*,Auto" Margin="6,2">
-      <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
-        <TextBlock Text="{Binding Glyph}"
-                   IsVisible="{Binding HasGlyph}"
-                   Foreground="#9A9A9A"
-                   FontSize="12"
-                   Margin="0,0,5,0"
-                   VerticalAlignment="Center" />
-        <TextBlock Text="{Binding Title}"
-                   Foreground="#E8E8E8"
-                   FontSize="12"
-                   VerticalAlignment="Center" />
-      </StackPanel>
+  <Panel Width="{Binding Width}" Height="{Binding Height}">
+    <Border Background="#0F0F0F"
+            BorderBrush="#3A3A3A"
+            BorderThickness="1"
+            Classes.selected="{Binding IsSelected}"
+            Cursor="SizeAll"
+            PointerPressed="OnBodyPressed"
+            PointerMoved="OnBodyMoved"
+            PointerReleased="OnBodyReleased">
+      <Grid RowDefinitions="*,Auto" Margin="6,2">
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+          <TextBlock Text="{Binding Glyph}"
+                     IsVisible="{Binding HasGlyph}"
+                     Foreground="#9A9A9A"
+                     FontSize="12"
+                     Margin="0,0,5,0"
+                     VerticalAlignment="Center" />
+          <TextBlock Text="{Binding Title}"
+                     Foreground="#E8E8E8"
+                     FontSize="12"
+                     VerticalAlignment="Center" />
+        </StackPanel>
 
-      <Grid Grid.Row="1" ColumnDefinitions="Auto,*,Auto">
-        <!-- Segoe MDL2 Assets is guaranteed on Windows; the plain Unicode gear falls back to a circle glyph. -->
-        <Button Classes="gear"
-                Content="&#xE713;"
-                FontFamily="Segoe MDL2 Assets"
-                Command="{Binding EditParamsCommand}"
-                IsVisible="{Binding HasParams}"
-                ToolTip.Tip="Параметры узла" />
-        <Border Grid.Column="2"
-                Classes="bypass"
-                Classes.on="{Binding Enabled}"
-                ToolTip.Tip="Узел включён; клик — bypass"
-                PointerPressed="OnBypassPressed">
-          <TextBlock Text="&#x2713;" />
-        </Border>
+        <Grid Grid.Row="1" ColumnDefinitions="Auto,*,Auto">
+          <!-- Segoe MDL2 Assets is guaranteed on Windows; the plain Unicode gear falls back to a circle glyph. -->
+          <Button Classes="gear"
+                  Content="&#xE713;"
+                  FontFamily="Segoe MDL2 Assets"
+                  Command="{Binding EditParamsCommand}"
+                  IsVisible="{Binding HasParams}"
+                  ToolTip.Tip="Параметры узла" />
+          <Border Grid.Column="2"
+                  Classes="bypass"
+                  Classes.on="{Binding Enabled}"
+                  ToolTip.Tip="Узел включён; клик — bypass"
+                  PointerPressed="OnBypassPressed">
+            <TextBlock Text="&#x2713;" />
+          </Border>
+        </Grid>
       </Grid>
-    </Grid>
-  </Border>
+    </Border>
+
+    <!-- Output dot sits half outside the card, like the mockup's port markers. -->
+    <Ellipse Classes="port" PointerPressed="OnOutputDotPressed" />
+  </Panel>
 </UserControl>

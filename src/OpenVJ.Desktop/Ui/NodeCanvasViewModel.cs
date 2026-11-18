@@ -38,6 +38,13 @@ public sealed class NodeCanvasViewModel : ObservableObject
     private double _canvasWidth = MinimumWidth;
     private double _canvasHeight;
     private int _addedNodes;
+    private double _zoom = 1.0;
+    private NodeViewModel? _selected;
+    private NodeViewModel? _dragging;
+    private double _dragOffsetX;
+    private double _dragOffsetY;
+    private EdgeViewModel? _pendingEdge;
+    private bool _pendingEdgeInvalid;
 
     public NodeCanvasViewModel(Action<FrameCommand> send, ModulationViewModel? modulation = null)
     {
@@ -295,6 +302,295 @@ public sealed class NodeCanvasViewModel : ObservableObject
         }
 
         return edges;
+    }
+
+    /// <summary>[Query] Canvas zoom; the view applies it as a layout transform so the scroll extent follows.</summary>
+    public double Zoom
+    {
+        get => _zoom;
+        private set
+        {
+            if (!SetProperty(ref _zoom, value))
+                return;
+            OnPropertyChanged(nameof(ZoomText));
+        }
+    }
+
+    public string ZoomText => ((int)Math.Round(_zoom * 100)).ToString(CultureInfo.InvariantCulture) + "%"
+        + (_zoom == 1.0 ? " · сброс" : string.Empty);
+
+    /// <summary>[Query] Card the last click selected; Delete removes it.</summary>
+    public NodeViewModel? Selected
+    {
+        get => _selected;
+        private set => SetProperty(ref _selected, value);
+    }
+
+    /// <summary>[Query] Cable being dragged from an output dot, drawn by <see cref="EdgeLayer"/>.</summary>
+    public EdgeViewModel? PendingEdge
+    {
+        get => _pendingEdge;
+        private set => SetProperty(ref _pendingEdge, value);
+    }
+
+    /// <summary>[Query] True when the cable in flight would close a cycle: the canvas paints it red.</summary>
+    public bool PendingEdgeInvalid
+    {
+        get => _pendingEdgeInvalid;
+        private set => SetProperty(ref _pendingEdgeInvalid, value);
+    }
+
+    /// <summary>
+    /// [Command] Zoom by a factor, clamped to 0.4..2: below that the port labels stop being legible, above it the
+    /// compact DAG stops being a map. Wheel input calls this; the buttons step it.
+    /// </summary>
+    public void SetZoom(double zoom) => Zoom = Math.Clamp(zoom, 0.4, 2.0);
+
+    /// <summary>[Command] Selects one card (or clears the selection with null).</summary>
+    public void Select(NodeViewModel? node)
+    {
+        if (ReferenceEquals(_selected, node))
+            return;
+
+        if (_selected is not null)
+            _selected.IsSelected = false;
+        Selected = node;
+        if (node is not null)
+            node.IsSelected = true;
+    }
+
+    /// <summary>[Command] Starts a card drag; the pointer position is already in scene coordinates.</summary>
+    public void BeginDrag(NodeViewModel node, double x, double y)
+    {
+        ArgumentNullException.ThrowIfNull(node);
+
+        Select(node);
+        _dragging = node;
+        _dragOffsetX = x - node.X;
+        _dragOffsetY = y - node.Y;
+    }
+
+    /// <summary>[Command] Moves the dragged card; the edges follow because they are rebuilt from the same numbers.</summary>
+    public void DragTo(double x, double y)
+    {
+        if (_dragging is null)
+            return;
+
+        Clip(out double left, out double top, out double right, out double bottom);
+        _dragging.X = Math.Clamp(x - _dragOffsetX, left, right);
+        _dragging.Y = Math.Clamp(y - _dragOffsetY, top, bottom);
+        Edges = BuildEdges(_graph);
+        OnPropertyChanged(nameof(Edges));
+        CanvasWidth = Math.Max(CanvasWidth, _dragging.X + NodeWidth + Padding);
+        CanvasHeight = Math.Max(CanvasHeight, _dragging.Y + NodeHeight + Padding);
+    }
+
+    /// <summary>
+    /// [Command] Ends a card drag: the position becomes scene data (a pinned <c>pos</c>), so the engine and the next
+    /// preset keep it. A reload is what persists it into the card list, so it happens once, on release.
+    /// </summary>
+    public void EndDrag()
+    {
+        NodeViewModel? node = _dragging;
+        _dragging = null;
+        if (node is null)
+            return;
+
+        SceneGraph updated;
+        try
+        {
+            updated = SceneEdit.MoveNode(_graph, node.InstanceId, node.X, node.Y);
+        }
+        catch (SceneValidationException)
+        {
+            return; // a rejected pin keeps the running scene; the card stays where the pointer left it
+        }
+
+        if (ReferenceEquals(updated, _graph))
+            return;
+
+        Load(updated);
+        SceneChanged?.Invoke(updated);
+    }
+
+    /// <summary>[Command] Cancels a drag and puts the card back where the scene says it is.</summary>
+    public void CancelDrag()
+    {
+        if (_dragging is null)
+            return;
+
+        _dragging = null;
+        Load(_graph);
+    }
+
+    /// <summary>[Command] Starts a cable drag from a card's output dot.</summary>
+    public void BeginCable(NodeViewModel from)
+    {
+        ArgumentNullException.ThrowIfNull(from);
+
+        PendingEdge = new EdgeViewModel(from.X + from.Width / 2d, from.Y + from.Height,
+            from.X + from.Width / 2d, from.Y + from.Height + 1, fromId: from.InstanceId);
+        PendingEdgeInvalid = false;
+    }
+
+    /// <summary>
+    /// [Command] Moves the cable head and paints it red while it hovers a consumer it could not legally feed — the
+    /// DAG guard the user sees before letting go.
+    /// </summary>
+    public void DragCable(double x, double y, NodeViewModel? hover)
+    {
+        EdgeViewModel? pending = PendingEdge;
+        if (pending is null)
+            return;
+
+        PendingEdge = new EdgeViewModel(pending.X1, pending.Y1, x, y, fromId: pending.FromId);
+        PendingEdgeInvalid = hover is not null
+            && SceneEdit.WouldCycle(_graph, pending.FromId, hover.InstanceId);
+    }
+
+    /// <summary>
+    /// [Command] Wires the dragged cable into a consumer port. A rejected connection (cycle, dead port) leaves the
+    /// scene untouched and is reported through the red state, never as an exception on the UI thread.
+    /// </summary>
+    public bool CompleteCable(NodeViewModel to, int port)
+    {
+        ArgumentNullException.ThrowIfNull(to);
+
+        EdgeViewModel? pending = PendingEdge;
+        PendingEdge = null;
+        PendingEdgeInvalid = false;
+        if (pending is null)
+            return false;
+
+        SceneGraph updated;
+        try
+        {
+            updated = SceneEdit.Connect(_graph, pending.FromId, to.InstanceId, port);
+        }
+        catch (SceneValidationException)
+        {
+            return false;
+        }
+
+        if (ReferenceEquals(updated, _graph))
+            return false;
+
+        Load(updated);
+        SceneChanged?.Invoke(updated);
+        return true;
+    }
+
+    /// <summary>[Command] Drops the cable in flight without wiring anything.</summary>
+    public void CancelCable()
+    {
+        PendingEdge = null;
+        PendingEdgeInvalid = false;
+    }
+
+    /// <summary>[Command] Cuts the selected node and every cable that touched it.</summary>
+    public bool DeleteSelected()
+    {
+        if (Selected is null)
+            return false;
+
+        SceneGraph updated;
+        try
+        {
+            updated = SceneEdit.RemoveNode(_graph, Selected.InstanceId);
+        }
+        catch (SceneValidationException)
+        {
+            return false;
+        }
+
+        if (ReferenceEquals(updated, _graph))
+            return false;
+
+        Select(null);
+        Load(updated);
+        SceneChanged?.Invoke(updated);
+        return true;
+    }
+
+    /// <summary>
+    /// [Command] The palette drop-on-a-cable gesture (spec §11.2): the effect is inserted into the cable nearest the
+    /// drop point, which is how a chain is built without dragging both ends. False when no cable is close enough.
+    /// </summary>
+    public bool DropEffectOnEdge(IEffect effect, double x, double y)
+    {
+        ArgumentNullException.ThrowIfNull(effect);
+
+        const double SnapDistance = 18d;
+        EdgeViewModel? nearest = null;
+        double best = SnapDistance;
+        IReadOnlyList<EdgeViewModel> edges = Edges;
+        for (int i = 0; i < edges.Count; i++)
+        {
+            double distance = edges[i].DistanceTo(x, y);
+            if (distance >= best)
+                continue;
+            best = distance;
+            nearest = edges[i];
+        }
+
+        if (nearest is null || nearest.FromId.Length == 0)
+            return false;
+
+        SceneNode node = new(NextInstanceId(), NodeKind.Effect, effect.Id, Enabled: true, SceneNode.EmptyParams);
+        SceneGraph updated;
+        try
+        {
+            updated = SceneEdit.InsertOnEdge(_graph, nearest.FromId, nearest.ToId, nearest.ToPort, node);
+        }
+        catch (SceneValidationException)
+        {
+            return false;
+        }
+
+        Load(updated);
+        SceneChanged?.Invoke(updated);
+        return true;
+    }
+
+    /// <summary>
+    /// [Query] Lowest input port a new cable can land on: a merge fills its four ports in order, every other node
+    /// takes port 0 (its only one). -1 when the node is already fully wired.
+    /// </summary>
+    public int NextFreePort(NodeViewModel to)
+    {
+        ArgumentNullException.ThrowIfNull(to);
+
+        int ports = to.Kind == NodeKind.Merge ? 4 : 1;
+        bool[] taken = new bool[ports];
+        IReadOnlyList<SceneEdge> edges = _graph.Edges;
+        for (int i = 0; i < edges.Count; i++)
+        {
+            SceneEdge edge = edges[i];
+            if (!string.Equals(edge.ToInstanceId, to.InstanceId, StringComparison.Ordinal))
+                continue;
+            if ((uint)edge.ToPort < (uint)ports)
+                taken[edge.ToPort] = true;
+        }
+
+        for (int port = 0; port < ports; port++)
+        {
+            if (!taken[port])
+                return port;
+        }
+
+        return -1;
+    }
+
+    /// <summary>[Query] Catalog effect by id, for a palette drag that arrives as a string payload.</summary>
+    public IEffect? EffectById(string effectId) => Find(effectId);
+
+    /// <summary>[Query] Keeps a dragged card inside the growable canvas instead of off in empty space.</summary>
+    private static void Clip(out double left, out double top, out double right, out double bottom)
+    {
+        left = Padding;
+        top = Padding;
+        right = 4000d;
+        bottom = 4000d;
     }
 
     private string? TitleOf(string effectId) => Find(effectId)?.Title;

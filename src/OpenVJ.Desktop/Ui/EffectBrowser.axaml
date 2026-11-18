@@ -62,7 +62,15 @@
           <ItemsControl ItemsSource="{Binding Visible}">
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:EffectItemViewModel">
-                <Border BorderBrush="#242424" BorderThickness="0,0,0,1" Padding="12,4">
+                <Border BorderBrush="#242424"
+                        BorderThickness="0,0,0,1"
+                        Padding="12,4"
+                        Background="Transparent"
+                        Cursor="Hand"
+                        PointerPressed="OnRowPressed"
+                        PointerMoved="OnRowMoved"
+                        PointerReleased="OnRowReleased"
+                        ToolTip.Tip="Перетащите в канвас: на кабель — врезка в цепь">
                   <Grid ColumnDefinitions="*,Auto,Auto">
                     <TextBlock Text="{Binding Title}"
                                Foreground="#D6D6D6"

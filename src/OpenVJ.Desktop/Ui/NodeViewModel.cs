@@ -13,6 +13,7 @@ public sealed class NodeViewModel : ObservableObject
 {
     private readonly Action<FrameCommand> _send;
     private bool _enabled;
+    private bool _isSelected;
     private double _x;
     private double _y;
 
@@ -63,6 +64,13 @@ public sealed class NodeViewModel : ObservableObject
     public bool HasParams { get; }
 
     public ICommand EditParamsCommand { get; }
+
+    /// <summary>Selection highlight: one card at a time, and the card owns the visual state.</summary>
+    public bool IsSelected
+    {
+        get => _isSelected;
+        set => SetProperty(ref _isSelected, value);
+    }
 
     public double X
     {
