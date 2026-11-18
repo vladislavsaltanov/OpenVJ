@@ -28,6 +28,15 @@
     <ProjectReference Include="..\OpenVJ.Effects\OpenVJ.Effects.csproj" />
     <!-- Step-3 §3: the capture rig (D3D11On12 bridge + sources) is the platform seam the viewport wires up. -->
     <ProjectReference Include="..\OpenVJ.Platform.Win\OpenVJ.Platform.Win.csproj" />
+    <!-- Step-4 §3: the ORT mask service behind IMaskSource (OpenVJ.Core.Inference). -->
+    <ProjectReference Include="..\OpenVJ.Inference\OpenVJ.Inference.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Spec §8.2: the stand-in segmentation model ships as a declarative resource next to the exe. -->
+    <Content Include="..\..\models\segmentation_standin.onnx"
+             Link="models\segmentation_standin.onnx"
+             CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

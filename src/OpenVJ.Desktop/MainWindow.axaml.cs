@@ -1,4 +1,5 @@
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Threading;
 using OpenVJ.Desktop.Rendering;
 
@@ -17,6 +18,7 @@ public sealed partial class MainWindow : Window
         InitializeComponent();
         Viewport.Ready += OnViewportReady;
         Viewport.Resized += OnViewportResized;
+        KeyDown += OnKeyDown;
         Closing += OnClosing;
     }
 
@@ -24,6 +26,16 @@ public sealed partial class MainWindow : Window
         => _session = new ViewportSession(childHwnd, width, height, OnMetrics);
 
     private void OnViewportResized(int width, int height) => _session?.RequestResize(width, height);
+
+    // [Command] F9 arms the DoD stress chain; the session forwards it to the render thread and nothing else moves.
+    private void OnKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.F9)
+            return;
+
+        _session?.ToggleStress();
+        e.Handled = true;
+    }
 
     // [Command] metrics travel render thread -> Dispatcher -> label; no GPU object crosses this boundary.
     private void OnMetrics(FrameMetrics metrics)
@@ -41,7 +53,16 @@ public sealed partial class MainWindow : Window
         string line = $"{metrics.Fps:0.0} fps   {metrics.MsAvg:0.00} ms avg   {metrics.MsP95:0.00} ms p95   {metrics.AllocBytesPerFrame} B/frame";
 
         // Source label travels on the metrics snapshot (spec §5): the HUD never queries the capture source.
-        return metrics.SourceSuffix.Length == 0 ? line : $"{line}   + {metrics.SourceSuffix}";
+        if (metrics.SourceSuffix.Length > 0)
+            line += $"   + {metrics.SourceSuffix}";
+
+        // Mask and stress lines appear only while active: both fields are null/empty when inactive.
+        if (metrics.MaskProvider is { Length: > 0 } provider && metrics.MaskHertz is { } hertz)
+            line += $" | mask {provider} {hertz:0} Hz";
+        if (metrics.StressMs is { } stressMs)
+            line += $" | stress {stressMs:0.00} ms";
+
+        return line;
     }
 
     // Teardown order: stop and join the render thread, release backend, then the swapchain, and only then

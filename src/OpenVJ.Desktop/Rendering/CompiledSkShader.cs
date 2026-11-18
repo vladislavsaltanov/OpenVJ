@@ -7,14 +7,27 @@ namespace OpenVJ.Desktop.Rendering;
 /// <summary>
 /// Uniform-blob cache for one compiled SkSL shader. Field bytes live in a single byte[]; a frame only
 /// rewrites the fields whose bytes actually changed and pushes exactly one ToShader per frame.
+/// Pass shaders additionally bind their source texture as a child shader: the children container is cached
+/// per shader exactly like the uniform buffer (trap mono/SkiaSharp#3859: never rebuild it per frame).
 /// </summary>
 public sealed class CompiledSkShader : ICompiledShader, IDisposable
 {
+    /// <summary>Child slots the pass seam declares today (srcTex); the table grows without a realloc.</summary>
+    private const int ChildCapacity = 2;
+
     private readonly SKRuntimeEffect _effect;
     private readonly SKRuntimeEffectUniforms _uniforms;
     private readonly UniformField[] _layout;
     private readonly byte[] _blob;
     private readonly bool[] _dirty;
+
+    // ONE SKRuntimeEffectChildren per shader, created on the first bind. _childNames holds names already
+    // validated against the effect, _boundChildren the wrapper currently registered for that slot.
+    private SKRuntimeEffectChildren? _children;
+    private string[] _childNames = new string[ChildCapacity];
+    private SKShader?[] _boundChildren = new SKShader?[ChildCapacity];
+    private int _childCount;
+    private bool _hasBoundChildren;
 
     /// <summary>Compiles nothing yet: <paramref name="effect"/> is an already-created runtime effect.</summary>
     /// <param name="effect">Runtime effect created from the SkSL source.</param>
@@ -66,6 +79,43 @@ public sealed class CompiledSkShader : ICompiledShader, IDisposable
     }
 
     /// <summary>
+    /// [Command] Binds one child shader (a pass's source texture). The slot name is validated against the
+    /// effect exactly once; re-binding the wrapper that is already registered is a no-op, so a caller can
+    /// bind every frame without touching the native container.
+    /// </summary>
+    public void BindChild(string name, SKShader shader)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        ArgumentNullException.ThrowIfNull(shader);
+
+        int slot = IndexOfChild(name);
+        if (slot < 0)
+            slot = AddChildSlot(name);
+        else if (ReferenceEquals(_boundChildren[slot], shader))
+            return;
+
+        _children![name] = shader;
+        _boundChildren[slot] = shader;
+        _hasBoundChildren = true;
+    }
+
+    /// <summary>
+    /// [Command] Drops every child registration (the validated names stay, so a re-bind never re-validates).
+    /// Must run before the bound wrappers are disposed, otherwise the container keeps them alive.
+    /// </summary>
+    public void UnbindChildren()
+    {
+        _children?.Reset();
+        Array.Clear(_boundChildren);
+        _hasBoundChildren = false;
+    }
+
+    /// <summary>
+    /// [Query] True when a Build would hand the children container to Skia.
+    /// </summary>
+    public bool HasBoundChildren => _hasBoundChildren;
+
+    /// <summary>
     /// Copies the caller's uniform block into the cached fields, pushes only the changed fields into the
     /// cached uniforms instance and returns ONE shader for this frame. ToData() is never called here
     /// (trap mono/SkiaSharp#3859: it allocates per call).
@@ -112,11 +162,15 @@ public sealed class CompiledSkShader : ICompiledShader, IDisposable
             _dirty[i] = false;
         }
 
-        return _effect.ToShader(_uniforms);
+        // Children overload only when a pass bound its source texture: the generator path never sees it.
+        return _hasBoundChildren
+            ? _effect.ToShader(_uniforms, _children!)
+            : _effect.ToShader(_uniforms);
     }
 
     public void Dispose()
     {
+        _children?.Dispose();
         _uniforms.Dispose();
         _effect.Dispose();
     }
@@ -130,6 +184,37 @@ public sealed class CompiledSkShader : ICompiledShader, IDisposable
         }
 
         return -1;
+    }
+
+    private int IndexOfChild(string name)
+    {
+        for (int i = 0; i < _childCount; i++)
+        {
+            if (string.Equals(_childNames[i], name, StringComparison.Ordinal))
+                return i;
+        }
+
+        return -1;
+    }
+
+    /// <summary>
+    /// Reserves a child slot and proves the name exists in the SkSL source (SKRuntimeEffectChildren.Contains
+    /// reads the effect's declared children). One native lookup per shader lifetime, never per frame.
+    /// </summary>
+    private int AddChildSlot(string name)
+    {
+        SKRuntimeEffectChildren children = _children ??= new SKRuntimeEffectChildren(_effect);
+        if (!children.Contains(name))
+            throw new ArgumentException($"Shader has no child shader named '{name}'.", nameof(name));
+
+        if (_childCount == _childNames.Length)
+        {
+            Array.Resize(ref _childNames, _childCount * 2);
+            Array.Resize(ref _boundChildren, _childCount * 2);
+        }
+
+        _childNames[_childCount] = name;
+        return _childCount++;
     }
 
     private static int BlobSize(UniformField[] layout)

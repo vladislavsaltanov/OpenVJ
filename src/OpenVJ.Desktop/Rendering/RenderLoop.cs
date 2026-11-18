@@ -1,5 +1,6 @@
 ﻿using System.Diagnostics;
 using OpenVJ.Core.Capture;
+using OpenVJ.Core.Inference;
 using OpenVJ.Effects;
 using OpenVJ.Plugin.Contract;
 
@@ -7,8 +8,11 @@ namespace OpenVJ.Desktop.Rendering;
 
 /// <summary>Metrics snapshot of the last reporting window. The only render data the UI thread ever reads.</summary>
 /// <param name="SourceSuffix">Short source label ("SYN 720p") or empty when no capture source runs.</param>
+/// <param name="MaskHertz">Mask backend throughput; null while no mask source is active.</param>
+/// <param name="MaskProvider">Mask provider name ("DmlExecutionProvider"); empty while inactive.</param>
+/// <param name="StressMs">Stress-chain issue time; null while the chain is off.</param>
 internal readonly record struct FrameMetrics(double Fps, double MsAvg, double MsP95, long AllocBytesPerFrame,
-    string SourceSuffix);
+    string SourceSuffix, double? MaskHertz, string MaskProvider, double? StressMs);
 
 /// <summary>
 /// Frame loop on its own MTA thread: BeginFrame -> effect.Process (or capture CONV) -> Present -> EndFrame.
@@ -22,18 +26,25 @@ internal sealed class RenderLoop : IDisposable
     private const double TargetFps = 60.0;
     private const double ReportIntervalSeconds = 0.5;
     private const long NoPendingResize = 0;
+    private const int MaskSize = 256;
+    private const int MaskSubmitInterval = 2;
     private static readonly double MillisecondsPerTick = 1000.0 / Stopwatch.Frequency;
 
     private readonly D3D12Swapchain _swapchain;
     private readonly SkiaRenderBackend _backend;
     private readonly GenPlasmaEffect.Instance _effect;
     private readonly IVideoSource? _source;
+    private readonly IMaskSource? _mask;
+    private readonly StressChain _stress;
     private readonly string _sourceSuffix;
     private readonly Action<FrameMetrics> _onMetrics;
     private readonly ManualResetEventSlim _stopSignal = new(false);
     private readonly Thread _thread;
     private readonly double[] _frameTimesMs = new double[RingSize];
     private readonly double[] _sortScratch = new double[RingSize];
+
+    // RGB888 at the model input size: one buffer for the whole session, refilled by the downscale stage.
+    private readonly byte[] _maskRgb = new byte[MaskSize * MaskSize * 3];
 
     // Plane wraps this loop handed to the backend; released on the render thread, before the bridge unwraps
     // its resources, so Skia never holds an image of a dead ID3D12Resource (spec §3 teardown order).
@@ -52,14 +63,18 @@ internal sealed class RenderLoop : IDisposable
     private bool _disposed;
 
     public RenderLoop(D3D12Swapchain swapchain, SkiaRenderBackend backend, GenPlasmaEffect.Instance effect,
-        Action<FrameMetrics> onMetrics, IVideoSource? source = null)
+        Action<FrameMetrics> onMetrics, IVideoSource? source = null, IMaskSource? mask = null)
     {
         _swapchain = swapchain ?? throw new ArgumentNullException(nameof(swapchain));
         _backend = backend ?? throw new ArgumentNullException(nameof(backend));
         _effect = effect ?? throw new ArgumentNullException(nameof(effect));
         _onMetrics = onMetrics ?? throw new ArgumentNullException(nameof(onMetrics));
         _source = source;
+        _mask = mask;
         _sourceSuffix = BuildSourceSuffix(source);
+
+        // Pass shaders compile through the same backend cache generators use; nothing is compiled here.
+        _stress = new StressChain(backend, (shader, language, layout) => backend.CompileShader(shader, language, layout));
 
         // Thread defaults to MTA. The swapchain/backend were created on the UI thread in ViewportHost.Ready;
         // D3D12 device/queue/fence are thread-safe, and all frame work happens exclusively on this loop.
@@ -84,6 +99,9 @@ internal sealed class RenderLoop : IDisposable
 
         Interlocked.Exchange(ref _pendingResize, ((long)width << 32) | (uint)height);
     }
+
+    /// <summary>[Command] F9: arms or disarms the DoD stress chain (UI thread writes, render thread reads).</summary>
+    public void ToggleStress() => _stress.Enabled = !_stress.Enabled;
 
     /// <summary>Signals the loop and waits up to 2 s for the render thread to leave the frame.</summary>
     public void Stop()
@@ -116,6 +134,7 @@ internal sealed class RenderLoop : IDisposable
 
             long frameStart = Stopwatch.GetTimestamp();
             long frameNumber = _frameIndex++;
+            FrameContext ctx = new(frameNumber, clock.Elapsed.TotalSeconds);
             IRenderContext render = _backend.BeginFrame();
             VideoFrame frame = default;
             bool acquired = false;
@@ -126,7 +145,13 @@ internal sealed class RenderLoop : IDisposable
                 if (acquired && frame.IsValid)
                     ConvertFrame(frame);
                 else
-                    _effect.Process(new FrameContext(frameNumber, clock.Elapsed.TotalSeconds), render, default, _frameTexture);
+                    _effect.Process(ctx, render, default, _frameTexture);
+
+                // Mask bus runs before the stress chain, so the cutout never feeds itself into inference.
+                PublishMaskFrame(frameNumber, clock);
+                ApplyLatestMask();
+
+                _stress.Run(ctx, render, _frameTexture, _swapchain.Width, _swapchain.Height);
 
                 _backend.Present(_frameTexture, OutputTargets.Preview);
             }
@@ -151,6 +176,55 @@ internal sealed class RenderLoop : IDisposable
     /// <summary>Frame pass: the hardware-converted RGBA plane is blitted into the frame texture.</summary>
     private void ConvertFrame(in VideoFrame frame)
         => _backend.BlitExternal(WrapPlane(frame.Texture), _frameTexture);
+
+    /// <summary>
+    /// Spec §6.1 downscale stage: every <see cref="MaskSubmitInterval"/> frames the frame is read back at
+    /// 256x256 and handed to the mask service, so the mask rate stays below the render rate. Both the RGB
+    /// buffer and the readback surface are reused; nothing is allocated in steady state.
+    /// </summary>
+    private void PublishMaskFrame(long frameNumber, Stopwatch clock)
+    {
+        if (_mask is null || !_mask.Enabled || !_frameTexture.IsValid || frameNumber % MaskSubmitInterval != 0)
+            return;
+
+        try
+        {
+            _backend.CaptureRgb256(_frameTexture, _maskRgb, MaskSize);
+        }
+        catch (Exception exception)
+        {
+            // A readback the device refuses is not a per-frame condition: park the bus, keep rendering.
+            Trace.WriteLine($"[mask] capture failed, mask bus disabled: {exception.Message}");
+            _mask.Enabled = false;
+            return;
+        }
+
+        _mask.TrySubmit(_maskRgb, MaskSize, frameNumber, clock.Elapsed.TotalSeconds);
+    }
+
+    /// <summary>
+    /// Publishes the newest mask on the bus into the R8 mask texture. A malformed mask is ignored, and a device
+    /// failure parks the bus instead of killing the frame loop: the frame keeps the previous mask.
+    /// </summary>
+    private void ApplyLatestMask()
+    {
+        if (_mask is null)
+            return;
+        if (!_mask.TryAcquireLatestMask(out PersonMask mask) || mask.Width <= 0)
+            return;
+        if (mask.R8 is not { Length: > 0 } r8 || r8.Length < mask.Width * mask.Width)
+            return;
+
+        try
+        {
+            _backend.UploadMask(r8, mask.Width);
+        }
+        catch (Exception exception)
+        {
+            Trace.WriteLine($"[mask] upload failed, mask bus disabled: {exception.Message}");
+            _mask.Enabled = false;
+        }
+    }
 
     /// <summary>
     /// [Command] Wraps one plane of the pool entry into the backend slot universe. The ref carries the native
@@ -234,12 +308,34 @@ internal sealed class RenderLoop : IDisposable
             _ringCount == 0 ? 0 : totalMs / _ringCount,
             Percentile95(),
             frames == 0 ? 0 : _allocBytesInWindow / frames,
-            _sourceSuffix);
+            _sourceSuffix,
+            MaskHertz(),
+            MaskProvider(),
+            _stress.Enabled ? _stress.MsAverage : null);
 
         _framesInWindow = 0;
         _allocBytesInWindow = 0;
         _windowStart = clock.Elapsed.TotalSeconds;
         _onMetrics(metrics);
+    }
+
+    // Provider label and throughput come from the mask service; both are fixed once StartAsync selected one.
+    private double? MaskHertz()
+    {
+        if (_mask is null)
+            return null;
+
+        MaskBackendInfo info = _mask.Backend;
+        return info.Provider is { Length: > 0 } ? info.Hertz : null;
+    }
+
+    private string MaskProvider()
+    {
+        if (_mask is null)
+            return string.Empty;
+
+        MaskBackendInfo info = _mask.Backend;
+        return info.Provider is { Length: > 0 } provider ? provider : string.Empty;
     }
 
     // Scratch buffer is reused so a 2 Hz report never allocates.

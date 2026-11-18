@@ -1,4 +1,5 @@
-﻿using OpenVJ.Plugin.Contract;
+﻿using System.Runtime.InteropServices;
+using OpenVJ.Plugin.Contract;
 using SkiaSharp;
 
 namespace OpenVJ.Desktop.Rendering;
@@ -16,6 +17,11 @@ internal sealed class SkiaRenderBackend : IRenderBackend
     /// <summary>DXGI_FORMAT_R8G8B8A8_UNORM: the only external format (spec §5 F1 output).</summary>
     private const uint DxgiRgba8Unorm = 28;
 
+    /// <summary>Child slot every pass shader declares for its source texture (spec §3, PassEffects contract).</summary>
+    private const string PassSourceChild = "srcTex";
+
+    private static readonly SKSamplingOptions LinearSampling = new(SKFilterMode.Linear);
+
     private readonly D3D12Swapchain _swapchain;
     private readonly GRContext _gr;
     private readonly Dictionary<int, TextureSlot> _slots = new();
@@ -23,7 +29,15 @@ internal sealed class SkiaRenderBackend : IRenderBackend
     private readonly Dictionary<long, CompiledSkShader> _shaders = new();
     private readonly Dictionary<TempKey, List<GpuTextureRef>> _tempPools = new();
     private readonly List<RentedTemp> _frameRented = new();
-    private readonly GpuTextureRef _maskTexture;
+    private GpuTextureRef _maskTexture;
+
+    // Mask bus seam: one sampler rebuilt per upload (<= 8 Hz) and reused by every cutout call, plus the
+    // offscreen surface and readback scratch CaptureRgb256 needs for the 256x256 inference feed.
+    private SKShader? _maskShader;
+    private SKSurface? _captureSurface;
+    private int _captureSize;
+    private byte[] _captureRgba = Array.Empty<byte>();
+    private GCHandle _capturePin;
 
     // Sampled capture planes live outside the slot table: Skia references the D3D12 resource but never owns it
     // (no releaseProc), so a wrap is cached per (resource, size, format) and dropped when the session ends.
@@ -39,6 +53,7 @@ internal sealed class SkiaRenderBackend : IRenderBackend
     private SKSurface? _backBufferSurface;
     private readonly SKPaint _shaderPaint = new() { IsAntialias = false };
     private readonly SKPaint _blitPaint = new();
+    private readonly SKPaint _maskPaint = new() { IsAntialias = false };
     private RenderFrameContext? _frameContext;
     private bool _disposed;
 
@@ -62,7 +77,10 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         _slots[_maskTexture.SlotId].Surface.Canvas.Clear(SKColors.White);
     }
 
-    /// <summary>Shared white 1x1 stand-in for the mask bus (inactive mask).</summary>
+    /// <summary>
+    /// Shared R8 slot for the mask bus: white 1x1 until the first upload, then exactly the uploaded mask size.
+    /// Inactive mask == full white == "keep every pixel", so the cutout is a no-op without a mask source.
+    /// </summary>
     public GpuTextureRef MaskTexture => _maskTexture;
 
     public GpuTextureRef CreateTexture(int width, int height, TexturePixelFormat format)
@@ -312,6 +330,135 @@ internal sealed class SkiaRenderBackend : IRenderBackend
     }
 
     /// <summary>
+    /// [Command] Publishes one CPU mask (R8, <paramref name="size"/> squared) on the mask bus slot.
+    /// Masks arrive at <= 8 Hz, so the pixel upload here is the sanctioned upload, not a frame copy: the
+    /// frame path still never copies pixels. The cutout sampler is rebuilt from the fresh content in the
+    /// same call (a surface snapshot is immutable, so a per-frame rebuild would also be a per-frame alloc).
+    /// </summary>
+    public void UploadMask(ReadOnlySpan<byte> r8, int size)
+    {
+        ThrowIfDisposed();
+        if (size <= 0)
+            throw new ArgumentOutOfRangeException(nameof(size), size, "Mask size must be positive.");
+        if (r8.Length < size * size)
+        {
+            throw new ArgumentException(
+                $"A {size}x{size} R8 mask needs {size * size} bytes but got {r8.Length}.", nameof(r8));
+        }
+
+        EnsureMaskSlot(size);
+
+        SKImageInfo info = new(size, size, SKColorType.Alpha8, SKAlphaType.Premul);
+        using SKImage image = SKImage.FromPixelCopy(info, r8[..(size * size)]);
+        if (image is null)
+            throw new InvalidOperationException($"SKImage.FromPixelCopy refused the {size}x{size} R8 mask upload.");
+
+        TextureSlot slot = _slots[_maskTexture.SlotId];
+        _blitPaint.BlendMode = SKBlendMode.Src; // masks may be sparse: replace, never blend over the old mask
+        slot.Surface.Canvas.DrawImage(image, 0, 0, _blitPaint); // slot is exactly size x size (EnsureMaskSlot)
+        _blitPaint.BlendMode = SKBlendMode.SrcOver;
+
+        SKShader? rebuilt = CreateMaskShader(slot);
+        if (rebuilt is null)
+            return; // ponytail: keep the previous sampler; a lost update beats a black frame
+
+        _maskShader?.Dispose();
+        _maskShader = rebuilt;
+    }
+
+    /// <summary>
+    /// [Command] Cutout composite (spec §3): destination alpha is multiplied by the mask alpha
+    /// (SKBlendMode.DstIn). The destination->mask scale travels as a canvas scale, which keeps the mask
+    /// sampler — clamped and bilinear — cached across frames.
+    /// </summary>
+    public void ApplyMask(GpuTextureRef destination, GpuTextureRef mask)
+    {
+        ThrowIfDisposed();
+        TextureSlot target = RequireSlot(destination, nameof(destination));
+        TextureSlot maskSlot = RequireSlot(mask, nameof(mask));
+
+        SKShader? shader = _maskShader ?? CreateMaskShader(maskSlot);
+        if (shader is null)
+            return; // no usable sampler: leave the frame untouched instead of failing the frame
+
+        _maskShader = shader;
+        _maskPaint.Shader = shader;
+        _maskPaint.BlendMode = SKBlendMode.DstIn;
+
+        SKCanvas canvas = target.Surface.Canvas;
+        canvas.Save();
+        // Drawn in mask space, so the canvas scale must grow mask pixels to destination pixels:
+        // Scale(target/mask) maps the 256x256 rect onto the full destination. Inverting this ratio
+        // (mask/target) shrinks coverage to a corner patch - a defect metrics runs cannot see.
+        (float scaleX, float scaleY) = MaskScale(maskSlot.Width, maskSlot.Height, target.Width, target.Height);
+        canvas.Scale(scaleX, scaleY);
+        canvas.DrawRect(0, 0, maskSlot.Width, maskSlot.Height, _maskPaint);
+        canvas.Restore();
+
+        _maskPaint.Shader = null; // unref before the cached sampler is replaced by the next upload
+    }
+
+    /// <summary>
+    /// [Command] Spec §6.1 downscale stage: draws the frame into an offscreen <paramref name="size"/> squared
+    /// surface and reads those small pixels back as RGB888 (the model's input layout). This is the ONLY
+    /// readback in the engine and it runs at the mask rate, never per frame; the frame itself is not copied.
+    /// </summary>
+    public void CaptureRgb256(GpuTextureRef source, Span<byte> rgb, int size)
+    {
+        ThrowIfDisposed();
+        if (size <= 0)
+            throw new ArgumentOutOfRangeException(nameof(size), size, "Capture size must be positive.");
+
+        int pixels = size * size;
+        if (rgb.Length < pixels * 3)
+        {
+            throw new ArgumentException(
+                $"A {size}x{size} RGB888 capture needs {pixels * 3} bytes but got {rgb.Length}.", nameof(rgb));
+        }
+
+        TextureSlot sourceSlot = RequireSlot(source, nameof(source));
+        SKSurface surface = EnsureCaptureSurface(size);
+        surface.Canvas.Clear(new SKColor(0, 0, 0, 255)); // opaque backdrop: a masked frame reads as black
+        _blitPaint.BlendMode = SKBlendMode.SrcOver;
+        DrawScaled(sourceSlot.Surface, sourceSlot.Width, sourceSlot.Height, surface.Canvas, _blitPaint, size, size);
+
+        byte[] rgba = EnsureCaptureScratch(pixels * 4);
+        SKImageInfo info = new(size, size, SKColorType.Rgba8888, SKAlphaType.Unpremul);
+        if (!surface.ReadPixels(info, _capturePin.AddrOfPinnedObject(), size * 4, 0, 0))
+            throw new InvalidOperationException($"Readback of the {size}x{size} capture surface failed.");
+
+        DropAlpha(rgba, rgb, pixels);
+    }
+
+    /// <summary>
+    /// [Command] Runs one SkSL pass: binds <paramref name="source"/> as the shader's srcTex child and draws
+    /// the pass over the whole destination. A pass reads its source through a snapshot, so the child wrapper
+    /// is per call; the container it is registered in stays cached on the compiled shader.
+    /// </summary>
+    public void DrawPass(ICompiledShader shader, GpuTextureRef source, GpuTextureRef destination,
+        ReadOnlySpan<byte> uniformBlock)
+    {
+        ThrowIfDisposed();
+        if (shader is not CompiledSkShader compiled)
+            throw new ArgumentException("The shader was not compiled by this backend.", nameof(shader));
+
+        TextureSlot sourceSlot = RequireSlot(source, nameof(source));
+        TextureSlot targetSlot = RequireSlot(destination, nameof(destination));
+
+        using SKImage image = sourceSlot.Surface.Snapshot();
+        using SKShader child = SKShader.CreateImage(image, SKShaderTileMode.Clamp, SKShaderTileMode.Clamp, LinearSampling)
+            ?? throw new InvalidOperationException("SKShader.CreateImage returned null for a pass source texture.");
+
+        compiled.BindChild(PassSourceChild, child);
+        using SKShader pass = compiled.Build(uniformBlock);
+
+        // Passes cover every pixel with opaque output, so SrcOver == replace: no extra clear per pass.
+        _shaderPaint.Shader = pass;
+        targetSlot.Surface.Canvas.DrawRect(0, 0, targetSlot.Width, targetSlot.Height, _shaderPaint);
+        _shaderPaint.Shader = null; // unref before the compiled child wrapper is disposed
+    }
+
+    /// <summary>
     /// [Command] Blits a wrapped external texture (spec §5 F1 output) into a slot. External wraps live
     /// outside the persistent slot table, so this resolves them through the external cache instead of
     /// RequireSlot. The cached image shader samples 1:1; the engine owns any scaling upstream.
@@ -338,6 +485,13 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         InvalidateBackBuffers();
         _shaderPaint.Dispose();
         _blitPaint.Dispose();
+        _maskPaint.Dispose();
+        _maskShader?.Dispose();
+        _maskShader = null;
+        _captureSurface?.Dispose();
+        _captureSurface = null;
+        if (_capturePin.IsAllocated)
+            _capturePin.Free();
         _frameContext = null;
 
         foreach (TextureSlot slot in _slots.Values)
@@ -388,6 +542,75 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         _frameRented.Clear();
     }
 
+    /// <summary>
+    /// Resizes the mask bus slot to the uploaded mask size. The 1x1 white stand-in is replaced on the first
+    /// upload, so the cutout shader always samples a real mask rather than an upscaled white pixel.
+    /// </summary>
+    private void EnsureMaskSlot(int size)
+    {
+        if (_maskTexture.Width == size && _maskTexture.Height == size)
+            return;
+
+        if (_slots.Remove(_maskTexture.SlotId, out TextureSlot? previous))
+        {
+            previous.Dispose();
+            _freeSlots.Push(_maskTexture.SlotId);
+        }
+
+        _maskTexture = CreateSlot(size, size, TexturePixelFormat.R8, shared: true, temp: false);
+    }
+
+    /// <summary>Clamped sampler over the mask surface; callers own the returned wrapper.</summary>
+    private static SKShader? CreateMaskShader(TextureSlot slot)
+    {
+        using SKImage snapshot = slot.Surface.Snapshot();
+        return SKShader.CreateImage(snapshot, SKShaderTileMode.Clamp, SKShaderTileMode.Clamp, LinearSampling);
+    }
+
+    /// <summary>Offscreen downscale target for CaptureRgb256, created once per size.</summary>
+    private SKSurface EnsureCaptureSurface(int size)
+    {
+        if (_captureSurface is not null && _captureSize == size)
+            return _captureSurface;
+
+        _captureSurface?.Dispose();
+        _captureSurface = SKSurface.Create(_gr, budgeted: false,
+            new SKImageInfo(size, size, SKColorType.Rgba8888, SKAlphaType.Premul))
+            ?? throw new InvalidOperationException($"SKSurface.Create failed for the {size}x{size} capture surface.");
+        _captureSize = size;
+        return _captureSurface;
+    }
+
+    /// <summary>
+    /// Readback scratch, pinned once per size: SKSurface.ReadPixels wants a native address and pinning per
+    /// capture would churn the GC for no reason.
+    /// </summary>
+    private byte[] EnsureCaptureScratch(int length)
+    {
+        if (_captureRgba.Length >= length)
+            return _captureRgba;
+
+        if (_capturePin.IsAllocated)
+            _capturePin.Free();
+
+        _captureRgba = new byte[length];
+        _capturePin = GCHandle.Alloc(_captureRgba, GCHandleType.Pinned);
+        return _captureRgba;
+    }
+
+    /// <summary>RGBA8888 readback -> the RGB888 planar feed MaskTransforms.ToNchw expects.</summary>
+    private static void DropAlpha(ReadOnlySpan<byte> rgba, Span<byte> rgb, int pixels)
+    {
+        int source = 0;
+        int target = 0;
+        for (int i = 0; i < pixels; i++, source += 4, target += 3)
+        {
+            rgb[target] = rgba[source];
+            rgb[target + 1] = rgba[source + 1];
+            rgb[target + 2] = rgba[source + 2];
+        }
+    }
+
     private TextureSlot RequireSlot(GpuTextureRef texture, string parameterName)
         => _slots.TryGetValue(texture.SlotId, out TextureSlot? slot)
             ? slot
@@ -414,6 +637,19 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         canvas.Scale((float)targetWidth / sourceWidth, (float)targetHeight / sourceHeight);
         source.Draw(canvas, 0, 0, paint);
         canvas.Restore();
+    }
+
+    /// <summary>
+    /// [Query] Canvas scale that maps a mask-space rect onto the destination: mask pixels are smaller
+    /// than destination pixels, so the ratio is destination/mask. Pure, so the coverage math is pinned
+    /// by a headless test instead of by a screenshot.
+    /// </summary>
+    internal static (float X, float Y) MaskScale(int maskWidth, int maskHeight, int targetWidth, int targetHeight)
+    {
+        if (maskWidth <= 0 || maskHeight <= 0)
+            throw new ArgumentOutOfRangeException(nameof(maskWidth), "Mask dimensions must be positive.");
+
+        return ((float)targetWidth / maskWidth, (float)targetHeight / maskHeight);
     }
 
     private static SKColorType ToColorType(TexturePixelFormat format) => format switch
