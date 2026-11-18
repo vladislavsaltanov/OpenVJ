@@ -108,6 +108,12 @@ public sealed class SkSlEffect : IEffect
     public string SkSl => _passes[0];
 
     /// <summary>
+    /// Every pass source in draw order. A two-pass effect whose second stage fails to compile would ship
+    /// uncaught if the tests only looked at <see cref="SkSl"/>, so the catalog test walks this list.
+    /// </summary>
+    public IReadOnlyList<string> Passes => _passes;
+
+    /// <summary>
     /// Uniform fields in declaration order. Offsets use the std140 alignment SkSL applies to runtime-effect
     /// uniforms (float 4, float2 8, float3/float4 16); Texture/Curve params own no field.
     /// </summary>
@@ -174,12 +180,13 @@ public sealed class SkSlEffect : IEffect
         return [.. fields];
     }
 
-    private static int AlignmentOf(ParamType type) => type switch
-    {
-        ParamType.Vec2 => 2 * sizeof(float),
-        ParamType.Vec3 or ParamType.Color => 4 * sizeof(float),
-        _ => sizeof(float),
-    };
+    /// <summary>
+    /// Skia's runtime-effect uniforms pack tight: every declared slot starts where the previous one ended, with no
+    /// std140 padding (a float3 after a float sits at offset 4, not 16). Verified against
+    /// <c>SKRuntimeEffect.UniformSize</c> by <c>Layout_AlignsVec3AndColorPerStd140</c> — padding here would shift
+    /// every later field and feed the shader garbage.
+    /// </summary>
+    private static int AlignmentOf(ParamType type) => sizeof(float);
 
     /// <summary>
     /// Per-node instance: one cached uniform block, repacked only when a declared slot actually changed, so the

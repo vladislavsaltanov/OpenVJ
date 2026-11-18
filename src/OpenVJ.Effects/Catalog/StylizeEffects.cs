@@ -31,7 +31,8 @@ public static class StylizeEffects
             new SkSlEffect("fx.halftone", "Halftone", EffectCategory.Stylize, HalftoneSkSl,
                 new EffectParam("dotSize", ParamType.Float, "Dot Size", 0.5f),
                 new EffectParam("angle", ParamType.Float, "Angle", 0f),
-                new EffectParam("frequency", ParamType.Float, "Frequency", 0.5f)),
+                new EffectParam("frequency", ParamType.Float, "Frequency", 0.5f),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
 
             new SkSlEffect("fx.posterize", "Posterize", EffectCategory.Stylize, PosterizeSkSl,
                 new EffectParam("levels", ParamType.Float, "Levels", 6f, 2f, 16f, 1f)),
@@ -114,15 +115,18 @@ public static class StylizeEffects
         uniform float dotSize;
         uniform float angle;
         uniform float frequency;
+        uniform float2 uResolution;
 
         half4 main(float2 p) {
             float a = clamp(angle, 0.0, 1.0) * 6.2831853;
             float cs = cos(a);
             float sn = sin(a);
-            float2 q = p - float2(640.0, 360.0);
+            // Rotate about the frame centre and size the lattice from the frame height: the dot pitch is the
+            // same fraction of the picture at any resolution.
+            float2 q = p - uResolution * 0.5;
             float2 r = float2(q.x * cs - q.y * sn, q.x * sn + q.y * cs);
             float cells = mix(12.0, 64.0, clamp(frequency, 0.0, 1.0));
-            float2 local = fract(r / (720.0 / cells)) - 0.5;
+            float2 local = fract(r / (uResolution.y / cells)) - 0.5;
             half4 c = srcTex.eval(p);
             float l = dot(float3(c.r, c.g, c.b), float3(0.299, 0.587, 0.114));
             float radius = sqrt(clamp(1.0 - l, 0.0, 1.0)) * (0.25 + 0.65 * clamp(dotSize, 0.0, 1.0));

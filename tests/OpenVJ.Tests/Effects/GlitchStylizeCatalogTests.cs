@@ -36,6 +36,25 @@ public sealed class GlitchStylizeCatalogTests
         return data;
     }
 
+    /// <summary>
+    /// A two-pass effect ships both stages: pass 0 alone compiling proves nothing about the soften/upscale
+    /// stage that actually lands on screen.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(EffectIds))]
+    public void EveryPass_CompilesAndDeclaresItsSourceChild(string id)
+    {
+        SkSlEffect body = Effect(id);
+        Assert.NotEmpty(body.Passes);
+
+        foreach (string pass in body.Passes)
+        {
+            using SKRuntimeEffect shader = SKRuntimeEffect.CreateShader(pass, out string errors);
+            Assert.True(shader is not null && string.IsNullOrEmpty(errors), $"{id}: {errors}");
+            Assert.Contains("srcTex", shader.Children ?? []);
+        }
+    }
+
     [Theory]
     [MemberData(nameof(EffectIds))]
     public void EveryEffect_CompilesAndDeclaresItsParams(string id)
@@ -95,16 +114,16 @@ public sealed class GlitchStylizeCatalogTests
     {
         Dictionary<string, string[]> expected = new(StringComparer.Ordinal)
         {
-            ["fx.rgb_shift"] = ["amount", "angle", "splitMode"],
+            ["fx.rgb_shift"] = ["amount", "angle", "splitMode", "uResolution"],
             ["fx.chroma_bleed"] = ["amount", "softness"],
-            ["fx.scanlines"] = ["thickness", "frequency", "intensity", "roll"],
+            ["fx.scanlines"] = ["thickness", "frequency", "intensity", "roll", "uTime", "uResolution"],
             ["fx.block_glitch"] = ["blockSize", "probability", "shift", "rgbSplit", "uTime"],
             ["fx.pixel_sort"] = ["threshold", "direction", "maxRun"],
-            ["fx.vhs"] = ["jitter", "bleed", "noise", "vignette", "uTime"],
-            ["fx.bad_tracking"] = ["tearSize", "freq", "noise", "uTime"],
+            ["fx.vhs"] = ["jitter", "bleed", "noise", "vignette", "uTime", "uResolution"],
+            ["fx.bad_tracking"] = ["tearSize", "freq", "noise", "uTime", "uResolution"],
             ["fx.ascii"] = ["cell", "charset", "colorMode"],
             ["fx.dither"] = ["bayerLevel", "paletteSize"],
-            ["fx.halftone"] = ["dotSize", "angle", "frequency"],
+            ["fx.halftone"] = ["dotSize", "angle", "frequency", "uResolution"],
             ["fx.posterize"] = ["levels"],
             ["fx.kuwahara"] = ["radius"],
         };
@@ -143,7 +162,7 @@ public sealed class GlitchStylizeCatalogTests
     [Fact]
     public void StaticEffects_DeclareNoTimeUniform()
     {
-        string[] animatedIds = ["fx.block_glitch", "fx.vhs", "fx.bad_tracking"];
+        string[] animatedIds = ["fx.block_glitch", "fx.vhs", "fx.bad_tracking", "fx.scanlines"];
 
         foreach (IEffect effect in CreateCatalog().Where(effect => !animatedIds.Contains(effect.Id)))
             Assert.DoesNotContain(effect.Params, parameter => parameter.Id == "uTime");

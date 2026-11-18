@@ -143,6 +143,37 @@ public sealed class SkSlEffectTests
     }
 
     [Fact]
+    public void Layout_AlignsVec3AndColorPerStd140()
+    {
+        const string sksl = """
+            uniform shader srcTex;
+            uniform float a;
+            uniform float3 b;
+            uniform float c;
+            uniform float4 d;
+            half4 main(float2 p) { float4 v = float4(b.x * c, b.y, b.z, d.x) + d; return half4(v.rgb * a, v.a); }
+            """;
+
+        SkSlEffect effect = new("t.layout", "Layout", EffectCategory.Stylize, sksl,
+            new EffectParam("a", ParamType.Float, "A", 0f),
+            new EffectParam("b", ParamType.Vec3, "B", new ParamValue(0f, 0f, 0f)),
+            new EffectParam("c", ParamType.Float, "C", 0f),
+            new EffectParam("d", ParamType.Color, "D", new ParamValue(0f, 0f, 0f, 1f)));
+
+        UniformField[] layout = effect.Layout.ToArray();
+
+        Assert.Equal(0, layout[0].ByteOffset);   // float a
+        Assert.Equal(4, layout[1].ByteOffset);   // float3 packs right after a: Skia does not pad to 16
+        Assert.Equal(16, layout[2].ByteOffset);  // float c follows the 12-byte float3
+        Assert.Equal(20, layout[3].ByteOffset);  // float4 follows c
+        Assert.Equal(16, layout[3].ByteSize);
+
+        using SKRuntimeEffect compiled = SKRuntimeEffect.CreateShader(sksl, out string errors);
+        Assert.True(compiled is not null && string.IsNullOrEmpty(errors), errors);
+        Assert.Equal((int)compiled.UniformSize, layout[3].ByteOffset + layout[3].ByteSize);
+    }
+
+    [Fact]
     public void Ctor_DuplicateParameterIds_Throws()
     {
         Assert.Throws<ArgumentException>(() => new SkSlEffect("test.duplicate", "Duplicate", EffectCategory.Stylize,

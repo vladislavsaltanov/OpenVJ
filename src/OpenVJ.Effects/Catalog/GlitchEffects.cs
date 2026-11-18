@@ -22,7 +22,8 @@ public static class GlitchEffects
             new SkSlEffect("fx.rgb_shift", "RGB Shift", EffectCategory.Glitch, RgbShiftSkSl,
                 new EffectParam("amount", ParamType.Float, "Amount", 0.01f, 0f, 0.05f, 0.001f),
                 new EffectParam("angle", ParamType.Float, "Angle", 0f, 0f, 1f),
-                new EffectParam("splitMode", ParamType.Enum, "Split Mode", 0, 0f, 1f, 1f)),
+                new EffectParam("splitMode", ParamType.Enum, "Split Mode", 0, 0f, 1f, 1f),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
 
             new SkSlEffect("fx.chroma_bleed", "Chroma Bleed", EffectCategory.Glitch,
                 [ChromaBleedShiftSkSl, ChromaBleedSoftenSkSl],
@@ -36,7 +37,9 @@ public static class GlitchEffects
                 new EffectParam("thickness", ParamType.Float, "Thickness", 0.35f),
                 new EffectParam("frequency", ParamType.Float, "Frequency", 0.5f),
                 new EffectParam("intensity", ParamType.Float, "Intensity", 0.5f),
-                new EffectParam("roll", ParamType.Float, "Roll", 0f)),
+                new EffectParam("roll", ParamType.Float, "Roll Speed", 0.3f),
+                new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
 
             new SkSlEffect("fx.block_glitch", "Block Glitch", EffectCategory.Glitch, BlockGlitchSkSl,
                 new EffectParam("blockSize", ParamType.Float, "Block Size", 16f, 4f, 64f, 1f),
@@ -55,13 +58,15 @@ public static class GlitchEffects
                 new EffectParam("bleed", ParamType.Float, "Bleed", 0.3f),
                 new EffectParam("noise", ParamType.Float, "Noise", 0.25f),
                 new EffectParam("vignette", ParamType.Float, "Vignette", 0.35f),
-                new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true)),
+                new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
 
             new SkSlEffect("fx.bad_tracking", "Bad Tracking", EffectCategory.Glitch, BadTrackingSkSl,
                 new EffectParam("tearSize", ParamType.Float, "Tear Size", 0.35f),
                 new EffectParam("freq", ParamType.Float, "Frequency", 0.5f),
                 new EffectParam("noise", ParamType.Float, "Noise", 0.3f),
-                new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true)),
+                new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
         ];
     }
 
@@ -71,12 +76,13 @@ public static class GlitchEffects
         uniform float amount;
         uniform float angle;
         uniform float splitMode;
+        uniform float2 uResolution;
 
         half4 main(float2 p) {
             float a = angle * 6.2831853;
             float2 dir = float2(cos(a), sin(a));
-            // amount is a fraction of the reference width: the pass has no resolution uniform.
-            float2 off = dir * (amount * 1280.0);
+            // amount is a fraction of the frame width, so the shift looks identical at 720p and 4K.
+            float2 off = dir * (amount * uResolution.x);
             half4 base = srcTex.eval(p);
             half4 forward = srcTex.eval(p + off);
             half4 backward = srcTex.eval(p - off);
@@ -136,10 +142,14 @@ public static class GlitchEffects
         uniform float frequency;
         uniform float intensity;
         uniform float roll;
+        uniform float uTime;
+        uniform float2 uResolution;
 
         half4 main(float2 p) {
+            // Line count is absolute (64..720 rows); the phase rolls with time at the declared speed.
             float lines = mix(64.0, 720.0, clamp(frequency, 0.0, 1.0));
-            float band = fract(p.y / 720.0 * lines + roll);
+            float phase = uTime * mix(0.05, 1.5, clamp(roll, 0.0, 1.0));
+            float band = fract(p.y / uResolution.y * lines + phase);
             float dark = step(band, clamp(thickness, 0.0, 1.0));
             float dim = 1.0 - dark * clamp(intensity, 0.0, 1.0) * 0.85;
             half4 c = srcTex.eval(p);
@@ -218,6 +228,7 @@ public static class GlitchEffects
         uniform float noise;
         uniform float vignette;
         uniform float uTime;
+        uniform float2 uResolution;
 
         float hash11(float x) {
             return fract(sin(x * 78.233) * 43758.5453);
@@ -233,8 +244,7 @@ public static class GlitchEffects
             half4 left = srcTex.eval(q - float2(d, 0.0));
             half4 right = srcTex.eval(q + float2(d, 0.0));
             float grain = (hash11(dot(p, float2(12.9898, 78.233)) + tick) - 0.5) * clamp(noise, 0.0, 1.0) * 0.5;
-            // 1280x720 reference frame: the pass carries no resolution uniform.
-            float2 uv = p * float2(0.0015625, 0.0027778) - 1.0;
+            float2 uv = (p / uResolution) * 2.0 - 1.0;
             float vig = 1.0 - clamp(vignette, 0.0, 1.0) * 0.7 * dot(uv, uv);
             float3 rgb = clamp(float3(right.r, base.g, left.b) + grain, 0.0, 1.0) * vig;
             return half4(half3(rgb.r, rgb.g, rgb.b), base.a);
@@ -248,6 +258,7 @@ public static class GlitchEffects
         uniform float freq;
         uniform float noise;
         uniform float uTime;
+        uniform float2 uResolution;
 
         float hash11(float x) {
             return fract(sin(x * 12.9898) * 43758.5453);
@@ -255,11 +266,11 @@ public static class GlitchEffects
 
         half4 main(float2 p) {
             float bands = mix(4.0, 48.0, clamp(freq, 0.0, 1.0));
-            float band = floor(p.y / 720.0 * bands);
+            float band = floor(p.y / uResolution.y * bands);
             float tick = floor(uTime * 12.0);
             float roll = hash11(band * 7.31 + tick * 3.17);
             float active = step(1.0 - clamp(tearSize, 0.0, 1.0) * 0.5, roll);
-            float shift = active * (hash11(band + tick * 5.71) - 0.5) * 2.0 * 140.0
+            float shift = active * (hash11(band + tick * 5.71) - 0.5) * 2.0 * 0.19 * uResolution.x
                 * (0.25 + clamp(noise, 0.0, 1.0));
             return srcTex.eval(float2(p.x + shift, p.y));
         }

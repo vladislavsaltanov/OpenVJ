@@ -372,7 +372,7 @@ public sealed class ScenePresetTests
             Assert.Equal(expectedNode.InstanceId, actualNode.InstanceId);
             Assert.Equal(expectedNode.Kind, actualNode.Kind);
             Assert.Equal(expectedNode.EffectId, actualNode.EffectId);
-            Assert.Equal(expectedNode.Enabled, actualNode.Enabled);
+            Assert.True(expectedNode.Enabled == actualNode.Enabled, $"node '{expectedNode.InstanceId}' changed 'enabled'");
             Assert.Equal(expectedNode.Params.Count, actualNode.Params.Count);
             foreach ((string id, ParamValue value) in expectedNode.Params)
             {
