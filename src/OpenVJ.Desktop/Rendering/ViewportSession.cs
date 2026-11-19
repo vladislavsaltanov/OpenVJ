@@ -1,5 +1,6 @@
 ﻿using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using OpenVJ.Control.Banks;
 using OpenVJ.Control.Commands;
 using OpenVJ.Control.Midi;
@@ -17,6 +18,7 @@ using OpenVJ.Platform.Win.Encode;
 using OpenVJ.Platform.Win.Audio;
 using OpenVJ.Platform.Win.Midi;
 using OpenVJ.Plugin.Contract;
+using Vortice.Direct3D11;
 
 namespace OpenVJ.Desktop.Rendering;
 
@@ -43,6 +45,10 @@ internal sealed class ViewportSession : IDisposable
     private MfH264SinkWriter? _writer;
     private D3D11On12Bridge.EncoderSurface _encoderSurface;
     private GpuTextureRef _encoderTexture;
+    private byte[]? _cpuFrame;
+    private GCHandle _cpuFrameHandle;
+    private int _cpuFrameStride;
+    private int _cpuFrameLength;
     private readonly EffectRegistry _registry;
     private readonly RenderLoop _loop;
     private string _target = string.Empty;
@@ -138,11 +144,27 @@ internal sealed class ViewportSession : IDisposable
                         await Task.Delay(50).ConfigureAwait(false);
 
                     string path = StartRecording();
-                    Console.WriteLine($"[record] started {path}");
-                    await Task.Delay(TimeSpan.FromSeconds(recordSeconds)).ConfigureAwait(false);
+                    Console.WriteLine($"[record] started {path} ({_swapchain.Width}x{_swapchain.Height})");
+
+                    // Per-second counters locate a dead encoder: a crash before the first write is a Start
+                    // problem, a flat FramesWritten is a rejected input type, a late crash is a lifetime bug.
+                    Stopwatch clock = Stopwatch.StartNew();
+                    for (int second = 1; second <= recordSeconds; second++)
+                    {
+                        await Task.Delay(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
+                        MfH264SinkWriter? active = _writer;
+                        Console.WriteLine($"[record] t={clock.Elapsed.TotalSeconds:F1}s pulled={_loop.RecordedFrames}"
+                            + $" written={active?.FramesWritten} failed={active?.WriteFailures}"
+                            + $" isRecording={active is not null} first={active?.FirstFailure ?? "none"}");
+                    }
+
                     int frames = _loop.RecordedFrames;
+                    MfH264SinkWriter? last = _writer;
+                    Console.WriteLine("[record] finalizing...");
                     StopRecording();
-                    Console.WriteLine($"[record] stopped after {frames} frames");
+                    Console.WriteLine($"[record] stopped after {frames} frames,"
+                        + $" written={last?.FramesWritten} failed={last?.WriteFailures}"
+                        + $" finalize={(last?.FinalizeFailure ?? "ok")}");
                 }
                 catch (Exception exception)
                 {
@@ -163,7 +185,8 @@ internal sealed class ViewportSession : IDisposable
             }
             catch (Exception exception)
             {
-                Trace.WriteLine($"[file] import failed, keeping the camera: {exception.Message}");
+                // Harness: a silent Trace is useless in an automated run, so the reason is printed.
+                Console.WriteLine($"[file] import failed, keeping the camera: {exception.GetType().Name}: {exception.Message}");
             }
         }
     }
@@ -226,7 +249,7 @@ internal sealed class ViewportSession : IDisposable
         int width = _swapchain.Width & ~1;
         int height = _swapchain.Height & ~1;
         D3D11On12Bridge.EncoderSurface surface = _bridge.CreateEncoderSurface(width, height);
-        MfH264SinkWriter writer = new(_bridge.Device11Pointer, target, width, height, fps: 60);
+        MfH264SinkWriter writer = new(target, width, height, fps: 60);
         try
         {
             writer.Start();
@@ -239,9 +262,21 @@ internal sealed class ViewportSession : IDisposable
         }
 
         _encoderSurface = surface;
-        _encoderTexture = _backend.CreateDrawableTarget(surface.Resource12, width, height);
+        _encoderTexture = _backend.CreateDrawableTarget(surface.Resource12, width, height, TexturePixelFormat.Bgra8);
+
+        // One pinned frame buffer per recording: the readback writes into it and the writer copies out of it, so the
+        // encoder path never allocates on the frame thread. It is released with the recording, not per frame.
+        int stride = width * 4;
+        _cpuFrame = GC.AllocateUninitializedArray<byte>(stride * height, pinned: true);
+        _cpuFrameHandle = GCHandle.Alloc(_cpuFrame, GCHandleType.Pinned);
+        _cpuFrameStride = stride;
+        _cpuFrameLength = stride * height;
+
         _writer = writer;
         _target = target;
+        // Timestamps come from the wall clock, not the declared 60 fps: the loop runs faster than the encoder's
+        // nominal rate, and stamping per presented frame would stretch a 5 s take into a longer movie.
+        Stopwatch recordClock = Stopwatch.StartNew();
         _loop.StartRecording((frameTexture, frame) =>
         {
             // The stop path takes the same gate, so a surface is never freed under a draw in flight.
@@ -251,11 +286,13 @@ internal sealed class ViewportSession : IDisposable
                 if (active is null)
                     return;
 
-                // Second pass: the frame goes into the encoder surface through Skia, then is submitted so the
-                // SinkWriter's D3D manager sees finished pixels.
+                // Second pass into the encoder surface, then the sanctioned readback: Media Foundation rejects every
+                // texture sample on this machine, so the encoder is fed the CPU copy (see ReadbackEncoderSurface).
                 _backend.Blit(frameTexture, _encoderTexture, BlendMode.Normal);
                 _backend.Submit();
-                active.WriteFrame(_encoderSurface.View11, MfH264SinkWriter.TimestampHns(frame, 60));
+                _bridge.ReadbackEncoderSurface(_encoderSurface, _cpuFrameHandle.AddrOfPinnedObject(), _cpuFrameStride);
+                active.WriteFrame(_cpuFrame.AsSpan(0, _cpuFrameLength), _cpuFrameStride,
+                    (long)(recordClock.Elapsed.TotalSeconds * 10_000_000));
             }
         });
 
@@ -278,6 +315,12 @@ internal sealed class ViewportSession : IDisposable
             _encoderTexture = default;
             _encoderSurface.Dispose();
             _encoderSurface = default;
+
+            // The pinned frame buffer belongs to the recording, not to the session: a new one is allocated on the
+            // next Start and a pinned handle must never be leaked per take.
+            if (_cpuFrameHandle.IsAllocated)
+                _cpuFrameHandle.Free();
+            _cpuFrame = null;
         }
     }
 

@@ -284,42 +284,125 @@ public sealed class D3D11On12Bridge : IDisposable
         return EntryAt(entry).Rgba.Resource12.NativePointer;
     }
 
-    /// <summary>[Command] Creates a wrapper pair the encoder can write: a D3D12 resource Skia draws into and its ID3D11 view the SinkWriter reads.</summary>
+    /// <summary>[Command] Creates the encoder pair: a D3D12 resource Skia draws into and its 11on12 wrapped view.</summary>
     public EncoderSurface CreateEncoderSurface(int width, int height)
     {
         ThrowIfDisposed();
         if (width <= 0 || height <= 0)
             throw new ArgumentOutOfRangeException(nameof(width), width, "Encoder dimensions must be positive.");
 
-        // ALLOW_RENDER_TARGET is what makes the pair usable: D3D12 refuses an RTV (and a RENDER_TARGET state)
-        // on a resource without it, and 11on12 derives the wrapped view's render-target bind flag from it.
+        // ALLOW_RENDER_TARGET is what makes the pair usable: D3D12 refuses an RTV on a resource without it. B8G8R8A8
+        // because Media Foundation's RGB32 input type is B8G8R8A8 in memory, so the readback copies bytes 1:1 under
+        // no channel swap. The view is only ever a copy source, so 11on12 acquires it straight into COPY_SOURCE.
         WrappedTexture texture = CreateTexture(
-            Format.R8G8B8A8_UNorm, width, height, ResourceStates.RenderTarget,
-            Vortice.Direct3D12.ResourceFlags.AllowRenderTarget);
-        return new EncoderSurface(texture.Resource12, texture.View11);
+            Format.B8G8R8A8_UNorm, width, height, ResourceStates.RenderTarget,
+            Vortice.Direct3D12.ResourceFlags.AllowRenderTarget, ResourceStates.CopySource);
+
+        return new EncoderSurface(texture.Resource12, texture.View11, width, height);
     }
 
     /// <summary>
-    /// One encoder destination: the D3D12 resource the composite is drawn into and the ID3D11 view the SinkWriter
-    /// wraps into a media buffer. Both sides are the same memory, so the frame is a GPU blit and never a readback.
-    /// Ownership passes to the caller, which must dispose the surface before this bridge: the 11on12 wrap
-    /// registration lives on this device.
+    /// [Command] DEGRADATION, the one sanctioned CPU pixel copy on the record path (spec §2.3.2 "degrade, never
+    /// fail"; §10.2 documents the hardware upgrade). Media Foundation's SinkWriter rejects every texture sample on
+    /// this machine — RGB32 and NV12, an 11on12 view, a plain 11on12 texture, a shared one and a texture of a native
+    /// D3D11 device all return E_INVALIDARG from WriteSample, while system-memory samples encode correctly — so the
+    /// encoder is fed system memory and the frames come back through a staging texture. Presentation never takes
+    /// this path: the composite reaches the screen as a GPU texture, unchanged.
+    /// </summary>
+    public void ReadbackEncoderSurface(in EncoderSurface surface, nint destination, int destinationStride)
+    {
+        ThrowIfDisposed();
+        if (destination == 0)
+            throw new ArgumentException("A readback needs a destination pointer.", nameof(destination));
+
+        int rowBytes = surface.Width * 4;
+        if (destinationStride < rowBytes)
+            throw new ArgumentOutOfRangeException(nameof(destinationStride), destinationStride,
+                $"A {surface.Width}-pixel row is {rowBytes} bytes.");
+
+        ID3D11Texture2D staging = EnsureReadbackStaging(surface.Width, surface.Height);
+        ID3D11Resource[] wrapped = [surface.View11];
+        _device11On12.AcquireWrappedResources(wrapped, 1);
+        try
+        {
+            _context11.CopyResource(staging, surface.View11);
+        }
+        finally
+        {
+            _device11On12.ReleaseWrappedResources(wrapped, 1);
+        }
+
+        // Map blocks until the copy lands: the caller reads finished pixels, not a partial frame.
+        Result mappedResult = _context11.Map(staging, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.None,
+            out MappedSubresource mapped);
+        if (mappedResult.Failure)
+            throw new InvalidOperationException($"Mapping the encoder staging texture failed: {mappedResult}");
+
+        try
+        {
+            unsafe
+            {
+                for (int y = 0; y < surface.Height; y++)
+                {
+                    byte* source = (byte*)mapped.DataPointer + (long)y * (int)mapped.RowPitch;
+                    byte* target = (byte*)destination + (long)y * destinationStride;
+                    Buffer.MemoryCopy(source, target, destinationStride, rowBytes);
+                }
+            }
+        }
+        finally
+        {
+            _context11.Unmap(staging, 0);
+        }
+    }
+
+    private ID3D11Texture2D? _readbackStaging;
+    private int _readbackWidth;
+    private int _readbackHeight;
+
+    // [Query] One staging texture per encoder geometry; recording recreates its surface on every Start, not per frame.
+    private ID3D11Texture2D EnsureReadbackStaging(int width, int height)
+    {
+        if (_readbackStaging is not null && _readbackWidth == width && _readbackHeight == height)
+            return _readbackStaging;
+
+        _readbackStaging?.Dispose();
+        _readbackStaging = _device11.CreateTexture2D(new Texture2DDescription(
+            Format.B8G8R8A8_UNorm, (uint)width, (uint)height, 1, 1,
+            BindFlags.None, ResourceUsage.Staging, CpuAccessFlags.Read, 1, 0, ResourceOptionFlags.None));
+        _readbackWidth = width;
+        _readbackHeight = height;
+        return _readbackStaging;
+    }
+
+    /// <summary>
+    /// One encoder destination: the D3D12 resource the composite is drawn into, its 11on12 view (the copy source of
+    /// the readback) and the geometry the readback and the encoder agree on. Ownership passes to the caller, which
+    /// must dispose the surface before this bridge: the 11on12 wrap registration lives on this device.
     /// </summary>
     public readonly struct EncoderSurface : IDisposable
     {
         private readonly ID3D12Resource _resource12;
 
-        public EncoderSurface(ID3D12Resource resource12, ID3D11Texture2D view11)
+        internal EncoderSurface(ID3D12Resource resource12, ID3D11Texture2D view11, int width, int height)
         {
             _resource12 = resource12;
             View11 = view11;
+            Width = width;
+            Height = height;
         }
 
         /// <summary>[Query] Native ID3D12Resource* for the backend's external-texture wrap.</summary>
         public nint Resource12 => _resource12.NativePointer;
 
-        /// <summary>[Query] Wrapped view the SinkWriter reads; it holds its own reference to the pair.</summary>
+        /// <summary>[Query] 11on12 wrapped view; the copy source of the readback.</summary>
         public ID3D11Texture2D View11 { get; }
+
+        /// <summary>[Query] Encoder width in pixels (even, so 4:2:0 chroma is whole).</summary>
+        public int Width { get; }
+
+        /// <summary>[Query] Encoder height in pixels (even, so 4:2:0 chroma is whole).</summary>
+        public int Height { get; }
 
         /// <summary>[Command] Drops the wrapped view first (that releases the 11on12 registration), then the resource.</summary>
         public void Dispose()
@@ -460,6 +543,7 @@ public sealed class D3D11On12Bridge : IDisposable
 
         _probeLumaStaging?.Dispose();
         _probeRgbaStaging?.Dispose();
+        _readbackStaging?.Dispose();
         _bltTargetView.Dispose();
         _bltTarget.Dispose();
         _videoProcessor.Dispose();
@@ -502,8 +586,10 @@ public sealed class D3D11On12Bridge : IDisposable
 
     // [Command] Same pair with the resource flags spelled out: the capture pool samples its planes (no flag), an
     // encoder destination is drawn into (ALLOW_RENDER_TARGET), and 11on12 derives the 11 bind flags from them.
+    // acquireState is the D3D12 state 11on12 transitions to while the wrapped view is in use; null means "same as
+    // the resting state", which is right for a copy destination and wrong for a copy source.
     private WrappedTexture CreateTexture(Format format, int width, int height, ResourceStates state,
-        Vortice.Direct3D12.ResourceFlags flags)
+        Vortice.Direct3D12.ResourceFlags flags, ResourceStates? acquireState = null)
     {
         // Tight sampled planes only: default heap, unknown layout, PixelShaderResource boundary state.
         ResourceDescription description = new(
@@ -528,7 +614,8 @@ public sealed class D3D11On12Bridge : IDisposable
             null);
 
         // Generic form returns T directly; inference from args is impossible, so the type is explicit.
-        ID3D11Resource resource11 = _device11On12.CreateWrappedResource<ID3D11Resource>(resource12, default, state, state);
+        ID3D11Resource resource11 = _device11On12.CreateWrappedResource<ID3D11Resource>(
+            resource12, default, acquireState ?? state, state);
         return new WrappedTexture(resource12, resource11.QueryInterface<ID3D11Texture2D>());
     }
 

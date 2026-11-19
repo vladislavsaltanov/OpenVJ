@@ -16,6 +16,7 @@ internal sealed class SkiaRenderBackend : IRenderBackend
 
     /// <summary>DXGI_FORMAT_R8G8B8A8_UNORM: the only external format (spec §5 F1 output).</summary>
     private const uint DxgiRgba8Unorm = 28;
+    private const uint DxgiBgra8Unorm = 87;
 
     /// <summary>Child slot every pass shader declares for its source texture (spec §3, PassEffects contract).</summary>
     private const string PassSourceChild = "srcTex";
@@ -143,12 +144,22 @@ internal sealed class SkiaRenderBackend : IRenderBackend
     /// keeps ownership of the resource: releasing the slot drops the Skia views only. Same wrap the swapchain back
     /// buffer uses — that is the supported mechanism; wrapping a flip-model buffer through 11on12 removes the device.
     /// </summary>
-    public GpuTextureRef CreateDrawableTarget(nint resource12, int width, int height)
+    public GpuTextureRef CreateDrawableTarget(nint resource12, int width, int height,
+        TexturePixelFormat format = TexturePixelFormat.Rgba8)
     {
         ThrowIfDisposed();
         if (resource12 == 0)
             throw new ArgumentException("A drawable target needs a live ID3D12Resource pointer.", nameof(resource12));
         ValidateSize(width, height);
+
+        // The encoder surface is Bgra8 because Media Foundation's RGB32 input type is B8G8R8A8: a D3D-aware MFT
+        // rejects a surface whose DXGI format differs from its input type (measured: E_INVALIDARG per sample).
+        (uint dxgiFormat, SKColorType colorType) = format switch
+        {
+            TexturePixelFormat.Bgra8 => (DxgiBgra8Unorm, SKColorType.Bgra8888),
+            TexturePixelFormat.Rgba8 => (DxgiRgba8Unorm, SKColorType.Rgba8888),
+            _ => throw new ArgumentOutOfRangeException(nameof(format), format, "A drawable target is 32-bit RGBA or BGRA."),
+        };
 
         using GRD3DTextureResourceInfo info = new()
         {
@@ -156,20 +167,20 @@ internal sealed class SkiaRenderBackend : IRenderBackend
             // 0 == D3D12_RESOURCE_STATE_PRESENT == COMMON: Ganesh transitions per submit and back, exactly as it
             // does for the back buffer, so the encoder surface needs no state management from the caller.
             ResourceState = 0,
-            Format = DxgiRgba8Unorm,
+            Format = dxgiFormat,
             SampleCount = 1,
             LevelCount = 1,
         };
 
         GRBackendRenderTarget target = new(width, height, info);
-        SKSurface surface = SKSurface.Create(_gr, target, GRSurfaceOrigin.TopLeft, SKColorType.Rgba8888)
+        SKSurface surface = SKSurface.Create(_gr, target, GRSurfaceOrigin.TopLeft, colorType)
             ?? throw new InvalidOperationException(
                 $"Skia rejected the {width}x{height} encoder surface: the handle must be a live ID3D12Resource* on this device.");
 
         int slotId = _freeSlots.Count > 0 ? _freeSlots.Pop() : _nextSlot++;
         _slots.Add(slotId, new TextureSlot(surface, width, height, shared: false, temp: false));
         _drawableTargets.Add(slotId, target);
-        return new GpuTextureRef(slotId, slotId, width, height, TexturePixelFormat.Rgba8);
+        return new GpuTextureRef(slotId, slotId, width, height, format);
     }
 
     /// <summary>[Command] Submits queued draw work; a consumer outside Skia (the encoder) needs it before it reads.</summary>

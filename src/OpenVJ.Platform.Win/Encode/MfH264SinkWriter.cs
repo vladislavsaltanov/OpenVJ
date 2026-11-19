@@ -28,11 +28,8 @@ public sealed partial class MfH264SinkWriter : IDisposable
     // break (same rule as the pinned DWORDs in WasapiLoopbackSource).
     private const uint InterlaceProgressive = 2;
 
-    // IID_ID3D11Texture2D (midl-hosted GUID, stable since Vista): what MFCreateDXGISurfaceBuffer QIs the surface
-    // for, so the media buffer type-checks against a texture and never against an arbitrary view.
-    private static readonly Guid Texture2DId = new("6f15aaf2-d208-4e89-9ab4-489535d34f9c");
+    // IID_ID3D11Texture2D is no longer needed: the encoder is fed system memory (see ReadbackEncoderSurface).
 
-    private readonly nint _device11;
     private readonly string _path;
     private readonly int _width;
     private readonly int _height;
@@ -40,7 +37,6 @@ public sealed partial class MfH264SinkWriter : IDisposable
     private readonly int _bitrate;
     private readonly long _frameDurationHns;
 
-    private IMFDXGIDeviceManager? _manager;
     private IMFSinkWriter? _writer;
     private uint _streamIndex;
     private long _framesWritten;
@@ -48,12 +44,9 @@ public sealed partial class MfH264SinkWriter : IDisposable
     private bool _mediaFoundationStarted;
     private bool _disposed;
 
-    /// <param name="device11">Native ID3D11Device* of the bridge: the encoder reads textures of this device.</param>
     /// <param name="path">Output file; the extension picks the container (MP4).</param>
-    public MfH264SinkWriter(nint device11, string path, int width, int height, int fps = 60, int bitrate = 12_000_000)
+    public MfH264SinkWriter(string path, int width, int height, int fps = 60, int bitrate = 12_000_000)
     {
-        if (device11 == 0)
-            throw new ArgumentException("The SinkWriter needs the bridge's live ID3D11Device.", nameof(device11));
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(width);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(height);
@@ -62,7 +55,6 @@ public sealed partial class MfH264SinkWriter : IDisposable
         if ((width & 1) != 0 || (height & 1) != 0)
             throw new ArgumentException("H.264 4:2:0 needs even frame dimensions: chroma is half-rate on both axes.", nameof(width));
 
-        _device11 = device11;
         _path = path;
         _width = width;
         _height = height;
@@ -77,6 +69,12 @@ public sealed partial class MfH264SinkWriter : IDisposable
     /// <summary>[Query] Frames that failed after the file was opened; each one is also traced once.</summary>
     public long WriteFailures => Volatile.Read(ref _writeFailures);
 
+    /// <summary>[Query] Why the last Finalize failed, or null when the MP4 index was written (diagnostics only).</summary>
+    public string? FinalizeFailure { get; private set; }
+
+    /// <summary>[Query] The first WriteSample rejection of this recording, or null (diagnostics only).</summary>
+    public string? FirstFailure { get; private set; }
+
     /// <summary>
     /// [Command] Creates the writer, adds the H.264 stream and starts writing. Any HRESULT failure surfaces as a
     /// <see cref="COMException"/>: the caller reports it and keeps rendering (degrade, never fail).
@@ -87,8 +85,6 @@ public sealed partial class MfH264SinkWriter : IDisposable
         if (_writer is not null)
             throw new InvalidOperationException("The sink writer is already started.");
 
-        IMFDXGIDeviceManager? manager = null;
-        IMFAttributes? attributes = null;
         IMFSinkWriter? writer = null;
         bool mediaFoundationStarted = false;
         bool started = false;
@@ -98,27 +94,11 @@ public sealed partial class MfH264SinkWriter : IDisposable
             PInvoke.MFStartup(MfVersion, 0);
             mediaFoundationStarted = true;
 
-            PInvoke.MFCreateDXGIDeviceManager(out uint resetToken, out IMFDXGIDeviceManager createdManager);
-            manager = createdManager;
-
-            // The manager needs the bridge's D3D11 device as IUnknown: the RCW takes its own reference and
-            // releases it after the call, the caller keeps owning the device.
-            object deviceUnknown = Marshal.GetObjectForIUnknown(_device11);
-            try
-            {
-                createdManager.ResetDevice(deviceUnknown, resetToken);
-            }
-            finally
-            {
-                Marshal.ReleaseComObject(deviceUnknown);
-            }
-
-            PInvoke.MFCreateAttributes(out IMFAttributes createdAttributes, 2);
-            attributes = createdAttributes;
-            SetUint32(createdAttributes, PInvoke.MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
-            SetUnknown(createdAttributes, PInvoke.MF_SINK_WRITER_D3D_MANAGER, createdManager);
-
-            PInvoke.MFCreateSinkWriterFromURL(_path, null, createdAttributes, out IMFSinkWriter created);
+            // No MF_SINK_WRITER_D3D_MANAGER and no MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS: with a device attached
+            // Media Foundation picks a GPU encoder that never drains the software samples this writer feeds it —
+            // WriteSample succeeds, nothing reaches the muxer and Finalize blocks forever (measured). The plain
+            // software chain writes the file. Hardware encode needs a D3D surface path that this device accepts first.
+            PInvoke.MFCreateSinkWriterFromURL(_path, null, null, out IMFSinkWriter created);
             writer = created;
             if (writer is null)
                 throw new COMException($"Media Foundation could not open '{_path}' for H.264 encoding.");
@@ -128,16 +108,12 @@ public sealed partial class MfH264SinkWriter : IDisposable
 
             _writer = writer;
             writer = null; // ownership moves to the field
-            _manager = manager;
-            manager = null;
             started = true;
         }
         finally
         {
             // A failed Start releases everything it created, so a retry never inherits a half-open writer.
             ReleaseCom(writer);
-            ReleaseCom(attributes);
-            ReleaseCom(manager);
 
             if (mediaFoundationStarted)
             {
@@ -150,14 +126,12 @@ public sealed partial class MfH264SinkWriter : IDisposable
     }
 
     /// <summary>
-    /// [Command] Encodes one GPU frame. The texture is wrapped into an MF media buffer (zero copy: the buffer
-    /// references the D3D11 surface, MF uploads nothing), stamped in 100 ns units and pushed to the SinkWriter.
-    /// A failure never escapes into the frame loop: it is traced and counted, and the file keeps the prior frames.
+    /// [Command] Encodes one frame of packed RGB32 system memory, stamped in 100 ns units and pushed to the
+    /// SinkWriter. A failure never escapes into the frame loop: it is traced and counted, and the file keeps the
+    /// prior frames.
     /// </summary>
-    public void WriteFrame(ID3D11Texture2D texture, long timestampHns)
+    public void WriteFrame(ReadOnlySpan<byte> rgb32, int stride, long timestampHns)
     {
-        ArgumentNullException.ThrowIfNull(texture);
-
         IMFSinkWriter? writer = _writer;
         if (writer is null)
         {
@@ -167,12 +141,23 @@ public sealed partial class MfH264SinkWriter : IDisposable
             return;
         }
 
+        int rowBytes = _width * 4;
+        if (stride < rowBytes)
+            throw new ArgumentOutOfRangeException(nameof(stride), stride, $"A row is {rowBytes} bytes at {_width} px.");
+        if (rgb32.Length < stride * (_height - 1) + rowBytes)
+            throw new ArgumentException("The frame does not cover the encoder geometry.", nameof(rgb32));
+
+        // A fresh buffer per frame: the SinkWriter may hold a sample while its MFT runs on another thread, so a
+        // shared buffer would be overwritten under the encoder. The COM allocation is the cost of that safety.
         IMFMediaBuffer? buffer = null;
         IMFSample? sample = null;
+        string step = "MFCreateMemoryBuffer";
         try
         {
-            buffer = WrapSurface(texture);
+            buffer = CreateFrameBuffer(rgb32, stride);
+            step = "MFCreateSample";
             sample = CreateSample(buffer, timestampHns);
+            step = "WriteSample";
             writer.WriteSample(_streamIndex, sample);
             _framesWritten++;
         }
@@ -180,7 +165,8 @@ public sealed partial class MfH264SinkWriter : IDisposable
         {
             // Everything created for this frame is released in the finally below: one bad frame leaks nothing.
             _writeFailures++;
-            Trace.WriteLine($"[encode] frame {_framesWritten + _writeFailures} dropped: {failure.GetType().Name}: {failure.Message}");
+            FirstFailure ??= $"{step} -> {failure.GetType().Name}: {failure.Message}";
+            Trace.WriteLine($"[encode] frame {_framesWritten + _writeFailures} dropped at {step}: {failure.GetType().Name}: {failure.Message}");
         }
         finally
         {
@@ -206,7 +192,8 @@ public sealed partial class MfH264SinkWriter : IDisposable
         }
         catch (Exception failure)
         {
-            Trace.WriteLine($"[encode] finalize failed: {failure.GetType().Name}: {failure.Message}");
+            FinalizeFailure = $"{failure.GetType().Name}: {failure.Message}";
+            Trace.WriteLine($"[encode] finalize failed: {FinalizeFailure}");
         }
         finally
         {
@@ -220,10 +207,7 @@ public sealed partial class MfH264SinkWriter : IDisposable
             return;
         _disposed = true;
 
-        Stop(); // Finalize first: the writer and its manager are only released once the index is on disk
-
-        ReleaseCom(_manager);
-        _manager = null;
+        Stop(); // Finalize first: the writer is only released once the index is on disk
 
         if (_mediaFoundationStarted)
         {
@@ -264,11 +248,9 @@ public sealed partial class MfH264SinkWriter : IDisposable
             ReleaseCom(outputType);
         }
 
-        // Input is MFVideoFormat_RGB32, not NV12: the encoder surface is a 32-bit RGBA resource Skia can draw
-        // into, and NV12 is not a Skia-renderable format. With hardware transforms enabled the SinkWriter inserts
-        // the color conversion (RGB32 -> NV12) as a GPU video-processor pass, so the encoder still sees NV12 with
-        // no readback. RGB32 is BGRX in memory while the surface is R8G8B8A8: channel order is the one item a
-        // device test must confirm before the recorded file is trusted.
+        // Input is MFVideoFormat_RGB32 (B8G8R8A8 in memory) because the encoder is fed the readback of a B8G8R8A8
+        // surface: the byte order matches Media Foundation's type 1:1, so nothing swaps channels on the host. An
+        // NV12 input type was measured too and behaves identically — the SinkWriter rejects texture samples either way.
         PInvoke.MFCreateMediaType(out IMFMediaType inputType);
         try
         {
@@ -301,27 +283,45 @@ public sealed partial class MfH264SinkWriter : IDisposable
         mediaType.SetUINT32(&interlaceKey, InterlaceProgressive);
     }
 
-    // [Command] D3D11 surface -> IMFSample without a CPU copy: the media buffer owns a reference to the texture,
-    // the sample owns a reference to the buffer, and both are released by the caller's finally.
-    private static IMFMediaBuffer WrapSurface(ID3D11Texture2D texture)
+    // [Command] Copies a packed RGB32 frame into a system-memory media buffer: the shape the SinkWriter accepts
+    // (see ReadbackEncoderSurface for why the encoder is fed the CPU copy). Rows are re-packed to Width * 4 so the
+    // caller's stride may carry padding.
+    private unsafe IMFMediaBuffer CreateFrameBuffer(ReadOnlySpan<byte> rgb32, int stride)
     {
-        Guid textureId = Texture2DId;
+        int rowBytes = _width * 4;
+        uint size = (uint)(rowBytes * _height);
         nint bufferPointer = 0;
-        int result;
-        unsafe
-        {
-            // FALSE: a D3D11 surface keeps its own top-down orientation; the flag only flips a linear CPU copy.
-            result = MFCreateDXGISurfaceBuffer(&textureId, texture.NativePointer, 0u, 0, &bufferPointer);
-        }
-
+        int result = MFCreateMemoryBuffer(size, &bufferPointer);
         if (result < 0)
             Marshal.ThrowExceptionForHR(result);
         if (bufferPointer == 0)
-            throw new COMException("MFCreateDXGISurfaceBuffer returned no buffer for the D3D11 surface.");
+            throw new COMException("MFCreateMemoryBuffer returned no buffer.");
 
         IMFMediaBuffer buffer = (IMFMediaBuffer)Marshal.GetObjectForIUnknown(bufferPointer);
-        Marshal.Release(bufferPointer); // the RCW holds its own reference now
-        return buffer;
+        Marshal.Release(bufferPointer);
+        try
+        {
+            buffer.Lock(out byte* destination, out _, out _);
+            try
+            {
+                for (int y = 0; y < _height; y++)
+                    rgb32.Slice(y * stride, rowBytes).CopyTo(new Span<byte>(destination + y * rowBytes, rowBytes));
+
+                // A fresh memory buffer reports length 0 until it is set: a zero-length sample is E_INVALIDARG.
+                buffer.SetCurrentLength(size);
+            }
+            finally
+            {
+                buffer.Unlock();
+            }
+
+            return buffer;
+        }
+        catch
+        {
+            ReleaseCom(buffer);
+            throw;
+        }
     }
 
     private IMFSample CreateSample(IMFMediaBuffer buffer, long timestampHns)
@@ -345,18 +345,10 @@ public sealed partial class MfH264SinkWriter : IDisposable
     private static ulong PackPair(int numerator, int denominator)
         => ((ulong)(uint)numerator << 32) | (uint)denominator;
 
-    private static unsafe void SetUint32(IMFAttributes attributes, Guid key, uint value)
-        => attributes.SetUINT32(&key, value);
-
-    private static unsafe void SetUnknown(IMFAttributes attributes, Guid key, object value)
-        => attributes.SetUnknown(&key, value);
-
-    // One MF export is declared by hand: its IUnknown* parameter would have to cross a CsWin32 projection as an
-    // RCW, while the encoder already holds a raw Vortice texture pointer. The declared shape is the documented
-    // export (mfplat.dll): HRESULT(REFIID, IUnknown*, UINT, BOOL, IMFMediaBuffer**).
+    // One MF export is declared by hand: the projection does not carry it, and its DWORD/IMFMediaBuffer** shape
+    // would cross CsWin32 as an RCW either way. Documented export (mfplat.dll): HRESULT(DWORD, IMFMediaBuffer**).
     [LibraryImport("mfplat.dll")]
-    private static unsafe partial int MFCreateDXGISurfaceBuffer(Guid* riid, nint surface, uint subresourceIndex,
-        int bottomUpWhenLinear, nint* buffer);
+    private static unsafe partial int MFCreateMemoryBuffer(uint maxLength, nint* buffer);
 
     // CsWin32 projects COM types as interfaces backed by plain RCWs (the runtime type is System.__ComObject),
     // so lifetimes use ReleaseComObject; raw pointers cross only the hand-declared surface-buffer import.

@@ -23,7 +23,7 @@ the code. `docs/spec-v2.2.md` still wins over every document, including this one
 |---|---|
 | Control path: transport + LFO + banks/decks | **DONE** (plus random / audio / MIDI sources, fan-out, range/strength/threshold/remap — owner's follow-up ask) |
 | Video import | **DONE**, live-proven with a pixel probe |
-| Video export (H.264) | **PARTIAL — blocked on one MF defect** (see §7). The record button is deliberately disabled |
+| Video export (H.264) | **DONE** — records a valid MP4 with a documented CPU readback (§7); hardware encode is the phase-2 upgrade |
 | Real canvas: drag, chains, reorder, zoom | **DONE** |
 
 ---
@@ -184,39 +184,38 @@ a source changes every route that reads it — that is the whole point of the sp
 
 ---
 
-## 7. Export — the one thing that is broken
+## 7. Export — works now (2026-11-19), with one documented degradation
 
-Implemented and compiling: `MfH264SinkWriter` (SinkWriter, H.264, `MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS`,
-`MF_SINK_WRITER_D3D_MANAGER`, RGB32 input, `MFCreateDXGISurfaceBuffer` samples, `TimestampHns`), the bridge's
-`CreateEncoderSurface` (D3D12 resource + wrapped `ID3D11Texture2D` view, `ALLOW_RENDER_TARGET`), the backend's
-`CreateDrawableTarget` (Skia `SKSurface` over that resource — the same `GRBackendRenderTarget` wrap the back buffer
-uses) and `Submit()`, plus `ViewportSession.StartRecording/StopRecording` and the `OPENVJ_RECORD_SECONDS` harness.
+`Запись` is live: record 5 s → a 5.03 s H.264 MP4 (1220×754), 489 samples accepted, 0 rejected, `Finalize` ok,
+frames verified to carry the composite. What the code does now:
 
-**Measured failure (do not re-derive):**
+- `MfH264SinkWriter(path, width, height, fps, bitrate)` — SinkWriter, H.264 output, **RGB32 system-memory input**,
+  **no `MF_SINK_WRITER_D3D_MANAGER` and no `MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS`**. `WriteFrame(ReadOnlySpan<byte>
+  rgb32, stride, timestampHns)` allocates one memory buffer per frame (the SinkWriter may hold a sample while its MFT
+  runs on another thread), re-packs rows, stamps and writes. `FramesWritten` / `WriteFailures` / `FirstFailure` /
+  `FinalizeFailure` are the diagnostics the harness prints.
+- `D3D11On12Bridge.CreateEncoderSurface` — D3D12 **B8G8R8A8** resource Skia draws into + its 11on12 view.
+  `ReadbackEncoderSurface` copies it through a staging texture into a pinned CPU buffer: **the one sanctioned CPU
+  pixel copy**, on the record path only (presentation never leaves the GPU).
+- `ViewportSession.StartRecording` — second Skia pass into the encoder surface, readback, `WriteFrame`, timestamps
+  from a wall-clock `Stopwatch` (stamping the render-loop frame index at a nominal 60 fps stretched a 5 s take to
+  6.2 s because the loop runs at ~130 fps).
 
-1. The first design copied the flip-model swapchain back buffer into the encoder surface through an 11on12 wrapped
-   resource. That **removes the D3D12 device** (`DXGI_ERROR_DEVICE_REMOVED`, SharpGenException 0x887A0005) on the
-   first recorded frame. A flip-model back buffer cannot be wrapped by `ID3D11On12Device::CreateWrappedResource`.
-   That path (`D3D11On12Bridge.CopyIntoEncoder` and its `_copyResources` scratch pair) has been **deleted** — do not
-   reintroduce it.
-2. The replacement (second pass: `SkiaRenderBackend.Blit(frameTexture, encoderTexture)` + `Submit()` + `WriteFrame`)
-   **starts and does not crash**, but the MP4 comes out **0 bytes** and `StopRecording` never reaches its print — the
-   SinkWriter's finalize either hangs or every `WriteSample` is rejected (failures are only `Trace`-logged and counted
-   in `MfH264SinkWriter.WriteFailures`).
+**Why the texture path was abandoned (measured, do not re-derive).** `WriteSample` returns E_INVALIDARG for every
+texture sample, in every shape tried: an 11on12 wrapped view, a plain 11on12 `B8G8R8A8` texture, a `MISC_SHARED`
+one, an `NV12` one, and a texture created on a **separate native D3D11 device**; with and without
+`D3D11_CREATE_DEVICE_VIDEO_SUPPORT`; with the D3D manager and hardware transforms on or off. System-memory samples
+(CPU-probe) encode correctly in every one of those configurations, so the chain, the media types and the encoder
+MFT are all fine — MF's D3D surface path is what this device refuses. Worse, with a D3D manager attached the writer
+**accepts** CPU samples and then never drains them: `Finalize` blocks forever and the MP4 stays 0 bytes (that is
+also the old `StopRecording never prints` symptom). Removing the manager fixed both.
 
-**Next steps for this defect, in order:**
+**Phase-2 upgrade:** hardware encode needs a D3D surface path the device accepts (D3D12 video encode / NVENC, or a
+native D3D11 encoder device fed by shared textures with `IDXGIKeyedMutex`, spec §5.2). Until then the record path
+costs one full-frame readback + software encode per frame; frame time measured **7.5 ms avg / 9.1 ms p95 at 133 fps,
+1.9-2.0 KB/frame** while recording, i.e. inside the DoD budget.
 
-1. Print `WriteFailures` and the result of `Finalize` from the `OPENVJ_RECORD_SECONDS` harness (it already wraps in
-   try/catch and prints).
-2. Verify the **input media type**: RGB32 against an `R8G8B8A8_UNorm` surface may need `MF_MT_DEFAULT_STRIDE` or an
-   NV12 input type (the Media Foundation Device Transform converts RGB32→NV12 on the GPU; NV12 is *not* Skia-drawable,
-   which is why RGB32 was chosen). Confirm with a single-frame run and `WriteFailures == 0`.
-3. Only then re-enable the `Запись` button in `Shell.axaml` (it is currently `IsEnabled="False"` with a tooltip saying
-   the path is being reworked) and verify the round trip: record 5 s → `OPENVJ_OPEN_FILE=<that mp4>` → the pixel probe
-   must show the recorded content.
-4. Offline `Рендер` is not started at all: fixed-timestep headless pass + the same SinkWriter (spec §10.3).
-
----
+**Offline `Рендер` is still not started** (fixed-timestep headless pass + the same writer, spec §10.3).
 
 ## 8. Facts that cost hours — do not re-derive
 
@@ -292,7 +291,11 @@ DML at 1481 Hz, `aud 1.00` while a 220 Hz tone plays.
 
 ## 10. Open items, in the order I would take them
 
-1. **Fix the encoder finalize / input type** (§7) — the only broken feature in the owner's list.
+1. **IMPORT is broken on this machine** (`OPENVJ_OPEN_FILE` -> `[probe] src mean=(0,0,0,0)`, composite falls back
+   to the plasma). It is broken at `ef5989f` as well — verified by stashing the export work — so it is not caused by
+   the encoder changes. `MfVideoFileSource` reports only through `Trace`, so it fails silently: surface a
+   `LastFailure`, then check the NV12 negotiation and whether `TryAcquireLatestFrame` ever sees a frame. This also
+   blocks the record -> re-import round trip.
 2. **Offline render** (`Рендер`): fixed 1/fps timestep, sequential file decode, the same SinkWriter, progress in the
    status row. Spec §10.3.
 3. **Presets**: `scene/2` does not yet store banks, sources or routes. `ScenePreset` holds one graph; modulation data

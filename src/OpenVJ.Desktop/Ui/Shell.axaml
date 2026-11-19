@@ -190,13 +190,13 @@
                   ToolTip.Tip="B — панель дек и банков" />
         </StackPanel>
         <StackPanel Grid.Column="1" Orientation="Horizontal">
-          <!-- The copy-from-back-buffer path removed the D3D12 device (flip-model buffers cannot be wrapped by
-               11on12): the next step draws the frame a second time into an encoder-owned surface. -->
+          <!-- Recording draws the composite a second time into an encoder surface and feeds Media Foundation that
+               readback (MF rejects texture samples on this device; see D3D11On12Bridge.ReadbackEncoderSurface). -->
           <Button Classes="chrome"
                   Content="{Binding RecordLabel}"
                   Width="200"
-                  IsEnabled="False"
-                  ToolTip.Tip="Запись: переделывается на второй проход в текстуру энкодера" />
+                  Command="{Binding RecordCommand}"
+                  ToolTip.Tip="Запись H.264 в папку «Видео»: второй проход в текстуру энкодера" />
         </StackPanel>
         <StackPanel Grid.Column="2" Orientation="Horizontal" Margin="20,0,0,0"
                     ToolTip.Tip="Рендер недоступен в этом срезе: нет экспортёра (фаза 2)">
