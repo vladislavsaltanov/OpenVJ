@@ -43,9 +43,6 @@ public sealed class D3D11On12Bridge : IDisposable
     // row pitch or a shifted ramp, and is cheap enough to never matter on a two-shot diagnostic.
     private const int ProbeSamples = 16;
 
-    /// <summary>D3D12_RESOURCE_STATE_PRESENT (0): the state DXGI hands a back buffer out in and expects it back in.</summary>
-    private const ResourceStates BackBufferPresentState = (ResourceStates)0;
-
     // Plane slots are entry-parity encoded (luma = 2n + 1, chroma = 2n + 2) so a released frame maps back to
     // its entry without a side table, and every slot id stays positive for GpuTextureRef.IsValid.
     // External wraps are keyed by entry: one converted texture per pool slot, slot ids stay positive.
@@ -63,10 +60,6 @@ public sealed class D3D11On12Bridge : IDisposable
     private readonly ID3D11VideoProcessor _videoProcessor;
     private readonly ID3D11Texture2D _bltTarget;
     private readonly ID3D11VideoProcessorOutputView _bltTargetView;
-
-    // Encoder copy seam: the acquire/release argument pair is reused, because a per-frame array would land in the
-    // DoD budget. Only CopyIntoEncoder touches it, and only from the thread that owns the 11 batch.
-    private readonly ID3D11Resource[] _copyResources = new ID3D11Resource[2];
 
     private readonly ID3D12Fence _fence;
     private readonly nint _fenceEvent;
@@ -304,65 +297,6 @@ public sealed class D3D11On12Bridge : IDisposable
             Format.R8G8B8A8_UNorm, width, height, ResourceStates.RenderTarget,
             Vortice.Direct3D12.ResourceFlags.AllowRenderTarget);
         return new EncoderSurface(texture.Resource12, texture.View11);
-    }
-
-    /// <summary>
-    /// [Command] GPU copy of a D3D12 resource (the presented back buffer) into an encoder surface; no readback.
-    /// Must run on the thread that owns this 11 batch (or with multithread protection on) and never while the
-    /// target surface is already acquired: a wrapped resource can be acquired only once at a time. The copy is
-    /// submitted, not waited on, so the caller owns the read-side ordering (the sink writer's D3D manager).
-    /// </summary>
-    public void CopyIntoEncoder(nint sourceResource12, int width, int height, EncoderSurface target)
-    {
-        ThrowIfDisposed();
-        if (sourceResource12 == 0)
-            throw new ArgumentException("The copy needs a live ID3D12Resource* of the back buffer.", nameof(sourceResource12));
-        ArgumentNullException.ThrowIfNull(target.View11);
-
-        // CopySubresourceRegion (not CopyResource): H.264 4:2:0 needs even sides, so a viewport with an odd width or
-        // height is cropped by one pixel on its right/bottom edge instead of failing the whole recording. Both ends
-        // are R8G8B8A8_UNorm by construction (the swapchain format and CreateEncoderSurface), so this is a plain
-        // texel copy, and the destination offset stays 0.
-        Texture2DDescription surface = target.View11.Description;
-        if (width <= 0 || height <= 0 || (uint)width > surface.Width || (uint)height > surface.Height)
-        {
-            throw new ArgumentException(
-                $"A {width}x{height} region does not fit a {surface.Width}x{surface.Height} encoder surface.",
-                nameof(width));
-        }
-
-        // The source box is half-open, so (0,0) -> (width,height) copies exactly that many texels.
-        Box sourceBox = new() { Left = 0, Top = 0, Front = 0, Right = width, Bottom = height, Back = 1 };
-
-        // Borrowed handle: the swapchain owns the back buffer, so this wrapper takes no reference and is never
-        // disposed. The wrapped 11 resource below is the one reference this call owns and gives back.
-        ID3D12Resource backBuffer12 = new(sourceResource12);
-
-        // in/out == PRESENT: DXGI hands the buffer out in that state and the flip needs it back there. It is also
-        // the state Skia's wrap declares (SkiaRenderBackend.BeginFrame uses ResourceState = 0), so the acquire sees
-        // exactly what the last submit left behind. The copy is queued after Skia's flush on the same queue, i.e.
-        // after the draw and its transition back to PRESENT, and before the present's signal and flip.
-        ID3D11Resource backBuffer11 = _device11On12.CreateWrappedResource<ID3D11Resource>(
-            backBuffer12, default, BackBufferPresentState, BackBufferPresentState);
-
-        // Both ends of a 11on12 copy must be acquired: acquire is where 11on12 emits their D3D12 transitions.
-        _copyResources[0] = backBuffer11;
-        _copyResources[1] = target.View11;
-        _device11On12.AcquireWrappedResources(_copyResources, (uint)_copyResources.Length);
-        try
-        {
-            _context11.CopySubresourceRegion(target.View11, 0, 0, 0, 0, backBuffer11, 0, sourceBox);
-        }
-        finally
-        {
-            // Release hands each resource back to its own boundary state (PRESENT for the back buffer,
-            // RENDER_TARGET for the encoder surface) and the flush submits the batch onto the shared D3D12 queue.
-            // ponytail: a dedicated encode pass replaces this copy if the back buffer ever stops being a plain
-            // D3D12 resource on this device; the seam stays this method.
-            _device11On12.ReleaseWrappedResources(_copyResources, (uint)_copyResources.Length);
-            _context11.Flush();
-            backBuffer11.Dispose();
-        }
     }
 
     /// <summary>

@@ -76,7 +76,6 @@ internal sealed class RenderLoop : IDisposable
     private IVideoSource? _fileSource;
     private IVideoSource? _pendingFileSource;
     private string _fileSourceId = string.Empty;
-    private bool _closeFileRequested;
     private volatile bool _paused;
     private long _frameIndex;
     private long _lastAllocBytes;

@@ -3,7 +3,6 @@ using System.Globalization;
 using OpenVJ.Control.Banks;
 using OpenVJ.Control.Commands;
 using OpenVJ.Control.Midi;
-using OpenVJ.Core.Modulation;
 using OpenVJ.Control.Transport;
 using OpenVJ.Core.Capture;
 using OpenVJ.Core.Inference;
