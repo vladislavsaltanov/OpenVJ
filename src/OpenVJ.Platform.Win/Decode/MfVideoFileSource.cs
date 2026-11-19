@@ -45,6 +45,9 @@ public sealed class MfVideoFileSource : IVideoSource
     private SourceInfo _info = new("FILE", 0, 0, 0);
     private long _startedAt;
     private long _framesCopied;
+    private long _samplesSeen;
+    private long _samplesWithoutTexture;
+    private int _stride; // row pitch Media Foundation negotiated for the NV12 output
     private double _passStartedSeconds; // wall clock at which the current pass through the file began
     private bool _disposed;
 
@@ -58,6 +61,17 @@ public sealed class MfVideoFileSource : IVideoSource
 
     /// <summary>[Query] File label, pool geometry and the file's own frame rate; zero before <see cref="StartAsync"/> returns.</summary>
     public SourceInfo Info => _info;
+
+    /// <summary>[Query] Decoded samples read so far, including the ones that carried no D3D11 buffer (diagnostics).</summary>
+    public long SamplesSeen => Volatile.Read(ref _samplesSeen);
+
+    /// <summary>[Query] Samples that arrived without a D3D11 texture: the reader decoded to system memory (diagnostics).</summary>
+    public long SamplesWithoutTexture => Volatile.Read(ref _samplesWithoutTexture);
+    /// <summary>[Query] Frames published into the pool; zero while nothing reaches the renderer (diagnostics).</summary>
+    public long FramesCopied => Volatile.Read(ref _framesCopied);
+
+    /// <summary>[Query] Why the decode thread stopped, or null while it runs (diagnostics; Trace is invisible).</summary>
+    public string? LastFailure { get; private set; }
 
     /// <summary>[Query] Frames the decoder overwrote before the renderer acquired them.</summary>
     public long DroppedFrames => _bridge.DroppedFrames;
@@ -139,6 +153,7 @@ public sealed class MfVideoFileSource : IVideoSource
             EnableMultithreadProtection(_bridge.Context11Pointer);
 
             IMFSourceReader reader = OpenReader(_path, _bridge, out double fps);
+            _stride = ReadStride(reader) ?? _bridge.Width;
             try
             {
                 _info = new SourceInfo("FILE", _bridge.Width, _bridge.Height, fps);
@@ -156,6 +171,7 @@ public sealed class MfVideoFileSource : IVideoSource
             // Before the first frame this fails StartAsync; afterwards TrySetException is a no-op and the
             // renderer simply keeps its last frame (degrade, never fail).
             Trace.WriteLine($"[decode] stopped: {failure.GetType().Name}: {failure.Message}");
+            LastFailure = $"{failure.GetType().Name}: {failure.Message}";
             ready.TrySetException(failure);
         }
         finally
@@ -190,6 +206,7 @@ public sealed class MfVideoFileSource : IVideoSource
     // The sample's COM reference is released on every path.
     private void PublishSample(IMFSample sample, long timestamp, CancellationToken cancellation)
     {
+        _samplesSeen++;
         try
         {
             // Samples carry 100 ns PTS: the due instant is the wall clock this pass started at plus that offset.
@@ -201,7 +218,14 @@ public sealed class MfVideoFileSource : IVideoSource
                 return; // decoder fell behind the clock: newest-wins drop instead of replaying a stale frame
 
             if (!MfSampleTransfer.TryResolveTexture(sample, out ID3D11Texture2D? texture))
-                return; // a sample without a D3D11 buffer is a dropped frame, never an error
+            {
+                // No D3D11 buffer: Media Foundation decoded this frame into system memory. Upload it rather than drop
+                // it — the reader never hands back textures on this machine (measured: 89 of 90 samples).
+                _samplesWithoutTexture++;
+                if (MfSampleTransfer.TryPublishSystemMemory(_bridge, sample, _stride))
+                    _framesCopied++;
+                return;
+            }
 
             using (texture)
                 MfSampleTransfer.PublishTexture(_bridge, texture);
@@ -295,6 +319,35 @@ public sealed class MfVideoFileSource : IVideoSource
         finally
         {
             ReleaseCom(attributes);
+        }
+    }
+
+    // [Query] Row pitch Media Foundation negotiated for the NV12 output. A YUV buffer's own Lock reports no
+    // pitch, so an upload needs this; null when the type carries none, and then the frame width is the tight pitch.
+    private static unsafe int? ReadStride(IMFSourceReader reader)
+    {
+        IMFMediaType? type = null;
+        try
+        {
+            reader.GetCurrentMediaType(FirstVideoStream, out type);
+            if (type is null)
+                return null;
+
+            // CsWin32 methods throw on failure, so a missing attribute lands in the catch below.
+            Guid strideKey = PInvoke.MF_MT_DEFAULT_STRIDE;
+            type.GetUINT32(&strideKey, out uint stride);
+            if (stride == 0 || stride > int.MaxValue)
+                return null;
+
+            return (int)stride;
+        }
+        catch (COMException)
+        {
+            return null; // MF_E_ATTRIBUTENOTFOUND: the negotiated type carries no stride
+        }
+        finally
+        {
+            ReleaseCom(type);
         }
     }
 

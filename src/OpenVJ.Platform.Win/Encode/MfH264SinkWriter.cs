@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using Vortice.Direct3D11;
 using Windows.Win32;
 using Windows.Win32.Media.MediaFoundation;
 

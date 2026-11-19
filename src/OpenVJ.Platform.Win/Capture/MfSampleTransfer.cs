@@ -73,6 +73,66 @@ internal static class MfSampleTransfer
         }
     }
 
+    /// <summary>
+    /// [Query] Publishes one NV12 sample that Media Foundation decoded into system memory: the fallback for a source
+    /// reader that delivers no D3D11 buffers (see <see cref="D3D11On12Bridge.UploadEntry"/>). The row pitch comes from
+    /// the negotiated media type because a YUV buffer's own Lock does not report one. False keeps the sample a
+    /// dropped frame and never an error.
+    /// </summary>
+    public static unsafe bool TryPublishSystemMemory(D3D11On12Bridge bridge, IMFSample sample, int stride)
+    {
+        if (stride < bridge.Width || stride > bridge.Width * 2)
+            return false; // a pitch this far off means the negotiated geometry is not what the pool expects
+
+        IMFMediaBuffer buffer;
+        try
+        {
+            sample.GetBufferByIndex(0, out buffer);
+        }
+        catch (COMException)
+        {
+            return false;
+        }
+
+        try
+        {
+            byte* luma = null;
+            buffer.Lock(&luma);
+            try
+            {
+                int entry = bridge.PublishEntry();
+                if (entry == FramePool.NoEntry)
+                    return false; // the renderer holds every entry: newest-wins drop instead of a stall
+
+                try
+                {
+                    // Same order as a camera frame: claim, upload both planes while the entry is acquired, run the
+                    // hardware NV12 -> RGBA conversion, publish.
+                    bridge.BeginD3D11(entry);
+                    // NV12 in one buffer: the interleaved chroma plane starts after the luma rows.
+                    bridge.UploadEntry(entry, (nint)luma, (uint)stride,
+                        (nint)((byte*)luma + (long)stride * bridge.Height), (uint)stride);
+                    bridge.ConvertToRgba(entry);
+                    bridge.EndD3D11(entry);
+                    return true;
+                }
+                catch
+                {
+                    bridge.AbandonEntry(entry);
+                    throw;
+                }
+            }
+            finally
+            {
+                buffer.Unlock();
+            }
+        }
+        finally
+        {
+            ReleaseCom(buffer);
+        }
+    }
+
     // [Query] One buffer deep: QueryInterface to IMFDXGIBuffer, then the hand-declared GetResource slot.
     private static bool TryResolveBuffer(IMFMediaBuffer buffer, out ID3D11Texture2D? texture)
     {

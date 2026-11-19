@@ -46,6 +46,7 @@ internal sealed class ViewportSession : IDisposable
     private D3D11On12Bridge.EncoderSurface _encoderSurface;
     private GpuTextureRef _encoderTexture;
     private byte[]? _cpuFrame;
+    private MfVideoFileSource? _fileSource;
     private GCHandle _cpuFrameHandle;
     private int _cpuFrameStride;
     private int _cpuFrameLength;
@@ -182,6 +183,17 @@ internal sealed class ViewportSession : IDisposable
             {
                 OpenFile(filePath);
                 _loop.RequestScene(SceneRenderer.CreateFileScene(filePath));
+
+                // Harness: the decoder reports only through Trace, so its counters are printed once the file had time
+                // to decode. copied=0 with noTexture>0 means the reader is not delivering D3D11 buffers.
+                MfVideoFileSource opened = _fileSource!;
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(3000).ConfigureAwait(false);
+                    Console.WriteLine($"[file] {Path.GetFileName(filePath)} seen={opened.SamplesSeen}"
+                        + $" noTexture={opened.SamplesWithoutTexture} copied={opened.FramesCopied}"
+                        + $" failure={opened.LastFailure ?? "none"}");
+                });
             }
             catch (Exception exception)
             {
@@ -356,6 +368,7 @@ internal sealed class ViewportSession : IDisposable
         }
 
         _loop.SetFileSource(source, SceneRenderer.FileSourceId(path));
+        _fileSource = source;
     }
 
     /// <summary>[Command] Stops the decoder; the camera (or the generator) takes the viewport back.</summary>

@@ -284,6 +284,30 @@ public sealed class D3D11On12Bridge : IDisposable
         return EntryAt(entry).Rgba.Resource12.NativePointer;
     }
 
+    /// <summary>
+    /// [Command] DEGRADATION, the import counterpart of the encoder readback: fills a claimed pool entry from one
+    /// NV12 frame that Media Foundation decoded into system memory. The source reader hands back no D3D11 textures on
+    /// this machine (measured: 89 of 90 samples), so the planes are uploaded with UpdateSubresource — the pool's
+    /// staging texture is a DEFAULT resource created for exactly this primitive. Presentation stays a GPU texture.
+    /// </summary>
+    public void UploadEntry(int entry, nint luma, uint lumaPitch, nint chroma, uint chromaPitch)
+    {
+        ThrowIfDisposed();
+        if (luma == 0 || chroma == 0)
+            throw new ArgumentException("An upload needs both NV12 planes.", nameof(luma));
+
+        PoolEntry target = EntryAt(entry);
+        unsafe
+        {
+            _context11.UpdateSubresource(
+                new ReadOnlySpan<byte>((void*)luma, (int)(lumaPitch * (uint)_height)),
+                target.Staging, StrideMath.LumaSubresource, lumaPitch, 0u, null);
+            _context11.UpdateSubresource(
+                new ReadOnlySpan<byte>((void*)chroma, (int)(chromaPitch * (uint)(_height / 2))),
+                target.Staging, StrideMath.ChromaSubresource, chromaPitch, 0u, null);
+        }
+    }
+
     /// <summary>[Command] Creates the encoder pair: a D3D12 resource Skia draws into and its 11on12 wrapped view.</summary>
     public EncoderSurface CreateEncoderSurface(int width, int height)
     {
