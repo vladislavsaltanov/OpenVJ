@@ -199,12 +199,12 @@
                   ToolTip.Tip="Запись H.264 в папку «Видео»: второй проход в текстуру энкодера" />
         </StackPanel>
         <StackPanel Grid.Column="2" Orientation="Horizontal" Margin="20,0,0,0"
-                    ToolTip.Tip="Рендер недоступен в этом срезе: нет экспортёра (фаза 2)">
+                    ToolTip.Tip="Оффлайн-рендер открытого файла: фиксированный шаг, без показа">
           <Button Classes="chrome"
                   Content="Рендер"
                   Width="200"
-                  IsEnabled="False"
-                  ToolTip.Tip="Рендер недоступен в этом срезе: нет экспортёра (фаза 2)" />
+                  Command="{Binding RenderCommand}"
+                  ToolTip.Tip="Оффлайн-рендер открытого файла в MP4 (фиксированный шаг 1/fps)" />
         </StackPanel>
       </Grid>
     </Grid>

@@ -69,6 +69,19 @@ public sealed partial class MainWindow : Window
 
             return _session.StartRecording();
         };
+
+        // Offline render: the session drives the headless pass and reports frames; the shell shows them in the status row.
+        _shell.RenderRequested = async onProgress =>
+        {
+            if (_session is null)
+                return;
+
+            (string path, long frames, long written, long failed, string? error) = await _session.RenderFileAsync(outputPath: null, onProgress)
+                .ConfigureAwait(true);
+            _shell.Status.Hint = error is null
+                ? $"Рендер готов: {written}/{frames} кадров -> {path}"
+                : $"Рендер остановлен: {error} ({frames} кадров)";
+        };
     }
 
     private void OnViewportResized(int width, int height) => _session?.RequestResize(width, height);

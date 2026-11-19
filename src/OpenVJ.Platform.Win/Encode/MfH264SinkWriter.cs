@@ -97,6 +97,10 @@ public sealed partial class MfH264SinkWriter : IDisposable
             // Media Foundation picks a GPU encoder that never drains the software samples this writer feeds it —
             // WriteSample succeeds, nothing reaches the muxer and Finalize blocks forever (measured). The plain
             // software chain writes the file. Hardware encode needs a D3D surface path that this device accepts first.
+            //
+            // Throttling stays ON: disabling it lets the writer accept samples faster than the encoder drains them and
+            // the muxer then drops most of the file (measured: 174 of 240 frames kept). Back-pressure is what makes the
+            // offline pass write every frame it renders.
             PInvoke.MFCreateSinkWriterFromURL(_path, null, null, out IMFSinkWriter created);
             writer = created;
             if (writer is null)

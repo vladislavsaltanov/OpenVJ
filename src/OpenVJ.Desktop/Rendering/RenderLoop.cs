@@ -51,6 +51,7 @@ internal sealed class RenderLoop : IDisposable
     private volatile Action<GpuTextureRef, long>? _recordSink;
     private int _recordFrames;
     private bool _recording;
+    private OfflinePass? _offline;
     private readonly string _sourceSuffix;
     private readonly Action<FrameMetrics> _onMetrics;
     private readonly ManualResetEventSlim _stopSignal = new(false);
@@ -210,6 +211,35 @@ internal sealed class RenderLoop : IDisposable
     /// <summary>[Command] Stops decoding the current file; the scene keeps its last frame until the node goes away.</summary>
     public void CloseFile() => SetFileSource(null, string.Empty);
 
+    /// <summary>
+    /// [Command] Arms a headless render pass (spec §10.3): the loop stops presenting and drives the current file source
+    /// at a fixed 1/fps timestep, exactly once per source frame, encoding through the armed recorder. Progress and the
+    /// outcome are readable through <see cref="OfflineProgress"/>; the caller ends the pass with
+    /// <see cref="EndOfflinePass"/> once it is done.
+    /// </summary>
+    public void BeginOfflinePass(double fps, IVideoSource source, string sourceId)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        if (fps <= 0)
+            throw new ArgumentOutOfRangeException(nameof(fps), fps, "An offline pass needs a positive frame rate.");
+
+        // The source travels with the pass: handing it over separately left a window in which the live path consumed
+        // the file's first frames and the render came out short (measured: 239 of 240).
+        _fileSourceId = sourceId;
+        IVideoSource? previous = Interlocked.Exchange(ref _pendingFileSource, source);
+        if (previous is not null && !ReferenceEquals(previous, source))
+            DisposeDetached(previous);
+
+        _offline = new OfflinePass(fps);
+    }
+
+    /// <summary>[Command] Disarms the offline pass; the live loop resumes at the next frame.</summary>
+    public void EndOfflinePass() => _offline = null;
+
+    /// <summary>[Query] Frame reached and outcome of the armed pass, or null entries when none is armed.</summary>
+    public (long Frame, bool Done, string? Error) OfflineProgress
+        => _offline is { } pass ? (pass.FrameIndex, pass.Done, pass.Error) : (0, false, null);
+
     /// <summary>Signals the loop and waits up to 2 s for the render thread to leave the frame.</summary>
     public void Stop()
     {
@@ -243,6 +273,13 @@ internal sealed class RenderLoop : IDisposable
             ApplyPendingResize();
             ApplySceneAndCommands();
             DrainMidi();
+
+            // A headless pass replaces the presented frame entirely: no vsync pacing, no Present, fixed timestep.
+            if (_offline is { } pass)
+            {
+                StepOffline(pass, clock);
+                continue;
+            }
 
             long frameStart = Stopwatch.GetTimestamp();
             long frameNumber = _frameIndex++;
@@ -684,6 +721,116 @@ internal sealed class RenderLoop : IDisposable
         MaskBackendInfo info = _mask.Backend;
         return info.Provider is { Length: > 0 } provider ? provider : string.Empty;
     }
+
+    /// <summary>
+    /// One iteration of a headless render (spec §10.3): pull exactly one source frame, run the same graph with a
+    /// synthetic timeline, hand the result to the recorder and warm the feedback ring. Nothing is presented, so the
+    /// pass runs at GPU speed instead of the display refresh, and every file frame is rendered once — the source's
+    /// offline handshake guarantees the next sample is decoded only after this frame was released.
+    /// </summary>
+    private void StepOffline(OfflinePass pass, Stopwatch clock)
+    {
+        // The pass is armed before the source is handed over, so it waits for the handoff instead of failing: a live
+        // frame consumed in that window would shorten the render by exactly one frame.
+        IVideoSource? source = _fileSource;
+        for (int spin = 0; source is null && spin < OfflineFrameSpins; spin++)
+        {
+            Thread.Sleep(1);
+            source = _fileSource;
+        }
+
+        if (source is null)
+        {
+            pass.Finish("файл не открыт");
+            return;
+        }
+
+        VideoFrame offlineFrame = default;
+        bool acquired = source.TryAcquireLatestFrame(out offlineFrame);
+        for (int spin = 0; !acquired && spin < OfflineFrameSpins; spin++)
+        {
+            if (source.OfflineCompleted)
+            {
+                pass.Finish();
+                return;
+            }
+
+            Thread.Sleep(1); // the decoder is one frame behind by design
+            acquired = source.TryAcquireLatestFrame(out offlineFrame);
+        }
+
+        if (!acquired || !offlineFrame.IsValid)
+        {
+            pass.Finish(source.OfflineCompleted ? null : "декодер не отдал кадр");
+            return;
+        }
+
+        long frameNumber = pass.FrameIndex;
+
+        // Fixed timestep (spec §10.3): the pass sleeps only the remainder of the frame's slot. Writing ahead of the
+        // timeline makes the sink writer drop samples (measured: 172 of 240 kept when unpaced, 239 of 239 paced), so the
+        // clock here is the render's own timeline, not the file's.
+        double due = (frameNumber + 1) / pass.Fps;
+        FrameContext ctx = new(frameNumber, frameNumber / pass.Fps);
+        IRenderContext render = _backend.BeginFrame();
+        try
+        {
+            _backend.BlitExternal(WrapPlane(offlineFrame.Texture), _fileTexture);
+            _scene?.SetSource(_fileSourceId, _fileTexture);
+            _backend.SetCurrentInput(_fileTexture);
+            _hasInput = true;
+
+            RenderSceneOrPlasma(ctx, render);
+
+            // Spec §10.3: inference is synchronous here, so the mask belongs to this frame instead of a lagged one.
+            PublishMaskFrame(frameNumber, clock);
+            ApplyLatestMask();
+
+            RecordFrameIfArmed(_frameTexture, frameNumber);
+            _backend.CommitHistory(_fileTexture);
+            pass.Advance();
+        }
+        finally
+        {
+            _backend.EndFrame(render);
+            source.ReleaseFrame(offlineFrame);
+            source.NotifyFrameConsumed();
+        }
+
+        double remainingMs = (due - pass.ElapsedSeconds) * 1000;
+        if (remainingMs >= 1)
+            Thread.Sleep((int)remainingMs);
+    }
+
+    /// <summary>State of one headless render pass: fixed timestep, frame-exact, never presented.</summary>
+    private sealed class OfflinePass
+    {
+        public OfflinePass(double fps) => Fps = fps;
+
+        /// <summary>[Query] Seconds since the pass was armed; the pass owns the timeline the encoder is stamped with.</summary>
+        public double ElapsedSeconds => Clock.Elapsed.TotalSeconds;
+
+        public double Fps { get; }
+
+        public Stopwatch Clock { get; } = Stopwatch.StartNew();
+
+        public long FrameIndex { get; private set; }
+
+        public bool Done { get; private set; }
+
+        public string? Error { get; private set; }
+
+        public void Advance() => FrameIndex++;
+
+        public void Finish(string? error = null)
+        {
+            Done = true;
+            Error = error;
+        }
+    }
+
+    // A wedged decoder must not park the render thread: the bound is far above a normal one-frame handshake.
+    private const int OfflineFrameSpins = 20_000;
 
     // Scratch buffer is reused so a 2 Hz report never allocates.
     private double Percentile95()

@@ -18,7 +18,6 @@ using OpenVJ.Platform.Win.Encode;
 using OpenVJ.Platform.Win.Audio;
 using OpenVJ.Platform.Win.Midi;
 using OpenVJ.Plugin.Contract;
-using Vortice.Direct3D11;
 
 namespace OpenVJ.Desktop.Rendering;
 
@@ -29,6 +28,7 @@ namespace OpenVJ.Desktop.Rendering;
 internal sealed class ViewportSession : IDisposable
 {
     private const string MaskModelPath = "models/segmentation_standin.onnx";
+    private const int RenderProgressIntervalMilliseconds = 250;
 
     private readonly D3D12Swapchain _swapchain;
     private readonly SkiaRenderBackend _backend;
@@ -46,10 +46,13 @@ internal sealed class ViewportSession : IDisposable
     private D3D11On12Bridge.EncoderSurface _encoderSurface;
     private GpuTextureRef _encoderTexture;
     private byte[]? _cpuFrame;
-    private MfVideoFileSource? _fileSource;
+    private IVideoSource? _fileSource;
+    private string? _filePath;
     private GCHandle _cpuFrameHandle;
     private int _cpuFrameStride;
     private int _cpuFrameLength;
+    private long _sinkCalls;
+    private volatile bool _offlineArmed;
     private readonly EffectRegistry _registry;
     private readonly RenderLoop _loop;
     private string _target = string.Empty;
@@ -175,6 +178,32 @@ internal sealed class ViewportSession : IDisposable
             });
         }
 
+        // Harness (spec §10.3): OPENVJ_RENDER_FILE=<path> imports the file and renders it headless at startup, so the
+        // offline pass is provable without a click. The output path and the frame count are printed.
+        if (Environment.GetEnvironmentVariable("OPENVJ_RENDER_FILE") is { Length: > 0 } renderPath)
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    for (int attempt = 0; attempt < 60 && _swapchain.Width < 16; attempt++)
+                        await Task.Delay(50).ConfigureAwait(false);
+
+                    // The decoder is created inside the render, already in offline mode, and travels with the pass; the
+                    // scene still comes from the shell so the render runs the graph the user sees.
+                    _loop.RequestScene(SceneRenderer.CreateFileScene(renderPath));
+                    (string path, long frames, long written, long failed, string? error) = await RenderFileAsync(
+                        onProgress: text => Console.WriteLine($"[render] {text}"),
+                        sourcePath: renderPath).ConfigureAwait(false);
+                    Console.WriteLine($"[render] path={path} frames={frames} written={written} failed={failed} sinks={Interlocked.Read(ref _sinkCalls)} error={error ?? "none"}");
+                }
+                catch (Exception exception)
+                {
+                    Console.WriteLine($"[render] failed: {exception.GetType().Name}: {exception.Message}");
+                }
+            });
+        }
+
         // Probe harness (spec §9.1): OPENVJ_OPEN_FILE=<path> imports a file at startup, so an automated run proves
         // the decode path with a pixel probe instead of a click. A file that cannot be decoded keeps the camera.
         if (Environment.GetEnvironmentVariable("OPENVJ_OPEN_FILE") is { Length: > 0 } filePath)
@@ -186,13 +215,11 @@ internal sealed class ViewportSession : IDisposable
 
                 // Harness: the decoder reports only through Trace, so its counters are printed once the file had time
                 // to decode. copied=0 with noTexture>0 means the reader is not delivering D3D11 buffers.
-                MfVideoFileSource opened = _fileSource!;
+                IVideoSource opened = _fileSource!;
                 _ = Task.Run(async () =>
                 {
                     await Task.Delay(3000).ConfigureAwait(false);
-                    Console.WriteLine($"[file] {Path.GetFileName(filePath)} seen={opened.SamplesSeen}"
-                        + $" noTexture={opened.SamplesWithoutTexture} copied={opened.FramesCopied}"
-                        + $" failure={opened.LastFailure ?? "none"}");
+                    Console.WriteLine($"[file] {Path.GetFileName(filePath)} {opened.Describe()}");
                 });
             }
             catch (Exception exception)
@@ -245,7 +272,7 @@ internal sealed class ViewportSession : IDisposable
     /// 11on12 (that removed the device) — and the SinkWriter reads that texture directly, so no pixel reaches the CPU.
     /// Throws when Media Foundation refuses, so the shell can report it.
     /// </summary>
-    public string StartRecording(string? path = null)
+    public string StartRecording(string? path = null, int fps = 60, bool offlineTimestamps = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_writer is not null)
@@ -261,7 +288,7 @@ internal sealed class ViewportSession : IDisposable
         int width = _swapchain.Width & ~1;
         int height = _swapchain.Height & ~1;
         D3D11On12Bridge.EncoderSurface surface = _bridge.CreateEncoderSurface(width, height);
-        MfH264SinkWriter writer = new(target, width, height, fps: 60);
+        MfH264SinkWriter writer = new(target, width, height, fps);
         try
         {
             writer.Start();
@@ -294,6 +321,12 @@ internal sealed class ViewportSession : IDisposable
             // The stop path takes the same gate, so a surface is never freed under a draw in flight.
             lock (_recordGate)
             {
+                // A pass that is armed but not yet started must not record the live source's frame: the sink is the
+                // frame boundary here, so it is where "not my frame" is decided.
+                if (offlineTimestamps && !_offlineArmed)
+                    return;
+
+                Interlocked.Increment(ref _sinkCalls);
                 MfH264SinkWriter? active = _writer;
                 if (active is null)
                     return;
@@ -303,8 +336,13 @@ internal sealed class ViewportSession : IDisposable
                 _backend.Blit(frameTexture, _encoderTexture, BlendMode.Normal);
                 _backend.Submit();
                 _bridge.ReadbackEncoderSurface(_encoderSurface, _cpuFrameHandle.AddrOfPinnedObject(), _cpuFrameStride);
-                active.WriteFrame(_cpuFrame.AsSpan(0, _cpuFrameLength), _cpuFrameStride,
-                    (long)(recordClock.Elapsed.TotalSeconds * 10_000_000));
+                // Offline stamps the frame index against the encoder's own rate: the file decides the timeline, not
+                // the wall clock, so a render is reproducible and exactly as long as the source.
+                long timestampHns = offlineTimestamps
+                    ? frame * 10_000_000 / fps
+                    : (long)(recordClock.Elapsed.TotalSeconds * 10_000_000);
+
+                active.WriteFrame(_cpuFrame.AsSpan(0, _cpuFrameLength), _cpuFrameStride, timestampHns);
             }
         });
 
@@ -351,7 +389,9 @@ internal sealed class ViewportSession : IDisposable
     /// [Command] Opens a video file as the live source (spec §9.1) and throws when it cannot be decoded, so the shell
     /// can report it instead of showing a black frame. The decoder borrows this session's pool and bridge.
     /// </summary>
-    public void OpenFile(string path)
+    /// <param name="offline">True for a headless render: the source is put into the deterministic pull before the loop
+    /// can consume a frame, so the render covers the file from its first frame instead of losing a race.</param>
+    public void OpenFile(string path, bool offline = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
@@ -367,8 +407,102 @@ internal sealed class ViewportSession : IDisposable
             throw;
         }
 
+        if (offline)
+            source.SetOffline(true);
+
         _loop.SetFileSource(source, SceneRenderer.FileSourceId(path));
         _fileSource = source;
+        _filePath = path;
+    }
+
+    /// <summary>[Query] Path of the file the session decodes, or null when the camera feeds the graph.</summary>
+    public string? CurrentFile => _filePath;
+
+    /// <summary>
+    /// [Command] Headless render of the open file (spec §10.3): the same graph and the same writer as the record button,
+    /// driven at a fixed 1/fps timestep so every file frame is rendered exactly once at its own rate. Nothing is
+    /// presented, so the pass runs at GPU speed; progress is reported through <paramref name="onProgress"/>. Returns the
+    /// output path, the frames rendered and the failure text (null when the MP4 was finalized).
+    /// </summary>
+    public async Task<(string Path, long Frames, long Written, long Failed, string? Error)> RenderFileAsync(
+        string? outputPath = null, Action<string>? onProgress = null, string? sourcePath = null)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_swapchain.Width < 16 || _swapchain.Height < 16)
+            throw new InvalidOperationException("Виджет ещё не разложен: рендер можно начать после первого кадра.");
+
+        string path = sourcePath ?? _filePath
+            ?? throw new InvalidOperationException("Сначала откройте видеофайл: рендер идёт по его дорожке.");
+
+        // A render reads the file once from its first frame, so it gets its own reader in the deterministic pull.
+        // SetCurrentPosition fails on an advanced-processing reader (measured E_INVALIDARG): a new reader is the rewind.
+        MfVideoFileSource fresh = new(_bridge, path, offline: true);
+        try
+        {
+            RunDetached(() => fresh.StartAsync(SourceSettings.Default720p, CancellationToken.None));
+        }
+        catch
+        {
+            RunDetached(() => fresh.DisposeAsync().AsTask());
+            throw;
+        }
+        int fps = (int)Math.Round(fresh.Info.Fps > 0 ? fresh.Info.Fps : 30);
+        string target = outputPath ?? DefaultRenderPath(path);
+
+        StartRecording(target, fps, offlineTimestamps: true);
+        try
+        {
+            // Source and pass are armed together, and only then may the sink record: no live frame and no file frame can
+            // slip into the wrong side of that boundary.
+            _loop.BeginOfflinePass(fps, fresh, SceneRenderer.FileSourceId(path));
+            _fileSource = fresh;
+            _filePath = path;
+            _offlineArmed = true;
+        }
+        catch
+        {
+            StopRecording();
+            RunDetached(() => fresh.DisposeAsync().AsTask());
+            throw;
+        }
+
+        try
+        {
+            Stopwatch watch = Stopwatch.StartNew();
+            while (true)
+            {
+                (long frame, bool done, string? error) = _loop.OfflineProgress;
+                if (done)
+                {
+                    long written = _writer?.FramesWritten ?? 0;
+                    long failed = _writer?.WriteFailures ?? 0;
+                    string? rejection = _writer?.FirstFailure ?? _writer?.FinalizeFailure;
+                    return (target, frame, written, failed, error ?? rejection);
+                }
+
+                onProgress?.Invoke($"Рендер: {frame} кадров, {watch.Elapsed.TotalSeconds:F0} с, {fresh.Describe()}");
+                await Task.Delay(RenderProgressIntervalMilliseconds).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            // The MP4 index is written before the source leaves offline mode, so nothing writes into a closed writer.
+            _offlineArmed = false;
+            StopRecording();
+            fresh.SetOffline(false);
+            _loop.EndOfflinePass();
+        }
+    }
+
+    /// <summary>[Query] Where a render lands when the shell does not name a file: the source's name in Videos.</summary>
+    private static string DefaultRenderPath(string? source)
+    {
+        string folder = Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
+        if (folder.Length == 0)
+            folder = Path.GetTempPath();
+
+        string name = source is null ? "OpenVJ-render" : Path.GetFileNameWithoutExtension(source) + "-render";
+        return Path.Combine(folder, name + "-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + ".mp4");
     }
 
     /// <summary>[Command] Stops the decoder; the camera (or the generator) takes the viewport back.</summary>

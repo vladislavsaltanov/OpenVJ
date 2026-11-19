@@ -34,6 +34,7 @@ public sealed class ShellViewModel : ObservableObject
 
         PauseCommand = new RelayCommand(() => IsPaused = !IsPaused);
         RecordCommand = new RelayCommand(ToggleRecording);
+        RenderCommand = new RelayCommand(RenderNow);
         SettingsCommand = new RelayCommand(() => Status.Hint = "Настройки: панель настроек — следующий срез");
         MultiviewCommand = new RelayCommand(() => Status.Hint = "Вид мультивхода: мультивью — следующий срез");
 
@@ -97,6 +98,14 @@ public sealed class ShellViewModel : ObservableObject
 
     public ICommand RecordCommand { get; }
 
+    /// <summary>
+    /// [Command] Offline render of the open file (spec 10.3). The window points this at the session; the delegate
+    /// reports progress and the finished path through the status row, and a null delegate means no GPU session yet.
+    /// </summary>
+    public Func<Action<string>, Task>? RenderRequested { get; set; }
+
+    public ICommand RenderCommand { get; }
+
     public ICommand SettingsCommand { get; }
 
     public ICommand MultiviewCommand { get; }
@@ -137,6 +146,30 @@ public sealed class ShellViewModel : ObservableObject
     public void RefreshTransport() => Transport.Refresh();
 
     private bool SendCommand(FrameCommand command) => CommandSink?.Invoke(command) ?? false;
+
+    /// <summary>
+    /// [Command] One-click headless render: the session renders the open file at its own rate and reports progress here.
+    /// The button never blocks the UI thread; the pass runs on the render thread and reports through the status row.
+    /// </summary>
+    private async void RenderNow()
+    {
+        if (RenderRequested is null)
+        {
+            Status.Hint = "Рендер: GPU-сессия ещё не готова";
+            return;
+        }
+
+        try
+        {
+            Status.Hint = "Рендер: подготовка";
+            await RenderRequested(text => Status.Hint = text).ConfigureAwait(true);
+        }
+        catch (Exception exception)
+        {
+            // A render that cannot start is a session condition: report it and keep the show running.
+            Status.Hint = "Рендер не удался: " + exception.Message;
+        }
+    }
 
     /// <summary>[Command] One button, two states: start opens a new MP4, stop finalises it and names the file.</summary>
     private void ToggleRecording()

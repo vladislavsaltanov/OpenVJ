@@ -215,7 +215,11 @@ native D3D11 encoder device fed by shared textures with `IDXGIKeyedMutex`, spec 
 costs one full-frame readback + software encode per frame; frame time measured **7.5 ms avg / 9.1 ms p95 at 133 fps,
 1.9-2.0 KB/frame** while recording, i.e. inside the DoD budget.
 
-**Offline `Рендер` is still not started** (fixed-timestep headless pass + the same writer, spec §10.3).
+**Offline `Рендер` works** (spec §10.3): a fresh reader in the deterministic pull, one frame in flight, fixed 1/fps
+timestep, no `Present`, the same SinkWriter. An 8 s / 240-frame clip renders to 240 frames and exactly 8.000000 s.
+Pacing it to the timeline is required — an unpaced pass makes the muxer keep 172 of 240 samples. Two traps: the
+reader's `SetCurrentPosition` fails with E_INVALIDARG under advanced video processing (so a rewind is a new reader,
+and live file playback never actually looped), and `MF_SINK_WRITER_DISABLE_THROTTLING` keeps only 174 of 240.
 
 ## 8. Facts that cost hours — do not re-derive
 
@@ -296,8 +300,7 @@ DML at 1481 Hz, `aud 1.00` while a 220 Hz tone plays.
    the encoder changes. `MfVideoFileSource` reports only through `Trace`, so it fails silently: surface a
    `LastFailure`, then check the NV12 negotiation and whether `TryAcquireLatestFrame` ever sees a frame. This also
    blocks the record -> re-import round trip.
-2. **Offline render** (`Рендер`): fixed 1/fps timestep, sequential file decode, the same SinkWriter, progress in the
-   status row. Spec §10.3.
+2. **Presets**: `scene/2` does not yet store banks, sources or routes (see the item that follows the import entry).
 3. **Presets**: `scene/2` does not yet store banks, sources or routes. `ScenePreset` holds one graph; modulation data
    now lives in Core exactly so this can be written. `docs/spec-v2.2.md` §11.3 shows the target JSON.
 4. **Vec/Color modulation lanes**: only `ParamType.Float` gets a lane today (one address per declaration).

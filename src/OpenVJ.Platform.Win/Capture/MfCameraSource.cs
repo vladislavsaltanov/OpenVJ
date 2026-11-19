@@ -66,6 +66,22 @@ public sealed partial class MfCameraSource : IVideoSource
     /// <summary>[Query] Camera label and requested mode; zero before <see cref="StartAsync"/> returns.</summary>
     public SourceInfo Info => _info;
 
+    /// <summary>[Query] One-line state for harnesses and the status row.</summary>
+    public string Describe() => Info.Label;
+
+    /// <summary>[Command] No-op: a live source is never driven by the headless render (spec 10.3).</summary>
+    public void SetOffline(bool offline)
+    {
+    }
+
+    /// <summary>[Query] Always false: a live source has no end of file.</summary>
+    public bool OfflineCompleted => false;
+
+    /// <summary>[Command] No-op: there is no offline handshake to answer.</summary>
+    public void NotifyFrameConsumed()
+    {
+    }
+
     /// <summary>[Query] Frames the camera overwrote before the renderer acquired them.</summary>
     public long DroppedFrames => _bridge?.DroppedFrames ?? 0;
 

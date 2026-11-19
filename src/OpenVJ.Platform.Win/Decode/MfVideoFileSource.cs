@@ -33,6 +33,11 @@ public sealed class MfVideoFileSource : IVideoSource
     private const ushort VtInt64 = 8; // VT_I8: the union arm a GUID_NULL position travels in
     private const double WaitChunkSeconds = 0.05; // pacing sleeps stay well inside the shutdown budget
 
+    // Offline bounds: a render waits for its frame instead of dropping it, but a wedged renderer must never park the
+    // decode thread forever.
+    private const int OfflineConsumeTimeoutMilliseconds = 15_000;
+    private const int OfflinePublishAttempts = 15_000;
+
     // IID_ID3D10Multithread (midl-hosted GUID, stable since Vista): CsWin32 carries no symbol for it.
     private static readonly Guid MultithreadId = new("9b7e4e00-342c-4106-a19f-4f2704f689f0");
 
@@ -50,13 +55,21 @@ public sealed class MfVideoFileSource : IVideoSource
     private int _stride; // row pitch Media Foundation negotiated for the NV12 output
     private double _passStartedSeconds; // wall clock at which the current pass through the file began
     private bool _disposed;
+    private volatile bool _offline;
+    private readonly ManualResetEventSlim _consumed = new(false);
 
-    public MfVideoFileSource(D3D11On12Bridge bridge, string path, TimeProvider? timeProvider = null)
+    /// <param name="offline">
+    /// True for a headless render: the source is in the deterministic pull before its decode thread starts, so the first
+    /// frame of the file cannot be consumed (and dropped) by the live path before the pass is armed.
+    /// </param>
+    public MfVideoFileSource(D3D11On12Bridge bridge, string path, TimeProvider? timeProvider = null,
+        bool offline = false)
     {
         _bridge = bridge ?? throw new ArgumentNullException(nameof(bridge));
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         _path = path;
         _time = timeProvider ?? TimeProvider.System;
+        _offline = offline;
     }
 
     /// <summary>[Query] File label, pool geometry and the file's own frame rate; zero before <see cref="StartAsync"/> returns.</summary>
@@ -65,13 +78,43 @@ public sealed class MfVideoFileSource : IVideoSource
     /// <summary>[Query] Decoded samples read so far, including the ones that carried no D3D11 buffer (diagnostics).</summary>
     public long SamplesSeen => Volatile.Read(ref _samplesSeen);
 
-    /// <summary>[Query] Samples that arrived without a D3D11 texture: the reader decoded to system memory (diagnostics).</summary>
-    public long SamplesWithoutTexture => Volatile.Read(ref _samplesWithoutTexture);
-    /// <summary>[Query] Frames published into the pool; zero while nothing reaches the renderer (diagnostics).</summary>
-    public long FramesCopied => Volatile.Read(ref _framesCopied);
+    /// <summary>
+    /// [Query] One-line decoder state for harnesses: what the reader delivered, what reached the pool and why the
+    /// thread stopped. Kept as a single member on purpose — the shell only ever needs the rendered line, and every
+    /// extra cross-project member is another symbol a single-file analyzer reports missing.
+    /// </summary>
+    public string Describe()
+        => $"seen={SamplesSeen} noTexture={Volatile.Read(ref _samplesWithoutTexture)}"
+            + $" copied={Volatile.Read(ref _framesCopied)} failure={LastFailure ?? "none"}";
 
-    /// <summary>[Query] Why the decode thread stopped, or null while it runs (diagnostics; Trace is invisible).</summary>
+    /// <summary>[Query] Why the decode thread stopped, or null while it runs.</summary>
     public string? LastFailure { get; private set; }
+
+    /// <summary>
+    /// [Query] True once an offline pass reached the end of the file. A live source loops, an offline one stops: a
+    /// render must produce exactly the frames the file holds.
+    /// </summary>
+    public bool OfflineCompleted { get; private set; }
+
+    /// <summary>
+    /// [Command] Switches between the live pull (wall-clock paced, newest-wins drops, loops at EOS) and the offline
+    /// pull (every sample published, one frame in flight, stops at EOS) that the headless render drives.
+    /// </summary>
+    public void SetOffline(bool offline)
+    {
+        _offline = offline;
+        OfflineCompleted = false;
+    }
+
+    /// <summary>
+    /// [Command] Render loop side of the offline handshake: the producer decodes the next sample only after this, so
+    /// every frame of the file is rendered exactly once instead of being overwritten in the pool.
+    /// </summary>
+    public void NotifyFrameConsumed()
+    {
+        if (_offline)
+            _consumed.Set();
+    }
 
     /// <summary>[Query] Frames the decoder overwrote before the renderer acquired them.</summary>
     public long DroppedFrames => _bridge.DroppedFrames;
@@ -171,7 +214,7 @@ public sealed class MfVideoFileSource : IVideoSource
             // Before the first frame this fails StartAsync; afterwards TrySetException is a no-op and the
             // renderer simply keeps its last frame (degrade, never fail).
             Trace.WriteLine($"[decode] stopped: {failure.GetType().Name}: {failure.Message}");
-            LastFailure = $"{failure.GetType().Name}: {failure.Message}";
+            LastFailure = $"{failure.GetType().Name}: {failure.Message} @ {FirstStackFrame(failure)}";
             ready.TrySetException(failure);
         }
         finally
@@ -189,16 +232,26 @@ public sealed class MfVideoFileSource : IVideoSource
         while (!cancellation.IsCancellationRequested)
         {
             IMFSample? sample = TryReadSample(reader, out uint streamFlags, out long timestamp);
-            if ((streamFlags & StreamFlagEndOfStream) != 0)
-            {
-                // The file loops: rewind, and pace the next pass from the wall clock of the seek.
-                SeekToStart(reader);
-                _passStartedSeconds = NowSeconds();
-                continue;
-            }
+            bool endOfStream = (streamFlags & StreamFlagEndOfStream) != 0;
 
+            // The flag can travel WITH the last sample, so the sample is published first: ending the pass before it
+            // would cost the file's final frame (measured: a 240-frame clip rendered 239).
             if (sample is not null)
                 PublishSample(sample, timestamp, cancellation);
+
+            if (!endOfStream)
+                continue;
+
+            if (_offline)
+            {
+                // A render covers the file once: no rewind, and the render loop learns that it is done.
+                OfflineCompleted = true;
+                return;
+            }
+
+            // The file loops: rewind, and pace the next pass from the wall clock of the seek.
+            SeekToStart(reader);
+            _passStartedSeconds = NowSeconds();
         }
     }
 
@@ -209,6 +262,16 @@ public sealed class MfVideoFileSource : IVideoSource
         _samplesSeen++;
         try
         {
+            if (_offline)
+            {
+                // Offline pull: no wall-clock pacing and no newest-wins drop, and the next sample is decoded only after
+                // the renderer took this frame — that handshake is what makes the render frame-exact.
+                _consumed.Reset();
+                PublishOffline(sample, cancellation);
+                _consumed.Wait(OfflineConsumeTimeoutMilliseconds, cancellation);
+                return;
+            }
+
             // Samples carry 100 ns PTS: the due instant is the wall clock this pass started at plus that offset.
             double due = _passStartedSeconds + timestamp / (double)TimeSpan.TicksPerSecond;
             if (!WaitUntilDue(due, cancellation))
@@ -236,6 +299,45 @@ public sealed class MfVideoFileSource : IVideoSource
         {
             ReleaseCom(sample);
         }
+    }
+
+    // [Command] Offline publication: every sample has to reach the pool, so a full pool is waited out instead of
+    // dropped. A texture sample takes the camera route, a system-memory one the upload route (see MfSampleTransfer).
+    private void PublishOffline(IMFSample sample, CancellationToken cancellation)
+    {
+        for (int attempt = 0; attempt < OfflinePublishAttempts; attempt++)
+        {
+            if (cancellation.IsCancellationRequested)
+                return;
+
+            if (MfSampleTransfer.TryResolveTexture(sample, out ID3D11Texture2D? texture))
+            {
+                using (texture)
+                    MfSampleTransfer.PublishTexture(_bridge, texture);
+
+                _framesCopied++;
+                return;
+            }
+
+            if (MfSampleTransfer.TryPublishSystemMemory(_bridge, sample, _stride))
+            {
+                _framesCopied++;
+                return;
+            }
+
+            Thread.Sleep(1); // the renderer is draining: a full pool must not cost a frame offline
+        }
+    }
+
+    // [Query] The throwing frame of a stack, so a failure names its own call site instead of just an HRESULT.
+    private static string FirstStackFrame(Exception failure)
+    {
+        string? stack = failure.StackTrace;
+        if (string.IsNullOrEmpty(stack))
+            return "no-stack";
+
+        int end = stack.IndexOf(" at ", startIndex: 3, StringComparison.Ordinal);
+        return end > 0 ? stack[..end] : stack;
     }
 
     // [Query] True once the wall clock reached the sample's due instant; false when shutdown was requested while

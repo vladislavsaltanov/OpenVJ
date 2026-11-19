@@ -22,4 +22,23 @@ public interface IVideoSource : IAsyncDisposable
 
     /// <summary>[Command] Returns an acquired frame to the pool; safe to call twice.</summary>
     void ReleaseFrame(in VideoFrame frame);
+
+    /// <summary>[Query] One-line state for harnesses and the status row.</summary>
+    string Describe();
+
+    /// <summary>
+    /// [Command] Switches the source between the live pull (wall-clock paced, drops allowed, loops at end of stream)
+    /// and the deterministic offline pull the headless render drives (spec §10.3): every sample is published, one
+    /// frame is in flight at a time, and end of stream ends the pass. A live-only source is a no-op.
+    /// </summary>
+    void SetOffline(bool offline);
+
+    /// <summary>[Query] True once an offline pass reached the end of the source; always false for a live source.</summary>
+    bool OfflineCompleted { get; }
+
+    /// <summary>
+    /// [Command] Offline counterpart of <see cref="ReleaseFrame"/>: the renderer consumed the frame, so the producer may
+    /// decode the next one. A live-only source is a no-op.
+    /// </summary>
+    void NotifyFrameConsumed();
 }
