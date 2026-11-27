@@ -1,4 +1,6 @@
 using OpenVJ.Control.Commands;
+using OpenVJ.Control.Midi;
+using OpenVJ.Core.Midi;
 using OpenVJ.Core.Scene;
 using OpenVJ.Desktop.Ui;
 using OpenVJ.Plugin.Contract;
@@ -207,6 +209,74 @@ public sealed class ParamViewModelTests
         Assert.Equal(4, tint.Components.Count);
         tint.Components[2].Mod!.ToggleCommand.Execute(null);
         Assert.NotNull(modulation.RouteOf("n_vec/tint", component: 2));
+    }
+
+    [Fact]
+    public void ModToggle_CreatesSingleSourceCleanlyAndRevertsWithoutRecursion()
+    {
+        ModulationViewModel modulation = new();
+        int sinkCount = 0;
+        modulation.Sink = (_, _) => sinkCount++;
+        InlineEffect effect = new(new EffectParam("amount", ParamType.Float, "Amount", 0.5f));
+        NodeViewModel node = new(0, new SceneNode("n_eff", NodeKind.Effect, effect.Id, true, SceneNode.EmptyParams),
+            "Eff", true, _ => { }, _ => { });
+        NodeParamsViewModel popover = new(node, effect, _ => { }, () => { }, modulation);
+
+        ParamModViewModel lane = Assert.IsType<ParamModViewModel>(popover.Params[0].Mod);
+        lane.ToggleCommand.Execute(null);
+
+        Assert.Single(modulation.Sources);
+        Assert.True(lane.IsModulated);
+        Assert.Equal("Синус 1", lane.ChipText);
+        Assert.NotNull(modulation.RouteOf("n_eff/amount", 0));
+
+        lane.ToggleCommand.Execute(null);
+        Assert.False(lane.IsModulated);
+        Assert.Equal("МОД", lane.ChipText);
+        Assert.Null(modulation.RouteOf("n_eff/amount", 0));
+    }
+
+    [Fact]
+    public void MidiLearn_SecondClickCancelsAndUnbindClearsBinding()
+    {
+        ControlRouter router = new();
+        InlineEffect effect = new(new EffectParam("amount", ParamType.Float, "Amount", 0.5f));
+        NodeViewModel node = new(0, new SceneNode("n_eff", NodeKind.Effect, effect.Id, true, SceneNode.EmptyParams),
+            "Eff", true, _ => { }, _ => { });
+        NodeParamsViewModel popover = new(
+            node,
+            effect,
+            _ => { },
+            () => { },
+            beginLearn: t => router.BeginLearn(t),
+            cancelLearn: router.CancelLearn,
+            queryBinding: t => router.Bindings.FirstOrDefault(b => b.Target == t)?.Binding,
+            unbind: t => router.Unbind(t),
+            getPendingLearn: () => router.PendingLearn);
+
+        ParamViewModel param = popover.Params[0];
+        param.LearnCommand.Execute(null);
+        Assert.True(param.IsLearning);
+        Assert.Equal("Ждёт...", param.LearnText);
+        Assert.NotNull(router.PendingLearn);
+
+        // Repeat click cancels active Learn cleanly.
+        param.LearnCommand.Execute(null);
+        Assert.False(param.IsLearning);
+        Assert.Equal("MIDI", param.LearnText);
+        Assert.Null(router.PendingLearn);
+
+        // Existing binding displays CC and Unbind removes it cleanly.
+        ControlTarget target = new(ControlTargetKind.NodeParam, "n_eff", "amount", 0);
+        router.Bind(target, new ControlBinding("", MidiKind.ControlChange, 1, 21, BindMode.Direct));
+        popover.RefreshLearnState(null);
+        Assert.True(param.HasBinding);
+        Assert.Equal("CC #21", param.LearnText);
+
+        param.UnbindCommand.Execute(null);
+        Assert.False(param.HasBinding);
+        Assert.Equal("MIDI", param.LearnText);
+        Assert.Empty(router.Bindings);
     }
 
     private sealed class InlineEffect : IEffect

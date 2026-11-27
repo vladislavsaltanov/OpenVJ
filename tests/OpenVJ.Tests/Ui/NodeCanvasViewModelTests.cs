@@ -318,4 +318,59 @@ public sealed class NodeCanvasViewModelTests
         Assert.Equal(300 - NodeCanvasViewModel.NodeWidth / 2d, added.Position!.Value.X, 2);
         Assert.Equal(220 - NodeCanvasViewModel.NodeHeight / 2d, added.Position!.Value.Y, 2);
     }
+
+    [Fact]
+    public void DefaultScene_IsMediaInputToDitherToOutput()
+    {
+        SceneGraph scene = SceneRenderer.DefaultScene;
+
+        Assert.Equal(3, scene.Nodes.Count);
+        Assert.Equal(["src.camera.1", "fx.dither", "core.output"], scene.Nodes.Select(n => n.EffectId));
+        Assert.Equal(2, scene.Edges.Count);
+    }
+
+    [Fact]
+    public void StructuralEdits_PreserveSiblingPositionsWithoutReflowJump()
+    {
+        NodeCanvasViewModel canvas = new(_ => { });
+        canvas.SetCatalog(Catalog);
+        canvas.Load(SceneRenderer.DefaultScene);
+
+        double camX = Node(canvas, "n_cam1").X;
+        double camY = Node(canvas, "n_cam1").Y;
+        double outX = Node(canvas, "n_out").X;
+        double outY = Node(canvas, "n_out").Y;
+
+        IEffect blockGlitch = Catalog.Single(effect => effect.Id == "fx.block_glitch");
+        canvas.AddEffect(blockGlitch, 280, 140);
+
+        Assert.Equal(camX, Node(canvas, "n_cam1").X, 2);
+        Assert.Equal(camY, Node(canvas, "n_cam1").Y, 2);
+        Assert.Equal(outX, Node(canvas, "n_out").X, 2);
+        Assert.Equal(outY, Node(canvas, "n_out").Y, 2);
+    }
+
+    [Fact]
+    public void SourceNode_SupportsCreateChangeAndDeleteAndAllowsInspection()
+    {
+        NodeCanvasViewModel canvas = new(_ => { });
+        canvas.SetCatalog(Catalog);
+        canvas.Load(SceneRenderer.DefaultScene);
+
+        Assert.True(Node(canvas, "n_cam1").CanInspect);
+        Assert.False(Node(canvas, "n_cam1").HasParams);
+
+        SceneGraph withSecond = canvas.AddSourceNode("src.camera.bg", 420, 100);
+        Assert.Equal(4, withSecond.Nodes.Count);
+        string addedId = withSecond.Nodes[^1].InstanceId;
+        Assert.Equal("src.camera.bg", withSecond.Nodes[^1].EffectId);
+
+        bool changed = canvas.ChangeSourceNode(addedId, "src.file:C:/clip.mp4");
+        Assert.True(changed);
+        Assert.Equal("src.file:C:/clip.mp4", canvas.Graph.Nodes.Single(n => n.InstanceId == addedId).EffectId);
+
+        bool removed = canvas.RemoveNodeById(addedId);
+        Assert.True(removed);
+        Assert.Equal(3, canvas.Graph.Nodes.Count);
+    }
 }
