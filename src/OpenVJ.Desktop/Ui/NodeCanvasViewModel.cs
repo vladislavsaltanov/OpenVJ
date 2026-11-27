@@ -46,6 +46,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
     private double _zoom = 1.0;
     private double _panX;
     private double _panY;
+    private bool _hasUserViewport;
     private NodeViewModel? _selected;
     private EdgeViewModel? _selectedEdge;
     private EdgeViewModel? _hoveredEdge;
@@ -113,6 +114,12 @@ public sealed class NodeCanvasViewModel : ObservableObject
 
     /// <summary>Raised on every structural edit with the graph the engine must run next.</summary>
     public event Action<SceneGraph>? SceneChanged;
+
+    /// <summary>Raised when a freshly loaded or reset graph wants the viewport centered if not user-panned.</summary>
+    public event Action? ViewFitRequested;
+
+    /// <summary>True once the user manually panned or zoomed, preventing unexpected auto-recenter.</summary>
+    public bool HasCustomViewport => _hasUserViewport;
 
     /// <summary>[Command] Takes the catalog the session registered, so gears appear once the effects are known.</summary>
     public void SetCatalog(IReadOnlyList<IEffect> effects)
@@ -200,6 +207,8 @@ public sealed class NodeCanvasViewModel : ObservableObject
         OnPropertyChanged(nameof(Edges));
         CanvasWidth = width;
         CanvasHeight = height;
+        if (!_hasUserViewport)
+            ViewFitRequested?.Invoke();
     }
 
     /// <summary>
@@ -411,6 +420,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
     /// <summary>[Command] Zooms smoothly around a viewport-local cursor point so that point stays pinned on screen.</summary>
     public void ZoomAt(double targetZoom, double pivotScreenX, double pivotScreenY)
     {
+        _hasUserViewport = true;
         double oldZoom = Zoom;
         double clamped = Math.Clamp(targetZoom, MinZoom, MaxZoom);
         if (Math.Abs(clamped - oldZoom) < 1e-6)
@@ -428,6 +438,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
         if (!double.IsFinite(deltaScreenX) || !double.IsFinite(deltaScreenY))
             return;
 
+        _hasUserViewport = true;
         PanX += deltaScreenX;
         PanY += deltaScreenY;
     }
@@ -439,6 +450,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
     /// <summary>[Command] Frames every node cleanly inside the visible canvas viewport (TouchDesigner 'H' gesture).</summary>
     public void FitToView(double viewportWidth, double viewportHeight)
     {
+        _hasUserViewport = false;
         if (viewportWidth <= 1 || viewportHeight <= 1 || Nodes.Count == 0)
         {
             PanX = 0;
@@ -465,7 +477,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
         const double Margin = 24.0;
         double availW = Math.Max(40, viewportWidth - 2 * Margin);
         double availH = Math.Max(40, viewportHeight - 2 * Margin);
-        double fitZoom = Math.Clamp(Math.Min(availW / contentW, availH / contentH), MinZoom, 1.15);
+        double fitZoom = Math.Clamp(Math.Min(availW / contentW, availH / contentH), MinZoom, 1.0);
 
         Zoom = fitZoom;
         PanX = (viewportWidth - contentW * fitZoom) / 2.0 - minX * fitZoom;
@@ -475,6 +487,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
     /// <summary>[Command] Unpins every manually moved node and restores the automatic topological tree layout.</summary>
     public void ResetLayout()
     {
+        _hasUserViewport = false;
         if (_graph.Nodes.Count == 0)
             return;
 
@@ -489,7 +502,10 @@ public sealed class NodeCanvasViewModel : ObservableObject
         }
 
         if (!anyPinned)
+        {
+            ViewFitRequested?.Invoke();
             return;
+        }
 
         SceneGraph updated = SceneGraph.Create(unpinned, _graph.Edges);
         Load(updated);

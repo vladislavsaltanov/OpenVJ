@@ -82,10 +82,9 @@ internal sealed class ViewportSession : IDisposable
             registry.Register(declared);
         _registry = registry;
 
-        // The mockup DAG is the live scene (Камера 1 → Glitch, Фон камера → Cut out → Объединение → Smear →
-        // Выход 1); the generator above stays the fallback when the graph yields no output.
+        // Startup chain: Camera 1 -> fx.dither -> Output; fallback plasma runs if graph produces nothing.
         _scene = new SceneRenderer(_backend, host, registry);
-        _scene.SetScene(SceneRenderer.ReferenceScene);
+        _scene.SetScene(SceneRenderer.DefaultScene);
 
         // Audio reactivity (spec §13): one loopback analyzer feeds every band route. A machine without a render
         // endpoint keeps the analyzer silent, which reads as "no modulation" — the show is unaffected.

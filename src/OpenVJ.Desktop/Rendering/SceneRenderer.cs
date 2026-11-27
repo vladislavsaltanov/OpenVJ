@@ -79,6 +79,9 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
         }
     }
 
+    /// <summary>Default live chain on startup: Камера 1 → Dither → Выход.</summary>
+    public static SceneGraph DefaultScene { get; } = CreateDefaultScene();
+
     /// <summary>
     /// The mockup DAG (docs/reference/main-ui-concept.png): Камера 1 → Glitch, Фон камера → Cut out, both into
     /// Объединение (ports 1, 2), then Smear, then Выход 1.
@@ -357,6 +360,17 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
 
         return -1;
     }
+
+    private static SceneGraph CreateDefaultScene() => SceneGraph.Create(
+        [
+            new SceneNode("n_cam1", NodeKind.Source, CameraSourceId, Enabled: true, SceneNode.EmptyParams),
+            new SceneNode("n_dither", NodeKind.Effect, "fx.dither", Enabled: true, SceneNode.EmptyParams),
+            new SceneNode("n_out", NodeKind.Output, "core.output", Enabled: true, SceneNode.EmptyParams),
+        ],
+        [
+            new SceneEdge("n_cam1", "n_dither", 0),
+            new SceneEdge("n_dither", "n_out", 0),
+        ]);
 
     private static SceneGraph CreateReferenceScene()
     {

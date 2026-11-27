@@ -21,7 +21,7 @@ internal static class StarterBanks
     {
         return
         [
-            new SceneBank("bank_01", "Основной", SceneRenderer.ReferenceScene),
+            new SceneBank("bank_01", "Основной", SceneRenderer.DefaultScene),
             Glitch(), Scanlines(), Trails(), Chroma(), PixelSort(), Vhs(), Blend(),
         ];
     }

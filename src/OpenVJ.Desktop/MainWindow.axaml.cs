@@ -36,7 +36,7 @@ public sealed partial class MainWindow : Window
         _shell.CommandSink = command => _session != null && _session.Commands.TryEnqueue(command);
         _shell.PauseChanged += paused => _session?.SetPaused(paused);
         _shell.SceneChanged += graph => _session?.SetScene(graph);
-        _shell.LoadScene(SceneRenderer.ReferenceScene); // the canvas draws the mockup DAG before the GPU is up
+        _shell.LoadScene(SceneRenderer.DefaultScene); // default chain before the GPU session starts
 
         KeyDown += OnKeyDown;
         Closing += OnClosing;

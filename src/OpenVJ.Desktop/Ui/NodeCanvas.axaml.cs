@@ -29,30 +29,63 @@ public sealed partial class NodeCanvas : UserControl
 
     private Panel? _viewport;
     private Grid? _surface;
+    private NodeCanvasViewModel? _attachedModel;
     private IPointer? _panPointer;
     private MouseButton _panButton;
     private Point _panLastScreen;
     private Point _panStartScreen;
     private bool _panning;
     private bool _panMoved;
-    private bool _initialFitDone;
 
     public NodeCanvas()
     {
         InitializeComponent();
-        DetachedFromVisualTree += (_, _) => CancelPan();
+        DataContextChanged += OnDataContextChanged;
+        DetachedFromVisualTree += (_, _) =>
+        {
+            CancelPan();
+            DetachModel();
+        };
     }
 
     private NodeCanvasViewModel? Model => DataContext as NodeCanvasViewModel;
 
+    private void OnDataContextChanged(object? sender, EventArgs e)
+    {
+        DetachModel();
+        if (Model is not { } model)
+            return;
+
+        _attachedModel = model;
+        model.ViewFitRequested += OnViewFitRequested;
+        if (!model.HasCustomViewport && Viewport.Bounds.Width > 10 && Viewport.Bounds.Height > 10 && model.Nodes.Count > 0)
+            model.FitToView(Viewport.Bounds.Width, Viewport.Bounds.Height);
+    }
+
+    private void DetachModel()
+    {
+        if (_attachedModel is null)
+            return;
+
+        _attachedModel.ViewFitRequested -= OnViewFitRequested;
+        _attachedModel = null;
+    }
+
+    private void OnViewFitRequested()
+    {
+        if (Model is not { } model || Viewport.Bounds.Width <= 10 || Viewport.Bounds.Height <= 10)
+            return;
+
+        model.FitToView(Viewport.Bounds.Width, Viewport.Bounds.Height);
+    }
+
     private void OnViewportSizeChanged(object? sender, SizeChangedEventArgs e)
     {
-        if (_initialFitDone || Model is not { Nodes.Count: > 0 } model)
+        if (Model is not { Nodes.Count: > 0 } model || model.HasCustomViewport)
             return;
         if (e.NewSize.Width <= 10 || e.NewSize.Height <= 10)
             return;
 
-        _initialFitDone = true;
         model.FitToView(e.NewSize.Width, e.NewSize.Height);
     }
 
