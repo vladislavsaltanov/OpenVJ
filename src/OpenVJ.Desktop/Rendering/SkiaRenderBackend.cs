@@ -335,9 +335,16 @@ internal sealed class SkiaRenderBackend : IRenderBackend
             return reused;
         }
 
-        GpuTextureRef created = CreateSlot(width, height, format, shared: false, temp: true);
-        _frameRented.Add(new RentedTemp(created, key));
-        return created;
+        try
+        {
+            GpuTextureRef created = CreateSlot(width, height, format, shared: false, temp: true);
+            _frameRented.Add(new RentedTemp(created, key));
+            return created;
+        }
+        catch (InvalidOperationException)
+        {
+            return default; // degrade-never-fail: callers fall back cleanly when temp pool allocation fails
+        }
     }
 
     /// <summary>
@@ -484,7 +491,9 @@ internal sealed class SkiaRenderBackend : IRenderBackend
             throw new ArgumentException("The shader was not compiled by this backend.", nameof(shader));
 
         TextureSlot slot = RequireSlot(target, nameof(target));
-        using SKShader skShader = compiled.Build(uniformBlock);
+        using SKShader? skShader = compiled.Build(uniformBlock);
+        if (skShader is null)
+            return;
         // Cached paint: the per-frame allocation budget (spec §17.1) does not cover a new SKPaint per draw.
         // Src, not SrcOver: the slot is a pooled texture that still holds the previous frame's pixels, so a
         // source-over pass with alpha < 1 would ghost that frame into this one.
@@ -714,7 +723,9 @@ internal sealed class SkiaRenderBackend : IRenderBackend
 
         compiled.BindChild(PassSourceChild, child); // the slot owns the wrapper: never dispose it here
         BindMaskChildIfDeclared(compiled);
-        using SKShader pass = compiled.Build(uniformBlock);
+        using SKShader? pass = compiled.Build(uniformBlock);
+        if (pass is null)
+            return;
 
         // Src, not SrcOver: a cutout/key pass writes alpha < 1 and the target is a recycled pool slot, so a
         // source-over draw would composite this frame onto the previous one.
@@ -756,7 +767,9 @@ internal sealed class SkiaRenderBackend : IRenderBackend
 
         compiled.BindChild(HistoryChild, historyChild);
         BindMaskChildIfDeclared(compiled);
-        using SKShader pass = compiled.Build(uniformBlock);
+        using SKShader? pass = compiled.Build(uniformBlock);
+        if (pass is null)
+            return;
 
         _shaderPaint.Shader = pass;
         _shaderPaint.BlendMode = SKBlendMode.Src; // replace, never composite over recycled pixels
@@ -778,7 +791,17 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         TextureSlot target = RequireSlot(destination, nameof(destination));
 
         _shaderPaint.Shader = external.Shader;
-        target.Surface.Canvas.DrawRect(0, 0, target.Width, target.Height, _shaderPaint);
+        if (source.Width == target.Width && source.Height == target.Height)
+        {
+            target.Surface.Canvas.DrawRect(0, 0, target.Width, target.Height, _shaderPaint);
+        }
+        else
+        {
+            target.Surface.Canvas.Save();
+            target.Surface.Canvas.Scale((float)target.Width / source.Width, (float)target.Height / source.Height);
+            target.Surface.Canvas.DrawRect(0, 0, source.Width, source.Height, _shaderPaint);
+            target.Surface.Canvas.Restore();
+        }
         _shaderPaint.Shader = null; // unref before the cached shader wrapper is reused
         MarkWritten(target); // write site: the captured plane overwrote the destination slot
     }

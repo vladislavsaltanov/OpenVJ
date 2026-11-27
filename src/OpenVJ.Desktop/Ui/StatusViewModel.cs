@@ -2,15 +2,20 @@ namespace OpenVJ.Desktop.Ui;
 
 /// <summary>
 /// Bottom strip of the right column: the project caption from the mockup, the live HUD line from the metrics
-/// callback and a one-line hint for actions this slice does not implement.
+/// callback and a one-line hint for status/errors.
 /// </summary>
 public sealed class StatusViewModel : ObservableObject
 {
+    private string _projectText = "Несохранённый проект...";
     private string _hudText = "starting...";
     private string _hint = string.Empty;
 
-    /// <summary>Unsaved-project caption; the persistence slice makes it state-driven instead of constant.</summary>
-    public string ProjectText => "Несохранённый проект...";
+    /// <summary>Current preset title or unsaved-project caption; updated when a show is saved or loaded.</summary>
+    public string ProjectText
+    {
+        get => _projectText;
+        set => SetProperty(ref _projectText, string.IsNullOrWhiteSpace(value) ? "Несохранённый проект..." : value);
+    }
 
     /// <summary>Formatted frame metrics; the render loop is the only writer, marshalled through the UI thread.</summary>
     public string HudText

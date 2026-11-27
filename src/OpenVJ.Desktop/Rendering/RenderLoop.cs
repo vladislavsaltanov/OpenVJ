@@ -15,7 +15,7 @@ namespace OpenVJ.Desktop.Rendering;
 /// <param name="StressMs">Stress-chain issue time; null while the chain is off.</param>
 internal readonly record struct FrameMetrics(double Fps, double MsAvg, double MsP95, long AllocBytesPerFrame,
     string SourceSuffix, double? MaskHertz, string MaskProvider, double? StressMs, double Bpm, string DeckText,
-    double? AudioPeak);
+    double? AudioPeak, string DegradeLabel = "");
 
 /// <summary>
 /// Frame loop on its own MTA thread: BeginFrame -> scene DAG (or capture CONV) -> Present -> EndFrame.
@@ -45,6 +45,10 @@ internal sealed class RenderLoop : IDisposable
     private readonly OpenVJ.Audio.SpectrumAnalyzer? _analyzer;
     private readonly OpenVJ.Core.Midi.IMidiIn? _midi;
     private readonly OpenVJ.Control.Midi.MidiModulationInput? _midiInput;
+    private readonly OpenVJ.Control.Midi.IControlRouter? _controlRouter;
+    private readonly Action<OpenVJ.Core.Midi.ControlTargetKind>? _onMidiShellAction;
+    private readonly Action<FrameCommand> _applyMidiCommand;
+    private bool _midiChangedScene;
 
     // Recorder sink: set by the shell on the UI thread, read on the render thread once per frame. A single
     // delegate is allocated when recording starts, never per frame.
@@ -57,6 +61,7 @@ internal sealed class RenderLoop : IDisposable
     private readonly ManualResetEventSlim _stopSignal = new(false);
     private readonly Thread _thread;
     private readonly double[] _frameTimesMs = new double[RingSize];
+    private readonly double[] _workTimesMs = new double[RingSize];
     private readonly double[] _sortScratch = new double[RingSize];
 
     // RGB888 at the model input size: one buffer for the whole session, refilled by the downscale stage.
@@ -67,15 +72,19 @@ internal sealed class RenderLoop : IDisposable
     private readonly List<GpuTextureRef> _planeWraps = new(8);
 
     private GpuTextureRef _frameTexture;
+    private GpuTextureRef _halfFrameTexture;
     private GpuTextureRef _sourceTexture;
+    private readonly OpenVJ.Control.Transport.AutoDegradeController _degrade = new(TimeProvider.System, budgetMs: 16.67);
 
     /// <summary>Decode target of the video file source; a separate slot so a camera frame is never overwritten.</summary>
     private GpuTextureRef _fileTexture;
 
     private long _pendingResize;
     private SceneGraph? _pendingScene;
+    private OpenVJ.Core.Presets.ScenePreset? _pendingPreset;
     private IVideoSource? _fileSource;
     private IVideoSource? _pendingFileSource;
+    private volatile bool _fileCloseRequested;
     private string _fileSourceId = string.Empty;
     private volatile bool _paused;
     private long _frameIndex;
@@ -99,7 +108,9 @@ internal sealed class RenderLoop : IDisposable
         Action<FrameMetrics> onMetrics, IVideoSource? source = null, IMaskSource? mask = null,
         SceneRenderer? scene = null, CommandQueue? commands = null,
         OpenVJ.Audio.SpectrumAnalyzer? analyzer = null, OpenVJ.Core.Midi.IMidiIn? midi = null,
-        OpenVJ.Control.Midi.MidiModulationInput? midiInput = null)
+        OpenVJ.Control.Midi.MidiModulationInput? midiInput = null,
+        OpenVJ.Control.Midi.IControlRouter? controlRouter = null,
+        Action<OpenVJ.Core.Midi.ControlTargetKind>? onMidiShellAction = null)
     {
         _swapchain = swapchain ?? throw new ArgumentNullException(nameof(swapchain));
         _backend = backend ?? throw new ArgumentNullException(nameof(backend));
@@ -112,6 +123,9 @@ internal sealed class RenderLoop : IDisposable
         _analyzer = analyzer;
         _midi = midi;
         _midiInput = midiInput;
+        _controlRouter = controlRouter;
+        _onMidiShellAction = onMidiShellAction;
+        _applyMidiCommand = ApplyMidiCommand;
         _sourceSuffix = BuildSourceSuffix(source);
 
         // Pass shaders compile through the same backend cache generators use; nothing is compiled here.
@@ -126,6 +140,15 @@ internal sealed class RenderLoop : IDisposable
 
     /// <summary>[Query] Frames handed to the encoder since the recording started.</summary>
     public int RecordedFrames => Volatile.Read(ref _recordFrames);
+
+    /// <summary>[Command] Enables or disables rolling p95 auto-degradation (spec §15.2).</summary>
+    public bool AutoDegradeEnabled
+    {
+        get => _degrade.Enabled;
+        set => _degrade.Enabled = value;
+    }
+
+    public string DegradeLabel => _degrade.Label;
 
     /// <summary>
     /// [Command] UI thread: arms the recorder. The sink runs on the render thread after the scene has drawn into the
@@ -196,6 +219,13 @@ internal sealed class RenderLoop : IDisposable
         Interlocked.Exchange(ref _pendingScene, graph);
     }
 
+    /// <summary>[Command] Hands a deserialized preset to the render thread; applied between frames.</summary>
+    public void RequestPreset(OpenVJ.Core.Presets.ScenePreset preset)
+    {
+        ArgumentNullException.ThrowIfNull(preset);
+        Interlocked.Exchange(ref _pendingPreset, preset);
+    }
+
     /// <summary>
     /// [Command] Swaps in a video-file source (spec §9.1) at the next frame boundary; the previous decoder is disposed
     /// off the render thread. While a file plays it owns the shared pool and the camera is not pulled.
@@ -203,6 +233,7 @@ internal sealed class RenderLoop : IDisposable
     public void SetFileSource(IVideoSource? source, string sourceId)
     {
         _fileSourceId = source is null ? string.Empty : sourceId;
+        _fileCloseRequested = source is null;
         IVideoSource? previous = Interlocked.Exchange(ref _pendingFileSource, source);
         if (previous is not null && !ReferenceEquals(previous, source))
             DisposeDetached(previous);
@@ -226,6 +257,7 @@ internal sealed class RenderLoop : IDisposable
         // The source travels with the pass: handing it over separately left a window in which the live path consumed
         // the file's first frames and the render came out short (measured: 239 of 240).
         _fileSourceId = sourceId;
+        _fileCloseRequested = false;
         IVideoSource? previous = Interlocked.Exchange(ref _pendingFileSource, source);
         if (previous is not null && !ReferenceEquals(previous, source))
             DisposeDetached(previous);
@@ -234,7 +266,12 @@ internal sealed class RenderLoop : IDisposable
     }
 
     /// <summary>[Command] Disarms the offline pass; the live loop resumes at the next frame.</summary>
-    public void EndOfflinePass() => _offline = null;
+    public void EndOfflinePass()
+    {
+        OfflinePass? pass = _offline;
+        _offline = null;
+        pass?.Finish("stopped");
+    }
 
     /// <summary>[Query] Frame reached and outcome of the armed pass, or null entries when none is armed.</summary>
     public (long Frame, bool Done, string? Error) OfflineProgress
@@ -244,6 +281,7 @@ internal sealed class RenderLoop : IDisposable
     public void Stop()
     {
         _stopSignal.Set();
+        _offline?.Finish("stopped");
         if (_started && _thread.IsAlive)
             _thread.Join(2000);
     }
@@ -270,80 +308,92 @@ internal sealed class RenderLoop : IDisposable
             if (!WaitWhilePaused())
                 break;
 
-            ApplyPendingResize();
-            ApplySceneAndCommands();
-            DrainMidi();
-
-            // A headless pass replaces the presented frame entirely: no vsync pacing, no Present, fixed timestep.
-            if (_offline is { } pass)
-            {
-                StepOffline(pass, clock);
-                continue;
-            }
-
-            long frameStart = Stopwatch.GetTimestamp();
-            long frameNumber = _frameIndex++;
-            FrameContext ctx = new(frameNumber, clock.Elapsed.TotalSeconds);
-            IRenderContext render = _backend.BeginFrame();
-            VideoFrame frame = default;
-            VideoFrame fileFrame = default;
-            IVideoSource? fileSource = _fileSource;
-            bool acquired = false;
-            bool fileAcquired = false;
             try
             {
-                // One producer feeds the shared pool at a time: while a file plays, the camera is not pulled.
-                acquired = fileSource is null && _source is not null && _source.TryAcquireLatestFrame(out frame);
-                if (acquired && frame.IsValid)
+                ApplyPendingResize();
+                ApplySceneAndCommands();
+                DrainMidi();
+
+                // A headless pass replaces the presented frame entirely: no vsync pacing, no Present, fixed timestep.
+                if (_offline is { } pass)
                 {
-                    ConvertFrame(frame);
-                    _hasInput = true;
-                    PublishSceneSources();
+                    StepOffline(pass, clock);
+                    continue;
                 }
 
-                // Non-blocking pull (spec §6.1): a slow renderer drops frames on the decoder side only.
-                fileAcquired = fileSource is not null && fileSource.TryAcquireLatestFrame(out fileFrame);
-                if (fileAcquired && fileFrame.IsValid)
+                long frameStart = Stopwatch.GetTimestamp();
+                long frameNumber = _frameIndex++;
+                FrameContext ctx = new(frameNumber, clock.Elapsed.TotalSeconds);
+                IRenderContext render = _backend.BeginFrame();
+                VideoFrame frame = default;
+                VideoFrame fileFrame = default;
+                IVideoSource? fileSource = _fileSource;
+                bool acquired = false;
+                bool fileAcquired = false;
+                bool skipRender = false;
+                long renderEndTimestamp = frameStart;
+                try
                 {
-                    _backend.BlitExternal(WrapPlane(fileFrame.Texture), _fileTexture);
-                    _hasInput = true;
-                    _scene?.SetSource(_fileSourceId, _fileTexture);
+                    // One producer feeds the shared pool at a time: while a file plays, the camera is not pulled.
+                    acquired = fileSource is null && _source is not null && _source.TryAcquireLatestFrame(out frame);
+                    if (acquired && frame.IsValid)
+                    {
+                        ConvertFrame(frame);
+                        _hasInput = true;
+                        PublishSceneSources();
+                    }
+
+                    // Non-blocking pull (spec §6.1): a slow renderer drops frames on the decoder side only.
+                    fileAcquired = fileSource is not null && fileSource.TryAcquireLatestFrame(out fileFrame);
+                    if (fileAcquired && fileFrame.IsValid)
+                    {
+                        _backend.BlitExternal(WrapPlane(fileFrame.Texture), _fileTexture);
+                        _hasInput = true;
+                        _scene?.SetSource(_fileSourceId, _fileTexture);
+                    }
+
+                    // History 0 is the raw input: the scene overwrites the presentation target later in this frame.
+                    _backend.SetCurrentInput(fileSource is null ? _sourceTexture : _fileTexture);
+
+                    skipRender = _degrade.FrameDivisor > 1 && (frameNumber % _degrade.FrameDivisor) != 0 && _hasInput;
+                    if (!skipRender)
+                        RenderSceneOrPlasma(ctx, render);
+
+                    // Mask bus runs before the stress chain, and off the RAW capture: the scene already applied the
+                    // cutout, so reading the composited frame back would feed the mask its own output.
+                    PublishMaskFrame(frameNumber, clock);
+                    ApplyLatestMask();
+
+                    _stress.Run(ctx, render, _frameTexture, _swapchain.Width, _swapchain.Height);
+
+                    ProbeOnce(frameNumber);
+
+                    // The recorder draws the presented frame a second time into its own surface: the second pass is the
+                    // supported path (a flip-model back buffer cannot be wrapped by 11on12).
+                    RecordFrameIfArmed(_frameTexture, frameNumber);
+
+                    renderEndTimestamp = Stopwatch.GetTimestamp();
+                    _backend.Present(_frameTexture, OutputTargets.Preview);
+                    // Commit what the audience just saw (skip on throttled HalfRate frames so feedback stays true).
+                    if (!skipRender)
+                        _backend.CommitHistory(_frameTexture);
+                }
+                finally
+                {
+                    _backend.EndFrame(render);
+                    // Spec §5: the pool entry stays busy until the frame has been submitted and presented.
+                    if (acquired && _source is not null)
+                        _source.ReleaseFrame(frame);
+                    if (fileAcquired && fileSource is not null)
+                        fileSource.ReleaseFrame(fileFrame);
                 }
 
-                // History 0 is the raw input: the scene overwrites the presentation target later in this frame.
-                _backend.SetCurrentInput(fileSource is null ? _sourceTexture : _fileTexture);
-
-                RenderSceneOrPlasma(ctx, render);
-
-                // Mask bus runs before the stress chain, and off the RAW capture: the scene already applied the
-                // cutout, so reading the composited frame back would feed the mask its own output.
-                PublishMaskFrame(frameNumber, clock);
-                ApplyLatestMask();
-
-                _stress.Run(ctx, render, _frameTexture, _swapchain.Width, _swapchain.Height);
-
-                ProbeOnce(frameNumber);
-
-                // The recorder draws the presented frame a second time into its own surface: the second pass is the
-                // supported path (a flip-model back buffer cannot be wrapped by 11on12).
-                RecordFrameIfArmed(_frameTexture, frameNumber);
-
-                _backend.Present(_frameTexture, OutputTargets.Preview);
-                // Commit what the audience just saw: a feedback node replays the presented frame, not the graph
-                // input. The copy is recorded after Present's submit and flushes ahead of the next ring read.
-                _backend.CommitHistory(_frameTexture);
+                RecordFrame(clock, frameStart, renderEndTimestamp);
             }
-            finally
+            catch (Exception exception)
             {
-                _backend.EndFrame(render);
-                // Spec §5: the pool entry stays busy until the frame has been submitted and presented.
-                if (acquired && _source is not null)
-                    _source.ReleaseFrame(frame);
-                if (fileAcquired && fileSource is not null)
-                    fileSource.ReleaseFrame(fileFrame);
+                Trace.WriteLine($"[render] loop frame error: {exception.GetType().Name}: {exception.Message}");
             }
-
-            RecordFrame(clock, frameStart);
         }
 
         foreach (GpuTextureRef wrap in _planeWraps)
@@ -351,12 +401,21 @@ internal sealed class RenderLoop : IDisposable
         _planeWraps.Clear();
         _backend.ReleaseTexture(_frameTexture);
         _frameTexture = default;
+        _backend.ReleaseTexture(_halfFrameTexture);
+        _halfFrameTexture = default;
         _backend.ReleaseTexture(_sourceTexture);
         _sourceTexture = default;
         _backend.ReleaseTexture(_fileTexture);
         _fileTexture = default;
+
+        IVideoSource? pendingFile = Interlocked.Exchange(ref _pendingFileSource, null);
+        if (pendingFile is not null)
+            DisposeSync(pendingFile);
         if (_fileSource is { } file)
-            DisposeDetached(file);
+        {
+            _fileSource = null;
+            DisposeSync(file);
+        }
     }
 
     /// <summary>
@@ -365,16 +424,26 @@ internal sealed class RenderLoop : IDisposable
     /// sites learning about the scene. Before the first capture frame arrives the scene has nothing to show, so the
     /// generator keeps the viewport alive exactly as it did before the graph existed.
     /// </summary>
-    private void RenderSceneOrPlasma(in FrameContext ctx, IRenderContext render)
+    private void RenderSceneOrPlasma(in FrameContext ctx, IRenderContext render, bool forceFullRes = false)
     {
         if (_scene is not null && !_sceneBroken && _hasInput)
         {
             bool drawn;
             try
             {
-                // The deck pair writes the composite into the presentation target itself: one awake deck is a blit,
-                // two are blended at the crossfader level (spec §12.3).
-                drawn = _scene.Render(in ctx, render, _frameTexture);
+                // Spec §15.2: half-res degradation renders the graph into a half-size slot and upscales via Blit.
+                if (!forceFullRes && _degrade.ResolutionScale < 1f && _halfFrameTexture.IsValid)
+                {
+                    drawn = _scene.Render(in ctx, render, _halfFrameTexture);
+                    if (drawn)
+                        render.Blit(_halfFrameTexture, _frameTexture);
+                }
+                else
+                {
+                    // The deck pair writes the composite into the presentation target itself: one awake deck is a blit,
+                    // two are blended at the crossfader level (spec §12.3).
+                    drawn = _scene.Render(in ctx, render, _frameTexture);
+                }
             }
             catch (Exception exception)
             {
@@ -420,9 +489,33 @@ internal sealed class RenderLoop : IDisposable
         _lastMidiSeconds = now;
 
         Span<OpenVJ.Core.Midi.MidiMessage> batch = stackalloc OpenVJ.Core.Midi.MidiMessage[64];
+        bool changed = false;
         int drained;
         while ((drained = _midi.DrainMessages(batch)) > 0)
-            _midiInput.Apply(batch[..drained], delta);
+        {
+            ReadOnlySpan<OpenVJ.Core.Midi.MidiMessage> slice = batch[..drained];
+            _midiInput.Apply(slice, delta);
+            if (_controlRouter is not null && _scene is not null)
+            {
+                _midiChangedScene = false;
+                _controlRouter.ApplyMidiBatch(slice, _scene.Graph, _scene.Catalog, _scene.Crossfader,
+                    _applyMidiCommand, _onMidiShellAction);
+                changed |= _midiChangedScene;
+            }
+        }
+
+        if (changed)
+            _scene?.FlushEdits();
+    }
+
+    private void ApplyMidiCommand(FrameCommand command)
+    {
+        if (_scene is null || !_scene.ApplyCommand(in command))
+            return;
+
+        _midiChangedScene = true;
+        if (command.Kind == CommandKind.SelectBank)
+            _controlRouter?.ResetTakeover();
     }
 
     /// <summary>[Query] The texture the mask bus and history 0 sample: the decoder while a file plays, the camera otherwise.</summary>
@@ -436,12 +529,36 @@ internal sealed class RenderLoop : IDisposable
     /// Frame boundary: promotes a requested file source. A decoder that failed to start never reaches this seam (the
     /// caller does not hand it over), so the swap is a pointer move.
     /// </summary>
+    private static void DisposeSync(IVideoSource source)
+    {
+        try
+        {
+            source.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        }
+        catch (Exception exception)
+        {
+            Trace.WriteLine($"[decode] teardown failed: {exception.Message}");
+        }
+    }
+
     private void ApplyPendingFileSource()
     {
         IVideoSource? requested = Interlocked.Exchange(ref _pendingFileSource, null);
         if (requested is null)
+        {
+            if (_fileCloseRequested)
+            {
+                _fileCloseRequested = false;
+                IVideoSource? closed = _fileSource;
+                _fileSource = null;
+                _fileSourceId = string.Empty;
+                if (closed is not null)
+                    DisposeDetached(closed);
+            }
             return;
+        }
 
+        _fileCloseRequested = false;
         IVideoSource? replaced = _fileSource;
         _fileSource = requested;
         if (replaced is not null && !ReferenceEquals(replaced, requested))
@@ -459,7 +576,11 @@ internal sealed class RenderLoop : IDisposable
     /// </summary>
     private void PublishMaskFrame(long frameNumber, Stopwatch clock)
     {
-        if (_mask is null || !_mask.Enabled || !_hasInput || frameNumber % MaskSubmitInterval != 0)
+        if (_scene is not null && !_scene.RequiresPersonMask && !_stress.Enabled)
+            return;
+
+        int interval = Math.Max(MaskSubmitInterval, _degrade.MaskInterval);
+        if (_mask is null || !_mask.Enabled || !_hasInput || frameNumber % interval != 0)
             return;
 
         try
@@ -572,6 +693,7 @@ internal sealed class RenderLoop : IDisposable
         // capture can never feed the previous composite back in as the camera. The file decoder gets its own slot so
         // a camera frame and a file frame can never overwrite each other.
         _frameTexture = _backend.CreateTexture(width, height, TexturePixelFormat.Rgba8);
+        _halfFrameTexture = _backend.CreateTexture(Math.Max(16, width / 2), Math.Max(16, height / 2), TexturePixelFormat.Rgba8);
         _sourceTexture = _backend.CreateTexture(width, height, TexturePixelFormat.Rgba8);
         _fileTexture = _backend.CreateTexture(width, height, TexturePixelFormat.Rgba8);
         _effect.Initialize(new FrameInfo(width, height, TargetFps, ColorMatrix.Bt709, ColorRange.Full));
@@ -603,6 +725,10 @@ internal sealed class RenderLoop : IDisposable
     {
         ApplyPendingFileSource();
 
+        OpenVJ.Core.Presets.ScenePreset? preset = Interlocked.Exchange(ref _pendingPreset, null);
+        if (preset is not null)
+            _scene?.LoadPreset(preset);
+
         SceneGraph? requested = Interlocked.Exchange(ref _pendingScene, null);
         if (requested is not null)
             _scene?.SetScene(requested);
@@ -616,7 +742,14 @@ internal sealed class RenderLoop : IDisposable
         while ((drained = _commands.Drain(buffer)) > 0)
         {
             for (int i = 0; i < drained; i++)
-                changed |= _scene.ApplyCommand(buffer[i]);
+            {
+                if (_scene.ApplyCommand(buffer[i]))
+                {
+                    changed = true;
+                    if (buffer[i].Kind == CommandKind.SelectBank)
+                        _controlRouter?.ResetTakeover();
+                }
+            }
         }
 
         if (changed)
@@ -635,6 +768,8 @@ internal sealed class RenderLoop : IDisposable
 
         _backend.ReleaseTexture(_frameTexture);
         _frameTexture = default;
+        _backend.ReleaseTexture(_halfFrameTexture);
+        _halfFrameTexture = default;
         _backend.ReleaseTexture(_sourceTexture);
         _sourceTexture = default;
         _backend.ReleaseTexture(_fileTexture);
@@ -647,9 +782,11 @@ internal sealed class RenderLoop : IDisposable
         CreateFrameTarget(width, height);
     }
 
-    private void RecordFrame(Stopwatch clock, long frameStart)
+    private void RecordFrame(Stopwatch clock, long frameStart, long renderEnd)
     {
-        _frameTimesMs[_ringIndex] = (Stopwatch.GetTimestamp() - frameStart) * MillisecondsPerTick;
+        long now = Stopwatch.GetTimestamp();
+        _frameTimesMs[_ringIndex] = (now - frameStart) * MillisecondsPerTick;
+        _workTimesMs[_ringIndex] = (renderEnd - frameStart) * MillisecondsPerTick;
         _ringIndex = (_ringIndex + 1) % RingSize;
         if (_ringCount < RingSize)
             _ringCount++;
@@ -685,10 +822,14 @@ internal sealed class RenderLoop : IDisposable
         for (int i = 0; i < _ringCount; i++)
             totalMs += _frameTimesMs[i];
 
+        double p95 = Percentile95(_frameTimesMs);
+        double workP95 = Percentile95(_workTimesMs);
+        _degrade.Observe(workP95);
+
         FrameMetrics metrics = new(
             frames / elapsedSeconds,
             _ringCount == 0 ? 0 : totalMs / _ringCount,
-            Percentile95(),
+            p95,
             frames == 0 ? 0 : _allocBytesInWindow / frames,
             _sourceSuffix,
             MaskHertz(),
@@ -696,7 +837,8 @@ internal sealed class RenderLoop : IDisposable
             _stress.Enabled ? _stress.MsAverage : null,
             _scene?.Transport.Bpm ?? 0d,
             DeckText(),
-            _analyzer is null ? null : _analyzer.Peak);
+            _analyzer is null ? null : _analyzer.Peak,
+            _degrade.Label);
 
         _framesInWindow = 0;
         _allocBytesInWindow = 0;
@@ -733,10 +875,16 @@ internal sealed class RenderLoop : IDisposable
         // The pass is armed before the source is handed over, so it waits for the handoff instead of failing: a live
         // frame consumed in that window would shorten the render by exactly one frame.
         IVideoSource? source = _fileSource;
-        for (int spin = 0; source is null && spin < OfflineFrameSpins; spin++)
+        for (int spin = 0; source is null && spin < OfflineFrameSpins && !_stopSignal.IsSet; spin++)
         {
             Thread.Sleep(1);
             source = _fileSource;
+        }
+
+        if (_stopSignal.IsSet)
+        {
+            pass.Finish("stopped");
+            return;
         }
 
         if (source is null)
@@ -747,7 +895,7 @@ internal sealed class RenderLoop : IDisposable
 
         VideoFrame offlineFrame = default;
         bool acquired = source.TryAcquireLatestFrame(out offlineFrame);
-        for (int spin = 0; !acquired && spin < OfflineFrameSpins; spin++)
+        for (int spin = 0; !acquired && spin < OfflineFrameSpins && !_stopSignal.IsSet; spin++)
         {
             if (source.OfflineCompleted)
             {
@@ -757,6 +905,14 @@ internal sealed class RenderLoop : IDisposable
 
             Thread.Sleep(1); // the decoder is one frame behind by design
             acquired = source.TryAcquireLatestFrame(out offlineFrame);
+        }
+
+        if (_stopSignal.IsSet)
+        {
+            if (acquired)
+                source.ReleaseFrame(offlineFrame);
+            pass.Finish("stopped");
+            return;
         }
 
         if (!acquired || !offlineFrame.IsValid)
@@ -780,14 +936,14 @@ internal sealed class RenderLoop : IDisposable
             _backend.SetCurrentInput(_fileTexture);
             _hasInput = true;
 
-            RenderSceneOrPlasma(ctx, render);
+            RenderSceneOrPlasma(ctx, render, forceFullRes: true);
 
             // Spec §10.3: inference is synchronous here, so the mask belongs to this frame instead of a lagged one.
             PublishMaskFrame(frameNumber, clock);
             ApplyLatestMask();
 
             RecordFrameIfArmed(_frameTexture, frameNumber);
-            _backend.CommitHistory(_fileTexture);
+            _backend.CommitHistory(_frameTexture);
             pass.Advance();
         }
         finally
@@ -833,13 +989,13 @@ internal sealed class RenderLoop : IDisposable
     private const int OfflineFrameSpins = 20_000;
 
     // Scratch buffer is reused so a 2 Hz report never allocates.
-    private double Percentile95()
+    private double Percentile95(double[] ring)
     {
         if (_ringCount == 0)
             return 0;
 
         for (int i = 0; i < _ringCount; i++)
-            _sortScratch[i] = _frameTimesMs[i];
+            _sortScratch[i] = ring[i];
         Array.Sort(_sortScratch, 0, _ringCount);
 
         int index = Math.Max((int)Math.Ceiling(0.95 * _ringCount) - 1, 0);

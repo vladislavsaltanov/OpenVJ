@@ -1,17 +1,13 @@
 namespace OpenVJ.Desktop.Ui;
 
 /// <summary>
-/// One drawn cable in canvas coordinates plus the optional port label: the graph speaks ports 0..3, the merge
-/// contract speaks inputs 1..4, and the mockup prints the contract number next to the head.
-/// <para>
-/// The endpoints are carried as ids, not only as geometry, because the canvas hit-tests a cable to insert an effect
-/// into it and to draw the cable being dragged — both need to name the edge, not guess from coordinates.
-/// </para>
+/// One drawn cubic Bezier cable in canvas coordinates plus the optional port label: the graph speaks ports 0..3,
+/// the merge contract speaks inputs 1..4, and the mockup prints the contract number next to the head.
 /// </summary>
 public sealed class EdgeViewModel
 {
-    /// <summary>Where along the cable the port label sits, as a fraction from the tail.</summary>
-    private const double LabelPosition = 0.72;
+    private const double LabelPosition = 0.78;
+    private const int HitSampleSteps = 16;
 
     public EdgeViewModel(double x1, double y1, double x2, double y2, string? label = null,
         string fromId = "", string toId = "", int toPort = 0)
@@ -24,8 +20,9 @@ public sealed class EdgeViewModel
         FromId = fromId;
         ToId = toId;
         ToPort = toPort;
-        LabelX = x1 + (x2 - x1) * LabelPosition + 3;
-        LabelY = y1 + (y2 - y1) * LabelPosition - 13;
+        (double lx, double ly) = PointAt(LabelPosition);
+        LabelX = lx + 4;
+        LabelY = ly - 12;
     }
 
     public double X1 { get; }
@@ -51,19 +48,58 @@ public sealed class EdgeViewModel
 
     public int ToPort { get; }
 
-    /// <summary>[Query] Shortest distance from a point to this cable, for a drop or a click near it.</summary>
+    /// <summary>[Query] Vertical cubic Bezier control-point offset for smooth S-curve cables.</summary>
+    public double ControlOffsetY => Math.Max(24.0, Math.Abs(Y2 - Y1) * 0.45);
+
+    /// <summary>[Query] Evaluates a point along the cubic Bezier cable for <paramref name="t"/> in [0, 1].</summary>
+    public (double X, double Y) PointAt(double t)
+    {
+        double u = 1.0 - t;
+        double cy1 = Y1 + ControlOffsetY;
+        double cy2 = Y2 - ControlOffsetY;
+        double u2 = u * u;
+        double t2 = t * t;
+        double x = (u2 * u * X1) + (3.0 * u2 * t * X1) + (3.0 * u * t2 * X2) + (t2 * t * X2);
+        double y = (u2 * u * Y1) + (3.0 * u2 * t * cy1) + (3.0 * u * t2 * cy2) + (t2 * t * Y2);
+        return (x, y);
+    }
+
+    /// <summary>[Query] Shortest distance from a point to this Bezier cable, for drop-on-cable or click-to-cut.</summary>
     public double DistanceTo(double x, double y)
     {
-        double dx = X2 - X1;
-        double dy = Y2 - Y1;
-        double lengthSquared = (dx * dx) + (dy * dy);
-        if (lengthSquared <= double.Epsilon)
-            return Math.Sqrt(((x - X1) * (x - X1)) + ((y - Y1) * (y - Y1)));
+        double bestSq = double.PositiveInfinity;
+        (double prevX, double prevY) = (X1, Y1);
+        for (int s = 1; s <= HitSampleSteps; s++)
+        {
+            double t = (double)s / HitSampleSteps;
+            (double currX, double currY) = PointAt(t);
+            double dSq = DistanceToSegmentSquared(x, y, prevX, prevY, currX, currY);
+            if (dSq < bestSq)
+                bestSq = dSq;
+            prevX = currX;
+            prevY = currY;
+        }
 
-        // Clamped projection: the nearest point may be an endpoint, and a click past the head is still "this cable".
-        double t = Math.Clamp((((x - X1) * dx) + ((y - Y1) * dy)) / lengthSquared, 0d, 1d);
-        double px = X1 + (t * dx);
-        double py = Y1 + (t * dy);
-        return Math.Sqrt(((x - px) * (x - px)) + ((y - py) * (y - py)));
+        return Math.Sqrt(bestSq);
+    }
+
+    public bool SameConnection(EdgeViewModel? other)
+        => other is not null
+            && ToPort == other.ToPort
+            && string.Equals(FromId, other.FromId, StringComparison.Ordinal)
+            && string.Equals(ToId, other.ToId, StringComparison.Ordinal);
+
+    private static double DistanceToSegmentSquared(double px, double py, double x1, double y1, double x2, double y2)
+    {
+        double dx = x2 - x1;
+        double dy = y2 - y1;
+        double lenSq = (dx * dx) + (dy * dy);
+        if (lenSq <= double.Epsilon)
+            return ((px - x1) * (px - x1)) + ((py - y1) * (py - y1));
+
+        double t = Math.Clamp((((px - x1) * dx) + ((py - y1) * dy)) / lenSq, 0d, 1d);
+        double qx = x1 + (t * dx);
+        double qy = y1 + (t * dy);
+        return ((px - qx) * (px - qx)) + ((py - qy) * (py - qy));
     }
 }

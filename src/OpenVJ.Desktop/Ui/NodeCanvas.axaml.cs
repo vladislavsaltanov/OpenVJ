@@ -8,72 +8,175 @@ using OpenVJ.Plugin.Contract;
 namespace OpenVJ.Desktop.Ui;
 
 /// <summary>
-/// Canvas gestures (spec §11.2). Everything geometric is computed relative to <c>Surface</c> — the transformed grid —
-/// so scene coordinates stay correct at any zoom, and pointer positions inside a card are already pre-transform.
-/// <para>
-/// Cable drags are tracked here rather than captured per card: an uncaptured release lands on whatever is under the
-/// pointer, which is exactly how the consumer is identified without a hit-test of our own.
-/// </para>
+/// Interactive TouchDesigner-style node canvas (spec §11.2): cursor-centered wheel zoom, middle-click or
+/// empty-canvas panning, cable wiring, hotkey framing (H), and palette drag-drop.
 /// </summary>
 public sealed partial class NodeCanvas : UserControl
 {
+    private const double PanThresholdPx = 3.0;
+
     /// <summary>Data payload of a palette drag: the effect id travels as text so no type is shared across controls.</summary>
     public const string EffectDragFormat = "openvj.effect-id";
 
-    /// <summary>
-    /// The transformed grid every gesture measures in. Resolved through the name scope instead of the generated field:
-    /// one lookup, cached for the life of the control, and the code does not depend on XAML code generation.
-    /// </summary>
+    private Panel Viewport => _viewport ??= this.FindControl<Panel>("ViewportPanel")
+        ?? throw new InvalidOperationException("The canvas XAML lost its ViewportPanel.");
+
     private Grid SurfaceGrid => _surface ??= this.FindControl<Grid>("Surface")
         ?? throw new InvalidOperationException("The canvas XAML lost its Surface grid.");
 
-    private Grid? _surface;
+    /// <summary>Transformed scene grid used by child cards to measure zoom/pan-invariant scene coordinates.</summary>
+    internal Grid SurfaceElement => SurfaceGrid;
 
-    public NodeCanvas() => InitializeComponent();
+    private Panel? _viewport;
+    private Grid? _surface;
+    private IPointer? _panPointer;
+    private MouseButton _panButton;
+    private Point _panLastScreen;
+    private Point _panStartScreen;
+    private bool _panning;
+    private bool _panMoved;
+    private bool _initialFitDone;
+
+    public NodeCanvas()
+    {
+        InitializeComponent();
+        DetachedFromVisualTree += (_, _) => CancelPan();
+    }
 
     private NodeCanvasViewModel? Model => DataContext as NodeCanvasViewModel;
 
-    /// <summary>[Command] Ctrl+wheel zooms around the cursor; without Ctrl the ScrollViewer keeps the wheel.</summary>
+    private void OnViewportSizeChanged(object? sender, SizeChangedEventArgs e)
+    {
+        if (_initialFitDone || Model is not { Nodes.Count: > 0 } model)
+            return;
+        if (e.NewSize.Width <= 10 || e.NewSize.Height <= 10)
+            return;
+
+        _initialFitDone = true;
+        model.FitToView(e.NewSize.Width, e.NewSize.Height);
+    }
+
+    /// <summary>[Command] Mouse wheel zooms smoothly around the cursor position.</summary>
     private void OnWheel(object? sender, PointerWheelEventArgs e)
     {
         NodeCanvasViewModel? model = Model;
-        if (model is null || !e.KeyModifiers.HasFlag(KeyModifiers.Control))
+        if (model is null || Math.Abs(e.Delta.Y) < double.Epsilon)
             return;
 
-        model.SetZoom(model.Zoom * (e.Delta.Y > 0 ? 1.1 : 1 / 1.1));
+        Point pivot = e.GetPosition(Viewport);
+        double factor = e.Delta.Y > 0 ? 1.12 : 1.0 / 1.12;
+        model.ZoomAt(model.Zoom * factor, pivot.X, pivot.Y);
         e.Handled = true;
     }
 
-    /// <summary>[Command] A press on empty canvas clears the selection; a press on a card is the card's business.</summary>
-    private void OnSurfacePressed(object? sender, PointerPressedEventArgs e)
+    /// <summary>[Command] Middle mouse or empty LMB pans; right-click on a cable cuts it.</summary>
+    private void OnViewportPressed(object? sender, PointerPressedEventArgs e)
     {
-        if (CardOf(e.Source) is not null)
+        if (e.Handled)
             return;
 
-        Model?.Select(null);
+        Viewport.Focus();
+        PointerPointProperties props = e.GetCurrentPoint(Viewport).Properties;
+        if (props.IsRightButtonPressed && CardOf(e.Source) is null && Model is { } model)
+        {
+            Point screen = e.GetPosition(Viewport);
+            (double x, double y) = model.ScreenToScene(screen.X, screen.Y);
+            if (model.HitTestEdge(x, y, Math.Max(8.0, 10.0 / model.Zoom)) is { } edge)
+            {
+                model.DisconnectEdge(edge);
+                e.Handled = true;
+                return;
+            }
+        }
+
+        bool middle = props.IsMiddleButtonPressed;
+        bool leftOnBackground = props.IsLeftButtonPressed && CardOf(e.Source) is null && !IsHudButton(e.Source);
+        if (!middle && !leftOnBackground)
+            return;
+
+        _panning = true;
+        _panMoved = false;
+        _panPointer = e.Pointer;
+        _panButton = middle ? MouseButton.Middle : MouseButton.Left;
+        _panStartScreen = e.GetPosition(Viewport);
+        _panLastScreen = _panStartScreen;
+        e.Pointer.Capture(Viewport);
+        e.Handled = true;
     }
 
-    /// <summary>[Command] Follows the cable head while it is being dragged; red means the drop would close a cycle.</summary>
-    private void OnSurfaceMoved(object? sender, PointerEventArgs e)
+    /// <summary>[Command] Advances viewport pan, cable head drag, or cable hover highlight.</summary>
+    private void OnViewportMoved(object? sender, PointerEventArgs e)
     {
         NodeCanvasViewModel? model = Model;
-        if (model?.PendingEdge is null)
+        if (model is null)
             return;
 
-        Point point = e.GetPosition(SurfaceGrid);
-        model.DragCable(point.X, point.Y, CardOf(e.Source)?.DataContext as NodeViewModel);
+        if (_panning && ReferenceEquals(e.Pointer, _panPointer))
+        {
+            PointerPointProperties props = e.GetCurrentPoint(Viewport).Properties;
+            bool stillHeld = _panButton == MouseButton.Middle ? props.IsMiddleButtonPressed : props.IsLeftButtonPressed;
+            if (!stillHeld)
+            {
+                EndPan(selectBackground: false, default);
+                return;
+            }
+
+            Point current = e.GetPosition(Viewport);
+            if (!_panMoved)
+            {
+                double sx = current.X - _panStartScreen.X;
+                double sy = current.Y - _panStartScreen.Y;
+                if ((sx * sx) + (sy * sy) >= PanThresholdPx * PanThresholdPx)
+                    _panMoved = true;
+            }
+
+            model.PanBy(current.X - _panLastScreen.X, current.Y - _panLastScreen.Y);
+            _panLastScreen = current;
+            e.Handled = true;
+            return;
+        }
+
+        Point screen = e.GetPosition(Viewport);
+        (double x, double y) = model.ScreenToScene(screen.X, screen.Y);
+        if (model.PendingEdge is not null)
+        {
+            if (!e.GetCurrentPoint(Viewport).Properties.IsLeftButtonPressed)
+            {
+                model.CancelCable();
+                return;
+            }
+
+            model.DragCable(x, y, CardOf(e.Source)?.DataContext as NodeViewModel);
+            return;
+        }
+
+        if (CardOf(e.Source) is null)
+            model.UpdateHoverEdge(x, y, Math.Max(8.0, 10.0 / model.Zoom));
+        else if (model.HoveredEdge is not null)
+            model.UpdateHoverEdge(double.NaN, double.NaN);
     }
 
-    /// <summary>[Command] Completes or cancels a cable drag on release.</summary>
-    private void OnSurfaceReleased(object? sender, PointerReleasedEventArgs e)
+    /// <summary>[Command] Finishes pan (selecting clicked edge or clearing selection) or completes a cable drag.</summary>
+    private void OnViewportReleased(object? sender, PointerReleasedEventArgs e)
     {
+        if (_panning && ReferenceEquals(e.Pointer, _panPointer))
+        {
+            bool selectBackground = !_panMoved && e.InitialPressMouseButton == MouseButton.Left;
+            EndPan(selectBackground, e.GetPosition(Viewport));
+            e.Handled = true;
+            return;
+        }
+
         NodeCanvasViewModel? model = Model;
         if (model?.PendingEdge is null)
             return;
 
         NodeCard? card = CardOf(e.Source);
         NodeViewModel? consumer = card?.DataContext as NodeViewModel;
-        int port = consumer is null ? -1 : model.NextFreePort(consumer);
+        int explicitPort = NodeCard.InputPortOf(e.Source) ?? -1;
+        int port = consumer is null
+            ? -1
+            : (explicitPort >= 0 ? explicitPort : model.NextFreePort(consumer));
         if (consumer is null || port < 0)
         {
             model.CancelCable();
@@ -83,13 +186,72 @@ public sealed partial class NodeCanvas : UserControl
         model.CompleteCable(consumer, port);
     }
 
-    /// <summary>[Command] Delete removes the selected card and its cables (spec §11.2 editing).</summary>
-    private void OnKeyDown(object? sender, KeyEventArgs e)
+    private void OnViewportCaptureLost(object? sender, PointerCaptureLostEventArgs e)
     {
-        if (e.Key != Key.Delete || Model?.DeleteSelected() != true)
+        if (_panning)
+            CancelPan();
+    }
+
+    private void EndPan(bool selectBackground, Point releaseScreen)
+    {
+        CancelPan();
+        if (!selectBackground || Model is not { } model)
             return;
 
-        e.Handled = true;
+        (double x, double y) = model.ScreenToScene(releaseScreen.X, releaseScreen.Y);
+        if (model.HitTestEdge(x, y, Math.Max(8.0, 10.0 / model.Zoom)) is { } edge)
+            model.SelectEdge(edge);
+        else
+            model.Select(null);
+    }
+
+    private void CancelPan()
+    {
+        IPointer? pointer = _panPointer;
+        _panning = false;
+        _panMoved = false;
+        _panPointer = null;
+        if (pointer is not null && ReferenceEquals(pointer.Captured, Viewport))
+            pointer.Capture(null);
+    }
+
+    private void OnFitClicked(object? sender, RoutedEventArgs e)
+        => Model?.FitToView(Viewport.Bounds.Width, Viewport.Bounds.Height);
+
+    private void OnAutoLayoutClicked(object? sender, RoutedEventArgs e)
+    {
+        if (Model is not { } model)
+            return;
+        model.ResetLayout();
+        model.FitToView(Viewport.Bounds.Width, Viewport.Bounds.Height);
+    }
+
+    private void OnResetZoomClicked(object? sender, RoutedEventArgs e)
+        => Model?.ZoomAt(1.0, Viewport.Bounds.Width / 2.0, Viewport.Bounds.Height / 2.0);
+
+    /// <summary>[Command] H frames all nodes; Delete cuts selected card; Escape cancels cable or selection.</summary>
+    private void OnKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (Model is not { } model)
+            return;
+
+        if (e.Key == Key.H)
+        {
+            model.FitToView(Viewport.Bounds.Width, Viewport.Bounds.Height);
+            e.Handled = true;
+            return;
+        }
+
+        if (e.Key == Key.Escape)
+        {
+            model.CancelCable();
+            model.Select(null);
+            e.Handled = true;
+            return;
+        }
+
+        if (e.Key == Key.Delete && model.DeleteSelected())
+            e.Handled = true;
     }
 
     /// <summary>[Command] Palette drag over the canvas: accept it, the effect is inserted on release.</summary>
@@ -100,8 +262,7 @@ public sealed partial class NodeCanvas : UserControl
     }
 
     /// <summary>
-    /// [Command] Drop of a palette effect: on a cable it splits the cable (the chain gesture), anywhere else it falls
-    /// back to the same insertion the "+" button performs, so a drop always does something sensible.
+    /// [Command] Drop of a palette effect: on a cable it splits the cable, otherwise adds before output.
     /// </summary>
     private void OnDrop(object? sender, DragEventArgs e)
     {
@@ -113,11 +274,27 @@ public sealed partial class NodeCanvas : UserControl
         if (effect is null)
             return;
 
-        Point point = e.GetPosition(SurfaceGrid);
-        if (!model.DropEffectOnEdge(effect, point.X, point.Y))
-            model.AddEffect(effect);
+        Point screen = e.GetPosition(Viewport);
+        (double x, double y) = model.ScreenToScene(screen.X, screen.Y);
+        if (!model.DropEffectOnEdge(effect, x, y))
+            model.AddEffect(effect, x, y);
 
         e.Handled = true;
+    }
+
+    private static bool IsHudButton(object? source)
+    {
+        Visual? visual = source as Visual;
+        while (visual is not null)
+        {
+            if (visual is Button)
+                return true;
+            if (visual is Panel panel && panel.Name == "ViewportPanel")
+                return false;
+            visual = visual.GetVisualParent();
+        }
+
+        return false;
     }
 
     /// <summary>[Query] Nearest <see cref="NodeCard"/> in the visual tree of an event source.</summary>

@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Windows.Input;
 using OpenVJ.Control.Commands;
+using OpenVJ.Core.Midi;
 using OpenVJ.Core.Scene;
 using OpenVJ.Plugin.Contract;
 
@@ -16,10 +17,10 @@ namespace OpenVJ.Desktop.Ui;
 /// runs at that moment instead of from a stale copy.
 /// </para>
 /// </summary>
-public sealed class NodeParamsViewModel
+public sealed class NodeParamsViewModel : ObservableObject
 {
     public NodeParamsViewModel(NodeViewModel node, IEffect? effect, Action<FrameCommand> send, Action close,
-        ModulationViewModel? modulation = null)
+        ModulationViewModel? modulation = null, Action<ControlTarget>? beginLearn = null)
     {
         ArgumentNullException.ThrowIfNull(node);
         ArgumentNullException.ThrowIfNull(send);
@@ -28,6 +29,12 @@ public sealed class NodeParamsViewModel
         Title = node.Title;
         CloseCommand = new RelayCommand(close);
         Modulation = modulation;
+        if (modulation is not null)
+            modulation.RoutesChanged += () => OnPropertyChanged(nameof(HasSources));
+        HasLearn = beginLearn is not null;
+        LearnBypassCommand = beginLearn is null
+            ? new RelayCommand(() => { })
+            : new RelayCommand(() => beginLearn(new ControlTarget(ControlTargetKind.NodeBypass, node.InstanceId)));
 
         List<ParamViewModel> parameters = new();
         if (effect is not null)
@@ -39,12 +46,15 @@ public sealed class NodeParamsViewModel
                 int width = ParamValue.SlotCountOf(declaration.Type);
                 if (width > 0 && !declaration.AutoDriven)
                 {
-                    // Only a Float has a modulation lane: a whole declaration is one address, so a Vec2's
-                    // components are addressed separately in a later pass.
+                    string address = node.InstanceId + "/" + declaration.Id;
                     ParamModViewModel? mod = modulation is not null && declaration.Type == ParamType.Float
-                        ? modulation.ForParam(node.InstanceId + "/" + declaration.Id, declaration.Title)
+                        ? modulation.ForParam(address, declaration.Title)
                         : null;
-                    parameters.Add(ParamViewModel.Create(node.Slot, slot, declaration, node.Params, send, mod));
+                    Action? learnAction = beginLearn is null || declaration.Type is ParamType.Vec2 or ParamType.Vec3 or ParamType.Color
+                        ? null
+                        : () => beginLearn(new ControlTarget(ControlTargetKind.NodeParam, node.InstanceId, declaration.Id, 0));
+                    parameters.Add(ParamViewModel.Create(
+                        node.Slot, slot, declaration, node.Params, send, mod, modulation, address, learnAction));
                 }
 
                 slot += width; // auto-driven slots stay addressable even though they have no control
@@ -83,6 +93,10 @@ public sealed class NodeParamsViewModel
     public bool HasHint => Hint.Length > 0;
 
     public ICommand CloseCommand { get; }
+
+    public ICommand LearnBypassCommand { get; }
+
+    public bool HasLearn { get; }
 }
 
 /// <summary>
@@ -102,12 +116,15 @@ public sealed class ParamViewModel : ObservableObject
     private bool _isChecked;
 
     private ParamViewModel(int nodeSlot, int slot, EffectParam declaration, ParamValue current,
-        Action<FrameCommand> send, ParamModViewModel? mod)
+        Action<FrameCommand> send, ParamModViewModel? mod, ModulationViewModel? modulation, string? address,
+        Action? learn)
     {
         _send = send;
         _nodeSlot = nodeSlot;
         _slot = slot;
         Mod = mod;
+        HasLearn = learn is not null;
+        LearnCommand = learn is null ? new RelayCommand(() => { }) : new RelayCommand(learn);
 
         Title = declaration.Title;
         Type = declaration.Type;
@@ -120,7 +137,7 @@ public sealed class ParamViewModel : ObservableObject
         _selectedIndex = Math.Clamp((int)MathF.Round(current.X - _min), 0, Math.Max(0, EnumCount(declaration) - 1));
         _isChecked = current.X >= 0.5f;
         Options = declaration.Type == ParamType.Enum ? EnumOptions(declaration) : Array.Empty<string>();
-        Components = CreateComponents(nodeSlot, slot, declaration, current, send);
+        Components = CreateComponents(nodeSlot, slot, declaration, current, send, modulation, address);
     }
 
     public string Title { get; }
@@ -149,6 +166,10 @@ public sealed class ParamViewModel : ObservableObject
     public ParamModViewModel? Mod { get; }
 
     public bool HasMod => Mod is not null;
+
+    public bool HasLearn { get; }
+
+    public ICommand LearnCommand { get; }
 
     /// <summary>Slider value; the number next to it is <see cref="ValueText"/>.</summary>
     public double Value
@@ -198,7 +219,9 @@ public sealed class ParamViewModel : ObservableObject
     /// the declaration's flattened slot so a vector component is addressable on its own.
     /// </summary>
     public static ParamViewModel Create(int nodeSlot, int slot, EffectParam declaration,
-        IReadOnlyDictionary<string, ParamValue> overrides, Action<FrameCommand> send, ParamModViewModel? mod = null)
+        IReadOnlyDictionary<string, ParamValue> overrides, Action<FrameCommand> send,
+        ParamModViewModel? mod = null, ModulationViewModel? modulation = null, string? address = null,
+        Action? learn = null)
     {
         ArgumentNullException.ThrowIfNull(declaration);
         ArgumentNullException.ThrowIfNull(send);
@@ -206,7 +229,7 @@ public sealed class ParamViewModel : ObservableObject
         ParamValue current = overrides is not null && overrides.TryGetValue(declaration.Id, out ParamValue stored)
             ? stored
             : ParamLayout.ToParamValue(declaration.Default);
-        return new ParamViewModel(nodeSlot, slot, declaration, current, send, mod);
+        return new ParamViewModel(nodeSlot, slot, declaration, current, send, mod, modulation, address, learn);
     }
 
     /// <summary>[Query] Option labels: the blend-mode enum by name where the contract defines it, ordinal otherwise.</summary>
@@ -233,7 +256,8 @@ public sealed class ParamViewModel : ObservableObject
         => Math.Clamp((int)MathF.Round(MathF.Abs(declaration.Max - declaration.Min)) + 1, 1, 16);
 
     private static IReadOnlyList<ParamComponentViewModel> CreateComponents(int nodeSlot, int slot,
-        EffectParam declaration, ParamValue current, Action<FrameCommand> send)
+        EffectParam declaration, ParamValue current, Action<FrameCommand> send,
+        ModulationViewModel? modulation, string? address)
     {
         int width = ParamValue.SlotCountOf(declaration.Type);
         if (width <= 1)
@@ -246,7 +270,12 @@ public sealed class ParamViewModel : ObservableObject
 
         ParamComponentViewModel[] components = new ParamComponentViewModel[width];
         for (int i = 0; i < width; i++)
-            components[i] = new ParamComponentViewModel(labels[i], nodeSlot, slot + i, values[i], declaration.Step, send);
+        {
+            ParamModViewModel? mod = modulation is not null && !string.IsNullOrEmpty(address)
+                ? modulation.ForParam(address, $"{declaration.Title} · {labels[i]}", i)
+                : null;
+            components[i] = new ParamComponentViewModel(labels[i], nodeSlot, slot + i, values[i], declaration.Step, send, mod);
+        }
 
         return components;
     }
@@ -264,16 +293,22 @@ public sealed class ParamComponentViewModel : ObservableObject
     private string _text;
 
     public ParamComponentViewModel(string label, int nodeSlot, int slot, float value, double step,
-        Action<FrameCommand> send)
+        Action<FrameCommand> send, ParamModViewModel? mod = null)
     {
         Label = label;
         _nodeSlot = nodeSlot;
         _slot = slot;
         _send = send;
+        Mod = mod;
         _text = ParamFormat.Scalar(value, step);
     }
 
     public string Label { get; }
+
+    /// <summary>Per-component modulation lane, null when no deck table is wired.</summary>
+    public ParamModViewModel? Mod { get; }
+
+    public bool HasMod => Mod is not null;
 
     public string Text
     {

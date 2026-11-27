@@ -165,9 +165,16 @@ public sealed class CompiledSkShader : ICompiledShader, IDisposable
                         MemoryMarshal.Read<float>(source[sizeof(float)..]),
                         MemoryMarshal.Read<float>(source[(2 * sizeof(float))..]));
                     break;
+                case 4 * sizeof(float):
+                    _uniforms[field.Name] = new SKColorF(
+                        MemoryMarshal.Read<float>(source),
+                        MemoryMarshal.Read<float>(source[sizeof(float)..]),
+                        MemoryMarshal.Read<float>(source[(2 * sizeof(float))..]),
+                        MemoryMarshal.Read<float>(source[(3 * sizeof(float))..]));
+                    break;
                 default:
                     throw new NotSupportedException(
-                        $"Field '{field.Name}' has {field.ByteSize} bytes; Phase-0 supports only Float, Vec2 and Vec3 uniforms.");
+                        $"Field '{field.Name}' has {field.ByteSize} bytes; only Float, Vec2, Vec3 and Color uniforms are supported.");
             }
 
             _dirty[i] = false;

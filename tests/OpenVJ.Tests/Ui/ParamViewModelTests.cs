@@ -181,6 +181,34 @@ public sealed class ParamViewModelTests
         Assert.True(popover.HasHint);
     }
 
+    [Fact]
+    public void VectorComponents_ExposePerComponentModulationLanes()
+    {
+        ModulationViewModel modulation = new();
+        InlineEffect effect = new(
+            new EffectParam("offset", ParamType.Vec2, "Offset", new ParamValue(0.1f, 0.2f), -1f, 1f, 0.01f),
+            new EffectParam("tint", ParamType.Color, "Tint", new ParamValue(1f, 1f, 1f, 1f)));
+
+        NodeViewModel node = new(0, new SceneNode("n_vec", NodeKind.Effect, effect.Id, true, SceneNode.EmptyParams),
+            "Vec", true, _ => { }, _ => { });
+        NodeParamsViewModel popover = new(node, effect, _ => { }, () => { }, modulation);
+
+        ParamViewModel offset = popover.Params[0];
+        Assert.False(offset.HasMod);
+        Assert.Equal(2, offset.Components.Count);
+        Assert.True(offset.Components[0].HasMod);
+        Assert.True(offset.Components[1].HasMod);
+
+        offset.Components[1].Mod!.ToggleCommand.Execute(null);
+        Assert.NotNull(modulation.RouteOf("n_vec/offset", component: 1));
+        Assert.Null(modulation.RouteOf("n_vec/offset", component: 0));
+
+        ParamViewModel tint = popover.Params[1];
+        Assert.Equal(4, tint.Components.Count);
+        tint.Components[2].Mod!.ToggleCommand.Execute(null);
+        Assert.NotNull(modulation.RouteOf("n_vec/tint", component: 2));
+    }
+
     private sealed class InlineEffect : IEffect
     {
         private readonly EffectParam[] _parameters;

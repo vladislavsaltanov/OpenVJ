@@ -1,27 +1,42 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
-using Avalonia.Interactivity;
 using Avalonia.VisualTree;
 
 namespace OpenVJ.Desktop.Ui;
 
 /// <summary>
 /// One DAG card. The gear binds a command, the bypass square is a hand-drawn Border (the themed ToggleButton/CheckBox
-/// paints the accent colour in :checked, which is not in the monochrome mockup), the body drags the card and the dot
-/// on the bottom edge starts a cable.
+/// paints the accent colour in :checked, which is not in the monochrome mockup), the body selects/drags the card and
+/// the dot on the bottom edge starts a cable.
 /// <para>
-/// Every pointer position here is taken relative to the card itself: card-local coordinates are pre-transform, so a
-/// drag stays exact at any canvas zoom without dividing by a scale factor.
+/// Dragging requires an active left-button press captured on <c>CardBody</c> itself and measures motion in the parent
+/// canvas <c>Surface</c> so card relocation never feeds back into pointer coordinates or gets stuck on hover.
 /// </para>
 /// </summary>
 public sealed partial class NodeCard : UserControl
 {
-    private Point _grab;
+    private const double DragThresholdPx = 3.0;
 
-    public NodeCard() => InitializeComponent();
+    private Border CardBodyElement => _cardBody ??= this.FindControl<Border>("CardBody")
+        ?? throw new InvalidOperationException("NodeCard XAML lost CardBody.");
 
-    private NodeCanvasViewModel? Canvas => this.FindAncestorOfType<NodeCanvas>()?.DataContext as NodeCanvasViewModel;
+    private Border? _cardBody;
+    private IPointer? _capturedPointer;
+    private Point _pressScreenPos;
+    private Point _pressScenePos;
+    private bool _pressed;
+    private bool _dragStarted;
+
+    public NodeCard()
+    {
+        InitializeComponent();
+        DetachedFromVisualTree += (_, _) => CancelLocalDrag();
+    }
+
+    private NodeCanvas? CanvasControl => this.FindAncestorOfType<NodeCanvas>();
+
+    private NodeCanvasViewModel? Canvas => CanvasControl?.DataContext as NodeCanvasViewModel;
 
     private NodeViewModel? Node => DataContext as NodeViewModel;
 
@@ -33,50 +48,170 @@ public sealed partial class NodeCard : UserControl
         e.Handled = true;
     }
 
-    /// <summary>[Command] Press on the body: select and start dragging, capturing the pointer so the gesture survives
-    /// leaving the card.</summary>
+    /// <summary>[Command] Press on the body: select and arm drag capture on <c>CardBody</c>.</summary>
     private void OnBodyPressed(object? sender, PointerPressedEventArgs e)
     {
-        if (Node is not { } node || Canvas is not { } canvas)
+        if (e.Handled || IsInteractiveChild(e.Source))
             return;
-        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+        if (Node is not { } node || CanvasControl is not { } canvasControl || Canvas is not { } canvas)
+            return;
+        if (!e.GetCurrentPoint(CardBodyElement).Properties.IsLeftButtonPressed)
             return;
 
-        _grab = e.GetPosition(this);
-        canvas.BeginDrag(node, node.X + _grab.X, node.Y + _grab.Y);
-        e.Pointer.Capture(this);
+        canvasControl.SurfaceElement.Focus();
+        canvas.Select(node);
+
+        if (e.ClickCount == 2 && node.HasParams)
+        {
+            node.EditParamsCommand.Execute(null);
+            e.Handled = true;
+            return;
+        }
+
+        _pressed = true;
+        _dragStarted = false;
+        _capturedPointer = e.Pointer;
+        _pressScreenPos = e.GetPosition(canvasControl);
+        _pressScenePos = e.GetPosition(canvasControl.SurfaceElement);
+        e.Pointer.Capture(CardBodyElement);
         e.Handled = true;
     }
 
     private void OnBodyMoved(object? sender, PointerEventArgs e)
     {
-        if (Node is not { } node || Canvas is not { } canvas)
+        // Strict guard: never move a node on hover or after the left mouse button was released outside capture.
+        if (!_pressed || !ReferenceEquals(e.Pointer, _capturedPointer))
             return;
+        if (Node is not { } node || CanvasControl is not { } canvasControl || Canvas is not { } canvas)
+        {
+            CancelLocalDrag();
+            return;
+        }
 
-        Point current = e.GetPosition(this);
-        canvas.DragTo(node.X + current.X, node.Y + current.Y);
+        if (!e.GetCurrentPoint(CardBodyElement).Properties.IsLeftButtonPressed)
+        {
+            FinishDrag(canvasControl, canvas, e);
+            return;
+        }
+
+        Point scenePos = e.GetPosition(canvasControl.SurfaceElement);
+        if (!_dragStarted)
+        {
+            Point screenPos = e.GetPosition(canvasControl);
+            double dx = screenPos.X - _pressScreenPos.X;
+            double dy = screenPos.Y - _pressScreenPos.Y;
+            if ((dx * dx) + (dy * dy) < DragThresholdPx * DragThresholdPx)
+                return;
+
+            _dragStarted = true;
+            canvas.BeginDrag(node, _pressScenePos.X, _pressScenePos.Y);
+        }
+
+        canvas.DragTo(scenePos.X, scenePos.Y);
+        e.Handled = true;
     }
 
     private void OnBodyReleased(object? sender, PointerReleasedEventArgs e)
     {
-        if (e.InitialPressMouseButton != MouseButton.Left)
+        if (!_pressed || e.InitialPressMouseButton != MouseButton.Left)
+            return;
+        if (!ReferenceEquals(e.Pointer, _capturedPointer))
             return;
 
-        e.Pointer.Capture(null);
-        if (Canvas is { } canvas && Node is { } node)
-        {
-            // Card-local coordinates are pre-transform, so adding them to the card origin yields the scene point
-            // the drop lands on — without dividing by the canvas zoom.
-            Point release = e.GetPosition(this);
-            canvas.EndDrag(node.X + release.X, node.Y + release.Y);
-        }
+        if (CanvasControl is { } canvasControl && Canvas is { } canvas)
+            FinishDrag(canvasControl, canvas, e);
+        else
+            CancelLocalDrag();
 
         e.Handled = true;
+    }
+
+    private void OnBodyCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
+        if (_pressed)
+            CancelLocalDrag();
+    }
+
+    private void FinishDrag(NodeCanvas canvasControl, NodeCanvasViewModel canvas, PointerEventArgs e)
+    {
+        bool wasDragging = _dragStarted;
+        Point scenePos = e.GetPosition(canvasControl.SurfaceElement);
+        IPointer? pointer = _capturedPointer;
+
+        _pressed = false;
+        _dragStarted = false;
+        _capturedPointer = null;
+
+        if (pointer is not null && ReferenceEquals(pointer.Captured, CardBodyElement))
+            pointer.Capture(null);
+
+        if (wasDragging)
+            canvas.EndDrag(scenePos.X, scenePos.Y);
+    }
+
+    private void CancelLocalDrag()
+    {
+        bool wasDragging = _dragStarted;
+        IPointer? pointer = _capturedPointer;
+
+        _pressed = false;
+        _dragStarted = false;
+        _capturedPointer = null;
+
+        if (pointer is not null && ReferenceEquals(pointer.Captured, CardBodyElement))
+            pointer.Capture(null);
+
+        if (wasDragging)
+            Canvas?.CancelDrag();
+    }
+
+    /// <summary>[Query] True when an event started on a nested button or bypass box inside the card.</summary>
+    private static bool IsInteractiveChild(object? source)
+    {
+        Visual? visual = source as Visual;
+        while (visual is not null)
+        {
+            if (visual is Button)
+                return true;
+            if (visual is Border border && border.Classes.Contains("bypass"))
+                return true;
+            if (visual is Avalonia.Controls.Shapes.Ellipse ellipse && ellipse.Classes.Contains("port"))
+                return true;
+            if (visual is NodeCard)
+                return false;
+            visual = visual.GetVisualParent();
+        }
+
+        return false;
+    }
+
+    /// <summary>[Query] Returns the explicit input port index (0..3) when a pointer sits on an input pin ellipse.</summary>
+    internal static int? InputPortOf(object? source)
+    {
+        Visual? visual = source as Visual;
+        while (visual is not null)
+        {
+            if (visual is Avalonia.Controls.Shapes.Ellipse ellipse
+                && ellipse.Classes.Contains("port")
+                && ellipse.Tag is string tag
+                && int.TryParse(tag, out int port))
+            {
+                return port;
+            }
+
+            if (visual is NodeCard)
+                return null;
+            visual = visual.GetVisualParent();
+        }
+
+        return null;
     }
 
     /// <summary>[Command] Press on the output dot starts a cable instead of a card drag.</summary>
     private void OnOutputDotPressed(object? sender, PointerPressedEventArgs e)
     {
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+            return;
         if (Node is not { } node || Canvas is not { } canvas)
             return;
 

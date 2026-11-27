@@ -39,6 +39,7 @@ internal sealed class ViewportSession : IDisposable
     private readonly SceneRenderer _scene;
     private readonly SpectrumAnalyzer _analyzer;
     private readonly MidiModulationInput _midiInput = new();
+    private readonly ControlRouter _controlRouter = new();
     private readonly WinMmMidiSource? _midi;
     private readonly object _recordGate = new();
     private WasapiLoopbackSource? _audio;
@@ -124,7 +125,8 @@ internal sealed class ViewportSession : IDisposable
         }
 
         _loop = new RenderLoop(_swapchain, _backend, (GenPlasmaEffect.Instance)instance, onMetrics, _source, _mask,
-            _scene, Commands, _analyzer, _midi, _midiInput);
+            _scene, Commands, _analyzer, _midi, _midiInput, _controlRouter,
+            kind => MidiShellAction?.Invoke(kind));
 
         // Measurement harness (spec §17.1.4): OPENVJ_STRESS=1 arms the DoD chain for automated runs,
         // exactly like OPENVJ_METRICS_STDOUT does for the metrics echo. F9 stays the interactive toggle.
@@ -250,6 +252,12 @@ internal sealed class ViewportSession : IDisposable
     /// <summary>[Query] Deck the shell edits and the canvas draws.</summary>
     public Deck EditDeck => _scene.EditDeck;
 
+    /// <summary>[Query] Frame-boundary MIDI control router for MIDI Learn and <c>OpenVJ.map/1</c> bindings.</summary>
+    public IControlRouter ControlRouter => _controlRouter;
+
+    /// <summary>Shell callback invoked when a MIDI binding triggers a shell-level toggle (record or pause).</summary>
+    public Action<OpenVJ.Core.Midi.ControlTargetKind>? MidiShellAction { get; set; }
+
     /// <summary>
     /// [Command] UI thread: replaces the edited deck's modulation table (shared sources + routes). The engine applies
     /// the immutable lists at the next frame boundary; an address that names nothing is dropped there.
@@ -265,6 +273,28 @@ internal sealed class ViewportSession : IDisposable
 
     /// <summary>[Query] Frames the encoder accepted since the recording started.</summary>
     public int RecordedFrames => _loop.RecordedFrames;
+
+    /// <summary>[Command] Enables or disables rolling p95 auto-degradation (spec §15.2).</summary>
+    public bool AutoDegradeEnabled
+    {
+        get => _loop.AutoDegradeEnabled;
+        set => _loop.AutoDegradeEnabled = value;
+    }
+
+    /// <summary>[Query] Non-blocking snapshot of subsystem status for the Settings panel.</summary>
+    public SessionDiagnostics GetDiagnostics()
+    {
+        SourceInfo src = _source.Info;
+        string capture = $"{src.Label} {src.Width}x{src.Height} @ {src.Fps:0} fps";
+        string mask = _mask is null
+            ? "Недоступна (stand-in не загружен)"
+            : $"{_mask.Backend.Provider} · {_mask.Backend.Hertz:0} Hz";
+        string audio = _audio is null ? "Недоступен (нет loopback)" : "WASAPI loopback активен";
+        string midi = _midi is null ? "Не подключен" : $"WinMM открыт ({_controlRouter.Bindings.Count} привязок)";
+        string quality = _loop.DegradeLabel.Length == 0 ? "Полное качество" : _loop.DegradeLabel;
+        string file = _filePath is null ? "Нет" : Path.GetFileName(_filePath);
+        return new SessionDiagnostics(capture, mask, audio, midi, quality, file);
+    }
 
     /// <summary>
     /// [Command] Starts an H.264 recording of the presented frames (spec §10.2). The composite is drawn a second time
@@ -452,12 +482,11 @@ internal sealed class ViewportSession : IDisposable
         StartRecording(target, fps, offlineTimestamps: true);
         try
         {
-            // Source and pass are armed together, and only then may the sink record: no live frame and no file frame can
-            // slip into the wrong side of that boundary.
+            // Arm before starting the offline pass so frame 0 is never skipped by the sink gate.
+            _offlineArmed = true;
             _loop.BeginOfflinePass(fps, fresh, SceneRenderer.FileSourceId(path));
             _fileSource = fresh;
             _filePath = path;
-            _offlineArmed = true;
         }
         catch
         {
@@ -506,10 +535,22 @@ internal sealed class ViewportSession : IDisposable
     }
 
     /// <summary>[Command] Stops the decoder; the camera (or the generator) takes the viewport back.</summary>
-    public void CloseFile() => _loop.CloseFile();
+    public void CloseFile()
+    {
+        _loop.CloseFile();
+        _fileSource = null;
+        _filePath = null;
+    }
 
     /// <summary>[Command] Hands a new scene to the render thread (a palette insertion), applied between frames.</summary>
     public void SetScene(SceneGraph graph) => _loop.RequestScene(graph);
+
+    /// <summary>[Query] Snapshots the current show (banks, modulation, transport) into a <c>scene/2</c> preset.</summary>
+    public OpenVJ.Core.Presets.ScenePreset ExportPreset(string id, string title, string? mappingProfile = null)
+        => _scene.ExportPreset(id, title, mappingProfile);
+
+    /// <summary>[Command] Queues a loaded <c>scene/2</c> preset for the render thread between frames.</summary>
+    public void LoadPreset(OpenVJ.Core.Presets.ScenePreset preset) => _loop.RequestPreset(preset);
 
     /// <summary>[Command] F9: toggles the DoD stress chain (ten passes + merge + cutout).</summary>
     public void ToggleStress() => _loop.ToggleStress();
@@ -606,3 +647,11 @@ internal sealed class ViewportSession : IDisposable
         }
     }
 }
+
+internal readonly record struct SessionDiagnostics(
+    string Capture,
+    string Mask,
+    string Audio,
+    string Midi,
+    string Quality,
+    string OpenFile);

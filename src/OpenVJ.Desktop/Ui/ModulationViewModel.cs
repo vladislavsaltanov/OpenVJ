@@ -29,7 +29,7 @@ public sealed class ModulationViewModel : ObservableObject
     public ObservableCollection<ModSourceViewModel> Sources { get; } = new();
 
     /// <summary>[Command] Seeds the table from the bank that just loaded on the edited deck.</summary>
-    public void Load(IReadOnlyList<ModSource>? sources, IReadOnlyList<ModRoute>? routes)
+    public void Load(IReadOnlyList<ModSource>? sources, IReadOnlyList<ModRoute>? routes, bool notifySink = true)
     {
         _sources.Clear();
         _routes.Clear();
@@ -39,15 +39,18 @@ public sealed class ModulationViewModel : ObservableObject
             _routes.AddRange(routes);
 
         RebuildSources();
-        Publish();
-        RoutesChanged?.Invoke();
+        if (notifySink)
+            Publish();
+        else
+            RoutesChanged?.Invoke();
     }
 
     /// <summary>
-    /// [Query] One parameter's modulation lane, built fresh when the popover opens and seeded from the routes that
-    /// are loaded right now. It holds no engine state: every edit lands in <see cref="SetRoute"/>.
+    /// [Query] One parameter (or vector component) modulation lane, built fresh when the popover opens and seeded
+    /// from the routes that are loaded right now. It holds no engine state: every edit lands in <see cref="SetRoute"/>.
     /// </summary>
-    public ParamModViewModel ForParam(string address, string title) => new(this, address, 0, title);
+    public ParamModViewModel ForParam(string address, string title, int component = 0)
+        => new(this, address, component, title);
 
     /// <summary>[Query] Routes that read one source, so the editor can show what else the source moves.</summary>
     public int FanOutOf(string sourceId)
@@ -104,7 +107,10 @@ public sealed class ModulationViewModel : ObservableObject
                 continue;
 
             _sources[i] = source;
-            RebuildSources();
+            if (i < Sources.Count && string.Equals(Sources[i].Id, source.Id, StringComparison.Ordinal))
+                Sources[i].Apply(source, FanOutOf(source.Id));
+            else
+                RebuildSources();
             Publish();
             return;
         }
@@ -204,14 +210,26 @@ public sealed class ModSourceViewModel : ObservableObject
         ["низ", "низ-сред", "сред", "верх-сред", "верх", "воздух", "низ 2", "сред 2", "верх 2", "суб", "презенс", "край"];
 
     private readonly ModulationViewModel _owner;
-    private readonly ModSource _source;
+    private ModSource _source;
+    private int _fanOut;
 
     public ModSourceViewModel(ModSource source, ModulationViewModel owner, int fanOut)
     {
         _source = source;
         _owner = owner;
-        FanOut = fanOut;
+        _fanOut = fanOut;
         RemoveCommand = new RelayCommand(() => owner.RemoveSource(source.Id));
+    }
+
+    internal void Apply(ModSource source, int fanOut)
+    {
+        _source = source;
+        if (_fanOut != fanOut)
+        {
+            _fanOut = fanOut;
+            OnPropertyChanged(nameof(FanOut));
+            OnPropertyChanged(nameof(FanOutText));
+        }
     }
 
     public string Id => _source.Id;
@@ -233,7 +251,7 @@ public sealed class ModSourceViewModel : ObservableObject
     public bool IsMidi => _source.Kind == ModSourceKind.Midi;
 
     /// <summary>How many parameters this source drives; "×3" is the fan-out the owner asked to see.</summary>
-    public int FanOut { get; }
+    public int FanOut => _fanOut;
 
     public string FanOutText => "×" + FanOut.ToString(CultureInfo.InvariantCulture);
 

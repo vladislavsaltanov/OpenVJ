@@ -214,4 +214,108 @@ public sealed class NodeCanvasViewModelTests
         Assert.True(canvas.Nodes[1].X < 120f);
         Assert.True(canvas.Nodes[1].Y > 30f);
     }
+
+    [Fact]
+    public void DragWithoutBegin_OrAfterLoad_DoesNotMoveAnyNode()
+    {
+        NodeCanvasViewModel canvas = Loaded();
+        NodeViewModel glitch = Node(canvas, "n_glitch");
+        double startX = glitch.X;
+        double startY = glitch.Y;
+
+        // Hover movement before BeginDrag must be a strict no-op.
+        canvas.DragTo(startX + 140, startY + 90);
+        Assert.Equal(startX, glitch.X);
+        Assert.Equal(startY, glitch.Y);
+
+        // Reloading a scene mid-drag clears _dragging so subsequent moves cannot stick.
+        canvas.BeginDrag(glitch, startX + 10, startY + 10);
+        canvas.Load(SceneRenderer.ReferenceScene);
+        NodeViewModel reloadedGlitch = Node(canvas, "n_glitch");
+        canvas.DragTo(reloadedGlitch.X + 200, reloadedGlitch.Y + 200);
+        Assert.Equal(startX, reloadedGlitch.X);
+        Assert.Equal(startY, reloadedGlitch.Y);
+    }
+
+    [Fact]
+    public void EndDrag_MovePreservesNodeInstancesAndUpdatesPinnedPosition()
+    {
+        NodeCanvasViewModel canvas = Loaded();
+        NodeViewModel glitch = Node(canvas, "n_glitch");
+        canvas.OpenParams(glitch);
+
+        canvas.BeginDrag(glitch, glitch.X + 10, glitch.Y + 10);
+        canvas.DragTo(glitch.X + 80, glitch.Y + 60);
+        canvas.EndDrag(9999, 9999);
+
+        Assert.Same(glitch, Node(canvas, "n_glitch"));
+        Assert.True(canvas.IsParamsOpen);
+        Assert.Equal(glitch.X, canvas.Graph.Nodes[glitch.Slot].Position!.Value.X, 3);
+        Assert.Equal(glitch.Y, canvas.Graph.Nodes[glitch.Slot].Position!.Value.Y, 3);
+    }
+
+    [Fact]
+    public void ZoomAt_KeepsPivotPointInvariantInSceneSpaceAndPanByMovesViewport()
+    {
+        NodeCanvasViewModel canvas = Loaded();
+        canvas.PanBy(35, -18);
+        (double beforeX, double beforeY) = canvas.ScreenToScene(160, 120);
+
+        canvas.ZoomAt(1.6, 160, 120);
+        (double afterX, double afterY) = canvas.ScreenToScene(160, 120);
+
+        Assert.Equal(1.6, canvas.Zoom, 4);
+        Assert.Equal(beforeX, afterX, 4);
+        Assert.Equal(beforeY, afterY, 4);
+    }
+
+    [Fact]
+    public void FitToView_AndResetLayout_FrameAndUnpinNodes()
+    {
+        NodeCanvasViewModel canvas = Loaded();
+        NodeViewModel glitch = Node(canvas, "n_glitch");
+        canvas.BeginDrag(glitch, glitch.X + 5, glitch.Y + 5);
+        canvas.DragTo(900, 700);
+        canvas.EndDrag(9000, 9000);
+
+        canvas.FitToView(400, 300);
+        double minScreenX = canvas.Nodes.Min(n => n.X * canvas.Zoom + canvas.PanX);
+        double maxScreenX = canvas.Nodes.Max(n => (n.X + n.Width) * canvas.Zoom + canvas.PanX);
+        Assert.True(minScreenX >= 0 && maxScreenX <= 400.1);
+
+        canvas.ResetLayout();
+        Assert.All(canvas.Graph.Nodes, n => Assert.Null(n.Position));
+    }
+
+    [Fact]
+    public void SelectEdge_AndDeleteSelected_DisconnectsTheSelectedCable()
+    {
+        NodeCanvasViewModel canvas = Loaded();
+        EdgeViewModel firstCable = Assert.IsType<EdgeViewModel>(canvas.Edges[0]);
+
+        canvas.SelectEdge(firstCable);
+        Assert.Same(firstCable, canvas.SelectedEdge);
+        Assert.Null(canvas.Selected);
+
+        bool deleted = canvas.DeleteSelected();
+        Assert.True(deleted);
+        Assert.Equal(5, canvas.Edges.Count);
+        Assert.Null(canvas.SelectedEdge);
+    }
+
+    [Fact]
+    public void MergeInputs_SpreadAnchorsAcrossDistinctPortsAndAddEffectPinsCursorPosition()
+    {
+        NodeCanvasViewModel canvas = Loaded();
+        EdgeViewModel[] mergeEdges = canvas.Edges.Where(e => e.ToId == "n_merge").OrderBy(e => e.ToPort).ToArray();
+        Assert.Equal(2, mergeEdges.Length);
+        Assert.True(mergeEdges[0].X2 < mergeEdges[1].X2);
+
+        IEffect blockGlitch = Catalog.Single(effect => effect.Id == "fx.block_glitch");
+        SceneGraph updated = canvas.AddEffect(blockGlitch, 300, 220);
+        SceneNode added = updated.Nodes.Single(n => n.InstanceId.StartsWith("n_add_", StringComparison.Ordinal));
+        Assert.NotNull(added.Position);
+        Assert.Equal(300 - NodeCanvasViewModel.NodeWidth / 2d, added.Position!.Value.X, 2);
+        Assert.Equal(220 - NodeCanvasViewModel.NodeHeight / 2d, added.Position!.Value.Y, 2);
+    }
 }

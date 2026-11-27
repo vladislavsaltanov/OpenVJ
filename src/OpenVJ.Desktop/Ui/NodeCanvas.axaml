@@ -14,63 +14,110 @@
       <Setter Property="Canvas.Left" Value="{Binding LabelX}" />
       <Setter Property="Canvas.Top" Value="{Binding LabelY}" />
     </Style>
+    <Style Selector="Button.hud">
+      <Setter Property="Background" Value="#CC121212" />
+      <Setter Property="BorderBrush" Value="#323232" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Foreground" Value="#A8A8A8" />
+      <Setter Property="FontSize" Value="10" />
+      <Setter Property="Padding" Value="6,2" />
+      <Setter Property="MinWidth" Value="0" />
+      <Setter Property="CornerRadius" Value="2" />
+    </Style>
   </UserControl.Styles>
 
-  <!-- Zoom is a LAYOUT transform: the ScrollViewer then scrolls the scaled extent instead of clipping it, and
-       positions inside the transformed grid are already in scene coordinates. -->
-  <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
-    <LayoutTransformControl>
-      <LayoutTransformControl.LayoutTransform>
-        <ScaleTransform ScaleX="{Binding Zoom}" ScaleY="{Binding Zoom}" />
-      </LayoutTransformControl.LayoutTransform>
+  <Panel x:Name="ViewportPanel"
+         ClipToBounds="True"
+         Background="#080808"
+         Focusable="True"
+         DragDrop.AllowDrop="True"
+         PointerPressed="OnViewportPressed"
+         PointerMoved="OnViewportMoved"
+         PointerReleased="OnViewportReleased"
+         PointerCaptureLost="OnViewportCaptureLost"
+         PointerWheelChanged="OnWheel"
+         KeyDown="OnKeyDown"
+         DragDrop.DragOver="OnDragOver"
+         DragDrop.Drop="OnDrop"
+         SizeChanged="OnViewportSizeChanged">
+    <!-- Adaptive TouchDesigner-style dot/line grid rendered in screen space. -->
+    <ui:CanvasGridLayer PanX="{Binding PanX}"
+                        PanY="{Binding PanY}"
+                        Zoom="{Binding Zoom}"
+                        IsHitTestVisible="False" />
 
-      <Grid x:Name="Surface"
-            Width="{Binding CanvasWidth}"
-            Height="{Binding CanvasHeight}"
-            Background="Transparent"
-            Focusable="True"
-            DragDrop.AllowDrop="True"
-            PointerPressed="OnSurfacePressed"
-            PointerMoved="OnSurfaceMoved"
-            PointerReleased="OnSurfaceReleased"
-            PointerWheelChanged="OnWheel"
-            KeyDown="OnKeyDown"
-            DragDrop.DragOver="OnDragOver"
-            DragDrop.Drop="OnDrop">
-        <ui:EdgeLayer Edges="{Binding Edges}"
-                      PendingEdge="{Binding PendingEdge}"
-                      PendingInvalid="{Binding PendingEdgeInvalid}" />
+    <!-- Scene-space surface transformed by zoom then pan (origin top-left). -->
+    <Grid x:Name="Surface"
+          Width="{Binding CanvasWidth}"
+          Height="{Binding CanvasHeight}"
+          HorizontalAlignment="Left"
+          VerticalAlignment="Top"
+          ClipToBounds="False"
+          RenderTransformOrigin="0,0"
+          Focusable="True">
+      <Grid.RenderTransform>
+        <TransformGroup>
+          <ScaleTransform ScaleX="{Binding Zoom}" ScaleY="{Binding Zoom}" />
+          <TranslateTransform X="{Binding PanX}" Y="{Binding PanY}" />
+        </TransformGroup>
+      </Grid.RenderTransform>
 
-        <ItemsControl Classes="cards" ItemsSource="{Binding Nodes}">
-          <ItemsControl.ItemsPanel>
-            <ItemsPanelTemplate>
-              <Canvas />
-            </ItemsPanelTemplate>
-          </ItemsControl.ItemsPanel>
-          <ItemsControl.ItemTemplate>
-            <DataTemplate x:DataType="ui:NodeViewModel">
-              <ui:NodeCard />
-            </DataTemplate>
-          </ItemsControl.ItemTemplate>
-        </ItemsControl>
+      <ui:EdgeLayer ClipToBounds="False"
+                    Edges="{Binding Edges}"
+                    SelectedEdge="{Binding SelectedEdge}"
+                    HoveredEdge="{Binding HoveredEdge}"
+                    PendingEdge="{Binding PendingEdge}"
+                    PendingInvalid="{Binding PendingEdgeInvalid}" />
 
-        <ItemsControl Classes="labels" ItemsSource="{Binding Edges}">
-          <ItemsControl.ItemsPanel>
-            <ItemsPanelTemplate>
-              <Canvas />
-            </ItemsPanelTemplate>
-          </ItemsControl.ItemsPanel>
-          <ItemsControl.ItemTemplate>
-            <DataTemplate x:DataType="ui:EdgeViewModel">
-              <TextBlock Text="{Binding Label}"
-                         IsVisible="{Binding HasLabel}"
-                         Foreground="#B0B0B0"
-                         FontSize="10"
-                         IsHitTestVisible="False" />
-            </DataTemplate>
-          </ItemsControl.ItemTemplate>
-        </ItemsControl>
-      </Grid>
-    </LayoutTransformControl>
-  </ScrollViewer>
+      <ItemsControl Classes="cards" ItemsSource="{Binding Nodes}" ClipToBounds="False">
+        <ItemsControl.ItemsPanel>
+          <ItemsPanelTemplate>
+            <Canvas ClipToBounds="False" />
+          </ItemsPanelTemplate>
+        </ItemsControl.ItemsPanel>
+        <ItemsControl.ItemTemplate>
+          <DataTemplate x:DataType="ui:NodeViewModel">
+            <ui:NodeCard />
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+
+      <ItemsControl Classes="labels" ItemsSource="{Binding Edges}" ClipToBounds="False">
+        <ItemsControl.ItemsPanel>
+          <ItemsPanelTemplate>
+            <Canvas ClipToBounds="False" />
+          </ItemsPanelTemplate>
+        </ItemsControl.ItemsPanel>
+        <ItemsControl.ItemTemplate>
+          <DataTemplate x:DataType="ui:EdgeViewModel">
+            <TextBlock Text="{Binding Label}"
+                       IsVisible="{Binding HasLabel}"
+                       Foreground="#B0B0B0"
+                       FontSize="10"
+                       IsHitTestVisible="False" />
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+    </Grid>
+
+    <!-- Compact corner HUD: Fit (H), Auto layout, and zoom readout. -->
+    <StackPanel Orientation="Horizontal"
+                Spacing="4"
+                HorizontalAlignment="Right"
+                VerticalAlignment="Top"
+                Margin="8">
+      <Button Classes="hud"
+              Content="Fit (H)"
+              Click="OnFitClicked"
+              ToolTip.Tip="Вписать граф в окно (клавиша H)" />
+      <Button Classes="hud"
+              Content="Авто"
+              Click="OnAutoLayoutClicked"
+              ToolTip.Tip="Выровнять все ноды по рангу" />
+      <Button Classes="hud"
+              Content="{Binding ZoomText}"
+              Click="OnResetZoomClicked"
+              ToolTip.Tip="Сбросить масштаб к 100%" />
+    </StackPanel>
+  </Panel>
 </UserControl>

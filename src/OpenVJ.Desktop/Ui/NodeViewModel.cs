@@ -60,6 +60,15 @@ public sealed class NodeViewModel : ObservableObject
 
     public bool HasGlyph => Glyph.Length > 0;
 
+    /// <summary>True for nodes that feed downstream stages; Output nodes terminate the graph.</summary>
+    public bool HasOutputPort => Kind != NodeKind.Output;
+
+    /// <summary>True for single-input nodes (effects and output).</summary>
+    public bool HasSingleInputPort => Kind is NodeKind.Effect or NodeKind.Output;
+
+    /// <summary>True for multi-input merge nodes showing four top input pins.</summary>
+    public bool HasMergeInputPorts => Kind == NodeKind.Merge;
+
     /// <summary>True when <c>⚙</c> has something to show.</summary>
     public bool HasParams { get; }
 

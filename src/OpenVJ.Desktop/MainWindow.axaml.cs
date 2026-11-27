@@ -1,8 +1,13 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using OpenVJ.Control.Banks;
+using OpenVJ.Core.Midi;
+using OpenVJ.Core.Presets;
+using OpenVJ.Core.Scene;
 using OpenVJ.Desktop.Rendering;
 using OpenVJ.Desktop.Ui;
 
@@ -55,6 +60,7 @@ public sealed partial class MainWindow : Window
         _shell.LoadCatalog(_session.Effects);
 
         // The drawer mirrors the session's clock and bank grid; the LFO editor publishes routes back into it.
+        _shell.Modulation.Sink = (sources, routes) => _session?.SetModulation(sources, routes);
         _shell.AttachTransport(_session.Transport);
         _shell.LoadBanks(_session.Banks, _session.EditDeck);
         _shell.RecordToggle = () =>
@@ -82,6 +88,198 @@ public sealed partial class MainWindow : Window
                 ? $"Рендер готов: {written}/{frames} кадров -> {path}"
                 : $"Рендер остановлен: {error} ({frames} кадров)";
         };
+
+        _shell.SavePresetRequested = SavePresetAsync;
+        _shell.LoadPresetRequested = LoadPresetAsync;
+        _shell.OpenVideoFileRequested = OpenVideoFileAsync;
+        _shell.CloseVideoFileRequested = () =>
+        {
+            _session?.CloseFile();
+            _shell.Status.Hint = "Видеофайл закрыт — активна камера/генератор";
+        };
+        _shell.SaveMidiMapRequested = SaveMidiMapAsync;
+        _shell.LoadMidiMapRequested = LoadMidiMapAsync;
+        _shell.AutoDegradeChanged = enabled =>
+        {
+            if (_session is not null)
+                _session.AutoDegradeEnabled = enabled;
+        };
+        _shell.RefreshSettingsRequested = RefreshSettingsDiagnostics;
+        RefreshSettingsDiagnostics();
+
+        _shell.Nodes.BeginLearnRequested = target =>
+        {
+            _session?.ControlRouter.BeginLearn(target);
+            _shell.Status.Hint = $"MIDI Learn: пошевелите контроллер ({target.Kind})...";
+        };
+        _session.ControlRouter.LearnCompleted += (target, binding) => Dispatcher.UIThread.Post(() =>
+            _shell.Status.Hint = $"MIDI Learn: {binding.Kind} #{binding.Number} -> {target.Kind}");
+        _session.MidiShellAction = kind => Dispatcher.UIThread.Post(() =>
+        {
+            switch (kind)
+            {
+                case ControlTargetKind.ToggleRecord:
+                    _shell.RecordCommand.Execute(null);
+                    break;
+                case ControlTargetKind.TogglePause:
+                    _shell.PauseCommand.Execute(null);
+                    break;
+            }
+        });
+    }
+
+    private static readonly FilePickerFileType PresetFileType = new("OpenVJ Preset (scene/2)")
+    {
+        Patterns = ["*.openvj.json", "*.json"],
+    };
+
+    private static readonly FilePickerFileType VideoFileType = new("Video Files")
+    {
+        Patterns = ["*.mp4", "*.mov", "*.mkv", "*.avi", "*.wmv"],
+    };
+
+    private static readonly FilePickerFileType MidiMapFileType = new("OpenVJ MIDI Map (OpenVJ.map/1)")
+    {
+        Patterns = ["*.map.json", "*.json"],
+    };
+
+    private void RefreshSettingsDiagnostics()
+    {
+        if (_session is null)
+            return;
+
+        SessionDiagnostics diag = _session.GetDiagnostics();
+        _shell.UpdateDiagnostics(diag.Capture, diag.Mask, diag.Audio, diag.Midi, diag.Quality, diag.OpenFile);
+    }
+
+    private async Task OpenVideoFileAsync()
+    {
+        if (_session is null)
+            return;
+
+        IReadOnlyList<IStorageFile> files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "Открыть видеофайл",
+            AllowMultiple = false,
+            FileTypeFilter = [VideoFileType],
+        }).ConfigureAwait(true);
+
+        if (files.Count == 0)
+            return;
+
+        string path = files[0].Path.LocalPath;
+        _session.OpenFile(path);
+        SceneGraph fileScene = SceneRenderer.CreateFileScene(path);
+        _session.SetScene(fileScene);
+        _shell.LoadScene(fileScene);
+        _shell.Status.Hint = $"Видео: {Path.GetFileName(path)}";
+    }
+
+    private async Task SaveMidiMapAsync()
+    {
+        if (_session is null)
+            return;
+
+        IStorageFile? file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = "Сохранить MIDI-карту",
+            SuggestedFileName = "controller.map.json",
+            DefaultExtension = "map.json",
+            FileTypeChoices = [MidiMapFileType],
+        }).ConfigureAwait(true);
+
+        if (file is null)
+            return;
+
+        string path = file.Path.LocalPath;
+        ControlMapSerializer.Save(Path.GetFileNameWithoutExtension(path), _session.ControlRouter.Bindings, path);
+        _shell.Status.Hint = $"MIDI-карта сохранена: {Path.GetFileName(path)}";
+    }
+
+    private async Task LoadMidiMapAsync()
+    {
+        if (_session is null)
+            return;
+
+        IReadOnlyList<IStorageFile> files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "Загрузить MIDI-карту",
+            AllowMultiple = false,
+            FileTypeFilter = [MidiMapFileType],
+        }).ConfigureAwait(true);
+
+        if (files.Count == 0)
+            return;
+
+        string path = files[0].Path.LocalPath;
+        (string id, IReadOnlyList<ControlMappingEntry> entries) = ControlMapSerializer.Load(path);
+        _session.ControlRouter.Load(entries);
+        _shell.Status.Hint = $"MIDI-карта '{id}' ({entries.Count})";
+    }
+
+    private async Task SavePresetAsync()
+    {
+        if (_session is null)
+            return;
+
+        IStorageFile? file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = "Сохранить пресет OpenVJ",
+            SuggestedFileName = "show.openvj.json",
+            DefaultExtension = "openvj.json",
+            FileTypeChoices = [PresetFileType],
+        }).ConfigureAwait(true);
+
+        if (file is null)
+            return;
+
+        string path = file.Path.LocalPath;
+        string stem = Path.GetFileNameWithoutExtension(path);
+        ScenePreset preset = _session.ExportPreset(stem, stem);
+        ScenePresetSerializer.Save(preset, path);
+        _shell.Status.ProjectText = preset.Title;
+        _shell.Status.Hint = $"Сохранено: {Path.GetFileName(path)}";
+    }
+
+    private async Task LoadPresetAsync()
+    {
+        if (_session is null)
+            return;
+
+        IReadOnlyList<IStorageFile> files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "Открыть пресет OpenVJ",
+            AllowMultiple = false,
+            FileTypeFilter = [PresetFileType],
+        }).ConfigureAwait(true);
+
+        if (files.Count == 0)
+            return;
+
+        string path = files[0].Path.LocalPath;
+        ScenePreset preset = ScenePresetSerializer.Load(path);
+        _session.LoadPreset(preset);
+
+        if (preset.Banks.Count > 0)
+        {
+            SceneBank[] updated = _session.Banks.ToArray();
+            int count = Math.Min(preset.Banks.Count, updated.Length);
+            for (int i = 0; i < count; i++)
+            {
+                PresetBank bank = preset.Banks[i];
+                updated[i] = new SceneBank(bank.Id, bank.Title, bank.Graph, bank.Sources, bank.Routes);
+            }
+            _shell.LoadBanks(updated, _session.EditDeck);
+            _shell.LoadScene(updated[0].Graph);
+        }
+        else
+        {
+            _shell.LoadScene(preset.Graph);
+            _shell.Modulation.Load(preset.Sources, preset.Routes);
+        }
+
+        _shell.Status.ProjectText = string.IsNullOrWhiteSpace(preset.Title) ? Path.GetFileNameWithoutExtension(path) : preset.Title;
+        _shell.Status.Hint = $"Загружено: {Path.GetFileName(path)}";
     }
 
     private void OnViewportResized(int width, int height) => _session?.RequestResize(width, height);
@@ -90,6 +288,14 @@ public sealed partial class MainWindow : Window
     // monitor. A focused text or numeric field owns the keyboard, and only an acted-on key is marked handled.
     private void OnKeyDown(object? sender, KeyEventArgs e)
     {
+        if (e.Key == Key.Escape && _session?.ControlRouter.PendingLearn is not null)
+        {
+            _session.ControlRouter.CancelLearn();
+            _shell.Status.Hint = "MIDI Learn отменён";
+            e.Handled = true;
+            return;
+        }
+
         if (e.Key == Key.F9)
         {
             _session?.ToggleStress();
@@ -107,8 +313,22 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        if (e.KeyModifiers == KeyModifiers.Shift && e.Key >= Key.D1 && e.Key <= Key.D9)
+        {
+            ToggleBypassNode(e.Key - Key.D1);
+            e.Handled = true;
+            return;
+        }
+
         if (e.KeyModifiers != KeyModifiers.None)
             return;
+
+        if (e.Key >= Key.D1 && e.Key <= Key.D9)
+        {
+            ToggleSoloNode(e.Key - Key.D1);
+            e.Handled = true;
+            return;
+        }
 
         switch (e.Key)
         {
@@ -128,7 +348,48 @@ public sealed partial class MainWindow : Window
                 _shell.Transport.ToggleCommand.Execute(null);
                 e.Handled = true;
                 break;
+            case Key.R:
+                _shell.RecordCommand.Execute(null);
+                e.Handled = true;
+                break;
+            case Key.F:
+                _shell.PauseCommand.Execute(null);
+                e.Handled = true;
+                break;
         }
+    }
+
+    private void ToggleSoloNode(int index)
+    {
+        List<NodeViewModel> targets = EditableNodes();
+        if ((uint)index >= (uint)targets.Count)
+            return;
+
+        NodeViewModel picked = targets[index];
+        bool alreadySolo = picked.Enabled && targets.All(n => ReferenceEquals(n, picked) || !n.Enabled);
+        for (int i = 0; i < targets.Count; i++)
+            targets[i].Enabled = alreadySolo || i == index;
+    }
+
+    private void ToggleBypassNode(int index)
+    {
+        List<NodeViewModel> targets = EditableNodes();
+        if ((uint)index >= (uint)targets.Count)
+            return;
+
+        targets[index].Enabled = !targets[index].Enabled;
+    }
+
+    private List<NodeViewModel> EditableNodes()
+    {
+        List<NodeViewModel> result = new();
+        foreach (NodeViewModel node in _shell.Nodes.Nodes)
+        {
+            if (node.Kind is NodeKind.Effect or NodeKind.Merge)
+                result.Add(node);
+        }
+
+        return result;
     }
 
     /// <summary>
@@ -182,6 +443,8 @@ public sealed partial class MainWindow : Window
             line += string.Format(" | stress {0:0.00} ms", stressMs);
         if (metrics.AudioPeak is { } audio)
             line += string.Format(" | aud {0:0.00}", audio);
+        if (metrics.DegradeLabel is { Length: > 0 } degrade)
+            line += " | " + degrade;
 
         return line;
     }

@@ -13,6 +13,9 @@
       <Setter Property="Foreground" Value="#9A9A9A" />
       <Setter Property="VerticalAlignment" Value="Center" />
     </Style>
+    <Style Selector="Button.gear:pointerover">
+      <Setter Property="Foreground" Value="#F0F0F0" />
+    </Style>
     <!-- Hand-drawn bypass square: the themed ToggleButton/CheckBox paints the accent colour in :checked and
          ignores a Background override, so the card owns the visual and the click goes through a command. -->
     <Style Selector="Border.bypass">
@@ -39,35 +42,43 @@
     <Style Selector="Border.bypass.on > TextBlock">
       <Setter Property="IsVisible" Value="True" />
     </Style>
-    <Style Selector="Border.selected">
+    <Style Selector="Border.body:pointerover">
+      <Setter Property="BorderBrush" Value="#686868" />
+    </Style>
+    <Style Selector="Border.body.selected">
       <Setter Property="BorderBrush" Value="#E8E8E8" />
+      <Setter Property="Background" Value="#161616" />
     </Style>
 
-    <!-- Output port: the cable starts here. Hairline circle, monochrome, reachable at any zoom. -->
+    <!-- Port pins: inputs sit on the top edge, output sits on the bottom edge. -->
     <Style Selector="Ellipse.port">
       <Setter Property="Width" Value="9" />
       <Setter Property="Height" Value="9" />
-      <Setter Property="Stroke" Value="#6E6E6E" />
+      <Setter Property="Stroke" Value="#7A7A7A" />
       <Setter Property="StrokeThickness" Value="1" />
       <Setter Property="Fill" Value="#0A0A0A" />
-      <Setter Property="HorizontalAlignment" Value="Center" />
-      <Setter Property="VerticalAlignment" Value="Bottom" />
-      <Setter Property="Margin" Value="0,0,0,-5" />
       <Setter Property="Cursor" Value="Cross" />
-      <Setter Property="ToolTip.Tip" Value="Потяните от точки, чтобы соединить с другой нодой" />
+    </Style>
+    <Style Selector="Ellipse.port:pointerover">
+      <Setter Property="Stroke" Value="#F0F0F0" />
+      <Setter Property="Fill" Value="#E8E8E8" />
     </Style>
   </UserControl.Styles>
 
   <Panel Width="{Binding Width}" Height="{Binding Height}">
-    <Border Background="#0F0F0F"
+    <Border x:Name="CardBody"
+            Classes="body"
+            Background="#0F0F0F"
             BorderBrush="#3A3A3A"
             BorderThickness="1"
+            CornerRadius="2"
             Classes.selected="{Binding IsSelected}"
             Cursor="SizeAll"
             PointerPressed="OnBodyPressed"
             PointerMoved="OnBodyMoved"
-            PointerReleased="OnBodyReleased">
-      <Grid RowDefinitions="*,Auto" Margin="6,2">
+            PointerReleased="OnBodyReleased"
+            PointerCaptureLost="OnBodyCaptureLost">
+      <Grid RowDefinitions="*,Auto" Margin="6,3">
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
           <TextBlock Text="{Binding Glyph}"
                      IsVisible="{Binding HasGlyph}"
@@ -82,13 +93,12 @@
         </StackPanel>
 
         <Grid Grid.Row="1" ColumnDefinitions="Auto,*,Auto">
-          <!-- Segoe MDL2 Assets is guaranteed on Windows; the plain Unicode gear falls back to a circle glyph. -->
           <Button Classes="gear"
                   Content="&#xE713;"
                   FontFamily="Segoe MDL2 Assets"
                   Command="{Binding EditParamsCommand}"
                   IsVisible="{Binding HasParams}"
-                  ToolTip.Tip="Параметры узла" />
+                  ToolTip.Tip="Параметры узла (или двойной клик)" />
           <Border Grid.Column="2"
                   Classes="bypass"
                   Classes.on="{Binding Enabled}"
@@ -100,7 +110,30 @@
       </Grid>
     </Border>
 
-    <!-- Output dot sits half outside the card, like the mockup's port markers. -->
-    <Ellipse Classes="port" PointerPressed="OnOutputDotPressed" />
+    <!-- Single input pin (centered at top edge). -->
+    <Ellipse Classes="port"
+             Tag="0"
+             IsVisible="{Binding HasSingleInputPort}"
+             HorizontalAlignment="Center"
+             VerticalAlignment="Top"
+             Margin="0,-5,0,0"
+             ToolTip.Tip="Вход 1" />
+
+    <!-- Multi-input merge pins (4 spaced along the top edge matching 20/40/60/80% of 132 px). -->
+    <Canvas IsVisible="{Binding HasMergeInputPorts}" ClipToBounds="False">
+      <Ellipse Classes="port" Tag="0" Canvas.Left="21.9" Canvas.Top="-5" ToolTip.Tip="Вход 1" />
+      <Ellipse Classes="port" Tag="1" Canvas.Left="48.3" Canvas.Top="-5" ToolTip.Tip="Вход 2" />
+      <Ellipse Classes="port" Tag="2" Canvas.Left="74.7" Canvas.Top="-5" ToolTip.Tip="Вход 3" />
+      <Ellipse Classes="port" Tag="3" Canvas.Left="101.1" Canvas.Top="-5" ToolTip.Tip="Вход 4" />
+    </Canvas>
+
+    <!-- Output dot sits half outside the bottom card edge; hidden on Output sink cards. -->
+    <Ellipse Classes="port"
+             IsVisible="{Binding HasOutputPort}"
+             HorizontalAlignment="Center"
+             VerticalAlignment="Bottom"
+             Margin="0,0,0,-5"
+             ToolTip.Tip="Потяните от точки, чтобы соединить с входом другой ноды"
+             PointerPressed="OnOutputDotPressed" />
   </Panel>
 </UserControl>

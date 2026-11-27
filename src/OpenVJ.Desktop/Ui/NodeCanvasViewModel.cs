@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Windows.Input;
 using OpenVJ.Control.Commands;
 using OpenVJ.Control.Modulation;
+using OpenVJ.Core.Midi;
 using OpenVJ.Core.Scene;
 using OpenVJ.Plugin.Contract;
 
@@ -30,6 +31,10 @@ public sealed class NodeCanvasViewModel : ObservableObject
     /// <summary>Narrowest canvas; wider ranks stretch it instead of clipping the cards.</summary>
     public const double MinimumWidth = 310;
 
+    public const double MinZoom = 0.25;
+
+    public const double MaxZoom = 2.5;
+
     private readonly Action<FrameCommand> _send;
     private readonly ModulationViewModel? _modulation;
     private readonly List<IEffect> _catalog = new();
@@ -39,7 +44,11 @@ public sealed class NodeCanvasViewModel : ObservableObject
     private double _canvasHeight;
     private int _addedNodes;
     private double _zoom = 1.0;
+    private double _panX;
+    private double _panY;
     private NodeViewModel? _selected;
+    private EdgeViewModel? _selectedEdge;
+    private EdgeViewModel? _hoveredEdge;
     private NodeViewModel? _dragging;
     private double _dragOffsetX;
     private double _dragOffsetY;
@@ -53,6 +62,8 @@ public sealed class NodeCanvasViewModel : ObservableObject
         Nodes = new ObservableCollection<NodeViewModel>();
         Edges = Array.Empty<EdgeViewModel>();
         CloseParamsCommand = new RelayCommand(CloseParams);
+        ResetZoomCommand = new RelayCommand(() => SetZoom(1.0));
+        ResetLayoutCommand = new RelayCommand(ResetLayout);
     }
 
     /// <summary>
@@ -93,6 +104,13 @@ public sealed class NodeCanvasViewModel : ObservableObject
 
     public ICommand CloseParamsCommand { get; }
 
+    public ICommand ResetZoomCommand { get; }
+
+    public ICommand ResetLayoutCommand { get; }
+
+    /// <summary>Wired by the shell when the GPU session is up to enter MIDI Learn for a node or parameter.</summary>
+    public Action<ControlTarget>? BeginLearnRequested { get; set; }
+
     /// <summary>Raised on every structural edit with the graph the engine must run next.</summary>
     public event Action<SceneGraph>? SceneChanged;
 
@@ -112,6 +130,12 @@ public sealed class NodeCanvasViewModel : ObservableObject
     {
         ArgumentNullException.ThrowIfNull(graph);
 
+        _dragging = null;
+        PendingEdge = null;
+        PendingEdgeInvalid = false;
+        Selected = null;
+        SelectedEdge = null;
+        HoveredEdge = null;
         _graph = graph;
         CloseParams();
         Nodes = new ObservableCollection<NodeViewModel>();
@@ -182,11 +206,20 @@ public sealed class NodeCanvasViewModel : ObservableObject
     /// [Command] Inserts a catalog effect just before the output, redraws and announces the new graph. A rejected
     /// edit keeps the current scene: a click must never leave the canvas and the engine out of step.
     /// </summary>
-    public SceneGraph AddEffect(IEffect effect)
+    public SceneGraph AddEffect(IEffect effect) => AddEffect(effect, double.NaN, double.NaN);
+
+    /// <summary>
+    /// [Command] Inserts a catalog effect just before the output, optionally pinning it near <paramref name="x"/>,
+    /// <paramref name="y"/> when dropped from the palette into empty canvas space.
+    /// </summary>
+    public SceneGraph AddEffect(IEffect effect, double x, double y)
     {
         ArgumentNullException.ThrowIfNull(effect);
 
-        SceneNode node = new(NextInstanceId(), NodeKind.Effect, effect.Id, Enabled: true, SceneNode.EmptyParams);
+        CanvasPosition? pos = double.IsFinite(x) && double.IsFinite(y)
+            ? new CanvasPosition((float)Math.Max(0d, x - NodeWidth / 2d), (float)Math.Max(0d, y - NodeHeight / 2d))
+            : null;
+        SceneNode node = new(NextInstanceId(), NodeKind.Effect, effect.Id, Enabled: true, SceneNode.EmptyParams, pos);
         SceneGraph updated;
         try
         {
@@ -207,7 +240,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
     {
         ArgumentNullException.ThrowIfNull(node);
 
-        Params = new NodeParamsViewModel(node, Find(node.EffectId), _send, CloseParams, _modulation);
+        Params = new NodeParamsViewModel(node, Find(node.EffectId), _send, CloseParams, _modulation, BeginLearnRequested);
     }
 
     public void CloseParams() => Params = null;
@@ -295,16 +328,19 @@ public sealed class NodeCanvasViewModel : ObservableObject
                 continue;
 
             string? label = to.Kind == NodeKind.Merge ? (edge.ToPort + 1).ToString(CultureInfo.InvariantCulture) : null;
+            double toX = to.Kind == NodeKind.Merge
+                ? to.X + ((edge.ToPort + 1) / 5.0) * to.Width
+                : to.X + to.Width / 2d;
             edges.Add(new EdgeViewModel(
                 from.X + from.Width / 2d, from.Y + from.Height,
-                to.X + to.Width / 2d, to.Y,
-                label));
+                toX, to.Y,
+                label, edge.FromInstanceId, edge.ToInstanceId, edge.ToPort));
         }
 
         return edges;
     }
 
-    /// <summary>[Query] Canvas zoom; the view applies it as a layout transform so the scroll extent follows.</summary>
+    /// <summary>[Query] Canvas zoom; the view applies it via <c>ScaleTransform</c> + <c>TranslateTransform</c>.</summary>
     public double Zoom
     {
         get => _zoom;
@@ -316,14 +352,39 @@ public sealed class NodeCanvasViewModel : ObservableObject
         }
     }
 
-    public string ZoomText => ((int)Math.Round(_zoom * 100)).ToString(CultureInfo.InvariantCulture) + "%"
-        + (_zoom == 1.0 ? " · сброс" : string.Empty);
+    public double PanX
+    {
+        get => _panX;
+        private set => SetProperty(ref _panX, value);
+    }
+
+    public double PanY
+    {
+        get => _panY;
+        private set => SetProperty(ref _panY, value);
+    }
+
+    public string ZoomText => ((int)Math.Round(_zoom * 100)).ToString(CultureInfo.InvariantCulture) + "%";
 
     /// <summary>[Query] Card the last click selected; Delete removes it.</summary>
     public NodeViewModel? Selected
     {
         get => _selected;
         private set => SetProperty(ref _selected, value);
+    }
+
+    /// <summary>[Query] Cable the last click selected; Delete disconnects it.</summary>
+    public EdgeViewModel? SelectedEdge
+    {
+        get => _selectedEdge;
+        private set => SetProperty(ref _selectedEdge, value);
+    }
+
+    /// <summary>[Query] Cable currently under the pointer for hover highlight and right-click disconnect.</summary>
+    public EdgeViewModel? HoveredEdge
+    {
+        get => _hoveredEdge;
+        private set => SetProperty(ref _hoveredEdge, value);
     }
 
     /// <summary>[Query] Cable being dragged from an output dot, drawn by <see cref="EdgeLayer"/>.</summary>
@@ -340,15 +401,103 @@ public sealed class NodeCanvasViewModel : ObservableObject
         private set => SetProperty(ref _pendingEdgeInvalid, value);
     }
 
-    /// <summary>
-    /// [Command] Zoom by a factor, clamped to 0.4..2: below that the port labels stop being legible, above it the
-    /// compact DAG stops being a map. Wheel input calls this; the buttons step it.
-    /// </summary>
-    public void SetZoom(double zoom) => Zoom = Math.Clamp(zoom, 0.4, 2.0);
+    /// <summary>[Command] Clamps zoom to 0.25..2.5 without moving the pan origin.</summary>
+    public void SetZoom(double zoom) => Zoom = Math.Clamp(zoom, MinZoom, MaxZoom);
+
+    /// <summary>[Command] Zooms smoothly around a viewport-local cursor point so that point stays pinned on screen.</summary>
+    public void ZoomAt(double targetZoom, double pivotScreenX, double pivotScreenY)
+    {
+        double oldZoom = Zoom;
+        double clamped = Math.Clamp(targetZoom, MinZoom, MaxZoom);
+        if (Math.Abs(clamped - oldZoom) < 1e-6)
+            return;
+
+        double scale = clamped / oldZoom;
+        PanX = pivotScreenX - (pivotScreenX - PanX) * scale;
+        PanY = pivotScreenY - (pivotScreenY - PanY) * scale;
+        Zoom = clamped;
+    }
+
+    /// <summary>[Command] Pans the canvas viewport by a screen-pixel delta.</summary>
+    public void PanBy(double deltaScreenX, double deltaScreenY)
+    {
+        if (!double.IsFinite(deltaScreenX) || !double.IsFinite(deltaScreenY))
+            return;
+
+        PanX += deltaScreenX;
+        PanY += deltaScreenY;
+    }
+
+    /// <summary>[Query] Converts viewport screen pixels to scene canvas coordinates.</summary>
+    public (double X, double Y) ScreenToScene(double screenX, double screenY)
+        => ((screenX - PanX) / Zoom, (screenY - PanY) / Zoom);
+
+    /// <summary>[Command] Frames every node cleanly inside the visible canvas viewport (TouchDesigner 'H' gesture).</summary>
+    public void FitToView(double viewportWidth, double viewportHeight)
+    {
+        if (viewportWidth <= 1 || viewportHeight <= 1 || Nodes.Count == 0)
+        {
+            PanX = 0;
+            PanY = 0;
+            Zoom = 1.0;
+            return;
+        }
+
+        double minX = double.PositiveInfinity;
+        double minY = double.PositiveInfinity;
+        double maxX = double.NegativeInfinity;
+        double maxY = double.NegativeInfinity;
+        for (int i = 0; i < Nodes.Count; i++)
+        {
+            NodeViewModel n = Nodes[i];
+            minX = Math.Min(minX, n.X);
+            minY = Math.Min(minY, n.Y);
+            maxX = Math.Max(maxX, n.X + n.Width);
+            maxY = Math.Max(maxY, n.Y + n.Height);
+        }
+
+        double contentW = Math.Max(1, maxX - minX);
+        double contentH = Math.Max(1, maxY - minY);
+        const double Margin = 24.0;
+        double availW = Math.Max(40, viewportWidth - 2 * Margin);
+        double availH = Math.Max(40, viewportHeight - 2 * Margin);
+        double fitZoom = Math.Clamp(Math.Min(availW / contentW, availH / contentH), MinZoom, 1.15);
+
+        Zoom = fitZoom;
+        PanX = (viewportWidth - contentW * fitZoom) / 2.0 - minX * fitZoom;
+        PanY = (viewportHeight - contentH * fitZoom) / 2.0 - minY * fitZoom;
+    }
+
+    /// <summary>[Command] Unpins every manually moved node and restores the automatic topological tree layout.</summary>
+    public void ResetLayout()
+    {
+        if (_graph.Nodes.Count == 0)
+            return;
+
+        bool anyPinned = false;
+        SceneNode[] unpinned = new SceneNode[_graph.Nodes.Count];
+        for (int i = 0; i < unpinned.Length; i++)
+        {
+            SceneNode node = _graph.Nodes[i];
+            if (node.Position is not null)
+                anyPinned = true;
+            unpinned[i] = node.Position is null ? node : node with { Position = null };
+        }
+
+        if (!anyPinned)
+            return;
+
+        SceneGraph updated = SceneGraph.Create(unpinned, _graph.Edges);
+        Load(updated);
+        SceneChanged?.Invoke(updated);
+    }
 
     /// <summary>[Command] Selects one card (or clears the selection with null).</summary>
     public void Select(NodeViewModel? node)
     {
+        if (node is not null)
+            SelectedEdge = null;
+
         if (ReferenceEquals(_selected, node))
             return;
 
@@ -357,6 +506,68 @@ public sealed class NodeCanvasViewModel : ObservableObject
         Selected = node;
         if (node is not null)
             node.IsSelected = true;
+    }
+
+    /// <summary>[Command] Selects a cable for Delete-to-cut, clearing any node selection.</summary>
+    public void SelectEdge(EdgeViewModel? edge)
+    {
+        if (edge is not null && _selected is not null)
+        {
+            _selected.IsSelected = false;
+            Selected = null;
+        }
+
+        SelectedEdge = edge;
+    }
+
+    /// <summary>[Command] Updates hovered cable feedback in scene coordinates.</summary>
+    public EdgeViewModel? UpdateHoverEdge(double x, double y, double maxDistance = 10d)
+    {
+        EdgeViewModel? hit = HitTestEdge(x, y, maxDistance);
+        if (hit is null && HoveredEdge is null)
+            return null;
+        if (hit is not null && hit.SameConnection(HoveredEdge))
+            return hit;
+
+        HoveredEdge = hit;
+        return hit;
+    }
+
+    /// <summary>[Query] Nearest real cable within <paramref name="maxDistance"/> scene px.</summary>
+    public EdgeViewModel? HitTestEdge(double x, double y, double maxDistance = 10d)
+    {
+        EdgeViewModel? nearest = null;
+        double best = maxDistance;
+        IReadOnlyList<EdgeViewModel> edges = Edges;
+        for (int i = 0; i < edges.Count; i++)
+        {
+            if (edges[i].FromId.Length == 0)
+                continue;
+            double d = edges[i].DistanceTo(x, y);
+            if (d < best)
+            {
+                best = d;
+                nearest = edges[i];
+            }
+        }
+
+        return nearest;
+    }
+
+    /// <summary>[Command] Cuts an existing cable and emits the updated graph.</summary>
+    public bool DisconnectEdge(EdgeViewModel edge)
+    {
+        ArgumentNullException.ThrowIfNull(edge);
+        if (edge.FromId.Length == 0)
+            return false;
+
+        SceneGraph updated = SceneEdit.Disconnect(_graph, edge.FromId, edge.ToId, edge.ToPort);
+        if (ReferenceEquals(updated, _graph))
+            return false;
+
+        Load(updated);
+        SceneChanged?.Invoke(updated);
+        return true;
     }
 
     /// <summary>[Command] Starts a card drag; the pointer position is already in scene coordinates.</summary>
@@ -412,7 +623,26 @@ public sealed class NodeCanvasViewModel : ObservableObject
         if (ReferenceEquals(updated, _graph))
             return;
 
-        Load(updated);
+        // Keep card view models intact on pure move so open popovers and pointer state stay smooth.
+        _graph = updated;
+        SceneNode? moved = null;
+        for (int i = 0; i < updated.Nodes.Count; i++)
+        {
+            if (string.Equals(updated.Nodes[i].InstanceId, node.InstanceId, StringComparison.Ordinal))
+            {
+                moved = updated.Nodes[i];
+                break;
+            }
+        }
+
+        if (moved?.Position is { } pinned)
+        {
+            node.X = pinned.X;
+            node.Y = pinned.Y;
+        }
+
+        Edges = BuildEdges(_graph);
+        OnPropertyChanged(nameof(Edges));
         SceneChanged?.Invoke(updated);
     }
 
@@ -552,11 +782,11 @@ public sealed class NodeCanvasViewModel : ObservableObject
         PendingEdgeInvalid = false;
     }
 
-    /// <summary>[Command] Cuts the selected node and every cable that touched it.</summary>
+    /// <summary>[Command] Cuts the selected node (and its cables) or cuts the selected cable.</summary>
     public bool DeleteSelected()
     {
         if (Selected is null)
-            return false;
+            return SelectedEdge is not null && DisconnectEdge(SelectedEdge);
 
         SceneGraph updated;
         try
@@ -652,10 +882,10 @@ public sealed class NodeCanvasViewModel : ObservableObject
     /// <summary>[Query] Keeps a dragged card inside the growable canvas instead of off in empty space.</summary>
     private static void Clip(out double left, out double top, out double right, out double bottom)
     {
-        left = Padding;
-        top = Padding;
-        right = 4000d;
-        bottom = 4000d;
+        left = 0d;
+        top = 0d;
+        right = 8000d;
+        bottom = 8000d;
     }
 
     private string? TitleOf(string effectId) => Find(effectId)?.Title;

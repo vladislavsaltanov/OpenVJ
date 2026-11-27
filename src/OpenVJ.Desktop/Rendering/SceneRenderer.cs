@@ -2,6 +2,7 @@ using OpenVJ.Control.Banks;
 using OpenVJ.Control.Commands;
 using OpenVJ.Control.Transport;
 using OpenVJ.Core.Modulation;
+using OpenVJ.Core.Presets;
 using OpenVJ.Core.Scene;
 using OpenVJ.Effects;
 using OpenVJ.Plugin.Contract;
@@ -87,6 +88,9 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
     /// <summary>[Query] The single clock every tempo-dependent consumer reads (spec §12.4).</summary>
     public ITransportClock Transport => _transport;
 
+    /// <summary>[Query] Registered catalog declarations so MIDI routing can resolve parameter slots and ranges.</summary>
+    public IReadOnlyList<IEffect> Catalog => _registry.All;
+
     /// <summary>[Query] The bank grid in slot order; the shell lists these and the pads address them by index.</summary>
     public IReadOnlyList<SceneBank> Banks => _banks;
 
@@ -138,9 +142,77 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
 
         SceneBank bank = CurrentBank() with { Graph = graph };
-        _banks[IndexOf(bank)] = bank;
+        Volatile.Write(ref _banks[IndexOf(bank)], bank);
         _decks.Load(_decks.EditDeck, bank);
         _host.Log($"scene applied: {_decks.GraphOf(_decks.EditDeck).Nodes.Count} nodes on deck {_decks.EditDeck}");
+    }
+
+    /// <summary>
+    /// [Query] Snapshots the whole show (all banks, modulation tables, transport BPM and edit-deck graph) into a
+    /// <see cref="ScenePreset"/>. Safe to call from the UI thread while the render thread swaps bank records.
+    /// </summary>
+    public ScenePreset ExportPreset(string id, string title, string? mappingProfile = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        ArgumentException.ThrowIfNullOrWhiteSpace(title);
+
+        PresetBank[] banks = new PresetBank[_banks.Length];
+        for (int i = 0; i < _banks.Length; i++)
+        {
+            SceneBank bank = Volatile.Read(ref _banks[i]);
+            banks[i] = new PresetBank(bank.Id, bank.Title, bank.Graph, bank.Sources, bank.Routes);
+        }
+
+        SceneBank active = Volatile.Read(ref _banks[0]);
+        return new ScenePreset
+        {
+            Id = id,
+            Title = title,
+            Graph = Graph,
+            Banks = banks,
+            Sources = active.Sources ?? Array.Empty<ModSource>(),
+            Routes = active.Routes ?? Array.Empty<ModRoute>(),
+            Transport = new PresetTransport(_transport.Bpm, _transport.CurrentBeat.BeatsPerBar),
+            MappingProfile = mappingProfile,
+        };
+    }
+
+    /// <summary>
+    /// [Command] Frame boundary: restores a deserialized <see cref="ScenePreset"/> onto the bank grid and decks.
+    /// </summary>
+    public void LoadPreset(ScenePreset preset)
+    {
+        ArgumentNullException.ThrowIfNull(preset);
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        if (preset.Transport is { } transport)
+            _transport.SetBpm(transport.Bpm);
+
+        if (preset.Banks.Count > 0)
+        {
+            int count = Math.Min(preset.Banks.Count, _banks.Length);
+            for (int i = 0; i < count; i++)
+            {
+                PresetBank source = preset.Banks[i];
+                SceneBank bank = new(source.Id, source.Title, source.Graph, source.Sources, source.Routes);
+                Volatile.Write(ref _banks[i], bank);
+            }
+
+            _decks.Load(Deck.A, Volatile.Read(ref _banks[0]));
+            _decks.Load(Deck.B, Volatile.Read(ref _banks[_banks.Length > 1 ? 1 : 0]));
+            _host.Log($"preset '{preset.Title}' loaded ({count} banks)");
+            return;
+        }
+
+        SceneBank updated = CurrentBank() with
+        {
+            Graph = preset.Graph,
+            Sources = preset.Sources,
+            Routes = preset.Routes,
+        };
+        Volatile.Write(ref _banks[IndexOf(updated)], updated);
+        _decks.Load(_decks.EditDeck, updated);
+        _host.Log($"preset '{preset.Title}' loaded onto deck {_decks.EditDeck}");
     }
 
     /// <summary>
@@ -177,7 +249,7 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
         // parameter edit rebuilds the plan at the frame boundary.
         _routesPending = false;
         SceneBank bank = CurrentBank() with { Sources = _pendingSources, Routes = _pendingRoutes };
-        _banks[IndexOf(bank)] = bank;
+        Volatile.Write(ref _banks[IndexOf(bank)], bank);
         _decks.Load(_decks.EditDeck, bank);
     }
 
