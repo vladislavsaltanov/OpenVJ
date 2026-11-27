@@ -4,6 +4,7 @@ using OpenVJ.Core.Capture;
 using OpenVJ.Core.Inference;
 using OpenVJ.Core.Scene;
 using OpenVJ.Effects;
+using OpenVJ.Platform.Win.Decode;
 using OpenVJ.Plugin.Contract;
 
 namespace OpenVJ.Desktop.Rendering;
@@ -15,7 +16,8 @@ namespace OpenVJ.Desktop.Rendering;
 /// <param name="StressMs">Stress-chain issue time; null while the chain is off.</param>
 internal readonly record struct FrameMetrics(double Fps, double MsAvg, double MsP95, long AllocBytesPerFrame,
     string SourceSuffix, double? MaskHertz, string MaskProvider, double? StressMs, double Bpm, string DeckText,
-    double? AudioPeak, string DegradeLabel = "");
+    double? AudioPeak, string DegradeLabel = "", bool HasVideo = false, bool VideoPaused = false,
+    double VideoPositionSeconds = 0, double VideoDurationSeconds = 0);
 
 /// <summary>
 /// Frame loop on its own MTA thread: BeginFrame -> scene DAG (or capture CONV) -> Present -> EndFrame.
@@ -29,6 +31,7 @@ internal sealed class RenderLoop : IDisposable
     private const int RingSize = 120;
     private const double TargetFps = 60.0;
     private const double ReportIntervalSeconds = 0.5;
+    private const double VideoReportIntervalSeconds = 0.12;
     private const long NoPendingResize = 0;
     private const int MaskSize = 256;
     private const int MaskSubmitInterval = 2;
@@ -334,8 +337,8 @@ internal sealed class RenderLoop : IDisposable
                 long renderEndTimestamp = frameStart;
                 try
                 {
-                    // One producer feeds the shared pool at a time: while a file plays, the camera is not pulled.
-                    acquired = fileSource is null && _source is not null && _source.TryAcquireLatestFrame(out frame);
+                    // Camera and video file decode onto independent bridges so both can stay live together.
+                    acquired = _source is not null && _source.TryAcquireLatestFrame(out frame);
                     if (acquired && frame.IsValid)
                     {
                         ConvertFrame(frame);
@@ -797,7 +800,8 @@ internal sealed class RenderLoop : IDisposable
         _framesInWindow++;
 
         double elapsed = clock.Elapsed.TotalSeconds - _windowStart;
-        if (elapsed >= ReportIntervalSeconds)
+        double reportInterval = _fileSource is not null ? VideoReportIntervalSeconds : ReportIntervalSeconds;
+        if (elapsed >= reportInterval)
             Report(clock, elapsed);
     }
 
@@ -826,6 +830,7 @@ internal sealed class RenderLoop : IDisposable
         double workP95 = Percentile95(_workTimesMs);
         _degrade.Observe(workP95);
 
+        MfVideoFileSource? video = _fileSource as MfVideoFileSource;
         FrameMetrics metrics = new(
             frames / elapsedSeconds,
             _ringCount == 0 ? 0 : totalMs / _ringCount,
@@ -838,7 +843,11 @@ internal sealed class RenderLoop : IDisposable
             _scene?.Transport.Bpm ?? 0d,
             DeckText(),
             _analyzer is null ? null : _analyzer.Peak,
-            _degrade.Label);
+            _degrade.Label,
+            video is not null,
+            video?.IsPaused ?? false,
+            video?.PositionSeconds ?? 0d,
+            video?.DurationSeconds ?? 0d);
 
         _framesInWindow = 0;
         _allocBytesInWindow = 0;

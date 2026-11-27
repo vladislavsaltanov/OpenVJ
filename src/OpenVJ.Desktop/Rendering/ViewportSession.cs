@@ -47,7 +47,8 @@ internal sealed class ViewportSession : IDisposable
     private D3D11On12Bridge.EncoderSurface _encoderSurface;
     private GpuTextureRef _encoderTexture;
     private byte[]? _cpuFrame;
-    private IVideoSource? _fileSource;
+    private D3D11On12Bridge? _fileBridge;
+    private MfVideoFileSource? _fileSource;
     private string? _filePath;
     private GCHandle _cpuFrameHandle;
     private int _cpuFrameStride;
@@ -425,7 +426,11 @@ internal sealed class ViewportSession : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
-        MfVideoFileSource source = new(_bridge, path);
+        D3D11On12Bridge decodeBridge = offline
+            ? _bridge
+            : _fileBridge ??= new D3D11On12Bridge(_swapchain.AdapterPointer, _swapchain.DevicePointer, _swapchain.QueuePointer);
+
+        MfVideoFileSource source = new(decodeBridge, path);
         try
         {
             RunDetached(() => source.StartAsync(SourceSettings.Default720p, CancellationToken.None));
@@ -541,6 +546,33 @@ internal sealed class ViewportSession : IDisposable
         _filePath = null;
     }
 
+    /// <summary>[Query] True when an open video file decoder is currently paused.</summary>
+    public bool IsFilePaused => _fileSource?.IsPaused ?? false;
+
+    /// <summary>[Command] Toggles pause/resume on the active video file decoder without freezing the GPU loop.</summary>
+    public bool ToggleFilePause()
+    {
+        if (_fileSource is not { } file)
+            return false;
+
+        bool next = !file.IsPaused;
+        file.SetPaused(next);
+        return next;
+    }
+
+    /// <summary>[Command] Seeks the active video file decoder to <paramref name="seconds"/>.</summary>
+    public void SeekFile(double seconds) => _fileSource?.SeekSeconds(seconds);
+
+    /// <summary>[Command] Restarts the active video file from frame zero and resumes playback.</summary>
+    public void RestartFile()
+    {
+        if (_fileSource is not { } file)
+            return;
+
+        file.SetPaused(false);
+        file.SeekSeconds(0);
+    }
+
     /// <summary>[Command] Hands a new scene to the render thread (a palette insertion), applied between frames.</summary>
     public void SetScene(SceneGraph graph) => _loop.RequestScene(graph);
 
@@ -577,6 +609,7 @@ internal sealed class ViewportSession : IDisposable
             DisposeDetached(_mask.DisposeAsync(), "mask");
 
         _backend.Dispose();
+        _fileBridge?.Dispose();
         _bridge.Dispose();
         _swapchain.Dispose();
     }
