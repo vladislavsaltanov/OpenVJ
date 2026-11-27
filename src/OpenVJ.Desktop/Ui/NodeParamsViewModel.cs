@@ -19,6 +19,9 @@ namespace OpenVJ.Desktop.Ui;
 /// </summary>
 public sealed class NodeParamsViewModel : ObservableObject
 {
+    private readonly ModulationViewModel? _modulation;
+    private Action? _onModRoutesChanged;
+
     public NodeParamsViewModel(NodeViewModel node, IEffect? effect, Action<FrameCommand> send, Action close,
         ModulationViewModel? modulation = null, Action<ControlTarget>? beginLearn = null)
     {
@@ -29,8 +32,12 @@ public sealed class NodeParamsViewModel : ObservableObject
         Title = node.Title;
         CloseCommand = new RelayCommand(close);
         Modulation = modulation;
+        _modulation = modulation;
         if (modulation is not null)
-            modulation.RoutesChanged += () => OnPropertyChanged(nameof(HasSources));
+        {
+            _onModRoutesChanged = () => OnPropertyChanged(nameof(HasSources));
+            modulation.RoutesChanged += _onModRoutesChanged;
+        }
         HasLearn = beginLearn is not null;
         LearnBypassCommand = beginLearn is null
             ? new RelayCommand(() => { })
@@ -97,6 +104,22 @@ public sealed class NodeParamsViewModel : ObservableObject
     public ICommand LearnBypassCommand { get; }
 
     public bool HasLearn { get; }
+
+    internal void Detach()
+    {
+        if (_modulation is not null && _onModRoutesChanged is not null)
+        {
+            _modulation.RoutesChanged -= _onModRoutesChanged;
+            _onModRoutesChanged = null;
+        }
+
+        for (int i = 0; i < Params.Count; i++)
+        {
+            Params[i].Mod?.Detach();
+            for (int c = 0; c < Params[i].Components.Count; c++)
+                Params[i].Components[c].Mod?.Detach();
+        }
+    }
 }
 
 /// <summary>

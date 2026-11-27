@@ -243,7 +243,11 @@ public sealed class NodeCanvasViewModel : ObservableObject
         Params = new NodeParamsViewModel(node, Find(node.EffectId), _send, CloseParams, _modulation, BeginLearnRequested);
     }
 
-    public void CloseParams() => Params = null;
+    public void CloseParams()
+    {
+        _params?.Detach();
+        Params = null;
+    }
 
     /// <summary>
     /// [Query] Longest-path rank per node: a source is rank 0, an effect sits one row below its deepest producer.

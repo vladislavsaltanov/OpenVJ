@@ -332,7 +332,9 @@ public sealed class ParamModViewModel : ObservableObject
     private readonly ModulationViewModel _owner;
     private readonly string _address;
     private readonly int _component;
-    private int _sourceIndex;
+    private int _sourceIndex = -1;
+    private string? _selectedSourceId;
+    private bool _updatingOptions;
     private double _rangeMin;
     private double _rangeMax;
     private double _depth;
@@ -352,25 +354,18 @@ public sealed class ParamModViewModel : ObservableObject
         _rangeMax = existing?.RangeMax ?? 1;
         _curveIndex = existing is null ? 0 : (int)existing.Curve;
         _bipolar = existing?.Bipolar ?? true;
-        _sourceIndex = IndexOfSource(existing?.SourceId);
+        _selectedSourceId = existing?.SourceId;
+        SyncOptions();
+        _sourceIndex = IndexOfSource(_selectedSourceId);
         ToggleCommand = new RelayCommand(Toggle);
         ClearCommand = new RelayCommand(Clear);
+        _owner.RoutesChanged += OnOwnerRoutesChanged;
     }
 
     public string Title { get; }
 
-    /// <summary>Options: every shared source of the deck, then the "create new" entries.</summary>
-    public IReadOnlyList<string> Options
-    {
-        get
-        {
-            List<string> options = new(_owner.Sources.Count + NewSourceNames.Length);
-            for (int i = 0; i < _owner.Sources.Count; i++)
-                options.Add(_owner.Sources[i].Title + " · " + _owner.Sources[i].FanOutText);
-            options.AddRange(NewSourceNames);
-            return options;
-        }
-    }
+    /// <summary>Live option list synced with shared deck sources plus "create new" entries (never mutated inside getters).</summary>
+    public ObservableCollection<string> Options { get; } = new();
 
     public IReadOnlyList<string> Curves => CurveNames;
 
@@ -385,30 +380,36 @@ public sealed class ParamModViewModel : ObservableObject
     public ICommand ClearCommand { get; }
 
     /// <summary>Short chip label: source title, or "МОД" when the parameter runs clean.</summary>
-    public string ChipText
-    {
-        get
-        {
-            ModSource? source = SelectedSource();
-            return source is null ? "МОД" : source.Title;
-        }
-    }
+    public string ChipText => SelectedSource()?.Title ?? "МОД";
 
     public int SourceIndex
     {
         get => _sourceIndex;
         set
         {
-            int index = Math.Clamp(value, -1, Options.Count - 1);
+            if (_updatingOptions)
+                return; // ignore transient SelectingItemsControl reset while Options items are refreshed
+
+            int count = _owner.Sources.Count;
+            if (value >= count && value - count < NewSourceNames.Length)
+            {
+                ModSource created = _owner.AddSource((ModSourceKind)(value - count));
+                _selectedSourceId = created.Id;
+                SyncOptions();
+                value = IndexOfSource(created.Id);
+            }
+
+            int index = Math.Clamp(value, -1, _owner.Sources.Count - 1);
             if (index == _sourceIndex)
                 return;
 
             _sourceIndex = index;
+            _selectedSourceId = index >= 0 && index < _owner.Sources.Count ? _owner.Sources[index].Id : null;
+            Push();
             OnPropertyChanged();
             OnPropertyChanged(nameof(IsModulated));
             OnPropertyChanged(nameof(ShowSettings));
             OnPropertyChanged(nameof(ChipText));
-            Push();
         }
     }
 
@@ -480,11 +481,12 @@ public sealed class ParamModViewModel : ObservableObject
     public void Clear()
     {
         _sourceIndex = -1;
+        _selectedSourceId = null;
+        Push();
         OnPropertyChanged(nameof(SourceIndex));
         OnPropertyChanged(nameof(IsModulated));
         OnPropertyChanged(nameof(ShowSettings));
         OnPropertyChanged(nameof(ChipText));
-        Push();
     }
 
     /// <summary>
@@ -500,9 +502,15 @@ public sealed class ParamModViewModel : ObservableObject
         }
 
         if (_owner.Sources.Count > 0)
+        {
             SourceIndex = 0;
-        else
-            SourceIndex = Options.Count - NewSourceNames.Length; // the first "новый …" entry
+            return;
+        }
+
+        ModSource created = _owner.AddSource(ModSourceKind.Lfo);
+        _selectedSourceId = created.Id;
+        SyncOptions();
+        SourceIndex = IndexOfSource(created.Id);
     }
 
     private void Push()
@@ -512,25 +520,56 @@ public sealed class ParamModViewModel : ObservableObject
             (ModCurve)_curveIndex, _bipolar);
     }
 
-    /// <summary>
-    /// [Query] Resolves the selected option: an existing shared source, or a freshly created one for a "новый …"
-    /// entry, which then appears in every other parameter's picker — the fan-out affordance.
-    /// </summary>
+    private void OnOwnerRoutesChanged()
+    {
+        if (_updatingOptions)
+            return;
+
+        SyncOptions();
+        int nextIndex = IndexOfSource(_selectedSourceId);
+        if (nextIndex != _sourceIndex)
+        {
+            _sourceIndex = nextIndex;
+            if (nextIndex < 0)
+                _selectedSourceId = null;
+            OnPropertyChanged(nameof(SourceIndex));
+            OnPropertyChanged(nameof(IsModulated));
+            OnPropertyChanged(nameof(ShowSettings));
+            OnPropertyChanged(nameof(ChipText));
+        }
+        else
+        {
+            OnPropertyChanged(nameof(SourceIndex));
+            OnPropertyChanged(nameof(ChipText));
+        }
+    }
+
+    private void SyncOptions()
+    {
+        _updatingOptions = true;
+        try
+        {
+            Options.Clear();
+            for (int i = 0; i < _owner.Sources.Count; i++)
+                Options.Add(_owner.Sources[i].Title + " · " + _owner.Sources[i].FanOutText);
+            for (int i = 0; i < NewSourceNames.Length; i++)
+                Options.Add(NewSourceNames[i]);
+        }
+        finally
+        {
+            _updatingOptions = false;
+        }
+    }
+
+    /// <summary>[Query] Returns the selected shared source cleanly without mutating deck sources.</summary>
     private ModSource? SelectedSource()
     {
-        if (_sourceIndex < 0)
+        if (_sourceIndex < 0 || _sourceIndex >= _owner.Sources.Count)
             return null;
-        if (_sourceIndex < _owner.Sources.Count)
-            return _owner.SourceOf(_owner.Sources[_sourceIndex].Id);
-        if (_sourceIndex - _owner.Sources.Count >= NewSourceNames.Length)
-            return null;
-
-        ModSource created = _owner.AddSource((ModSourceKind)(_sourceIndex - _owner.Sources.Count));
-        _sourceIndex = _owner.Sources.Count - 1;
-        OnPropertyChanged(nameof(SourceIndex));
-        OnPropertyChanged(nameof(Options));
-        return created;
+        return _owner.SourceOf(_owner.Sources[_sourceIndex].Id);
     }
+
+    internal void Detach() => _owner.RoutesChanged -= OnOwnerRoutesChanged;
 
     private int IndexOfSource(string? sourceId)
     {
