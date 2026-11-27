@@ -79,18 +79,20 @@
             PointerReleased="OnBodyReleased"
             PointerCaptureLost="OnBodyCaptureLost">
       <Grid RowDefinitions="*,Auto" Margin="6,3">
-        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+        <Grid ColumnDefinitions="Auto,*" HorizontalAlignment="Center" VerticalAlignment="Center">
           <TextBlock Text="{Binding Glyph}"
                      IsVisible="{Binding HasGlyph}"
                      Foreground="#9A9A9A"
                      FontSize="12"
-                     Margin="0,0,5,0"
+                     Margin="0,0,4,0"
                      VerticalAlignment="Center" />
-          <TextBlock Text="{Binding Title}"
+          <TextBlock Grid.Column="1"
+                     Text="{Binding Title}"
                      Foreground="#E8E8E8"
                      FontSize="12"
+                     TextTrimming="CharacterEllipsis"
                      VerticalAlignment="Center" />
-        </StackPanel>
+        </Grid>
 
         <Grid Grid.Row="1" ColumnDefinitions="Auto,*,Auto">
           <Button Classes="gear"

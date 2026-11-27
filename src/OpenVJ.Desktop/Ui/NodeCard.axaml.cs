@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.VisualTree;
+using OpenVJ.Core.Scene;
 
 namespace OpenVJ.Desktop.Ui;
 
@@ -48,14 +49,25 @@ public sealed partial class NodeCard : UserControl
         e.Handled = true;
     }
 
-    /// <summary>[Command] Press on the body: select and arm drag capture on <c>CardBody</c>.</summary>
+    /// <summary>[Command] Press on the body: RMB opens node menu (Inspect/Bypass/Delete), LMB selects and arms drag.</summary>
     private void OnBodyPressed(object? sender, PointerPressedEventArgs e)
     {
         if (e.Handled || IsInteractiveChild(e.Source))
             return;
         if (Node is not { } node || CanvasControl is not { } canvasControl || Canvas is not { } canvas)
             return;
-        if (!e.GetCurrentPoint(CardBodyElement).Properties.IsLeftButtonPressed)
+
+        PointerPointProperties props = e.GetCurrentPoint(CardBodyElement).Properties;
+        if (props.IsRightButtonPressed)
+        {
+            canvasControl.SurfaceElement.Focus();
+            canvas.Select(node);
+            OpenNodeContextMenu(node, canvas);
+            e.Handled = true;
+            return;
+        }
+
+        if (!props.IsLeftButtonPressed)
             return;
 
         canvasControl.SurfaceElement.Focus();
@@ -205,6 +217,30 @@ public sealed partial class NodeCard : UserControl
         }
 
         return null;
+    }
+
+    private void OpenNodeContextMenu(NodeViewModel node, NodeCanvasViewModel canvas)
+    {
+        MenuFlyout flyout = new();
+
+        if (node.CanInspect)
+        {
+            MenuItem inspect = new() { Header = node.Kind == NodeKind.Source ? "Источник..." : "Параметры..." };
+            inspect.Click += (_, _) => node.EditParamsCommand.Execute(null);
+            flyout.Items.Add(inspect);
+        }
+
+        MenuItem bypass = new() { Header = node.Enabled ? "Отключить (Bypass)" : "Включить" };
+        bypass.Click += (_, _) => node.Enabled = !node.Enabled;
+        flyout.Items.Add(bypass);
+
+        flyout.Items.Add(new Separator());
+
+        MenuItem delete = new() { Header = "Удалить ноду (Del)" };
+        delete.Click += (_, _) => canvas.RemoveNodeById(node.InstanceId);
+        flyout.Items.Add(delete);
+
+        flyout.ShowAt(CardBodyElement, showAtPointer: true);
     }
 
     /// <summary>[Command] Press on the output dot starts a cable instead of a card drag.</summary>

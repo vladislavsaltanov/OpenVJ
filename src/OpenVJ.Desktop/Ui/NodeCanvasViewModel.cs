@@ -357,6 +357,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
         if (ReferenceEquals(updated, _graph) || updated.Nodes.Count == baseGraph.Nodes.Count)
             return false;
 
+        CloseParams();
         Select(null);
         LoadPreservingViewport(updated);
         SceneChanged?.Invoke(updated);

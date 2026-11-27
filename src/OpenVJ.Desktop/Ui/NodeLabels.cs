@@ -37,6 +37,9 @@ public static class NodeLabels
         if (ReferenceLabels.TryGetValue(node.InstanceId, out string? known))
             return known;
 
+        if (node.Kind == NodeKind.Source && node.EffectId.StartsWith("src.file:", StringComparison.Ordinal))
+            return "Видео";
+
         return node.Kind switch
         {
             NodeKind.Source => SourceLabels.TryGetValue(node.EffectId, out string? source) ? source : node.EffectId,

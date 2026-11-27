@@ -56,6 +56,7 @@ public sealed class NodeParamsViewModel : ObservableObject
         UnbindBypassCommand = new RelayCommand(UnbindBypass);
 
         IsSourceNode = node.Kind == NodeKind.Source && changeSource is not null;
+        SourceDetailsText = FormatSourceDetails(node.EffectId);
         CanDeleteNode = deleteNode is not null;
         DeleteNodeCommand = new RelayCommand(() =>
         {
@@ -141,6 +142,8 @@ public sealed class NodeParamsViewModel : ObservableObject
 
     public bool IsSourceNode { get; }
 
+    public string SourceDetailsText { get; }
+
     public bool CanDeleteNode { get; }
 
     public string Hint { get; }
@@ -224,6 +227,22 @@ public sealed class NodeParamsViewModel : ObservableObject
         if (binding is null)
             return "MIDI";
         return binding.Kind == MidiKind.ControlChange ? $"CC #{binding.Number}" : $"{binding.Kind} #{binding.Number}";
+    }
+
+    private static string FormatSourceDetails(string effectId)
+    {
+        if (effectId.StartsWith("src.file:", StringComparison.Ordinal))
+        {
+            string path = effectId["src.file:".Length..];
+            return $"Файл: {Path.GetFileName(path)}\n{path}";
+        }
+
+        return effectId switch
+        {
+            "src.camera.1" => "Текущий источник: Камера 1",
+            "src.camera.bg" => "Текущий источник: Камера 2 (фон)",
+            _ => effectId,
+        };
     }
 
     internal void Detach()
