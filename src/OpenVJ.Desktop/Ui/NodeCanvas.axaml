@@ -100,6 +100,16 @@
       </ItemsControl>
     </Grid>
 
+    <!-- Top-left node/media creation pill matching the HUD monochrome look. -->
+    <Button x:Name="AddNodeButton"
+            Classes="hud"
+            Content="+ Узел"
+            HorizontalAlignment="Left"
+            VerticalAlignment="Top"
+            Margin="8"
+            Click="OnAddNodeClicked"
+            ToolTip.Tip="Добавить источник медиа, Merge или Output (или ПКМ по пустому фону)" />
+
     <!-- Compact corner HUD: Fit (H), Auto layout, and zoom readout. -->
     <StackPanel Orientation="Horizontal"
                 Spacing="4"

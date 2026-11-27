@@ -97,8 +97,8 @@
                   Content="&#xE713;"
                   FontFamily="Segoe MDL2 Assets"
                   Command="{Binding EditParamsCommand}"
-                  IsVisible="{Binding HasParams}"
-                  ToolTip.Tip="Параметры узла (или двойной клик)" />
+                  IsVisible="{Binding CanInspect}"
+                  ToolTip.Tip="Параметры / источник узла (или двойной клик)" />
           <Border Grid.Column="2"
                   Classes="bypass"
                   Classes.on="{Binding Enabled}"

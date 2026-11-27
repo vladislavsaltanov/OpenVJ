@@ -52,21 +52,30 @@
   </UserControl.Styles>
 
   <Grid RowDefinitions="Auto,*">
-    <Grid Grid.Row="0" ColumnDefinitions="*,Auto,Auto" Margin="12,10,8,6">
+    <Grid Grid.Row="0" ColumnDefinitions="*,Auto,Auto,Auto" Margin="12,10,8,6">
       <TextBlock Text="{Binding Title}"
                  Foreground="#F0F0F0"
                  FontSize="13"
                  VerticalAlignment="Center"
                  TextTrimming="CharacterEllipsis" />
-      <Button Grid.Column="1"
+      <Border Grid.Column="1"
+              Classes="lfo"
+              Classes.on="{Binding IsBypassLearning}"
+              Margin="0,0,4,0"
+              IsVisible="{Binding HasLearn}">
+        <Button Content="{Binding BypassLearnText}"
+                Command="{Binding LearnBypassCommand}"
+                ToolTip.Tip="MIDI Learn для байпаса (повторный клик — отмена)" />
+      </Border>
+      <Button Grid.Column="2"
               Classes="close"
-              Content="MIDI"
+              Content="&#x2715;"
               FontSize="10"
               Margin="0,0,6,0"
-              IsVisible="{Binding HasLearn}"
-              Command="{Binding LearnBypassCommand}"
-              ToolTip.Tip="MIDI Learn для байпаса ноды" />
-      <Button Grid.Column="2"
+              IsVisible="{Binding HasBypassBinding}"
+              Command="{Binding UnbindBypassCommand}"
+              ToolTip.Tip="Сбросить MIDI-привязку байпаса" />
+      <Button Grid.Column="3"
               Classes="close"
               Content="&#x2715;"
               Command="{Binding CloseCommand}"
@@ -81,6 +90,33 @@
                    FontSize="12"
                    Margin="12,0,12,12"
                    TextWrapping="Wrap" />
+
+        <!-- Media source selector & quick file open for Source nodes. -->
+        <StackPanel IsVisible="{Binding IsSourceNode}" Margin="12,4,12,10" Spacing="6">
+          <TextBlock Text="ИСТОЧНИК МЕДИА"
+                     Foreground="#6E6E6E"
+                     FontSize="10" />
+          <Grid ColumnDefinitions="*,*" ColumnSpacing="6">
+            <Border Classes="lfo" HorizontalAlignment="Stretch">
+              <Button Content="Камера 1"
+                      HorizontalAlignment="Stretch"
+                      HorizontalContentAlignment="Center"
+                      Command="{Binding SelectCamera1Command}" />
+            </Border>
+            <Border Grid.Column="1" Classes="lfo" HorizontalAlignment="Stretch">
+              <Button Content="Камера 2"
+                      HorizontalAlignment="Stretch"
+                      HorizontalContentAlignment="Center"
+                      Command="{Binding SelectCamera2Command}" />
+            </Border>
+          </Grid>
+          <Border Classes="lfo" HorizontalAlignment="Stretch">
+            <Button Content="Открыть видеофайл..."
+                    HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Center"
+                    Command="{Binding SelectVideoFileCommand}" />
+          </Border>
+        </StackPanel>
 
         <!-- Shared sources of the deck: edited once, read by every route that names them (the fan-out). -->
         <StackPanel IsVisible="{Binding HasSources}" Margin="12,0,12,10">
@@ -171,17 +207,26 @@
             <DataTemplate x:DataType="ui:ParamViewModel">
               <Border BorderBrush="#242424" BorderThickness="0,0,0,1" Padding="12,8">
                 <StackPanel>
-                  <Grid ColumnDefinitions="*,Auto,Auto">
+                  <Grid ColumnDefinitions="*,Auto,Auto,Auto">
                     <TextBlock Text="{Binding Title}" Foreground="#D2D2D2" FontSize="12" />
-                    <Button Grid.Column="1"
+                    <Border Grid.Column="1"
+                            Classes="lfo"
+                            Classes.on="{Binding IsLearning}"
+                            Margin="0,0,4,0"
+                            IsVisible="{Binding HasLearn}">
+                      <Button Content="{Binding LearnText}"
+                              Command="{Binding LearnCommand}"
+                              ToolTip.Tip="MIDI Learn (повторный клик — отмена)" />
+                    </Border>
+                    <Button Grid.Column="2"
                             Classes="close"
-                            Content="MIDI"
+                            Content="&#x2715;"
                             FontSize="9"
                             Margin="0,0,6,0"
-                            IsVisible="{Binding HasLearn}"
-                            Command="{Binding LearnCommand}"
-                            ToolTip.Tip="MIDI Learn для параметра" />
-                    <TextBlock Grid.Column="2"
+                            IsVisible="{Binding HasBinding}"
+                            Command="{Binding UnbindCommand}"
+                            ToolTip.Tip="Сбросить MIDI-привязку параметра" />
+                    <TextBlock Grid.Column="3"
                                Text="{Binding ValueText}"
                                IsVisible="{Binding ShowSlider}"
                                Foreground="#A8A8A8"
@@ -385,6 +430,17 @@
             </DataTemplate>
           </ItemsControl.ItemTemplate>
         </ItemsControl>
+        <Border IsVisible="{Binding CanDeleteNode}" Margin="12,8,12,12" BorderBrush="#3A2222" BorderThickness="1">
+          <Button Background="Transparent"
+                  BorderThickness="0"
+                  Foreground="#D08080"
+                  FontSize="11"
+                  Padding="8,5"
+                  HorizontalAlignment="Stretch"
+                  HorizontalContentAlignment="Center"
+                  Content="Удалить ноду"
+                  Command="{Binding DeleteNodeCommand}" />
+        </Border>
       </StackPanel>
     </ScrollViewer>
   </Grid>

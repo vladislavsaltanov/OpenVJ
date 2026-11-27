@@ -39,6 +39,7 @@ public sealed partial class MainWindow : Window
         _shell.LoadScene(SceneRenderer.DefaultScene); // default chain before the GPU session starts
 
         KeyDown += OnKeyDown;
+        AddHandler(KeyDownEvent, OnWindowKeyDownTunnel, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         Closing += OnClosing;
     }
 
@@ -110,10 +111,48 @@ public sealed partial class MainWindow : Window
         _shell.Nodes.BeginLearnRequested = target =>
         {
             _session?.ControlRouter.BeginLearn(target);
+            _shell.Nodes.NotifyLearnState(target);
             _shell.Status.Hint = $"MIDI Learn: пошевелите контроллер ({target.Kind})...";
         };
+        _shell.Nodes.CancelLearnRequested = () =>
+        {
+            if (_session?.ControlRouter.PendingLearn is null)
+                return;
+            _session.ControlRouter.CancelLearn();
+            _shell.Nodes.NotifyLearnState(null);
+            _shell.Status.Hint = "MIDI Learn отменён";
+        };
+        _shell.Nodes.GetPendingLearn = () => _session?.ControlRouter.PendingLearn;
+        _shell.Nodes.QueryLearnBinding = target =>
+        {
+            if (_session is null)
+                return null;
+            IReadOnlyList<ControlMappingEntry> all = _session.ControlRouter.Bindings;
+            for (int i = 0; i < all.Count; i++)
+            {
+                if (all[i].Target == target)
+                    return all[i].Binding;
+            }
+            return null;
+        };
+        _shell.Nodes.UnbindLearnRequested = target =>
+        {
+            if (_session is null)
+                return false;
+            bool removed = _session.ControlRouter.Unbind(target);
+            if (removed)
+            {
+                _shell.Nodes.NotifyLearnState(_session.ControlRouter.PendingLearn);
+                _shell.Status.Hint = $"MIDI привязка сброшена ({target.Kind})";
+            }
+            return removed;
+        };
+        _shell.Nodes.PickVideoSourceRequested = PickVideoSourceAsync;
         _session.ControlRouter.LearnCompleted += (target, binding) => Dispatcher.UIThread.Post(() =>
-            _shell.Status.Hint = $"MIDI Learn: {binding.Kind} #{binding.Number} -> {target.Kind}");
+        {
+            _shell.Nodes.NotifyLearnState(null);
+            _shell.Status.Hint = $"MIDI Learn: {binding.Kind} #{binding.Number} -> {target.Kind}";
+        });
         _session.MidiShellAction = kind => Dispatcher.UIThread.Post(() =>
         {
             switch (kind)
@@ -150,6 +189,28 @@ public sealed partial class MainWindow : Window
 
         SessionDiagnostics diag = _session.GetDiagnostics();
         _shell.UpdateDiagnostics(diag.Capture, diag.Mask, diag.Audio, diag.Midi, diag.Quality, diag.OpenFile);
+    }
+
+    private async Task<string?> PickVideoSourceAsync()
+    {
+        if (_session is null)
+            return null;
+
+        IReadOnlyList<IStorageFile> files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = "Выбрать видеоисточник",
+            AllowMultiple = false,
+            FileTypeFilter = [VideoFileType],
+        }).ConfigureAwait(true);
+
+        if (files.Count == 0)
+            return null;
+
+        string path = files[0].Path.LocalPath;
+        _session.OpenFile(path);
+        RefreshSettingsDiagnostics();
+        _shell.Status.Hint = $"Видео: {Path.GetFileName(path)}";
+        return SceneRenderer.FileSourceId(path);
     }
 
     private async Task OpenVideoFileAsync()
@@ -284,6 +345,17 @@ public sealed partial class MainWindow : Window
 
     private void OnViewportResized(int width, int height) => _session?.RequestResize(width, height);
 
+    private void OnWindowKeyDownTunnel(object? sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Escape || _session?.ControlRouter.PendingLearn is null)
+            return;
+
+        _session.ControlRouter.CancelLearn();
+        _shell.Nodes.NotifyLearnState(null);
+        _shell.Status.Hint = "MIDI Learn отменён";
+        e.Handled = true;
+    }
+
     // [Command] VJ shortcuts (spec §11.4): tap, bank stepping, direct bank pads and the drawer. F9 stays the perf
     // monitor. A focused text or numeric field owns the keyboard, and only an acted-on key is marked handled.
     private void OnKeyDown(object? sender, KeyEventArgs e)
@@ -291,6 +363,7 @@ public sealed partial class MainWindow : Window
         if (e.Key == Key.Escape && _session?.ControlRouter.PendingLearn is not null)
         {
             _session.ControlRouter.CancelLearn();
+            _shell.Nodes.NotifyLearnState(null);
             _shell.Status.Hint = "MIDI Learn отменён";
             e.Handled = true;
             return;

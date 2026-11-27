@@ -69,8 +69,11 @@ public sealed class NodeViewModel : ObservableObject
     /// <summary>True for multi-input merge nodes showing four top input pins.</summary>
     public bool HasMergeInputPorts => Kind == NodeKind.Merge;
 
-    /// <summary>True when <c>⚙</c> has something to show.</summary>
+    /// <summary>True when <c>⚙</c> has catalog effect parameters.</summary>
     public bool HasParams { get; }
+
+    /// <summary>True when <c>⚙</c> or double-click can open an inspector (effects or media sources).</summary>
+    public bool CanInspect => HasParams || Kind == NodeKind.Source;
 
     public ICommand EditParamsCommand { get; }
 

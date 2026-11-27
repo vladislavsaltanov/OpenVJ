@@ -112,6 +112,24 @@ public sealed class NodeCanvasViewModel : ObservableObject
     /// <summary>Wired by the shell when the GPU session is up to enter MIDI Learn for a node or parameter.</summary>
     public Action<ControlTarget>? BeginLearnRequested { get; set; }
 
+    /// <summary>Wired by the shell to abort active MIDI Learn (popup close, Esc, repeat click).</summary>
+    public Action? CancelLearnRequested { get; set; }
+
+    /// <summary>Wired by the shell to inspect active physical MIDI binding for a target.</summary>
+    public Func<ControlTarget, ControlBinding?>? QueryLearnBinding { get; set; }
+
+    /// <summary>Wired by the shell to clear a target's MIDI binding.</summary>
+    public Func<ControlTarget, bool>? UnbindLearnRequested { get; set; }
+
+    /// <summary>Wired by the shell to read the router's currently armed Learn target.</summary>
+    public Func<ControlTarget?>? GetPendingLearn { get; set; }
+
+    /// <summary>Wired by the shell to pick and open a video file, returning its <c>src.file:&lt;path&gt;</c> id.</summary>
+    public Func<Task<string?>>? PickVideoSourceRequested { get; set; }
+
+    /// <summary>[Command] Updates active MIDI Learn badges inside an open parameter sheet.</summary>
+    public void NotifyLearnState(ControlTarget? pending) => Params?.RefreshLearnState(pending, QueryLearnBinding);
+
     /// <summary>Raised on every structural edit with the graph the engine must run next.</summary>
     public event Action<SceneGraph>? SceneChanged;
 
@@ -249,13 +267,119 @@ public sealed class NodeCanvasViewModel : ObservableObject
     {
         ArgumentNullException.ThrowIfNull(node);
 
-        Params = new NodeParamsViewModel(node, Find(node.EffectId), _send, CloseParams, _modulation, BeginLearnRequested);
+        Params = new NodeParamsViewModel(
+            node,
+            Find(node.EffectId),
+            _send,
+            CloseParams,
+            _modulation,
+            BeginLearnRequested,
+            CancelLearnRequested,
+            QueryLearnBinding,
+            UnbindLearnRequested,
+            GetPendingLearn,
+            newId => ChangeSourceNode(node.InstanceId, newId),
+            PickVideoSourceRequested,
+            () => RemoveNodeById(node.InstanceId));
     }
 
     public void CloseParams()
     {
+        CancelLearnRequested?.Invoke();
         _params?.Detach();
         Params = null;
+    }
+
+    /// <summary>[Command] Creates a new media source node at <paramref name="x"/>,<paramref name="y"/>.</summary>
+    public SceneGraph AddSourceNode(string sourceEffectId, double x = double.NaN, double y = double.NaN)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(sourceEffectId);
+        return AddStandaloneNode(NodeKind.Source, sourceEffectId, SceneNode.EmptyParams, x, y);
+    }
+
+    /// <summary>[Command] Creates a new 4-input merge compositor node.</summary>
+    public SceneGraph AddMergeNode(double x = double.NaN, double y = double.NaN)
+    {
+        Dictionary<string, ParamValue> defaults = new(StringComparer.Ordinal)
+        {
+            ["blendMode"] = 0f,
+            ["opacity"] = 1f,
+            ["swapInputs"] = 0f,
+        };
+        return AddStandaloneNode(NodeKind.Merge, "core.merge", defaults, x, y);
+    }
+
+    /// <summary>[Command] Creates a new output sink node.</summary>
+    public SceneGraph AddOutputNode(double x = double.NaN, double y = double.NaN)
+        => AddStandaloneNode(NodeKind.Output, "core.output", SceneNode.EmptyParams, x, y);
+
+    /// <summary>[Command] Replaces a source node's media origin (camera 1, camera 2, or video file).</summary>
+    public bool ChangeSourceNode(string instanceId, string newSourceEffectId)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(instanceId);
+        ArgumentException.ThrowIfNullOrEmpty(newSourceEffectId);
+
+        SceneGraph pinnedBase = PinMissingPositions(_graph);
+        SceneNode[] copy = new SceneNode[pinnedBase.Nodes.Count];
+        bool changed = false;
+        for (int i = 0; i < copy.Length; i++)
+        {
+            SceneNode node = pinnedBase.Nodes[i];
+            if (node.Kind == NodeKind.Source
+                && string.Equals(node.InstanceId, instanceId, StringComparison.Ordinal)
+                && !string.Equals(node.EffectId, newSourceEffectId, StringComparison.Ordinal))
+            {
+                copy[i] = node with { EffectId = newSourceEffectId };
+                changed = true;
+            }
+            else
+            {
+                copy[i] = node;
+            }
+        }
+
+        if (!changed)
+            return false;
+
+        SceneGraph updated = SceneGraph.Create(copy, pinnedBase.Edges);
+        LoadPreservingViewport(updated);
+        SceneChanged?.Invoke(updated);
+        return true;
+    }
+
+    /// <summary>[Command] Removes any node by instance id cleanly without moving siblings.</summary>
+    public bool RemoveNodeById(string instanceId)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(instanceId);
+
+        SceneGraph baseGraph = PinMissingPositions(_graph);
+        SceneGraph updated = SceneEdit.RemoveNode(baseGraph, instanceId);
+        if (ReferenceEquals(updated, _graph) || updated.Nodes.Count == baseGraph.Nodes.Count)
+            return false;
+
+        Select(null);
+        LoadPreservingViewport(updated);
+        SceneChanged?.Invoke(updated);
+        return true;
+    }
+
+    private SceneGraph AddStandaloneNode(NodeKind kind, string effectId, IReadOnlyDictionary<string, ParamValue> parameters,
+        double x, double y)
+    {
+        SceneGraph baseGraph = PinMissingPositions(_graph);
+        double px = double.IsFinite(x) ? Math.Max(0d, x - NodeWidth / 2d) : Padding;
+        double py = double.IsFinite(y) ? Math.Max(0d, y - NodeHeight / 2d) : Padding;
+        SceneNode added = new(NextInstanceId(), kind, effectId, Enabled: true, parameters, new CanvasPosition((float)px, (float)py));
+
+        SceneNode[] nextNodes = new SceneNode[baseGraph.Nodes.Count + 1];
+        for (int i = 0; i < baseGraph.Nodes.Count; i++)
+            nextNodes[i] = baseGraph.Nodes[i];
+        nextNodes[^1] = added;
+
+        SceneGraph updated = SceneGraph.Create(nextNodes, baseGraph.Edges);
+        LoadPreservingViewport(updated);
+        SceneChanged?.Invoke(updated);
+        return updated;
     }
 
     /// <summary>

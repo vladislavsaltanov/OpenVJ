@@ -9,21 +9,27 @@ using OpenVJ.Plugin.Contract;
 namespace OpenVJ.Desktop.Ui;
 
 /// <summary>
-/// The <c>⚙</c> popover for one node: one control per declared parameter, in declaration order. Auto-driven params
-/// are written by the engine every frame, so they are filtered out here (they would fight the user); Texture and
-/// Curve declarations carry no uniform slot and get their editor in a later slice.
-/// <para>
-/// Built fresh every time the popover opens, so the modulation lanes below it are seeded from the routes the deck
-/// runs at that moment instead of from a stale copy.
-/// </para>
+/// The <c>⚙</c> popover for one node: shows declared effect parameters plus modulation lanes, or media source
+/// switcher controls when inspecting a <see cref="NodeKind.Source"/> node, as well as MIDI Learn / Unbind.
 /// </summary>
 public sealed class NodeParamsViewModel : ObservableObject
 {
     private readonly ModulationViewModel? _modulation;
+    private readonly Action<ControlTarget>? _beginLearn;
+    private readonly Action? _cancelLearn;
+    private readonly Func<ControlTarget, ControlBinding?>? _queryBinding;
+    private readonly Func<ControlTarget, bool>? _unbind;
+    private readonly ControlTarget _bypassTarget;
     private Action? _onModRoutesChanged;
+    private bool _isBypassLearning;
+    private bool _hasBypassBinding;
+    private string _bypassLearnText = "MIDI";
 
     public NodeParamsViewModel(NodeViewModel node, IEffect? effect, Action<FrameCommand> send, Action close,
-        ModulationViewModel? modulation = null, Action<ControlTarget>? beginLearn = null)
+        ModulationViewModel? modulation = null, Action<ControlTarget>? beginLearn = null,
+        Action? cancelLearn = null, Func<ControlTarget, ControlBinding?>? queryBinding = null,
+        Func<ControlTarget, bool>? unbind = null, Func<ControlTarget?>? getPendingLearn = null,
+        Action<string>? changeSource = null, Func<Task<string?>>? pickVideo = null, Action? deleteNode = null)
     {
         ArgumentNullException.ThrowIfNull(node);
         ArgumentNullException.ThrowIfNull(send);
@@ -33,15 +39,54 @@ public sealed class NodeParamsViewModel : ObservableObject
         CloseCommand = new RelayCommand(close);
         Modulation = modulation;
         _modulation = modulation;
+        _beginLearn = beginLearn;
+        _cancelLearn = cancelLearn;
+        _queryBinding = queryBinding;
+        _unbind = unbind;
+        _bypassTarget = new ControlTarget(ControlTargetKind.NodeBypass, node.InstanceId);
+
         if (modulation is not null)
         {
             _onModRoutesChanged = () => OnPropertyChanged(nameof(HasSources));
             modulation.RoutesChanged += _onModRoutesChanged;
         }
+
         HasLearn = beginLearn is not null;
-        LearnBypassCommand = beginLearn is null
-            ? new RelayCommand(() => { })
-            : new RelayCommand(() => beginLearn(new ControlTarget(ControlTargetKind.NodeBypass, node.InstanceId)));
+        LearnBypassCommand = new RelayCommand(ToggleBypassLearn);
+        UnbindBypassCommand = new RelayCommand(UnbindBypass);
+
+        IsSourceNode = node.Kind == NodeKind.Source && changeSource is not null;
+        CanDeleteNode = deleteNode is not null;
+        DeleteNodeCommand = new RelayCommand(() =>
+        {
+            close();
+            deleteNode?.Invoke();
+        });
+        SelectCamera1Command = new RelayCommand(() =>
+        {
+            if (changeSource is null)
+                return;
+            changeSource("src.camera.1");
+            close();
+        });
+        SelectCamera2Command = new RelayCommand(() =>
+        {
+            if (changeSource is null)
+                return;
+            changeSource("src.camera.bg");
+            close();
+        });
+        SelectVideoFileCommand = new RelayCommand(async () =>
+        {
+            if (pickVideo is null || changeSource is null)
+                return;
+            string? sourceId = await pickVideo().ConfigureAwait(true);
+            if (!string.IsNullOrEmpty(sourceId))
+            {
+                changeSource(sourceId);
+                close();
+            }
+        });
 
         List<ParamViewModel> parameters = new();
         if (effect is not null)
@@ -57,11 +102,12 @@ public sealed class NodeParamsViewModel : ObservableObject
                     ParamModViewModel? mod = modulation is not null && declaration.Type == ParamType.Float
                         ? modulation.ForParam(address, declaration.Title)
                         : null;
-                    Action? learnAction = beginLearn is null || declaration.Type is ParamType.Vec2 or ParamType.Vec3 or ParamType.Color
+                    ControlTarget? target = beginLearn is null || declaration.Type is ParamType.Vec2 or ParamType.Vec3 or ParamType.Color
                         ? null
-                        : () => beginLearn(new ControlTarget(ControlTargetKind.NodeParam, node.InstanceId, declaration.Id, 0));
+                        : new ControlTarget(ControlTargetKind.NodeParam, node.InstanceId, declaration.Id, 0);
                     parameters.Add(ParamViewModel.Create(
-                        node.Slot, slot, declaration, node.Params, send, mod, modulation, address, learnAction));
+                        node.Slot, slot, declaration, node.Params, send, mod, modulation, address,
+                        target, beginLearn, cancelLearn, unbind));
                 }
 
                 slot += width; // auto-driven slots stay addressable even though they have no control
@@ -70,17 +116,16 @@ public sealed class NodeParamsViewModel : ObservableObject
 
         Params = parameters;
         HasParams = parameters.Count > 0;
-        Hint = effect is null
-            ? "У этого узла нет параметров"
-            : HasParams ? string.Empty : "Нет редактируемых параметров";
+        Hint = IsSourceNode || HasParams
+            ? string.Empty
+            : (effect is null ? "У этого узла нет параметров" : "Нет редактируемых параметров");
+
+        RefreshLearnState(getPendingLearn?.Invoke(), queryBinding);
     }
 
-    /// <summary>The deck's modulation table, shared with the popover so sources can be edited where they are used.</summary>
     public ModulationViewModel? Modulation { get; }
 
-    /// <summary>[Query] Shared sources of this deck; an empty list means every parameter runs on its base value.</summary>
-    public ObservableCollection<ModSourceViewModel> Sources
-        => Modulation?.Sources ?? EmptySources;
+    public ObservableCollection<ModSourceViewModel> Sources => Modulation?.Sources ?? EmptySources;
 
     public bool HasSources => Sources.Count > 0;
 
@@ -94,7 +139,10 @@ public sealed class NodeParamsViewModel : ObservableObject
 
     public bool HasParams { get; }
 
-    /// <summary>Why the popover is empty; empty string when there are controls.</summary>
+    public bool IsSourceNode { get; }
+
+    public bool CanDeleteNode { get; }
+
     public string Hint { get; }
 
     public bool HasHint => Hint.Length > 0;
@@ -103,7 +151,80 @@ public sealed class NodeParamsViewModel : ObservableObject
 
     public ICommand LearnBypassCommand { get; }
 
+    public ICommand UnbindBypassCommand { get; }
+
+    public ICommand SelectCamera1Command { get; }
+
+    public ICommand SelectCamera2Command { get; }
+
+    public ICommand SelectVideoFileCommand { get; }
+
+    public ICommand DeleteNodeCommand { get; }
+
     public bool HasLearn { get; }
+
+    public bool IsBypassLearning
+    {
+        get => _isBypassLearning;
+        private set => SetProperty(ref _isBypassLearning, value);
+    }
+
+    public bool HasBypassBinding
+    {
+        get => _hasBypassBinding;
+        private set => SetProperty(ref _hasBypassBinding, value);
+    }
+
+    public string BypassLearnText
+    {
+        get => _bypassLearnText;
+        private set => SetProperty(ref _bypassLearnText, value);
+    }
+
+    /// <summary>[Command] Refreshes Learn/bound indicators for bypass and all parameter controls.</summary>
+    public void RefreshLearnState(ControlTarget? pending, Func<ControlTarget, ControlBinding?>? queryBinding = null)
+    {
+        Func<ControlTarget, ControlBinding?>? query = queryBinding ?? _queryBinding;
+        bool waitingBypass = pending is { } active && active == _bypassTarget;
+        ControlBinding? boundBypass = query?.Invoke(_bypassTarget);
+        IsBypassLearning = waitingBypass;
+        HasBypassBinding = boundBypass is not null;
+        BypassLearnText = FormatLearnLabel(waitingBypass, boundBypass);
+
+        for (int i = 0; i < Params.Count; i++)
+            Params[i].RefreshLearnState(pending, query);
+    }
+
+    private void ToggleBypassLearn()
+    {
+        if (_beginLearn is null)
+            return;
+
+        if (IsBypassLearning)
+        {
+            _cancelLearn?.Invoke();
+            RefreshLearnState(null);
+            return;
+        }
+
+        _beginLearn(_bypassTarget);
+        RefreshLearnState(_bypassTarget);
+    }
+
+    private void UnbindBypass()
+    {
+        if (_unbind?.Invoke(_bypassTarget) == true)
+            RefreshLearnState(null);
+    }
+
+    internal static string FormatLearnLabel(bool learning, ControlBinding? binding)
+    {
+        if (learning)
+            return "Ждёт...";
+        if (binding is null)
+            return "MIDI";
+        return binding.Kind == MidiKind.ControlChange ? $"CC #{binding.Number}" : $"{binding.Kind} #{binding.Number}";
+    }
 
     internal void Detach()
     {
@@ -124,8 +245,7 @@ public sealed class NodeParamsViewModel : ObservableObject
 
 /// <summary>
 /// One declared parameter as a control: slider for Float, ComboBox for Enum, CheckBox for Toggle and labelled numeric
-/// fields for Vec2/Vec3/Color. Every edit is a <see cref="CommandKind.SetParam"/> command, so the render thread owns
-/// the apply point.
+/// fields for Vec2/Vec3/Color.
 /// </summary>
 public sealed class ParamViewModel : ObservableObject
 {
@@ -134,20 +254,32 @@ public sealed class ParamViewModel : ObservableObject
     private readonly int _slot;
     private readonly float _min;
     private readonly float _max;
+    private readonly ControlTarget? _learnTarget;
+    private readonly Action<ControlTarget>? _beginLearn;
+    private readonly Action? _cancelLearn;
+    private readonly Func<ControlTarget, bool>? _unbind;
     private double _value;
     private int _selectedIndex;
     private bool _isChecked;
+    private bool _isLearning;
+    private bool _hasBinding;
+    private string _learnText = "MIDI";
 
     private ParamViewModel(int nodeSlot, int slot, EffectParam declaration, ParamValue current,
         Action<FrameCommand> send, ParamModViewModel? mod, ModulationViewModel? modulation, string? address,
-        Action? learn)
+        ControlTarget? learnTarget, Action<ControlTarget>? beginLearn, Action? cancelLearn, Func<ControlTarget, bool>? unbind)
     {
         _send = send;
         _nodeSlot = nodeSlot;
         _slot = slot;
         Mod = mod;
-        HasLearn = learn is not null;
-        LearnCommand = learn is null ? new RelayCommand(() => { }) : new RelayCommand(learn);
+        _learnTarget = learnTarget;
+        _beginLearn = beginLearn;
+        _cancelLearn = cancelLearn;
+        _unbind = unbind;
+        HasLearn = learnTarget is not null && beginLearn is not null;
+        LearnCommand = new RelayCommand(ToggleLearn);
+        UnbindCommand = new RelayCommand(Unbind);
 
         Title = declaration.Title;
         Type = declaration.Type;
@@ -185,7 +317,6 @@ public sealed class ParamViewModel : ObservableObject
 
     public IReadOnlyList<ParamComponentViewModel> Components { get; }
 
-    /// <summary>Modulation lane of this parameter, null when it has none (non-Float, or no deck table wired).</summary>
     public ParamModViewModel? Mod { get; }
 
     public bool HasMod => Mod is not null;
@@ -194,7 +325,60 @@ public sealed class ParamViewModel : ObservableObject
 
     public ICommand LearnCommand { get; }
 
-    /// <summary>Slider value; the number next to it is <see cref="ValueText"/>.</summary>
+    public ICommand UnbindCommand { get; }
+
+    public bool IsLearning
+    {
+        get => _isLearning;
+        private set => SetProperty(ref _isLearning, value);
+    }
+
+    public bool HasBinding
+    {
+        get => _hasBinding;
+        private set => SetProperty(ref _hasBinding, value);
+    }
+
+    public string LearnText
+    {
+        get => _learnText;
+        private set => SetProperty(ref _learnText, value);
+    }
+
+    public void RefreshLearnState(ControlTarget? pending, Func<ControlTarget, ControlBinding?>? queryBinding)
+    {
+        if (_learnTarget is not { } target)
+            return;
+
+        bool waiting = pending is { } active && active == target;
+        ControlBinding? binding = queryBinding?.Invoke(target);
+        IsLearning = waiting;
+        HasBinding = binding is not null;
+        LearnText = NodeParamsViewModel.FormatLearnLabel(waiting, binding);
+    }
+
+    private void ToggleLearn()
+    {
+        if (_learnTarget is not { } target || _beginLearn is null)
+            return;
+
+        if (IsLearning)
+        {
+            _cancelLearn?.Invoke();
+            RefreshLearnState(null, null);
+            return;
+        }
+
+        _beginLearn(target);
+        RefreshLearnState(target, null);
+    }
+
+    private void Unbind()
+    {
+        if (_learnTarget is { } target && _unbind?.Invoke(target) == true)
+            RefreshLearnState(null, null);
+    }
+
     public double Value
     {
         get => _value;
@@ -211,7 +395,6 @@ public sealed class ParamViewModel : ObservableObject
 
     public string ValueText => ParamFormat.Scalar(_value, Step);
 
-    /// <summary>Enum option index; the wire value is <c>Min + index</c>, the encoding the catalog declares.</summary>
     public int SelectedIndex
     {
         get => _selectedIndex;
@@ -237,14 +420,11 @@ public sealed class ParamViewModel : ObservableObject
         }
     }
 
-    /// <summary>
-    /// [Query] Builds the control for one declaration, seeded from the node's override or the declared default, at
-    /// the declaration's flattened slot so a vector component is addressable on its own.
-    /// </summary>
     public static ParamViewModel Create(int nodeSlot, int slot, EffectParam declaration,
         IReadOnlyDictionary<string, ParamValue> overrides, Action<FrameCommand> send,
         ParamModViewModel? mod = null, ModulationViewModel? modulation = null, string? address = null,
-        Action? learn = null)
+        ControlTarget? learnTarget = null, Action<ControlTarget>? beginLearn = null,
+        Action? cancelLearn = null, Func<ControlTarget, bool>? unbind = null)
     {
         ArgumentNullException.ThrowIfNull(declaration);
         ArgumentNullException.ThrowIfNull(send);
@@ -252,10 +432,17 @@ public sealed class ParamViewModel : ObservableObject
         ParamValue current = overrides is not null && overrides.TryGetValue(declaration.Id, out ParamValue stored)
             ? stored
             : ParamLayout.ToParamValue(declaration.Default);
-        return new ParamViewModel(nodeSlot, slot, declaration, current, send, mod, modulation, address, learn);
+        return new ParamViewModel(nodeSlot, slot, declaration, current, send, mod, modulation, address,
+            learnTarget, beginLearn, cancelLearn, unbind);
     }
 
-    /// <summary>[Query] Option labels: the blend-mode enum by name where the contract defines it, ordinal otherwise.</summary>
+    public static ParamViewModel Create(int nodeSlot, int slot, EffectParam declaration,
+        IReadOnlyDictionary<string, ParamValue> overrides, Action<FrameCommand> send,
+        ParamModViewModel? mod, ModulationViewModel? modulation, string? address, Action? learn)
+        => Create(nodeSlot, slot, declaration, overrides, send, mod, modulation, address,
+            learn is null ? null : new ControlTarget(ControlTargetKind.NodeParam, string.Empty, declaration.Id, 0),
+            learn is null ? null : _ => learn(), null, null);
+
     public static IReadOnlyList<string> EnumOptions(EffectParam declaration)
     {
         ArgumentNullException.ThrowIfNull(declaration);
@@ -274,7 +461,6 @@ public sealed class ParamViewModel : ObservableObject
         return options;
     }
 
-    /// <summary>[Query] Declared option count, clamped: an Enum with a wild range still renders a usable list.</summary>
     private static int EnumCount(EffectParam declaration)
         => Math.Clamp((int)MathF.Round(MathF.Abs(declaration.Max - declaration.Min)) + 1, 1, 16);
 
@@ -304,10 +490,7 @@ public sealed class ParamViewModel : ObservableObject
     }
 }
 
-/// <summary>
-/// One labelled numeric field of a vector parameter. Invalid text is ignored rather than reported: a half-typed
-/// number must not throw on the UI thread, and the engine clamps the accepted value anyway.
-/// </summary>
+/// <summary>One labelled numeric field of a vector parameter.</summary>
 public sealed class ParamComponentViewModel : ObservableObject
 {
     private readonly Action<FrameCommand> _send;
@@ -328,7 +511,6 @@ public sealed class ParamComponentViewModel : ObservableObject
 
     public string Label { get; }
 
-    /// <summary>Per-component modulation lane, null when no deck table is wired.</summary>
     public ParamModViewModel? Mod { get; }
 
     public bool HasMod => Mod is not null;

@@ -113,7 +113,7 @@ public sealed partial class NodeCanvas : UserControl
         e.Handled = true;
     }
 
-    /// <summary>[Command] Middle mouse or empty LMB pans; right-click on a cable cuts it.</summary>
+    /// <summary>[Command] Middle mouse or empty LMB pans; right-click cuts a cable or opens Add Node menu.</summary>
     private void OnViewportPressed(object? sender, PointerPressedEventArgs e)
     {
         if (e.Handled)
@@ -121,7 +121,7 @@ public sealed partial class NodeCanvas : UserControl
 
         Viewport.Focus();
         PointerPointProperties props = e.GetCurrentPoint(Viewport).Properties;
-        if (props.IsRightButtonPressed && CardOf(e.Source) is null && Model is { } model)
+        if (props.IsRightButtonPressed && CardOf(e.Source) is null && !IsHudButton(e.Source) && Model is { } model)
         {
             Point screen = e.GetPosition(Viewport);
             (double x, double y) = model.ScreenToScene(screen.X, screen.Y);
@@ -131,6 +131,10 @@ public sealed partial class NodeCanvas : UserControl
                 e.Handled = true;
                 return;
             }
+
+            OpenAddNodeMenu(Viewport, x, y, showAtPointer: true);
+            e.Handled = true;
+            return;
         }
 
         bool middle = props.IsMiddleButtonPressed;
@@ -257,6 +261,57 @@ public sealed partial class NodeCanvas : UserControl
         _panPointer = null;
         if (pointer is not null && ReferenceEquals(pointer.Captured, Viewport))
             pointer.Capture(null);
+    }
+
+    private void OnAddNodeClicked(object? sender, RoutedEventArgs e)
+    {
+        if (Model is not { } model || sender is not Avalonia.Controls.Control anchor)
+            return;
+
+        (double cx, double cy) = model.ScreenToScene(Viewport.Bounds.Width * 0.5, Viewport.Bounds.Height * 0.35);
+        OpenAddNodeMenu(anchor, cx, cy, showAtPointer: false);
+    }
+
+    private void OpenAddNodeMenu(Avalonia.Controls.Control target, double sceneX, double sceneY, bool showAtPointer)
+    {
+        if (Model is not { } model)
+            return;
+
+        MenuItem cam1 = new() { Header = "Медиа: Камера 1" };
+        cam1.Click += (_, _) => model.AddSourceNode("src.camera.1", sceneX, sceneY);
+
+        MenuItem cam2 = new() { Header = "Медиа: Камера 2 (фон)" };
+        cam2.Click += (_, _) => model.AddSourceNode("src.camera.bg", sceneX, sceneY);
+
+        MenuItem video = new() { Header = "Медиа: Видеофайл..." };
+        video.Click += async (_, _) =>
+        {
+            if (model.PickVideoSourceRequested is null)
+                return;
+            string? sourceId = await model.PickVideoSourceRequested().ConfigureAwait(true);
+            if (!string.IsNullOrEmpty(sourceId))
+                model.AddSourceNode(sourceId, sceneX, sceneY);
+        };
+
+        MenuItem merge = new() { Header = "Композитинг: Объединение (Merge)" };
+        merge.Click += (_, _) => model.AddMergeNode(sceneX, sceneY);
+
+        MenuItem output = new() { Header = "Выход: Output" };
+        output.Click += (_, _) => model.AddOutputNode(sceneX, sceneY);
+
+        MenuFlyout flyout = new()
+        {
+            Items =
+            {
+                cam1,
+                cam2,
+                video,
+                new Separator(),
+                merge,
+                output,
+            },
+        };
+        flyout.ShowAt(target, showAtPointer);
     }
 
     private void OnFitClicked(object? sender, RoutedEventArgs e)

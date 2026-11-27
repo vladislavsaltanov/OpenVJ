@@ -61,7 +61,7 @@ public sealed partial class NodeCard : UserControl
         canvasControl.SurfaceElement.Focus();
         canvas.Select(node);
 
-        if (e.ClickCount == 2 && node.HasParams)
+        if (e.ClickCount == 2 && node.CanInspect)
         {
             node.EditParamsCommand.Execute(null);
             e.Handled = true;
