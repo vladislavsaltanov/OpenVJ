@@ -75,8 +75,8 @@ public sealed partial class MfH264SinkWriter : IDisposable
     public string? FirstFailure { get; private set; }
 
     /// <summary>
-    /// [Command] Creates the writer, adds the H.264 stream and starts writing. Any HRESULT failure surfaces as a
-    /// <see cref="COMException"/>: the caller reports it and keeps rendering (degrade, never fail).
+    /// [Command] Creates the writer, adds the H.264 stream and starts writing on an MTA thread (the UI thread
+    /// is STA, and IMFSinkWriter calls fail across STA/MTA when frames arrive from the MTA render thread).
     /// </summary>
     public void Start()
     {
@@ -84,6 +84,15 @@ public sealed partial class MfH264SinkWriter : IDisposable
         if (_writer is not null)
             throw new InvalidOperationException("The sink writer is already started.");
 
+        string? directory = Path.GetDirectoryName(_path);
+        if (!string.IsNullOrEmpty(directory))
+            Directory.CreateDirectory(directory);
+
+        RunOnMta(StartCore);
+    }
+
+    private void StartCore()
+    {
         IMFSinkWriter? writer = null;
         bool mediaFoundationStarted = false;
         bool started = false;
@@ -180,34 +189,36 @@ public sealed partial class MfH264SinkWriter : IDisposable
     }
 
     /// <summary>
-    /// [Command] Finalizes the movie so the MP4 index is written, then releases the writer. Idempotent, and safe
-    /// before Start. A Finalize failure is traced: the file is already unusable, and Dispose must not throw.
+    /// [Command] Finalizes the movie so the MP4 index is written, then releases the writer on an MTA thread.
+    /// Idempotent, and safe before Start. A Finalize failure is traced and stored in <see cref="FinalizeFailure"/>.
     /// </summary>
     public void Stop()
     {
         IMFSinkWriter? writer = _writer;
         _writer = null;
-        if (writer is null)
+        bool releaseMf = _mediaFoundationStarted;
+        _mediaFoundationStarted = false;
+        if (writer is null && !releaseMf)
             return;
 
-        try
+        RunOnMta(() =>
         {
-            writer.Finalize();
-        }
-        catch (Exception failure)
-        {
-            FinalizeFailure = $"{failure.GetType().Name}: {failure.Message}";
-            Trace.WriteLine($"[encode] finalize failed: {FinalizeFailure}");
-        }
-        finally
-        {
-            ReleaseCom(writer);
-            if (_mediaFoundationStarted)
+            try
             {
-                _mediaFoundationStarted = false;
-                PInvoke.MFShutdown();
+                writer?.Finalize();
             }
-        }
+            catch (Exception failure)
+            {
+                FinalizeFailure = $"{failure.GetType().Name}: {failure.Message}";
+                Trace.WriteLine($"[encode] finalize failed: {FinalizeFailure}");
+            }
+            finally
+            {
+                ReleaseCom(writer);
+                if (releaseMf)
+                    PInvoke.MFShutdown();
+            }
+        });
     }
 
     public void Dispose()
@@ -217,12 +228,32 @@ public sealed partial class MfH264SinkWriter : IDisposable
         _disposed = true;
 
         Stop(); // Finalize first: the writer is only released once the index is on disk
+    }
 
-        if (_mediaFoundationStarted)
+    // [Command] Guarantees Media Foundation COM creation and Finalize run inside MTA even when toggled from STA UI.
+    private static void RunOnMta(Action action)
+    {
+        if (Thread.CurrentThread.GetApartmentState() == ApartmentState.MTA)
         {
-            _mediaFoundationStarted = false;
-            PInvoke.MFShutdown();
+            action();
+            return;
         }
+
+        Exception? captured = null;
+        Thread worker = new(() =>
+        {
+            try { action(); }
+            catch (Exception failure) { captured = failure; }
+        })
+        {
+            IsBackground = true,
+            Name = "OpenVJ MF sink writer MTA",
+        };
+        worker.SetApartmentState(ApartmentState.MTA);
+        worker.Start();
+        worker.Join();
+        if (captured is not null)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(captured).Throw();
     }
 
     /// <summary>

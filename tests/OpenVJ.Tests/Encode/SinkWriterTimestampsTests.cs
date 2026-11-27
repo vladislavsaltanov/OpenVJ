@@ -53,4 +53,126 @@ public sealed class SinkWriterTimestampsTests
         {
             MfH264SinkWriter.TimestampHns(-1, 60);
         });
+
+    [Fact]
+    public void StartFromStaThread_WriteFromMtaThread_ProducesNonEmptyMp4()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        string path = Path.Combine(Path.GetTempPath(), $"openvj-rec-{Guid.NewGuid():N}.mp4");
+        Exception? staError = null;
+        MfH264SinkWriter? writer = null;
+        try
+        {
+            RunOnThread(ApartmentState.STA, () =>
+            {
+                try
+                {
+                    writer = new MfH264SinkWriter(path, 64, 64, fps: 30);
+                    writer.Start();
+                }
+                catch (Exception ex)
+                {
+                    staError = ex;
+                }
+            });
+            Assert.Null(staError);
+            Assert.NotNull(writer);
+
+            byte[] frame = new byte[64 * 64 * 4];
+            RunOnThread(ApartmentState.MTA, () =>
+            {
+                for (int i = 0; i < 15; i++)
+                    writer!.WriteFrame(frame, 64 * 4, MfH264SinkWriter.TimestampHns(i, 30));
+            });
+
+            RunOnThread(ApartmentState.STA, () => writer!.Stop());
+
+            Assert.Null(writer!.FirstFailure);
+            Assert.Null(writer.FinalizeFailure);
+            Assert.Equal(15, writer.FramesWritten);
+            Assert.Equal(0, writer.WriteFailures);
+            Assert.True(new FileInfo(path).Length > 0);
+        }
+        finally
+        {
+            writer?.Dispose();
+            if (File.Exists(path))
+                File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void StartFromPersistentStaThread_WriteFromMtaThread_ProducesNonEmptyMp4()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        string path = Path.Combine(Path.GetTempPath(), $"openvj-sta-persist-{Guid.NewGuid():N}.mp4");
+        MfH264SinkWriter? writer = null;
+        using ManualResetEventSlim started = new(false);
+        using ManualResetEventSlim writeDone = new(false);
+        Exception? staError = null;
+        try
+        {
+            Thread sta = new(() =>
+            {
+                try
+                {
+                    writer = new MfH264SinkWriter(path, 64, 64, fps: 30);
+                    writer.Start();
+                    started.Set();
+                    writeDone.Wait();
+                    writer.Stop();
+                }
+                catch (Exception ex)
+                {
+                    staError = ex;
+                    started.Set();
+                }
+            });
+            sta.SetApartmentState(ApartmentState.STA);
+            sta.Start();
+            started.Wait();
+            Assert.Null(staError);
+
+            byte[] frame = new byte[64 * 64 * 4];
+            RunOnThread(ApartmentState.MTA, () =>
+            {
+                for (int i = 0; i < 15; i++)
+                    writer!.WriteFrame(frame, 64 * 4, MfH264SinkWriter.TimestampHns(i, 30));
+            });
+            writeDone.Set();
+            sta.Join();
+
+            Assert.Null(staError);
+            Assert.Null(writer!.FirstFailure);
+            Assert.Null(writer.FinalizeFailure);
+            Assert.Equal(15, writer.FramesWritten);
+            Assert.Equal(0, writer.WriteFailures);
+            Assert.True(new FileInfo(path).Length > 0);
+        }
+        finally
+        {
+            writer?.Dispose();
+            if (File.Exists(path))
+                File.Delete(path);
+        }
+    }
+
+    private static void RunOnThread(ApartmentState apartment, Action action)
+    {
+        Exception? failure = null;
+        Thread thread = new(() =>
+        {
+            try { action(); }
+            catch (Exception ex) { failure = ex; }
+        });
+        thread.SetApartmentState(apartment);
+        thread.Start();
+        thread.Join();
+        if (failure is not null)
+            throw new AggregateException(failure);
+    }
 }

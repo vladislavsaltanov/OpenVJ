@@ -107,6 +107,9 @@ public sealed class ShellViewModel : ObservableObject
     /// </summary>
     public Func<string?>? RecordToggle { get; set; }
 
+    /// <summary>[Query] Summary of the last finalized recording or error shown in the status bar on stop.</summary>
+    public Func<string?>? RecordStopSummary { get; set; }
+
     public bool IsRecording
     {
         get => _isRecording;
@@ -411,7 +414,9 @@ public sealed class ShellViewModel : ObservableObject
         {
             string? path = RecordToggle();
             IsRecording = path is not null;
-            Status.Hint = path is null ? "Запись остановлена" : "Запись: " + path;
+            Status.Hint = path is null
+                ? (RecordStopSummary?.Invoke() is { Length: > 0 } summary ? summary : "Запись остановлена")
+                : "Запись: " + path;
         }
         catch (Exception exception)
         {

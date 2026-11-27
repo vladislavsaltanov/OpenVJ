@@ -58,6 +58,7 @@ internal sealed class ViewportSession : IDisposable
     private readonly EffectRegistry _registry;
     private readonly RenderLoop _loop;
     private string _target = string.Empty;
+    private string _lastRecordingSummary = string.Empty;
     private bool _disposed;
 
     public ViewportSession(nint childHwnd, int width, int height, Action<FrameMetrics> onMetrics)
@@ -312,6 +313,12 @@ internal sealed class ViewportSession : IDisposable
         // The viewport is 1x1 until Avalonia lays it out; encoding that would either fail in MF or record a speck.
         if (_swapchain.Width < 16 || _swapchain.Height < 16)
             throw new InvalidOperationException("Виджет ещё не разложен: запись можно начать после первого кадра.");
+        if (!offlineTimestamps && _loop.Paused)
+            throw new InvalidOperationException("Снимите рендер с паузы перед началом записи.");
+
+        string? directory = Path.GetDirectoryName(target);
+        if (!string.IsNullOrEmpty(directory))
+            Directory.CreateDirectory(directory);
 
         // H.264 4:2:0 halves chroma on both axes, so an odd viewport side is cropped by one pixel; the encoder is
         // created for the even geometry and the copy subresource follows it.
@@ -379,6 +386,9 @@ internal sealed class ViewportSession : IDisposable
         return target;
     }
 
+    /// <summary>[Query] Summary of the most recent finalized recording for the UI status bar.</summary>
+    public string LastRecordingSummary => _lastRecordingSummary;
+
     /// <summary>[Command] Finalizes the MP4 and releases the encoder surfaces; safe to call when idle.</summary>
     public void StopRecording()
     {
@@ -388,7 +398,12 @@ internal sealed class ViewportSession : IDisposable
         _loop.StopRecording();
         lock (_recordGate)
         {
+            long written = _writer.FramesWritten;
+            string? failure = _writer.FinalizeFailure ?? _writer.FirstFailure;
+            string path = _target;
             _writer.Stop();
+            failure ??= _writer.FinalizeFailure ?? _writer.FirstFailure;
+            written = Math.Max(written, _writer.FramesWritten);
             _writer.Dispose();
             _writer = null;
             _backend.ReleaseTexture(_encoderTexture);
@@ -401,6 +416,13 @@ internal sealed class ViewportSession : IDisposable
             if (_cpuFrameHandle.IsAllocated)
                 _cpuFrameHandle.Free();
             _cpuFrame = null;
+
+            long size = File.Exists(path) ? new FileInfo(path).Length : 0;
+            _lastRecordingSummary = failure is not null
+                ? $"Ошибка записи: {failure}"
+                : (written == 0 || size == 0
+                    ? "Запись пуста (0 кадров)"
+                    : $"Сохранено ({written} к., {size / 1024} КБ): {path}");
         }
     }
 

@@ -84,6 +84,7 @@ public sealed partial class MainWindow : Window
 
             return _session.StartRecording();
         };
+        _shell.RecordStopSummary = () => _session?.LastRecordingSummary;
 
         // Offline render: the session drives the headless pass and reports frames; the shell shows them in the status row.
         _shell.RenderRequested = async onProgress =>
