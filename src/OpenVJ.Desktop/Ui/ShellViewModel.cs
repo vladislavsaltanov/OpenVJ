@@ -18,6 +18,12 @@ public sealed class ShellViewModel : ObservableObject
     private bool _isRendering;
     private bool _isSettingsOpen;
     private bool _autoDegradeEnabled = true;
+    private bool _hasVideo;
+    private bool _videoPaused;
+    private double _videoPositionSeconds;
+    private double _videoDurationSeconds;
+    private bool _isVideoScrubbing;
+    private bool _suppressVideoSeek;
     private string _diagCapture = "—";
     private string _diagMask = "—";
     private string _diagAudio = "—";
@@ -53,6 +59,8 @@ public sealed class ShellViewModel : ObservableObject
         CloseSettingsCommand = new RelayCommand(() => IsSettingsOpen = false);
         OpenVideoFileCommand = new RelayCommand(OpenVideoFileNow);
         CloseVideoFileCommand = new RelayCommand(CloseVideoFileNow);
+        ToggleVideoPlayPauseCommand = new RelayCommand(ToggleVideoPlayPauseNow);
+        RestartVideoCommand = new RelayCommand(RestartVideoNow);
         SaveMidiMapCommand = new RelayCommand(SaveMidiMapNow);
         LoadMidiMapCommand = new RelayCommand(LoadMidiMapNow);
         MultiviewCommand = new RelayCommand(() => Status.Hint = "Вид мультивхода: фаза 2 (PGM/PST)");
@@ -150,6 +158,103 @@ public sealed class ShellViewModel : ObservableObject
     public Func<Task>? OpenVideoFileRequested { get; set; }
 
     public Action? CloseVideoFileRequested { get; set; }
+
+    public Action? ToggleVideoPlayPauseRequested { get; set; }
+
+    public Action? RestartVideoRequested { get; set; }
+
+    public Action<double>? SeekVideoRequested { get; set; }
+
+    public ICommand ToggleVideoPlayPauseCommand { get; }
+
+    public ICommand RestartVideoCommand { get; }
+
+    public bool HasVideo
+    {
+        get => _hasVideo;
+        private set => SetProperty(ref _hasVideo, value);
+    }
+
+    public bool VideoPaused
+    {
+        get => _videoPaused;
+        private set
+        {
+            if (!SetProperty(ref _videoPaused, value))
+                return;
+
+            OnPropertyChanged(nameof(VideoPlayPauseLabel));
+            OnPropertyChanged(nameof(IsVideoPlaying));
+        }
+    }
+
+    public bool IsVideoPlaying => !_videoPaused;
+
+    public string VideoPlayPauseLabel => _videoPaused ? "▶ Старт" : "⏸ Пауза";
+
+    public double VideoDurationSeconds
+    {
+        get => _videoDurationSeconds;
+        private set
+        {
+            if (SetProperty(ref _videoDurationSeconds, value))
+            {
+                OnPropertyChanged(nameof(VideoSliderMaximum));
+                OnPropertyChanged(nameof(VideoTimeText));
+            }
+        }
+    }
+
+    // Avalonia Slider requires Maximum > Minimum to stay interactive before stream duration arrives.
+    public double VideoSliderMaximum => Math.Max(0.1d, _videoDurationSeconds);
+
+    public double VideoPositionSeconds
+    {
+        get => _videoPositionSeconds;
+        set
+        {
+            double clamped = double.IsFinite(value) ? Math.Clamp(value, 0d, VideoSliderMaximum) : 0d;
+            if (!SetProperty(ref _videoPositionSeconds, clamped))
+                return;
+
+            OnPropertyChanged(nameof(VideoTimeText));
+            if (!_suppressVideoSeek)
+                SeekVideoRequested?.Invoke(clamped);
+        }
+    }
+
+    public string VideoTimeText => $"{FormatVideoTime(_videoPositionSeconds)} / {FormatVideoTime(_videoDurationSeconds)}";
+
+    /// <summary>[Command] Prevents render metrics from overwriting the slider thumb while the user drags it.</summary>
+    public void BeginVideoScrub() => _isVideoScrubbing = true;
+
+    /// <summary>[Command] Re-enables live position updates after pointer scrubbing completes.</summary>
+    public void EndVideoScrub() => _isVideoScrubbing = false;
+
+    /// <summary>[Command] Refreshes the video timeline bar from a render-loop metrics snapshot.</summary>
+    public void UpdateVideoTimeline(bool hasVideo, bool paused, double positionSeconds, double durationSeconds)
+    {
+        HasVideo = hasVideo;
+        if (!hasVideo)
+        {
+            _isVideoScrubbing = false;
+            VideoPaused = false;
+            VideoDurationSeconds = 0d;
+            SetVideoPositionSilent(0d);
+            return;
+        }
+
+        VideoPaused = paused;
+        double safeDuration = double.IsFinite(durationSeconds) && durationSeconds > 0d ? durationSeconds : 0d;
+        VideoDurationSeconds = safeDuration;
+
+        if (_isVideoScrubbing)
+            return;
+
+        double maxPos = safeDuration > 0d ? safeDuration : Math.Max(0d, positionSeconds);
+        double safePos = double.IsFinite(positionSeconds) ? Math.Clamp(positionSeconds, 0d, maxPos) : 0d;
+        SetVideoPositionSilent(safePos);
+    }
 
     public Func<Task>? SaveMidiMapRequested { get; set; }
 
@@ -382,6 +487,49 @@ public sealed class ShellViewModel : ObservableObject
     {
         CloseVideoFileRequested?.Invoke();
         RefreshSettingsRequested?.Invoke();
+    }
+
+    private void ToggleVideoPlayPauseNow()
+    {
+        if (!_hasVideo)
+            return;
+
+        VideoPaused = !VideoPaused;
+        ToggleVideoPlayPauseRequested?.Invoke();
+    }
+
+    private void RestartVideoNow()
+    {
+        if (!_hasVideo)
+            return;
+
+        VideoPaused = false;
+        SetVideoPositionSilent(0d);
+        RestartVideoRequested?.Invoke();
+    }
+
+    private void SetVideoPositionSilent(double seconds)
+    {
+        _suppressVideoSeek = true;
+        try
+        {
+            VideoPositionSeconds = seconds;
+        }
+        finally
+        {
+            _suppressVideoSeek = false;
+        }
+    }
+
+    private static string FormatVideoTime(double seconds)
+    {
+        if (!double.IsFinite(seconds) || seconds < 0d)
+            seconds = 0d;
+
+        TimeSpan span = TimeSpan.FromSeconds(seconds);
+        return span.TotalHours >= 1d
+            ? $"{(int)span.TotalHours:00}:{span.Minutes:00}:{span.Seconds:00}"
+            : $"{span.Minutes:00}:{span.Seconds:00}";
     }
 
     private async void SaveMidiMapNow()

@@ -83,15 +83,55 @@
                 ToolTip.Tip="Мультивью (PGM/PST) — фаза 2" />
       </Grid>
 
-      <Grid Grid.Row="1" RowDefinitions="*,Auto">
-        <Border Grid.Row="0" BorderBrush="#3A3A3A" BorderThickness="1" Margin="0,16,0,16">
+      <Grid Grid.Row="1" RowDefinitions="*,Auto,Auto">
+        <Border Grid.Row="0" BorderBrush="#3A3A3A" BorderThickness="1" Margin="0,16,0,12">
           <local:ViewportHost x:Name="Viewport" MinWidth="320" MinHeight="180" />
+        </Border>
+
+        <!-- Video playback bar (docked below ViewportHost HWND so Avalonia never competes for HWND Z-order). -->
+        <Border Grid.Row="1"
+                IsVisible="{Binding HasVideo}"
+                Background="#101010"
+                BorderBrush="#3A3A3A"
+                BorderThickness="1"
+                Padding="10,6"
+                Margin="0,0,0,10">
+          <Grid ColumnDefinitions="Auto,Auto,*,Auto">
+            <Button Grid.Column="0"
+                    Classes="pill"
+                    Content="⏮"
+                    MinWidth="30"
+                    Command="{Binding RestartVideoCommand}"
+                    ToolTip.Tip="В начало видео" />
+            <Button Grid.Column="1"
+                    Classes="pill"
+                    Classes.on="{Binding IsVideoPlaying}"
+                    Content="{Binding VideoPlayPauseLabel}"
+                    MinWidth="76"
+                    Margin="6,0,10,0"
+                    Command="{Binding ToggleVideoPlayPauseCommand}"
+                    ToolTip.Tip="Старт / Пауза видео" />
+            <Slider x:Name="VideoTimelineSlider"
+                    Grid.Column="2"
+                    Minimum="0"
+                    Maximum="{Binding VideoSliderMaximum}"
+                    TickFrequency="0.05"
+                    VerticalAlignment="Center"
+                    Value="{Binding VideoPositionSeconds, Mode=TwoWay}" />
+            <TextBlock Grid.Column="3"
+                       Classes="caption"
+                       Text="{Binding VideoTimeText}"
+                       VerticalAlignment="Center"
+                       FontSize="11"
+                       Foreground="#E8E8E8"
+                       Margin="10,0,0,0" />
+          </Grid>
         </Border>
 
         <!-- VJ drawer (spec §11.4): docked at the bottom of the viewport row instead of floating over it — a
              NativeControlHost child HWND cannot be composited under Avalonia content. The Auto row collapses
              while closed, so the viewport keeps its full height. -->
-        <Border Grid.Row="1"
+        <Border Grid.Row="2"
                 IsVisible="{Binding Transport.IsOpen}"
                 VerticalAlignment="Bottom"
                 Background="#101010"

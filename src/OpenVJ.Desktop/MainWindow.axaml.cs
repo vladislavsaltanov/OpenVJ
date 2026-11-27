@@ -35,7 +35,15 @@ public sealed partial class MainWindow : Window
         // Wiring only: the shell raises intent, the window forwards it to the session it owns.
         _shell.CommandSink = command => _session != null && _session.Commands.TryEnqueue(command);
         _shell.PauseChanged += paused => _session?.SetPaused(paused);
-        _shell.SceneChanged += graph => _session?.SetScene(graph);
+        _shell.SceneChanged += graph =>
+        {
+            _session?.SetScene(graph);
+            if (_session is { CurrentFile: not null } && !HasAnyVideoFileNode(graph))
+            {
+                _session.CloseFile();
+                _shell.UpdateVideoTimeline(false, false, 0, 0);
+            }
+        };
         _shell.LoadScene(SceneRenderer.DefaultScene); // default chain before the GPU session starts
 
         KeyDown += OnKeyDown;
@@ -96,8 +104,12 @@ public sealed partial class MainWindow : Window
         _shell.CloseVideoFileRequested = () =>
         {
             _session?.CloseFile();
+            _shell.UpdateVideoTimeline(false, false, 0, 0);
             _shell.Status.Hint = "Видеофайл закрыт — активна камера/генератор";
         };
+        _shell.ToggleVideoPlayPauseRequested = () => _session?.ToggleFilePause();
+        _shell.RestartVideoRequested = () => _session?.RestartFile();
+        _shell.SeekVideoRequested = seconds => _session?.SeekFile(seconds);
         _shell.SaveMidiMapRequested = SaveMidiMapAsync;
         _shell.LoadMidiMapRequested = LoadMidiMapAsync;
         _shell.AutoDegradeChanged = enabled =>
@@ -496,7 +508,22 @@ public sealed partial class MainWindow : Window
         {
             _shell.Status.HudText = line;
             _shell.RefreshTransport();
+            _shell.UpdateVideoTimeline(metrics.HasVideo, metrics.VideoPaused, metrics.VideoPositionSeconds,
+                metrics.VideoDurationSeconds);
         });
+    }
+
+    private static bool HasAnyVideoFileNode(SceneGraph graph)
+    {
+        foreach (SceneNode node in graph.Nodes)
+        {
+            if (node.Kind == NodeKind.Source
+                && node.EffectId.StartsWith("src.file:", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static string FormatMetrics(FrameMetrics metrics)
