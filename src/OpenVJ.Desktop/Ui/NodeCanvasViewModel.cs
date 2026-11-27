@@ -185,11 +185,11 @@ public sealed class NodeCanvasViewModel : ObservableObject
             double y = Padding + rank * (NodeHeight + RowGap);
             placed[rank]++;
 
-            // A pinned position wins over the rank layout; the canvas grows to fit either way.
+            // A pinned position wins over the rank layout; preserve 0..N exact coordinates without snapping to Padding.
             if (node.Position is { } pinned)
             {
-                x = Math.Max(Padding, pinned.X);
-                y = Math.Max(Padding, pinned.Y);
+                x = Math.Max(0d, pinned.X);
+                y = Math.Max(0d, pinned.Y);
                 widest = Math.Max(widest, x + NodeWidth + Padding);
                 width = Math.Max(width, x + NodeWidth + Padding);
                 height = Math.Max(height, y + NodeHeight + Padding);
@@ -239,7 +239,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
             return _graph; // degenerate graph (no output node): the palette click does nothing, the show goes on
         }
 
-        Load(updated);
+        LoadPreservingViewport(PinMissingPositions(updated));
         SceneChanged?.Invoke(updated);
         return updated;
     }
@@ -585,7 +585,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
         if (ReferenceEquals(updated, _graph))
             return false;
 
-        Load(updated);
+        LoadPreservingViewport(PinMissingPositions(updated));
         SceneChanged?.Invoke(updated);
         return true;
     }
@@ -595,13 +595,14 @@ public sealed class NodeCanvasViewModel : ObservableObject
     {
         ArgumentNullException.ThrowIfNull(node);
 
+        _hasUserViewport = true;
         Select(node);
         _dragging = node;
         _dragOffsetX = x - node.X;
         _dragOffsetY = y - node.Y;
     }
 
-    /// <summary>[Command] Moves the dragged card; the edges follow because they are rebuilt from the same numbers.</summary>
+    /// <summary>[Command] Moves the dragged card; avoids Surface measure invalidation and previews splice targets.</summary>
     public void DragTo(double x, double y)
     {
         if (_dragging is null)
@@ -612,18 +613,19 @@ public sealed class NodeCanvasViewModel : ObservableObject
         _dragging.Y = Math.Clamp(y - _dragOffsetY, top, bottom);
         Edges = BuildEdges(_graph);
         OnPropertyChanged(nameof(Edges));
-        CanvasWidth = Math.Max(CanvasWidth, _dragging.X + NodeWidth + Padding);
-        CanvasHeight = Math.Max(CanvasHeight, _dragging.Y + NodeHeight + Padding);
+        if (_dragging.Kind == NodeKind.Effect)
+            HoveredEdge = FindSpliceTarget(_dragging, x, y);
     }
 
     /// <summary>
-    /// [Command] Ends a card drag. Dropping an effect ON a cable re-orders the chain (the node is cut out and spliced
-    /// into that cable); anywhere else the drop pin the position as scene data, so the engine and the preset keep it.
+    /// [Command] Ends a card drag. Dropping an effect ON a cable re-orders the chain; anywhere else pins the new
+    /// card position without triggering an unrequested layout reflow.
     /// </summary>
     public void EndDrag(double x, double y)
     {
         NodeViewModel? node = _dragging;
         _dragging = null;
+        HoveredEdge = null;
         if (node is null)
             return;
 
@@ -663,19 +665,17 @@ public sealed class NodeCanvasViewModel : ObservableObject
 
         Edges = BuildEdges(_graph);
         OnPropertyChanged(nameof(Edges));
+        CanvasWidth = Math.Max(CanvasWidth, node.X + NodeWidth + Padding);
+        CanvasHeight = Math.Max(CanvasHeight, node.Y + NodeHeight + Padding);
         SceneChanged?.Invoke(updated);
     }
 
-    /// <summary>
-    /// [Command] Re-order gesture: an effect dropped within snap distance of a cable is removed from its place and
-    /// spliced into that cable. False when there is no cable under the pointer or the splice would be invalid.
-    /// </summary>
-    private bool TrySplice(NodeViewModel node, double x, double y)
+    private EdgeViewModel? FindSpliceTarget(NodeViewModel node, double x, double y)
     {
         if (node.Kind != NodeKind.Effect)
-            return false;
+            return null;
 
-        const double SnapDistance = 18d;
+        const double SnapDistance = 16d;
         EdgeViewModel? target = null;
         double best = SnapDistance;
         IReadOnlyList<EdgeViewModel> edges = Edges;
@@ -695,6 +695,16 @@ public sealed class NodeCanvasViewModel : ObservableObject
             target = edges[i];
         }
 
+        return target;
+    }
+
+    /// <summary>
+    /// [Command] Re-order gesture: an effect dropped within snap distance of a cable is removed from its place and
+    /// spliced into that cable. False when there is no cable under the pointer or the splice would be invalid.
+    /// </summary>
+    private bool TrySplice(NodeViewModel node, double x, double y)
+    {
+        EdgeViewModel? target = FindSpliceTarget(node, x, y);
         if (target is null)
             return false;
 
@@ -703,16 +713,17 @@ public sealed class NodeCanvasViewModel : ObservableObject
         for (int i = 0; i < nodes.Count; i++)
         {
             if (string.Equals(nodes[i].InstanceId, node.InstanceId, StringComparison.Ordinal))
-                spliced = nodes[i];
+                spliced = nodes[i] with { Position = new CanvasPosition((float)node.X, (float)node.Y) };
         }
 
         if (spliced is null)
             return false;
 
+        SceneGraph pinnedBase = PinMissingPositions(_graph);
         SceneGraph updated;
         try
         {
-            SceneGraph without = SceneEdit.RemoveNode(_graph, node.InstanceId);
+            SceneGraph without = SceneEdit.RemoveNode(pinnedBase, node.InstanceId);
             updated = SceneEdit.InsertOnEdge(without, target.FromId, target.ToId, target.ToPort, spliced);
         }
         catch (SceneValidationException)
@@ -723,7 +734,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
         if (ReferenceEquals(updated, _graph))
             return false;
 
-        Load(updated);
+        LoadPreservingViewport(PinMissingPositions(updated));
         SceneChanged?.Invoke(updated);
         return true;
     }
@@ -735,7 +746,8 @@ public sealed class NodeCanvasViewModel : ObservableObject
             return;
 
         _dragging = null;
-        Load(_graph);
+        HoveredEdge = null;
+        LoadPreservingViewport(_graph);
     }
 
     /// <summary>[Command] Starts a cable drag from a card's output dot.</summary>
@@ -790,7 +802,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
         if (ReferenceEquals(updated, _graph))
             return false;
 
-        Load(updated);
+        LoadPreservingViewport(PinMissingPositions(updated));
         SceneChanged?.Invoke(updated);
         return true;
     }
@@ -822,7 +834,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
             return false;
 
         Select(null);
-        Load(updated);
+        LoadPreservingViewport(PinMissingPositions(updated));
         SceneChanged?.Invoke(updated);
         return true;
     }
@@ -851,7 +863,8 @@ public sealed class NodeCanvasViewModel : ObservableObject
         if (nearest is null || nearest.FromId.Length == 0)
             return false;
 
-        SceneNode node = new(NextInstanceId(), NodeKind.Effect, effect.Id, Enabled: true, SceneNode.EmptyParams);
+        CanvasPosition pos = new((float)Math.Max(0d, x - NodeWidth / 2d), (float)Math.Max(0d, y - NodeHeight / 2d));
+        SceneNode node = new(NextInstanceId(), NodeKind.Effect, effect.Id, Enabled: true, SceneNode.EmptyParams, pos);
         SceneGraph updated;
         try
         {
@@ -862,7 +875,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
             return false;
         }
 
-        Load(updated);
+        LoadPreservingViewport(PinMissingPositions(updated));
         SceneChanged?.Invoke(updated);
         return true;
     }
@@ -900,6 +913,52 @@ public sealed class NodeCanvasViewModel : ObservableObject
     public IEffect? EffectById(string effectId) => Find(effectId);
 
     /// <summary>[Query] Keeps a dragged card inside the growable canvas instead of off in empty space.</summary>
+    private void LoadPreservingViewport(SceneGraph graph)
+    {
+        _hasUserViewport = true;
+        Load(graph);
+    }
+
+    private SceneGraph PinMissingPositions(SceneGraph graph)
+    {
+        if (Nodes.Count == 0 || graph.Nodes.Count == 0)
+            return graph;
+
+        bool changed = false;
+        SceneNode[] updated = new SceneNode[graph.Nodes.Count];
+        for (int i = 0; i < updated.Length; i++)
+        {
+            SceneNode node = graph.Nodes[i];
+            if (node.Position is not null)
+            {
+                updated[i] = node;
+                continue;
+            }
+
+            NodeViewModel? existing = null;
+            for (int n = 0; n < Nodes.Count; n++)
+            {
+                if (string.Equals(Nodes[n].InstanceId, node.InstanceId, StringComparison.Ordinal))
+                {
+                    existing = Nodes[n];
+                    break;
+                }
+            }
+
+            if (existing is not null)
+            {
+                updated[i] = node with { Position = new CanvasPosition((float)existing.X, (float)existing.Y) };
+                changed = true;
+            }
+            else
+            {
+                updated[i] = node;
+            }
+        }
+
+        return changed ? SceneGraph.Create(updated, graph.Edges) : graph;
+    }
+
     private static void Clip(out double left, out double top, out double right, out double bottom)
     {
         left = 0d;

@@ -27,6 +27,17 @@ public sealed partial class NodeCanvas : UserControl
     /// <summary>Transformed scene grid used by child cards to measure zoom/pan-invariant scene coordinates.</summary>
     internal Grid SurfaceElement => SurfaceGrid;
 
+    /// <summary>[Query] Converts pointer event coordinates via static Viewport bounds to exact scene space.</summary>
+    internal Point ScenePositionOf(PointerEventArgs e)
+    {
+        Point screen = e.GetPosition(Viewport);
+        if (Model is not { } model)
+            return screen;
+
+        (double x, double y) = model.ScreenToScene(screen.X, screen.Y);
+        return new Point(x, y);
+    }
+
     private Panel? _viewport;
     private Grid? _surface;
     private NodeCanvasViewModel? _attachedModel;

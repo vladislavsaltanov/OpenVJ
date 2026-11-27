@@ -72,7 +72,7 @@ public sealed partial class NodeCard : UserControl
         _dragStarted = false;
         _capturedPointer = e.Pointer;
         _pressScreenPos = e.GetPosition(canvasControl);
-        _pressScenePos = e.GetPosition(canvasControl.SurfaceElement);
+        _pressScenePos = canvasControl.ScenePositionOf(e);
         e.Pointer.Capture(CardBodyElement);
         e.Handled = true;
     }
@@ -94,7 +94,7 @@ public sealed partial class NodeCard : UserControl
             return;
         }
 
-        Point scenePos = e.GetPosition(canvasControl.SurfaceElement);
+        Point scenePos = canvasControl.ScenePositionOf(e);
         if (!_dragStarted)
         {
             Point screenPos = e.GetPosition(canvasControl);
@@ -135,7 +135,7 @@ public sealed partial class NodeCard : UserControl
     private void FinishDrag(NodeCanvas canvasControl, NodeCanvasViewModel canvas, PointerEventArgs e)
     {
         bool wasDragging = _dragStarted;
-        Point scenePos = e.GetPosition(canvasControl.SurfaceElement);
+        Point scenePos = canvasControl.ScenePositionOf(e);
         IPointer? pointer = _capturedPointer;
 
         _pressed = false;
