@@ -25,7 +25,7 @@ public sealed class OrtMaskSource : IMaskSource
     private readonly object _gate = new();
 
     private volatile bool _enabled = true;
-    private bool _disposed;
+    private int _lifecycleState; // 0 = idle, 1 = starting, 2 = running, 3 = disposing/disposed
 
     // Submission slot: TrySubmit writes _submitRgb, the worker swaps it for _workRgb under _gate, so the render
     // thread never touches a buffer inference is reading and no frame is copied twice.
@@ -96,12 +96,17 @@ public sealed class OrtMaskSource : IMaskSource
     /// </summary>
     public async Task StartAsync(CancellationToken cancellationToken)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        if (_lifecycle is not null)
+        int prev = Interlocked.CompareExchange(ref _lifecycleState, 1, 0);
+        if (prev == 3)
+            throw new ObjectDisposedException(nameof(OrtMaskSource));
+        if (prev != 0)
             throw new InvalidOperationException("The mask source is already started.");
         cancellationToken.ThrowIfCancellationRequested();
 
         (string provider, MaskBackendInfo backend) = await ResolveBackendAsync(cancellationToken).ConfigureAwait(false);
+
+        if (Volatile.Read(ref _lifecycleState) == 3)
+            return;
 
         InferenceSession? session = TryCreateSession(provider);
         if (session is null)
@@ -114,48 +119,50 @@ public sealed class OrtMaskSource : IMaskSource
                 ?? throw new InvalidOperationException($"The segmentation model '{_modelPath}' could not be loaded by any execution provider.");
         }
 
-        _backend = backend;
-        _session = session;
+        lock (_gate)
+        {
+            if (Volatile.Read(ref _lifecycleState) == 3)
+            {
+                session.Dispose();
+                return;
+            }
 
-        // Everything the worker touches exists before the thread starts, so it never races the start.
-        _pixels = _inputSize * _inputSize;
-        _submitRgb = new byte[_pixels * 3];
-        _workRgb = new byte[_pixels * 3];
+            _backend = backend;
+            _session = session;
 
-        // One rented float plane wrapped by one DenseTensor for the whole session: only its contents change
-        // per frame, never the tensor (step-4 §2).
-        float[] inputFloats = ArrayPool<float>.Shared.Rent(_pixels * 3);
-        _inputFloats = inputFloats;
-        DenseTensor<float> input = new(
-            inputFloats.AsMemory(0, _pixels * 3),
-            new[] { 1, 3, _inputSize, _inputSize });
-        _inputs = [NamedOnnxValue.CreateFromTensor(session.InputMetadata.Keys.First(), input)];
-        _outputNames = [session.OutputMetadata.Keys.First()];
+            // Everything the worker touches exists before the thread starts, so it never races the start.
+            _pixels = _inputSize * _inputSize;
+            _submitRgb = new byte[_pixels * 3];
+            _workRgb = new byte[_pixels * 3];
 
-        _lifecycle = new CancellationTokenSource();
-        _worker = new Thread(Run) { IsBackground = true, Name = "OpenVJ mask inference" };
-        _worker.SetApartmentState(ApartmentState.MTA);
-        _worker.Start();
+            // One rented float plane wrapped by one DenseTensor for the whole session: only its contents change
+            // per frame, never the tensor (step-4 §2).
+            float[] inputFloats = ArrayPool<float>.Shared.Rent(_pixels * 3);
+            _inputFloats = inputFloats;
+            DenseTensor<float> input = new(
+                inputFloats.AsMemory(0, _pixels * 3),
+                new[] { 1, 3, _inputSize, _inputSize });
+            _inputs = [NamedOnnxValue.CreateFromTensor(session.InputMetadata.Keys.First(), input)];
+            _outputNames = [session.OutputMetadata.Keys.First()];
+
+            _lifecycle = new CancellationTokenSource();
+            _worker = new Thread(Run) { IsBackground = true, Name = "OpenVJ mask inference" };
+            _worker.SetApartmentState(ApartmentState.MTA);
+            Interlocked.CompareExchange(ref _lifecycleState, 2, 1);
+            _worker.Start();
+        }
     }
 
     public bool TrySubmit(ReadOnlySpan<byte> rgb, int size, long frameIndex, double timestampSeconds)
     {
-        if (!_enabled)
-            return false;
-
-        // The caller reuses its buffer next frame, so the copy has to happen here. A frame that is not the model's
-        // input geometry is refused: the GPU downscale of spec §6.1 owns every resize.
-        if (size != _inputSize)
-            return false;
-
-        int bytes = _pixels * 3;
-        if (rgb.Length < bytes)
+        if (!_enabled || size != _inputSize)
             return false;
 
         lock (_gate)
         {
             byte[]? target = _submitRgb;
-            if (_disposed || target is null)
+            int bytes = _pixels * 3;
+            if (Volatile.Read(ref _lifecycleState) != 2 || target is null || bytes <= 0 || rgb.Length < bytes)
                 return false;
 
             // Depth 1: a frame the worker has not taken yet is replaced here, so only the newest is ever inferred.
@@ -180,10 +187,9 @@ public sealed class OrtMaskSource : IMaskSource
 
     public async ValueTask DisposeAsync()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _lifecycleState, 3) == 3)
             return;
 
-        _disposed = true;
         _lifecycle?.Cancel();
 
         Thread? worker = _worker;
@@ -210,14 +216,15 @@ public sealed class OrtMaskSource : IMaskSource
                 _submitRgb = null;
                 _workRgb = null;
             }
+
+            _lifecycle?.Dispose();
+            _lifecycle = null;
         }
         else
         {
             Trace.WriteLine("[mask] worker did not stop within 2 s; leaving its session and buffers alive");
         }
 
-        _lifecycle?.Dispose();
-        _lifecycle = null;
         _worker = null;
     }
 
@@ -337,7 +344,11 @@ public sealed class OrtMaskSource : IMaskSource
         // rewritten under a reader. Together with the output ToArray() (the tensor cannot be read in place) it is
         // the worker's only per-frame allocation — the input tensor and its float plane live for the whole session.
         byte[] mask = new byte[_pixels];
-        MaskTransforms.ToMaskBytes(results.First().AsTensor<float>().ToArray(), mask);
+        Tensor<float> output = results.First().AsTensor<float>();
+        ReadOnlySpan<float> logits = output is DenseTensor<float> dense
+            ? dense.Buffer.Span
+            : output.ToArray();
+        MaskTransforms.ToMaskBytes(logits, mask);
 
         _masks.TryPublish(new PersonMask(mask, _inputSize, _inputSize, frameIndex, timestampSeconds));
     }

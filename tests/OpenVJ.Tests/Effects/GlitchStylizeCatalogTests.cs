@@ -203,7 +203,7 @@ public sealed class GlitchStylizeCatalogTests
     }
 
     [Fact]
-    public void TwoPassEffect_WithoutAPooledTemp_DegradesToTheSecondPassOverTheSource()
+    public void TwoPassEffect_WithoutAPooledTemp_DegradesToPassthroughForScaledPasses()
     {
         using IEffectInstance instance = Effect("fx.kuwahara").Create(new CompilingEffectHost());
         instance.Initialize(Frame720);
@@ -211,9 +211,8 @@ public sealed class GlitchStylizeCatalogTests
 
         instance.Process(default, render, SourceTexture, DestinationTexture);
 
-        DrawPassCall pass = Assert.Single(render.Passes);
-        Assert.Equal(SourceTexture, pass.Source);
-        Assert.Equal(DestinationTexture, pass.Destination);
+        Assert.Empty(render.Passes);
+        Assert.Equal(1, render.BlitCount);
     }
 
     [Fact]

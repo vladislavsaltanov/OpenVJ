@@ -162,14 +162,15 @@ public sealed partial class MfH264SinkWriter : IDisposable
             sample = CreateSample(buffer, timestampHns);
             step = "WriteSample";
             writer.WriteSample(_streamIndex, sample);
-            _framesWritten++;
+            Interlocked.Increment(ref _framesWritten);
         }
         catch (Exception failure)
         {
             // Everything created for this frame is released in the finally below: one bad frame leaks nothing.
-            _writeFailures++;
+            long failed = Interlocked.Increment(ref _writeFailures);
+            long written = Interlocked.Read(ref _framesWritten);
             FirstFailure ??= $"{step} -> {failure.GetType().Name}: {failure.Message}";
-            Trace.WriteLine($"[encode] frame {_framesWritten + _writeFailures} dropped at {step}: {failure.GetType().Name}: {failure.Message}");
+            Trace.WriteLine($"[encode] frame {written + failed} dropped at {step}: {failure.GetType().Name}: {failure.Message}");
         }
         finally
         {
@@ -201,6 +202,11 @@ public sealed partial class MfH264SinkWriter : IDisposable
         finally
         {
             ReleaseCom(writer);
+            if (_mediaFoundationStarted)
+            {
+                _mediaFoundationStarted = false;
+                PInvoke.MFShutdown();
+            }
         }
     }
 

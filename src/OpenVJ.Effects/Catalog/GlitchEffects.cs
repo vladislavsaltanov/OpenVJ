@@ -245,7 +245,7 @@ public static class GlitchEffects
             half4 right = srcTex.eval(q + float2(d, 0.0));
             float grain = (hash11(dot(p, float2(12.9898, 78.233)) + tick) - 0.5) * clamp(noise, 0.0, 1.0) * 0.5;
             float2 uv = (p / uResolution) * 2.0 - 1.0;
-            float vig = 1.0 - clamp(vignette, 0.0, 1.0) * 0.7 * dot(uv, uv);
+            float vig = max(0.0, 1.0 - clamp(vignette, 0.0, 1.0) * 0.7 * dot(uv, uv));
             float3 rgb = clamp(float3(right.r, base.g, left.b) + grain, 0.0, 1.0) * vig;
             return half4(half3(rgb.r, rgb.g, rgb.b), base.a);
         }

@@ -178,7 +178,7 @@ public static class GeneratorEffects
             float3 rgb = mix(float3(0.10, 0.12, 0.16), float3(0.22, 0.26, 0.33), checker);
             rgb = mix(rgb, float3(0.16, 0.36, 0.62), clamp(q.y, 0.0, 1.0) * 0.6);
             // A soft dark border marks the plate edge, so a missing asset reads as "image slot empty".
-            float inside = smoothstep(0.0, 0.03, 0.5 - abs(q.x)) * smoothstep(0.0, 0.03, 0.5 - abs(q.y));
+            float inside = smoothstep(0.0, 0.03, 0.5 - abs(q.x - 0.5)) * smoothstep(0.0, 0.03, 0.5 - abs(q.y - 0.5));
             rgb = rgb * mix(0.25, 1.0, inside);
             // ponytail: phase 2 decodes `path` into a texture here; the checker keeps the chain rendering.
             return half4(half3(rgb.r * srcTick, rgb.g * srcTick, rgb.b * srcTick), 1.0);

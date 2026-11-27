@@ -131,7 +131,7 @@ public static class StylizeEffects
             float l = dot(float3(c.r, c.g, c.b), float3(0.299, 0.587, 0.114));
             float radius = sqrt(clamp(1.0 - l, 0.0, 1.0)) * (0.25 + 0.65 * clamp(dotSize, 0.0, 1.0));
             float coverage = 1.0 - smoothstep(radius - 0.08, radius + 0.08, length(local));
-            float3 ink = mix(float3(1.0), clamp(float3(c.r * 1.6, c.g * 1.6, c.b * 1.6), 0.0, 1.0), coverage);
+            float3 ink = mix(float3(1.0), clamp(float3(c.r * 1.6, c.g * 1.6, c.b * 1.6), 0.0, 1.0), coverage) * c.a;
             return half4(half3(ink.r, ink.g, ink.b), c.a);
         }
         """;

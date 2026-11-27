@@ -215,8 +215,20 @@ public sealed class SkSlEffect : IEffect
 
         public int HistoryFramesRequired => _owner._historyFrames;
 
-        // Derived from the declaration: only an effect that samples the mask bus pays for the inference gate.
-        public bool RequiresPersonMask => _owner.SkSl.Contains(MaskChild, StringComparison.Ordinal);
+        // Derived from the declaration: any pass that samples the mask bus pays for the inference gate.
+        public bool RequiresPersonMask
+        {
+            get
+            {
+                foreach (string pass in _owner._passes)
+                {
+                    if (pass.Contains(MaskChild, StringComparison.Ordinal))
+                        return true;
+                }
+
+                return false;
+            }
+        }
 
         /// <summary>[Command] Declared order; a short span leaves the remaining params on their defaults.</summary>
         public void SetParams(ReadOnlySpan<ParamValue> values)
@@ -225,6 +237,9 @@ public sealed class SkSlEffect : IEffect
             bool changed = false;
             for (int i = 0; i < count; i++)
             {
+                if (IsResolutionSlot(i))
+                    continue; // Initialize owns uResolution; ParamLayout defaults must never clobber it to (1,1)
+
                 ParamValue value = values[i];
                 ParamValue current = _values[i];
                 if (current.X == value.X && current.Y == value.Y && current.Z == value.Z && current.W == value.W)
@@ -236,6 +251,17 @@ public sealed class SkSlEffect : IEffect
 
             if (changed)
                 Repack();
+        }
+
+        private bool IsResolutionSlot(int index)
+        {
+            foreach (int slot in _owner._resolutionSlots)
+            {
+                if (slot == index)
+                    return true;
+            }
+
+            return false;
         }
 
         public void Initialize(in FrameInfo frame)
@@ -281,8 +307,12 @@ public sealed class SkSlEffect : IEffect
             GpuTextureRef temp = render.RentTempTexture(width, height);
             if (!temp.IsValid)
             {
-                // Degrade, never fail: without a pooled intermediate, pass 2 still produces a frame.
-                render.DrawPass(_shaders[1], src, dst, _block);
+                // Degrade, never fail: a pass scaled by tempDivisor > 1 (e.g. fx.kuwahara) expects a downscaled
+                // intermediate in pass 2, so running pass 2 on full-res src would crop/zoom — blit passthrough instead.
+                if (_owner._tempDivisor > 1)
+                    render.Blit(src, dst);
+                else
+                    render.DrawPass(_shaders[1], src, dst, _block);
                 return;
             }
 

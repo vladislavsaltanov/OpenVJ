@@ -51,20 +51,22 @@ internal static class MfSampleTransfer
     }
 
     /// <summary>
-    /// [Command] Copies one NV12 texture into a fresh pool entry. Newest-wins: a saturated pool drops the
-    /// frame instead of stalling the producer, and a failed write returns the entry unpublished.
+    /// [Command] Copies one NV12 texture into a fresh pool entry and converts it to RGBA. Newest-wins: a saturated
+    /// pool returns false instead of stalling the producer, and a failed write returns the entry unpublished.
     /// </summary>
-    public static void PublishTexture(D3D11On12Bridge bridge, ID3D11Texture2D texture)
+    public static bool PublishTexture(D3D11On12Bridge bridge, ID3D11Texture2D texture)
     {
         int entry = bridge.PublishEntry();
         if (entry == FramePool.NoEntry)
-            return; // the renderer holds every entry: newest-wins drop instead of a stall
+            return false; // the renderer holds every entry: newest-wins drop instead of a stall
 
         try
         {
             bridge.BeginD3D11(entry);
             bridge.CopyPlanesFrom(texture, entry);
+            bridge.ConvertToRgba(entry);
             bridge.EndD3D11(entry);
+            return true;
         }
         catch
         {
@@ -97,9 +99,14 @@ internal static class MfSampleTransfer
         try
         {
             byte* luma = null;
-            buffer.Lock(&luma);
+            uint currentLength = 0;
+            buffer.Lock(&luma, null, &currentLength);
             try
             {
+                ulong requiredBytes = (ulong)stride * (uint)(bridge.Height + bridge.Height / 2);
+                if (luma == null || currentLength < requiredBytes)
+                    return false;
+
                 int entry = bridge.PublishEntry();
                 if (entry == FramePool.NoEntry)
                     return false; // the renderer holds every entry: newest-wins drop instead of a stall

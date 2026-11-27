@@ -30,7 +30,6 @@ public sealed class MfVideoFileSource : IVideoSource
     private const uint StreamFlagEndOfStream = 0x2; // MF_SOURCE_READERF_ENDOFSTREAM
     private const uint ShutdownTimeoutMilliseconds = 2000;
     private const double FallbackFps = 30;
-    private const ushort VtInt64 = 8; // VT_I8: the union arm a GUID_NULL position travels in
     private const double WaitChunkSeconds = 0.05; // pacing sleeps stay well inside the shutdown budget
 
     // Offline bounds: a render waits for its frame instead of dropping it, but a wedged renderer must never park the
@@ -90,11 +89,17 @@ public sealed class MfVideoFileSource : IVideoSource
     /// <summary>[Query] Why the decode thread stopped, or null while it runs.</summary>
     public string? LastFailure { get; private set; }
 
+    private volatile bool _offlineCompleted;
+
     /// <summary>
     /// [Query] True once an offline pass reached the end of the file. A live source loops, an offline one stops: a
     /// render must produce exactly the frames the file holds.
     /// </summary>
-    public bool OfflineCompleted { get; private set; }
+    public bool OfflineCompleted
+    {
+        get => _offlineCompleted;
+        private set => _offlineCompleted = value;
+    }
 
     /// <summary>
     /// [Command] Switches between the live pull (wall-clock paced, newest-wins drops, loops at EOS) and the offline
@@ -173,13 +178,18 @@ public sealed class MfVideoFileSource : IVideoSource
 
         _disposed = true;
         _lifecycle?.Cancel();
+        _consumed.Set();
 
         Thread? decodeThread = _decodeThread;
         if (decodeThread is not null && decodeThread != Thread.CurrentThread)
             await Task.Run(() => decodeThread.Join((int)ShutdownTimeoutMilliseconds)).ConfigureAwait(false);
 
-        _lifecycle?.Dispose();
-        _lifecycle = null;
+        if (decodeThread is null || !decodeThread.IsAlive)
+        {
+            _lifecycle?.Dispose();
+            _lifecycle = null;
+            _consumed.Dispose();
+        }
         _decodeThread = null;
     }
 
@@ -197,16 +207,28 @@ public sealed class MfVideoFileSource : IVideoSource
 
             IMFSourceReader reader = OpenReader(_path, _bridge, out double fps);
             _stride = ReadStride(reader) ?? _bridge.Width;
-            try
-            {
-                _info = new SourceInfo("FILE", _bridge.Width, _bridge.Height, fps);
-                ready.TrySetResult();
+            _info = new SourceInfo("FILE", _bridge.Width, _bridge.Height, fps);
+            ready.TrySetResult();
 
-                DecodeFrames(reader, cancellation);
-            }
-            finally
+            while (!cancellation.IsCancellationRequested)
             {
-                ReleaseCom(reader);
+                bool finished;
+                try
+                {
+                    finished = DecodeFrames(reader, cancellation);
+                }
+                finally
+                {
+                    ReleaseCom(reader);
+                }
+
+                if (finished || cancellation.IsCancellationRequested)
+                    break;
+
+                // IMFSourceReader::SetCurrentPosition fails with E_INVALIDARG when advanced video processing is
+                // active, so live playback loops by reopening a fresh reader at EOS (same mechanism as offline).
+                reader = OpenReader(_path, _bridge, out _);
+                _stride = ReadStride(reader) ?? _bridge.Width;
             }
         }
         catch (Exception failure)
@@ -224,8 +246,9 @@ public sealed class MfVideoFileSource : IVideoSource
         }
     }
 
-    // [Command] Sequential pull loop: one sample in flight, paced against the wall clock, looping at end of stream.
-    private void DecodeFrames(IMFSourceReader reader, CancellationToken cancellation)
+    // [Command] Sequential pull loop: one sample in flight, paced against the wall clock. Returns true when done
+    // (offline EOS or cancellation), false on live EOS so DecodeLoop reopens a fresh reader to loop cleanly.
+    private bool DecodeFrames(IMFSourceReader reader, CancellationToken cancellation)
     {
         _passStartedSeconds = NowSeconds();
 
@@ -246,13 +269,13 @@ public sealed class MfVideoFileSource : IVideoSource
             {
                 // A render covers the file once: no rewind, and the render loop learns that it is done.
                 OfflineCompleted = true;
-                return;
+                return true;
             }
 
-            // The file loops: rewind, and pace the next pass from the wall clock of the seek.
-            SeekToStart(reader);
-            _passStartedSeconds = NowSeconds();
+            return false;
         }
+
+        return true;
     }
 
     // [Command] One decoded sample: paced to its PTS, dropped when it fell behind, else transferred to the pool.
@@ -312,14 +335,17 @@ public sealed class MfVideoFileSource : IVideoSource
 
             if (MfSampleTransfer.TryResolveTexture(sample, out ID3D11Texture2D? texture))
             {
+                bool published;
                 using (texture)
-                    MfSampleTransfer.PublishTexture(_bridge, texture);
+                    published = MfSampleTransfer.PublishTexture(_bridge, texture);
 
-                _framesCopied++;
-                return;
+                if (published)
+                {
+                    _framesCopied++;
+                    return;
+                }
             }
-
-            if (MfSampleTransfer.TryPublishSystemMemory(_bridge, sample, _stride))
+            else if (MfSampleTransfer.TryPublishSystemMemory(_bridge, sample, _stride))
             {
                 _framesCopied++;
                 return;
@@ -542,31 +568,6 @@ public sealed class MfVideoFileSource : IVideoSource
         return sample;
     }
 
-    // [Command] Rewinds for the next pass. GUID_NULL is MF's 100 ns time format, carried as a VT_I8 PROPVARIANT —
-    // the very unit the samples use, so zero is the first frame. (The position-format GUID named on the spec
-    // sheet is in neither the SDK 10.0.26100 headers nor win32metadata 71.0.14, so GUID_NULL is the documented
-    // 100 ns form.) CsWin32 0.3.333 does not project REFPROPVARIANT's union, so the call goes through vtable[8]
-    // (SetCurrentPosition = slot 3 + index 5 in mfreadwrite.h order) like IMFDXGIBuffer.GetResource.
-    private static unsafe void SeekToStart(IMFSourceReader reader)
-    {
-        nint readerPointer = Marshal.GetIUnknownForObject(reader);
-        try
-        {
-            Guid timeFormat = Guid.Empty; // GUID_NULL
-            var position = new PositionVariant { VariantType = VtInt64 };
-
-            nint* vtable = *(nint**)readerPointer;
-            var setCurrentPosition = (delegate* unmanaged[Stdcall]<nint, Guid*, PositionVariant*, int>)vtable[8];
-            int result = setCurrentPosition(readerPointer, &timeFormat, &position);
-            if (result < 0)
-                Marshal.ThrowExceptionForHR(result);
-        }
-        finally
-        {
-            Marshal.Release(readerPointer);
-        }
-    }
-
     // [Command] Same handshake as the camera: MF's own 11 contexts share the bridge device, so protection is
     // enabled before any reader exists.
     private static void EnableMultithreadProtection(nint context11)
@@ -604,18 +605,5 @@ public sealed class MfVideoFileSource : IVideoSource
     {
         if (com is not null)
             Marshal.ReleaseComObject(com);
-    }
-
-    // PROPVARIANT layout on both widths: an 8-byte header (VARTYPE + three reserved WORDs) plus a 16-byte union.
-    // The seek only needs the VT_I8 arm, so the rest of the union stays zero.
-    [StructLayout(LayoutKind.Sequential)]
-    private struct PositionVariant
-    {
-        public ushort VariantType;
-        public ushort Reserved1;
-        public ushort Reserved2;
-        public ushort Reserved3;
-        public long Value;
-        public long UnionTail;
     }
 }

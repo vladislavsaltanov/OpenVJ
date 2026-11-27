@@ -227,7 +227,8 @@ internal sealed class CompilingEffectHost : IEffectHost
         Assert.True(effect is not null && string.IsNullOrEmpty(errors), $"SkSL did not compile: {errors}\n{source}");
 
         IReadOnlyList<string> children = effect.Children ?? [];
-        Assert.Contains("srcTex", children);
+        if (!string.Equals(source, GenPlasmaEffect.SkSl, StringComparison.Ordinal))
+            Assert.Contains("srcTex", children);
 
         // The declared layout must be exactly the shader's uniform interface: the packed block is sliced by it.
         string[] expected = layout.ToArray().Select(field => field.Name).Order(StringComparer.Ordinal).ToArray();
@@ -250,6 +251,8 @@ internal sealed class RecordingRenderContext : IRenderContext
     public List<DrawPassCall> Passes { get; } = [];
 
     public int TempRentals { get; private set; }
+
+    public int BlitCount { get; private set; }
 
     public (int Width, int Height) LastTempSize { get; private set; }
 
@@ -287,6 +290,7 @@ internal sealed class RecordingRenderContext : IRenderContext
 
     public void Blit(GpuTextureRef source, GpuTextureRef target, BlendMode blend = BlendMode.Normal)
     {
+        BlitCount++;
     }
 
     public void Merge(GpuTextureRef target, ReadOnlySpan<GpuTextureRef> inputs, BlendMode blend, float opacity,

@@ -53,14 +53,15 @@ public sealed class GenPlasmaEffect : IEffect
         private readonly GenPlasmaEffect _owner;
         private readonly Func<string, ShaderLanguage, UniformField[], ICompiledShader> _compileShader;
         private ICompiledShader? _shader;
-        private int _width;
-        private int _height;
+        private int _width = 1280;
+        private int _height = 720;
         private float _speed = 1f;
 
         public Instance(GenPlasmaEffect owner, Func<string, ShaderLanguage, UniformField[], ICompiledShader> compileShader)
         {
             _owner = owner ?? throw new ArgumentNullException(nameof(owner));
             _compileShader = compileShader ?? throw new ArgumentNullException(nameof(compileShader));
+            _shader = _compileShader(SkSl, ShaderLanguage.SkSl, LayoutFields);
         }
 
         public int HistoryFramesRequired => 0;

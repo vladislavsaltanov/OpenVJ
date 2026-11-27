@@ -116,9 +116,12 @@ public sealed partial class WasapiLoopbackSource : IDisposable
 
         lock (_gate)
         {
-            _lifecycle?.Dispose();
-            _lifecycle = null;
-            _thread = null;
+            if (thread is null || !thread.IsAlive)
+            {
+                _lifecycle?.Dispose();
+                _lifecycle = null;
+                _thread = null;
+            }
         }
     }
 

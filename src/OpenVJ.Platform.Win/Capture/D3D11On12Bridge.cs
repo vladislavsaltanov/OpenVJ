@@ -79,6 +79,7 @@ public sealed class D3D11On12Bridge : IDisposable
     private long _uploadsSeen;
     private long _conversionsSeen;
 
+    private readonly object _fenceLock = new();
     private ulong _fenceValue;
     private bool _disposed;
 
@@ -124,9 +125,12 @@ public sealed class D3D11On12Bridge : IDisposable
         if (created.Failure)
             throw new InvalidOperationException($"D3D11On12CreateDevice failed: {created}");
 
-        _device11 = device11;
-        _context11 = context11;
-        _device11On12 = _device11.QueryInterface<ID3D11On12Device>();
+        try
+        {
+            _device11 = device11;
+            _context11 = context11;
+            EnableMultithreadProtection(_context11.NativePointer);
+            _device11On12 = _device11.QueryInterface<ID3D11On12Device>();
         _device11On12V2 = _device11.QueryInterface<ID3D11On12Device2>();
 
         // Hardware conversion (spec §5 F1): the 11on12 device exposes the video pipeline, so NV12
@@ -189,10 +193,16 @@ public sealed class D3D11On12Bridge : IDisposable
         if (_fenceEvent == 0)
             throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateEvent failed for the capture fence.");
 
-        _pool = new FramePool(PoolDepth);
-        _entries = new PoolEntry[PoolDepth];
-        for (int i = 0; i < _entries.Length; i++)
-            _entries[i] = CreateEntry();
+            _pool = new FramePool(PoolDepth);
+            _entries = new PoolEntry[PoolDepth];
+            for (int i = 0; i < _entries.Length; i++)
+                _entries[i] = CreateEntry();
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
     }
 
     public int Width => _width;
@@ -253,7 +263,7 @@ public sealed class D3D11On12Bridge : IDisposable
             throw new InvalidOperationException($"VideoProcessorBlt failed: {blt}");
 
         // Same-queue GPU copy into the wrapped texture Skia samples; ordered by the EndD3D11 fence.
-        CopyPlane(_bltTarget, 0, _width, _height, target.Rgba.View11, _width, _height);
+        CopyPlane(_bltTarget, 0, _width, _height, target.Rgba.View11, 0, _width, _height);
 
         ProbeConversion(entry); // TEMPORARY (OPENVJ_PROBE_ROUTING)
     }
@@ -273,8 +283,8 @@ public sealed class D3D11On12Bridge : IDisposable
         int sourceWidth = (int)description.Width;
         int sourceHeight = (int)description.Height;
 
-        CopyPlane(source, StrideMath.LumaSubresource, sourceWidth, sourceHeight, target.Staging, _width, _height);
-        CopyPlane(source, StrideMath.ChromaSubresource, sourceWidth / 2, sourceHeight / 2, target.Staging, _width / 2, _height / 2);
+        CopyPlane(source, StrideMath.LumaSubresource, sourceWidth, sourceHeight, target.Staging, StrideMath.LumaSubresource, _width, _height);
+        CopyPlane(source, StrideMath.ChromaSubresource, sourceWidth / 2, sourceHeight / 2, target.Staging, StrideMath.ChromaSubresource, _width / 2, _height / 2);
     }
 
     /// <summary>[Query] Native ID3D12Resource* of the entry's converted RGBA plane, for Skia's Ganesh wrap.</summary>
@@ -319,7 +329,7 @@ public sealed class D3D11On12Bridge : IDisposable
         // because Media Foundation's RGB32 input type is B8G8R8A8 in memory, so the readback copies bytes 1:1 under
         // no channel swap. The view is only ever a copy source, so 11on12 acquires it straight into COPY_SOURCE.
         WrappedTexture texture = CreateTexture(
-            Format.B8G8R8A8_UNorm, width, height, ResourceStates.RenderTarget,
+            Format.B8G8R8A8_UNorm, width, height, ResourceStates.Common,
             Vortice.Direct3D12.ResourceFlags.AllowRenderTarget, ResourceStates.CopySource);
 
         return new EncoderSurface(texture.Resource12, texture.View11, width, height);
@@ -556,30 +566,40 @@ public sealed class D3D11On12Bridge : IDisposable
         _disposed = true;
 
         // Bounded drain first: unwrapping hands the D3D12 resources back and requires an idle 11 batch.
-        _context11.Flush();
-        WaitForFenceValue(SignalFence(), FenceTimeoutMilliseconds);
+        if (_context11 is not null && _fence is not null && _fenceEvent != 0)
+        {
+            _context11.Flush();
+            WaitForFenceValue(SignalFence(), FenceTimeoutMilliseconds);
+        }
 
-        foreach (PoolEntry entry in _entries)
-            Unwrap(entry);
-
-        foreach (PoolEntry entry in _entries)
-            entry.Dispose();
+        if (_entries is not null)
+        {
+            foreach (PoolEntry entry in _entries)
+            {
+                if (entry is null)
+                    continue;
+                if (_device11On12V2 is not null)
+                    Unwrap(entry);
+                entry.Dispose();
+            }
+        }
 
         _probeLumaStaging?.Dispose();
         _probeRgbaStaging?.Dispose();
         _readbackStaging?.Dispose();
-        _bltTargetView.Dispose();
-        _bltTarget.Dispose();
-        _videoProcessor.Dispose();
-        _videoEnumerator.Dispose();
-        _videoContext.Dispose();
-        _videoDevice.Dispose();
-        _device11On12V2.Dispose();
-        _device11On12.Dispose();
-        _context11.Dispose();
-        _device11.Dispose();
-        _fence.Dispose();
-        CloseHandle(_fenceEvent);
+        _bltTargetView?.Dispose();
+        _bltTarget?.Dispose();
+        _videoProcessor?.Dispose();
+        _videoEnumerator?.Dispose();
+        _videoContext?.Dispose();
+        _videoDevice?.Dispose();
+        _device11On12V2?.Dispose();
+        _device11On12?.Dispose();
+        _context11?.Dispose();
+        _device11?.Dispose();
+        _fence?.Dispose();
+        if (_fenceEvent != 0)
+            CloseHandle(_fenceEvent);
     }
 
     private PoolEntry CreateEntry()
@@ -643,7 +663,8 @@ public sealed class D3D11On12Bridge : IDisposable
         return new WrappedTexture(resource12, resource11.QueryInterface<ID3D11Texture2D>());
     }
 
-    private void CopyPlane(ID3D11Texture2D source, int sourceSubresource, int sourceWidth, int sourceHeight, ID3D11Texture2D destination, int targetWidth, int targetHeight)
+    private void CopyPlane(ID3D11Texture2D source, int sourceSubresource, int sourceWidth, int sourceHeight,
+        ID3D11Texture2D destination, int destinationSubresource, int targetWidth, int targetHeight)
     {
         PlaneBox box = StrideMath.IntersectBox(sourceWidth, sourceHeight, targetWidth, targetHeight);
         if (box.IsEmpty)
@@ -651,7 +672,7 @@ public sealed class D3D11On12Bridge : IDisposable
 
         _context11.CopySubresourceRegion(
             destination,
-            0,
+            (uint)destinationSubresource,
             0,
             0,
             0,
@@ -676,15 +697,15 @@ public sealed class D3D11On12Bridge : IDisposable
         Console.WriteLine($"[gpu] probe frame={_conversionsSeen - 1} {_width}x{_height}");
 
         // Stage 1: did the CPU upload land in the NV12 staging luma plane?
-        CopyPlane(target.Staging, StrideMath.LumaSubresource, _width, _height, _probeLumaStaging!, _width, _height);
+        CopyPlane(target.Staging, StrideMath.LumaSubresource, _width, _height, _probeLumaStaging!, 0, _width, _height);
         ReadMean("nv12-luma", _probeLumaStaging!, 0, _width, _height, 1, _probeRoutingDump);
 
         // Stage 2: did VideoProcessorBlt write its output target?
-        CopyPlane(_bltTarget, 0, _width, _height, _probeRgbaStaging!, _width, _height);
+        CopyPlane(_bltTarget, 0, _width, _height, _probeRgbaStaging!, 0, _width, _height);
         ReadMean("blt-target", _probeRgbaStaging!, 0, _width, _height, 4, false);
 
         // Stage 3: did the 11on12 copy land in the plane Skia samples?
-        CopyPlane(target.Rgba.View11, 0, _width, _height, _probeRgbaStaging!, _width, _height);
+        CopyPlane(target.Rgba.View11, 0, _width, _height, _probeRgbaStaging!, 0, _width, _height);
         ReadMean("wrapped-rgba", _probeRgbaStaging!, 0, _width, _height, 4, false);
     }
 
@@ -774,9 +795,27 @@ public sealed class D3D11On12Bridge : IDisposable
         }
     }
 
+    private static void EnableMultithreadProtection(nint context11)
+    {
+        Guid multithreadId = new("9b7e4e00-342c-4106-a19f-4f2704f689f0");
+        if (Marshal.QueryInterface(context11, in multithreadId, out nint ptr) != 0 || ptr == 0)
+            return;
+
+        var multithread = (Windows.Win32.Graphics.Direct3D10.ID3D10Multithread)Marshal.GetObjectForIUnknown(ptr);
+        Marshal.Release(ptr);
+        try
+        {
+            multithread.SetMultithreadProtected(true);
+        }
+        finally
+        {
+            Marshal.ReleaseComObject(multithread);
+        }
+    }
+
     private ulong SignalFence()
     {
-        ulong value = ++_fenceValue;
+        ulong value = Interlocked.Increment(ref _fenceValue);
         _queue12.Signal(_fence, value);
         return value;
     }
@@ -788,8 +827,11 @@ public sealed class D3D11On12Bridge : IDisposable
         if (fenceValue == 0)
             return true;
 
-        _fence.SetEventOnCompletion(fenceValue, _fenceEvent);
-        return WaitForSingleObject(_fenceEvent, timeoutMilliseconds) == 0; // WAIT_OBJECT_0
+        lock (_fenceLock)
+        {
+            _fence.SetEventOnCompletion(fenceValue, _fenceEvent);
+            return WaitForSingleObject(_fenceEvent, timeoutMilliseconds) == 0; // WAIT_OBJECT_0
+        }
     }
 
     private PoolEntry EntryAt(int entry)

@@ -137,6 +137,9 @@ public sealed partial class MfCameraSource : IVideoSource
         if (_disposed)
             return;
 
+        if (_disposed)
+            return;
+
         _disposed = true;
         _lifecycle?.Cancel();
 
@@ -144,8 +147,11 @@ public sealed partial class MfCameraSource : IVideoSource
         if (captureThread is not null && captureThread != Thread.CurrentThread)
             await Task.Run(() => captureThread.Join((int)ShutdownTimeoutMilliseconds)).ConfigureAwait(false);
 
-        _lifecycle?.Dispose();
-        _lifecycle = null;
+        if (captureThread is null || !captureThread.IsAlive)
+        {
+            _lifecycle?.Dispose();
+            _lifecycle = null;
+        }
         _captureThread = null;
     }
 
@@ -231,7 +237,7 @@ public sealed partial class MfCameraSource : IVideoSource
             // CsWin32 0.3.x projects the reader outs as raw pointers, not out params. The sample
             // arrives as an IMFSample_unmanaged slot and is wrapped into an RCW interface next.
             uint streamFlags;
-            IMFSample sample;
+            IMFSample? sample = null;
             unsafe
             {
                 uint actualStream;
@@ -239,23 +245,27 @@ public sealed partial class MfCameraSource : IVideoSource
                 IMFSample_unmanaged storage = default;
                 reader.ReadSample(FirstVideoStream, 0, &actualStream, &streamFlags, &timestamp, (IMFSample_unmanaged**)&storage);
                 nint samplePointer = Unsafe.As<IMFSample_unmanaged, nint>(ref storage);
-                if (samplePointer == 0)
-                    return; // no sample yet: keep polling instead of publishing nothing
-                sample = (IMFSample)Marshal.GetObjectForIUnknown(samplePointer);
-                Marshal.Release(samplePointer); // the RCW holds its own reference now
+                if (samplePointer != 0)
+                {
+                    sample = (IMFSample)Marshal.GetObjectForIUnknown(samplePointer);
+                    Marshal.Release(samplePointer); // the RCW holds its own reference now
+                }
+            }
+
+            if (sample is not null)
+            {
+                try
+                {
+                    PublishSample(bridge, sample);
+                }
+                finally
+                {
+                    ReleaseCom(sample);
+                }
             }
 
             if ((streamFlags & StreamFlagEndOfStream) != 0)
                 return; // device unplugged or stream closed: stop publishing, the renderer keeps its last frame
-
-            try
-            {
-                PublishSample(bridge, sample);
-            }
-            finally
-            {
-                ReleaseCom(sample);
-            }
         }
     }
 

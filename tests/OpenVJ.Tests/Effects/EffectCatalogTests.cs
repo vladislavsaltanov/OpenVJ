@@ -204,9 +204,11 @@ internal sealed class CatalogRenderContext : IRenderContext
 
     public int ShaderDraws { get; private set; }
 
+    public int Blits { get; private set; }
+
     public int TempRentals { get; private set; }
 
-    public int DrawCalls => Passes.Count + ShaderDraws;
+    public int DrawCalls => Passes.Count + ShaderDraws + Blits;
 
     public GpuTextureRef GetHistoryFrame(int framesAgo) => framesAgo == 1 ? HistoryTexture : default;
 
@@ -234,8 +236,7 @@ internal sealed class CatalogRenderContext : IRenderContext
     }
 
     public void Blit(GpuTextureRef source, GpuTextureRef target, BlendMode blend = BlendMode.Normal)
-    {
-    }
+        => Blits++;
 
     public void Merge(GpuTextureRef target, ReadOnlySpan<GpuTextureRef> inputs, BlendMode blend, float opacity,
         bool swapInputs)
