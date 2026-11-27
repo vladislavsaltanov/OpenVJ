@@ -58,13 +58,14 @@ public sealed class MfVideoFileSource : IVideoSource
     private readonly ManualResetEventSlim _consumed = new(false);
 
     public MfVideoFileSource(D3D11On12Bridge bridge, string path, TimeProvider? timeProvider = null,
-        bool offline = false)
+        bool offline = false, bool startPaused = false)
     {
         _bridge = bridge ?? throw new ArgumentNullException(nameof(bridge));
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         _path = path;
         _time = timeProvider ?? TimeProvider.System;
         _offline = offline;
+        _filePaused = startPaused && !offline;
     }
 
     public SourceInfo Info => _info;
@@ -149,6 +150,8 @@ public sealed class MfVideoFileSource : IVideoSource
     public void SetOffline(bool offline)
     {
         _offline = offline;
+        if (offline)
+            _filePaused = false;
         OfflineCompleted = false;
     }
 
@@ -286,7 +289,8 @@ public sealed class MfVideoFileSource : IVideoSource
         _hasPassAnchor = false;
         long skipUntilTicks = -1;
         bool wasPaused = false;
-        bool stepOnceWhilePaused = false;
+        // Interactive import opens paused on frame 0 so the viewport shows the first frame instead of auto-playing.
+        bool stepOnceWhilePaused = !_offline && _filePaused && Volatile.Read(ref _framesCopied) == 0;
 
         while (!cancellation.IsCancellationRequested)
         {
@@ -326,8 +330,10 @@ public sealed class MfVideoFileSource : IVideoSource
                 }
 
                 skipUntilTicks = -1;
+                long before = Volatile.Read(ref _framesCopied);
                 PublishSample(sample, timestamp, cancellation);
-                stepOnceWhilePaused = false;
+                if (Volatile.Read(ref _framesCopied) > before)
+                    stepOnceWhilePaused = false;
             }
 
             if (!endOfStream)

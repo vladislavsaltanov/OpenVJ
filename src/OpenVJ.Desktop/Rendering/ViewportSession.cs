@@ -430,7 +430,8 @@ internal sealed class ViewportSession : IDisposable
             ? _bridge
             : GetOrCreateFileBridge(path);
 
-        MfVideoFileSource source = new(decodeBridge, path);
+        // Interactive imports open paused on frame 0 so the user explicitly starts playback from the timeline.
+        MfVideoFileSource source = new(decodeBridge, path, offline: offline, startPaused: !offline);
         try
         {
             RunDetached(() => source.StartAsync(SourceSettings.Default720p, CancellationToken.None));

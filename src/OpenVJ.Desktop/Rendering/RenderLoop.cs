@@ -801,9 +801,14 @@ internal sealed class RenderLoop : IDisposable
         if (oldFile.IsValid)
         {
             _backend.Clear(_fileTexture);
-            _backend.Blit(oldFile, _fileTexture, BlendMode.Normal);
+            if (oldFile.Width >= 16 && oldFile.Height >= 16)
+                _backend.Blit(oldFile, _fileTexture, BlendMode.Normal);
             _backend.ReleaseTexture(oldFile);
         }
+
+        // Re-blit paused video frames cleanly at the new aspect ratio instead of holding a startup 1x1 or stretched frame.
+        if (_fileSource is OpenVJ.Platform.Win.Decode.MfVideoFileSource pausedFile && pausedFile.IsPaused)
+            pausedFile.SeekSeconds(pausedFile.PositionSeconds);
 
         _hasInput = hadInput;
         if (hadInput)
