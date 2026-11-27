@@ -73,8 +73,6 @@ public sealed class SceneCompiler
                 lastConsumer[producer] = consumer;
         }
 
-        (int[] slotOfStep, int slotCount) = AllocateSlots(nodes, order, lastConsumer);
-
         int[][] inputsByStep = new int[count][];
         for (int step = 0; step < count; step++)
         {
@@ -90,6 +88,24 @@ public sealed class SceneCompiler
             inputsByStep[to][edge.ToPort] = from;
         }
 
+        int outputStep = stepOfNode[outputNode];
+        int terminalProducerStep = -1;
+        foreach (int input in inputsByStep[outputStep])
+        {
+            if (input >= 0)
+            {
+                terminalProducerStep = input;
+                break;
+            }
+        }
+
+        // Pin the terminal producer's output slot through the end of execution so later disconnected/secondary-output
+        // steps cannot reuse and overwrite the graph's final frame texture.
+        if (terminalProducerStep >= 0)
+            lastConsumer[terminalProducerStep] = count - 1;
+
+        (int[] slotOfStep, int slotCount) = AllocateSlots(nodes, order, lastConsumer);
+
         PlanStep[] steps = new PlanStep[count];
         for (int step = 0; step < count; step++)
         {
@@ -100,15 +116,7 @@ public sealed class SceneCompiler
                 RequiresPersonMask: false, HistoryFramesRequired: 0);
         }
 
-        int outputStep = stepOfNode[outputNode];
-        int terminalSlot = -1;
-        foreach (int input in steps[outputStep].InputSteps)
-        {
-            if (input < 0)
-                continue;
-            terminalSlot = steps[input].OutputSlot;
-            break;
-        }
+        int terminalSlot = terminalProducerStep >= 0 ? steps[terminalProducerStep].OutputSlot : -1;
 
         return new ExecutionPlan(steps, terminalSlot, slotCount);
     }

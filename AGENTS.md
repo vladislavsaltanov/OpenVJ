@@ -94,7 +94,10 @@ Active once `OpenVJ.sln` exists (Phase 0 scaffolding):
 
 ## State & Delegation
 
-- Task tracker: `.pi/active-task.md` (git-excluded, this repo).
+- Task tracker: `.pi/active-task.md` (git-excluded, this repo). `TASK_STATE.md`
+  is local-only and ignored by git.
+- Incremental commits: commit each verified step or logical slice cleanly onto
+  the current branch (`git push` only on explicit user confirmation).
 - Subagent profiles (global, `~/.pi/agent/agents/`): `coder`
   (deepseek-v4.1-flash), `architect` (muse-spark-1.3-contributor, spec
   writer), `reviewer` (muse-spark-1.3-contributor, read-only), `scout`

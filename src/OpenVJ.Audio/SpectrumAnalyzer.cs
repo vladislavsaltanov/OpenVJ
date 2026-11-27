@@ -93,11 +93,11 @@ public sealed class SpectrumAnalyzer
             throw new ArgumentOutOfRangeException(nameof(windowSize), windowSize, "The window must be a power of two of at least 64.");
         if (hopSize < 1 || hopSize > windowSize)
             throw new ArgumentOutOfRangeException(nameof(hopSize), hopSize, "The hop must be in 1..windowSize.");
-        if (attackMilliseconds is < MinimumAttackMilliseconds or > MaximumAttackMilliseconds)
+        if (!(attackMilliseconds is >= MinimumAttackMilliseconds and <= MaximumAttackMilliseconds))
             throw new ArgumentOutOfRangeException(nameof(attackMilliseconds), attackMilliseconds, "Attack must be 5..50 ms (§13).");
-        if (releaseMilliseconds is < MinimumReleaseMilliseconds or > MaximumReleaseMilliseconds)
+        if (!(releaseMilliseconds is >= MinimumReleaseMilliseconds and <= MaximumReleaseMilliseconds))
             throw new ArgumentOutOfRangeException(nameof(releaseMilliseconds), releaseMilliseconds, "Release must be 100..500 ms (§13).");
-        if (peakReleaseMilliseconds <= 0f)
+        if (!float.IsFinite(peakReleaseMilliseconds) || peakReleaseMilliseconds <= 0f)
             throw new ArgumentOutOfRangeException(nameof(peakReleaseMilliseconds), peakReleaseMilliseconds, "The peak release must be positive.");
 
         _sampleRate = sampleRate;

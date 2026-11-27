@@ -61,3 +61,5 @@ nunit-*.xml
 
 # Agent scratch: task state, specs and the generated media fixtures used for live checks
 .pi/media/
+
+TASK_STATE.md

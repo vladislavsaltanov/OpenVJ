@@ -1,13 +1,14 @@
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using OpenVJ.Core.Modulation;
 using OpenVJ.Core.Scene;
 using OpenVJ.Plugin.Contract;
 
 namespace OpenVJ.Core.Presets;
 
 /// <summary>
-/// <c>scene/2</c> reader and writer (spec §14). Hand-written over <see cref="Utf8JsonWriter"/> and
+/// <c>scene/2</c> reader and writer (spec §11.3, §14). Hand-written over <see cref="Utf8JsonWriter"/> and
 /// <see cref="JsonDocument"/> rather than <c>JsonSerializer</c>: the wire shape is a pinned contract (key order,
 /// omitted <c>params</c>, scalar-vs-array params), and Core stays reflection-free so the NativeAOT VCam host can
 /// link it later without trim warnings.
@@ -34,7 +35,8 @@ public static class ScenePresetSerializer
 
     /// <summary>
     /// [Query] Scene to pinned <c>scene/2</c> text. Deterministic: node and edge order follow the graph, param
-    /// keys are ordinal-sorted, and no timestamp or environment value enters the document.
+    /// keys are ordinal-sorted, and no timestamp or environment value enters the document. Optional banks, transport
+    /// and modulation sections are omitted when empty so single-graph presets keep their minimal wire bytes.
     /// </summary>
     public static string Serialize(ScenePreset preset)
     {
@@ -59,15 +61,22 @@ public static class ScenePresetSerializer
             writer.WriteString("id", preset.Id);
             writer.WriteString("title", preset.Title);
 
-            writer.WriteStartArray("nodes");
-            foreach (SceneNode node in graph.Nodes)
-                WriteNode(writer, node);
-            writer.WriteEndArray();
+            if (preset.MappingProfile is { Length: > 0 } profile)
+                writer.WriteString("mappingProfile", profile);
 
-            writer.WriteStartArray("edges");
-            foreach (SceneEdge edge in graph.Edges)
-                WriteEdge(writer, edge);
-            writer.WriteEndArray();
+            if (preset.Transport is { } transport)
+                WriteTransport(writer, transport);
+
+            WriteGraphMembers(writer, graph);
+
+            if (preset.Sources is { Count: > 0 } sources)
+                WriteSources(writer, sources);
+
+            if (preset.Routes is { Count: > 0 } routes)
+                WriteRoutes(writer, routes);
+
+            if (preset.Banks is { Count: > 0 } banks)
+                WriteBanks(writer, banks);
 
             writer.WriteEndObject();
         }
@@ -91,20 +100,23 @@ public static class ScenePresetSerializer
 
         RequireSchema(root);
         int schemaVersion = RequireSchemaVersion(root);
-
-        SceneNode[] nodes = ReadNodes(root);
-        SceneEdge[] edges = ReadEdges(root);
+        string? mappingProfile = OptionalString(root, "mappingProfile");
+        PresetTransport? transport = ReadTransport(root);
+        PresetBank[] banks = ReadBanks(root);
 
         SceneGraph graph;
-        try
+        if (root.TryGetProperty("nodes", out _) || root.TryGetProperty("edges", out _) || banks.Length == 0)
         {
-            graph = SceneGraph.Create(nodes, edges);
+            graph = ReadValidatedGraph(root, "the preset");
         }
-        catch (SceneValidationException ex)
+        else
         {
-            // Parse, don't validate: the graph owns id/endpoint/port/cycle rules, the preset only carries them.
-            throw new ScenePresetException(ex.Message, ex);
+            // A multi-bank show preset may omit top-level nodes/edges; bank 0 supplies the primary graph.
+            graph = banks[0].Graph;
         }
+
+        ModSource[] sources = ReadSources(root, "the preset");
+        ModRoute[] routes = ReadRoutes(root, "the preset");
 
         return new ScenePreset
         {
@@ -112,6 +124,11 @@ public static class ScenePresetSerializer
             Title = OptionalString(root, "title") ?? string.Empty,
             SchemaVersion = schemaVersion,
             Graph = graph,
+            Banks = banks,
+            Sources = sources,
+            Routes = routes,
+            Transport = transport,
+            MappingProfile = mappingProfile,
         };
     }
 
@@ -181,10 +198,26 @@ public static class ScenePresetSerializer
         return value;
     }
 
-    private static SceneNode[] ReadNodes(JsonElement root)
+    private static SceneGraph ReadValidatedGraph(JsonElement container, string owner)
+    {
+        SceneNode[] nodes = ReadNodes(container, owner);
+        SceneEdge[] edges = ReadEdges(container, owner);
+
+        try
+        {
+            return SceneGraph.Create(nodes, edges);
+        }
+        catch (SceneValidationException ex)
+        {
+            // Parse, don't validate: the graph owns id/endpoint/port/cycle rules, the preset only carries them.
+            throw new ScenePresetException(ex.Message, ex);
+        }
+    }
+
+    private static SceneNode[] ReadNodes(JsonElement root, string owner)
     {
         if (!root.TryGetProperty("nodes", out JsonElement nodes) || nodes.ValueKind != JsonValueKind.Array)
-            throw new ScenePresetException("the preset has no 'nodes' array");
+            throw new ScenePresetException($"{owner} has no 'nodes' array");
 
         SceneNode[] result = new SceneNode[nodes.GetArrayLength()];
         int index = 0;
@@ -296,16 +329,16 @@ public static class ScenePresetSerializer
 
     private static float ReadSlot(JsonElement element, string instanceId, string paramId)
     {
-        if (element.ValueKind != JsonValueKind.Number || !element.TryGetSingle(out float value))
-            throw new ScenePresetException($"param '{instanceId}/{paramId}' holds a value that is not a number");
+        if (element.ValueKind != JsonValueKind.Number || !element.TryGetSingle(out float value) || !float.IsFinite(value))
+            throw new ScenePresetException($"param '{instanceId}/{paramId}' holds a value that is not a finite number");
 
         return value;
     }
 
-    private static SceneEdge[] ReadEdges(JsonElement root)
+    private static SceneEdge[] ReadEdges(JsonElement root, string owner)
     {
         if (!root.TryGetProperty("edges", out JsonElement edges) || edges.ValueKind != JsonValueKind.Array)
-            throw new ScenePresetException("the preset has no 'edges' array");
+            throw new ScenePresetException($"{owner} has no 'edges' array");
 
         SceneEdge[] result = new SceneEdge[edges.GetArrayLength()];
         int index = 0;
@@ -328,10 +361,200 @@ public static class ScenePresetSerializer
 
         // Port 0 is the single input of a non-merge node, so a hand-written edge may omit it.
         int toPort = 0;
-        if (element.TryGetProperty("toPort", out JsonElement port) && !port.TryGetInt32(out toPort))
+        if (element.TryGetProperty("toPort", out JsonElement port)
+            && (port.ValueKind != JsonValueKind.Number || !port.TryGetInt32(out toPort)))
+        {
             throw new ScenePresetException($"edge {index} has a non-integer 'toPort'");
+        }
 
         return new SceneEdge(from, to, toPort);
+    }
+
+    private static PresetTransport? ReadTransport(JsonElement root)
+    {
+        if (!root.TryGetProperty("transport", out JsonElement transport))
+            return null;
+        if (transport.ValueKind != JsonValueKind.Object)
+            throw new ScenePresetException("the preset 'transport' must be a JSON object");
+
+        double bpm = OptionalDouble(transport, "bpm", "transport") ?? 120.0;
+        if (!double.IsFinite(bpm) || bpm <= 0)
+            throw new ScenePresetException("transport 'bpm' must be a positive finite number");
+
+        int beatsPerBar = OptionalInt(transport, "beatsPerBar", "transport") ?? 4;
+        if (beatsPerBar <= 0)
+            throw new ScenePresetException("transport 'beatsPerBar' must be a positive integer");
+
+        return new PresetTransport(bpm, beatsPerBar);
+    }
+
+    private static PresetBank[] ReadBanks(JsonElement root)
+    {
+        if (!root.TryGetProperty("banks", out JsonElement banks))
+            return Array.Empty<PresetBank>();
+        if (banks.ValueKind != JsonValueKind.Array)
+            throw new ScenePresetException("the preset 'banks' must be an array");
+
+        PresetBank[] result = new PresetBank[banks.GetArrayLength()];
+        int index = 0;
+        foreach (JsonElement element in banks.EnumerateArray())
+        {
+            if (element.ValueKind != JsonValueKind.Object)
+                throw new ScenePresetException($"bank {index} is not a JSON object");
+
+            string id = RequiredString(element, "id", $"bank {index}");
+            string title = OptionalString(element, "title") ?? id;
+            string owner = $"bank '{id}'";
+            SceneGraph graph = ReadValidatedGraph(element, owner);
+            ModSource[] sources = ReadSources(element, owner);
+            ModRoute[] routes = ReadRoutes(element, owner);
+            result[index] = new PresetBank(id, title, graph, sources, routes);
+            index++;
+        }
+
+        return result;
+    }
+
+    private static ModSource[] ReadSources(JsonElement container, string owner)
+    {
+        if (!container.TryGetProperty("sources", out JsonElement sources))
+            return Array.Empty<ModSource>();
+        if (sources.ValueKind != JsonValueKind.Array)
+            throw new ScenePresetException($"{owner} 'sources' must be an array");
+
+        ModSource[] result = new ModSource[sources.GetArrayLength()];
+        int index = 0;
+        foreach (JsonElement element in sources.EnumerateArray())
+        {
+            if (element.ValueKind != JsonValueKind.Object)
+                throw new ScenePresetException($"{owner} source {index} is not a JSON object");
+
+            string id = RequiredString(element, "id", $"{owner} source {index}");
+            string sourceOwner = $"{owner} source '{id}'";
+            ModSourceKind kind = RequiredEnum<ModSourceKind>(element, "kind", sourceOwner);
+            string title = OptionalString(element, "title") ?? id;
+            LfoShape shape = OptionalEnum(element, "shape", LfoShape.Sine, sourceOwner);
+            double rateHz = OptionalDouble(element, "rateHz", sourceOwner) ?? 0.5;
+            bool tempoSynced = OptionalBool(element, "tempoSynced", false, sourceOwner);
+            RandomMode random = OptionalEnum(element, "random", RandomMode.Hold, sourceOwner);
+            int seed = OptionalInt(element, "seed", sourceOwner) ?? 0;
+            int band = OptionalInt(element, "band", sourceOwner) ?? 0;
+            float threshold = OptionalFloat(element, "threshold", sourceOwner) ?? 0.15f;
+            float attackMs = OptionalFloat(element, "attackMs", sourceOwner) ?? 10f;
+            float releaseMs = OptionalFloat(element, "releaseMs", sourceOwner) ?? 180f;
+            bool triggerOnly = OptionalBool(element, "triggerOnly", false, sourceOwner);
+            int midiChannel = OptionalInt(element, "midiChannel", sourceOwner) ?? 0;
+            int midiController = OptionalInt(element, "midiController", sourceOwner) ?? 74;
+            MidiMode midi = OptionalEnum(element, "midi", MidiMode.Continuous, sourceOwner);
+
+            result[index] = new ModSource(
+                id, kind, title, shape, rateHz, tempoSynced, random, seed,
+                band, threshold, attackMs, releaseMs, triggerOnly,
+                midiChannel, midiController, midi);
+            index++;
+        }
+
+        return result;
+    }
+
+    private static ModRoute[] ReadRoutes(JsonElement container, string owner)
+    {
+        if (!container.TryGetProperty("routes", out JsonElement routes))
+            return Array.Empty<ModRoute>();
+        if (routes.ValueKind != JsonValueKind.Array)
+            throw new ScenePresetException($"{owner} 'routes' must be an array");
+
+        ModRoute[] result = new ModRoute[routes.GetArrayLength()];
+        int index = 0;
+        foreach (JsonElement element in routes.EnumerateArray())
+        {
+            if (element.ValueKind != JsonValueKind.Object)
+                throw new ScenePresetException($"{owner} route {index} is not a JSON object");
+
+            string routeOwner = $"{owner} route {index}";
+            string sourceId = RequiredString(element, "sourceId", routeOwner);
+            string target = RequiredString(element, "target", routeOwner);
+            int component = OptionalInt(element, "component", routeOwner) ?? 0;
+            if (component is < 0 or > 3)
+                throw new ScenePresetException($"{routeOwner} 'component' must be 0..3");
+
+            float depth = OptionalFloat(element, "depth", routeOwner) ?? 0.5f;
+            float rangeMin = OptionalFloat(element, "rangeMin", routeOwner) ?? 0f;
+            float rangeMax = OptionalFloat(element, "rangeMax", routeOwner) ?? 1f;
+            ModCurve curve = OptionalEnum(element, "curve", ModCurve.Linear, routeOwner);
+            bool bipolar = OptionalBool(element, "bipolar", true, routeOwner);
+
+            result[index] = new ModRoute(sourceId, target, component, depth, rangeMin, rangeMax, curve, bipolar);
+            index++;
+        }
+
+        return result;
+    }
+
+    private static TEnum RequiredEnum<TEnum>(JsonElement element, string name, string owner) where TEnum : struct, Enum
+    {
+        string text = RequiredString(element, name, owner);
+        if (!Enum.TryParse(text, ignoreCase: true, out TEnum value) || !Enum.IsDefined(value))
+            throw new ScenePresetException($"{owner} has unknown {name} '{text}'");
+
+        return value;
+    }
+
+    private static TEnum OptionalEnum<TEnum>(JsonElement element, string name, TEnum fallback, string owner)
+        where TEnum : struct, Enum
+    {
+        if (!element.TryGetProperty(name, out JsonElement property))
+            return fallback;
+        if (property.ValueKind != JsonValueKind.String)
+            throw new ScenePresetException($"{owner} '{name}' must be a string");
+
+        string text = property.GetString() ?? string.Empty;
+        if (!Enum.TryParse(text, ignoreCase: true, out TEnum value) || !Enum.IsDefined(value))
+            throw new ScenePresetException($"{owner} has unknown {name} '{text}'");
+
+        return value;
+    }
+
+    private static double? OptionalDouble(JsonElement element, string name, string owner)
+    {
+        if (!element.TryGetProperty(name, out JsonElement property))
+            return null;
+        if (property.ValueKind != JsonValueKind.Number || !property.TryGetDouble(out double value) || !double.IsFinite(value))
+            throw new ScenePresetException($"{owner} '{name}' must be a finite number");
+
+        return value;
+    }
+
+    private static float? OptionalFloat(JsonElement element, string name, string owner)
+    {
+        if (!element.TryGetProperty(name, out JsonElement property))
+            return null;
+        if (property.ValueKind != JsonValueKind.Number || !property.TryGetSingle(out float value) || !float.IsFinite(value))
+            throw new ScenePresetException($"{owner} '{name}' must be a finite number");
+
+        return value;
+    }
+
+    private static int? OptionalInt(JsonElement element, string name, string owner)
+    {
+        if (!element.TryGetProperty(name, out JsonElement property))
+            return null;
+        if (property.ValueKind != JsonValueKind.Number || !property.TryGetInt32(out int value))
+            throw new ScenePresetException($"{owner} '{name}' must be an integer");
+
+        return value;
+    }
+
+    private static bool OptionalBool(JsonElement element, string name, bool fallback, string owner)
+    {
+        if (!element.TryGetProperty(name, out JsonElement property))
+            return fallback;
+        return property.ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            _ => throw new ScenePresetException($"{owner} '{name}' must be a boolean"),
+        };
     }
 
     private static string RequiredString(JsonElement element, string name, string owner)
@@ -346,6 +569,104 @@ public static class ScenePresetSerializer
         => element.TryGetProperty(name, out JsonElement property) && property.ValueKind == JsonValueKind.String
             ? property.GetString()
             : null;
+
+    private static void WriteGraphMembers(Utf8JsonWriter writer, SceneGraph graph)
+    {
+        writer.WriteStartArray("nodes");
+        foreach (SceneNode node in graph.Nodes)
+            WriteNode(writer, node);
+        writer.WriteEndArray();
+
+        writer.WriteStartArray("edges");
+        foreach (SceneEdge edge in graph.Edges)
+            WriteEdge(writer, edge);
+        writer.WriteEndArray();
+    }
+
+    private static void WriteTransport(Utf8JsonWriter writer, PresetTransport transport)
+    {
+        writer.WriteStartObject("transport");
+        writer.WriteNumber("bpm", transport.Bpm);
+        writer.WriteNumber("beatsPerBar", transport.BeatsPerBar);
+        writer.WriteEndObject();
+    }
+
+    private static void WriteBanks(Utf8JsonWriter writer, IReadOnlyList<PresetBank> banks)
+    {
+        writer.WriteStartArray("banks");
+        foreach (PresetBank bank in banks)
+        {
+            writer.WriteStartObject();
+            writer.WriteString("id", bank.Id);
+            writer.WriteString("title", bank.Title);
+            WriteGraphMembers(writer, bank.Graph);
+            if (bank.Sources is { Count: > 0 })
+                WriteSources(writer, bank.Sources);
+            if (bank.Routes is { Count: > 0 })
+                WriteRoutes(writer, bank.Routes);
+            writer.WriteEndObject();
+        }
+        writer.WriteEndArray();
+    }
+
+    private static void WriteSources(Utf8JsonWriter writer, IReadOnlyList<ModSource> sources)
+    {
+        writer.WriteStartArray("sources");
+        foreach (ModSource source in sources)
+        {
+            writer.WriteStartObject();
+            writer.WriteString("id", source.Id);
+            writer.WriteString("kind", source.Kind.ToString());
+            writer.WriteString("title", source.Title);
+            switch (source.Kind)
+            {
+                case ModSourceKind.Lfo:
+                    writer.WriteString("shape", source.Shape.ToString());
+                    writer.WriteNumber("rateHz", source.RateHz);
+                    writer.WriteBoolean("tempoSynced", source.TempoSynced);
+                    break;
+                case ModSourceKind.Random:
+                    writer.WriteString("random", source.Random.ToString());
+                    writer.WriteNumber("rateHz", source.RateHz);
+                    writer.WriteBoolean("tempoSynced", source.TempoSynced);
+                    writer.WriteNumber("seed", source.Seed);
+                    break;
+                case ModSourceKind.Audio:
+                    writer.WriteNumber("band", source.Band);
+                    writer.WriteNumber("threshold", source.Threshold);
+                    writer.WriteNumber("attackMs", source.AttackMs);
+                    writer.WriteNumber("releaseMs", source.ReleaseMs);
+                    writer.WriteBoolean("triggerOnly", source.TriggerOnly);
+                    break;
+                case ModSourceKind.Midi:
+                    writer.WriteNumber("midiChannel", source.MidiChannel);
+                    writer.WriteNumber("midiController", source.MidiController);
+                    writer.WriteString("midi", source.Midi.ToString());
+                    break;
+            }
+            writer.WriteEndObject();
+        }
+        writer.WriteEndArray();
+    }
+
+    private static void WriteRoutes(Utf8JsonWriter writer, IReadOnlyList<ModRoute> routes)
+    {
+        writer.WriteStartArray("routes");
+        foreach (ModRoute route in routes)
+        {
+            writer.WriteStartObject();
+            writer.WriteString("sourceId", route.SourceId);
+            writer.WriteString("target", route.TargetAddress);
+            writer.WriteNumber("component", route.Component);
+            writer.WriteNumber("depth", route.Depth);
+            writer.WriteNumber("rangeMin", route.RangeMin);
+            writer.WriteNumber("rangeMax", route.RangeMax);
+            writer.WriteString("curve", route.Curve.ToString());
+            writer.WriteBoolean("bipolar", route.Bipolar);
+            writer.WriteEndObject();
+        }
+        writer.WriteEndArray();
+    }
 
     private static void WriteNode(Utf8JsonWriter writer, SceneNode node)
     {

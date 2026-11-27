@@ -161,6 +161,30 @@ public sealed class SceneCompilerTests
     }
 
     [Fact]
+    public void TerminalProducerSlot_IsPinnedAgainstLaterDisconnectedEffectStep()
+    {
+        SceneCompiler compiler = SceneFixtures.Compiler(new FakeEffect("fx.glitch"));
+        SceneGraph graph = SceneGraph.Create(
+            [
+                SceneFixtures.Source("s", "src.camera.1"),
+                SceneFixtures.Effect("main_fx", "fx.glitch"),
+                SceneFixtures.Output("out"),
+                SceneFixtures.Effect("late_disconnected", "fx.glitch"),
+            ],
+            [
+                SceneFixtures.Edge("s", "main_fx"),
+                SceneFixtures.Edge("main_fx", "out"),
+            ]);
+
+        ExecutionPlan plan = compiler.Compile(graph);
+
+        int mainSlot = plan.Steps.Single(s => s.InstanceId == "main_fx").OutputSlot;
+        int lateSlot = plan.Steps.Single(s => s.InstanceId == "late_disconnected").OutputSlot;
+        Assert.Equal(mainSlot, plan.TerminalSlot);
+        Assert.NotEqual(mainSlot, lateSlot);
+    }
+
+    [Fact]
     public void UnboundEffectInput_CompilesToMinusOne()
     {
         SceneCompiler compiler = SceneFixtures.Compiler(new FakeEffect("fx.glitch"));

@@ -33,7 +33,7 @@ public sealed class GraphScheduler : IDisposable
     public GraphScheduler(SceneCompiler compiler)
         => _compiler = compiler ?? throw new ArgumentNullException(nameof(compiler));
 
-    public ExecutionPlan Plan => _plan;
+    public ExecutionPlan Plan => Volatile.Read(ref _plan);
 
     /// <summary>
     /// [Command] Modulation applied to every effect step after the layout resolve, before the instance sees its
@@ -55,7 +55,6 @@ public sealed class GraphScheduler : IDisposable
 
         DisposeRuntimes(_runtimes);
 
-        _plan = plan;
         _runtimes = runtimes;
         _slots = new GpuTextureRef[plan.SlotCount];
         _sourceTextures = new GpuTextureRef[plan.Steps.Count];
@@ -65,23 +64,64 @@ public sealed class GraphScheduler : IDisposable
         _initializedWidth = 0;
         _initializedHeight = 0;
         BindRequirements(plan);
+        Volatile.Write(ref _plan, plan);
+    }
+
+    /// <summary>
+    /// [Command] Mutates parameter overrides and bypass flags in place when the topology matches the active plan,
+    /// avoiding per-frame shader/instance recreation during slider drags and MIDI sweeps (spec §15.3).
+    /// </summary>
+    public bool ApplyNodeEdits(SceneGraph graph)
+    {
+        ArgumentNullException.ThrowIfNull(graph);
+        if (_disposed)
+            return false;
+
+        ExecutionPlan plan = Volatile.Read(ref _plan);
+        if (plan.Steps.Count != graph.Nodes.Count || _runtimes.Length != plan.Steps.Count)
+            return false;
+
+        for (int step = 0; step < plan.Steps.Count; step++)
+        {
+            PlanStep s = plan.Steps[step];
+            if ((uint)s.NodeIndex >= (uint)graph.Nodes.Count)
+                return false;
+            SceneNode node = graph.Nodes[s.NodeIndex];
+            if (!string.Equals(node.InstanceId, s.InstanceId, StringComparison.Ordinal)
+                || node.Kind != s.Kind
+                || !string.Equals(node.EffectId, s.EffectId, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        for (int step = 0; step < plan.Steps.Count; step++)
+        {
+            SceneNode node = graph.Nodes[plan.Steps[step].NodeIndex];
+            _runtimes[step].Params = node.Params;
+            plan.SetStepEnabled(step, node.Enabled);
+        }
+
+        BindRequirements(plan);
+        return true;
     }
 
     /// <summary>
     /// [Command] Renders one frame and returns the texture that holds the graph output (an invalid ref when the
     /// scene is empty or has no usable source yet — the shell then presents black).
     /// </summary>
-    public GpuTextureRef Execute(in FrameContext ctx, IRenderContext render, ISourceFrameProvider sources)
+    public GpuTextureRef Execute(in FrameContext ctx, IRenderContext render, ISourceFrameProvider sources,
+        int targetWidth = 0, int targetHeight = 0)
     {
         ArgumentNullException.ThrowIfNull(render);
         ArgumentNullException.ThrowIfNull(sources);
 
-        ExecutionPlan plan = _plan;
+        ExecutionPlan plan = Volatile.Read(ref _plan);
         if (_disposed || plan.Steps.Count == 0)
             return default;
 
         ResolveSources(plan, sources);
-        if (!ResolveFrameSize(plan))
+        if (!ResolveFrameSize(plan, targetWidth, targetHeight))
             return default; // no frame size known yet: nothing to rent, nothing to draw, no throw
 
         EnsureInitialized();
@@ -176,7 +216,10 @@ public sealed class GraphScheduler : IDisposable
             int producer = step.InputSteps[port];
             if (producer < 0)
                 continue;
-            inputs[count++] = _slots[plan.Steps[producer].OutputSlot];
+            int slot = plan.Steps[producer].OutputSlot;
+            if ((uint)slot >= (uint)_slots.Length)
+                continue;
+            inputs[count++] = _slots[slot];
         }
 
         GpuTextureRef output = _slots[step.OutputSlot];
@@ -224,7 +267,10 @@ public sealed class GraphScheduler : IDisposable
         if (port >= step.InputSteps.Length)
             return default;
         int producer = step.InputSteps[port];
-        return producer < 0 ? default : _slots[plan.Steps[producer].OutputSlot];
+        if (producer < 0)
+            return default;
+        int slot = plan.Steps[producer].OutputSlot;
+        return (uint)slot < (uint)_slots.Length ? _slots[slot] : default;
     }
 
     /// <summary>
@@ -254,9 +300,16 @@ public sealed class GraphScheduler : IDisposable
         }
     }
 
-    /// <summary>[Query] Frame size for this frame, taken from the first usable source texture.</summary>
-    private bool ResolveFrameSize(ExecutionPlan plan)
+    /// <summary>[Query] Frame size for this frame, taken from the target (for half-res degrade) or first usable source.</summary>
+    private bool ResolveFrameSize(ExecutionPlan plan, int targetWidth, int targetHeight)
     {
+        if (targetWidth > 0 && targetHeight > 0)
+        {
+            _frameWidth = targetWidth;
+            _frameHeight = targetHeight;
+            return true;
+        }
+
         for (int step = 0; step < plan.Steps.Count; step++)
         {
             GpuTextureRef texture = _sourceTextures[step];

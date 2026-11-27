@@ -293,22 +293,19 @@ DML at 1481 Hz, `aud 1.00` while a 220 Hz tone plays.
 
 ---
 
-## 10. Open items, in the order I would take them
+## 10. Open items (updated 2026-11-27 after Phase 1 closure)
 
-1. **IMPORT is broken on this machine** (`OPENVJ_OPEN_FILE` -> `[probe] src mean=(0,0,0,0)`, composite falls back
-   to the plasma). It is broken at `ef5989f` as well — verified by stashing the export work — so it is not caused by
-   the encoder changes. `MfVideoFileSource` reports only through `Trace`, so it fails silently: surface a
-   `LastFailure`, then check the NV12 negotiation and whether `TryAcquireLatestFrame` ever sees a frame. This also
-   blocks the record -> re-import round trip.
-2. **Presets**: `scene/2` does not yet store banks, sources or routes (see the item that follows the import entry).
-3. **Presets**: `scene/2` does not yet store banks, sources or routes. `ScenePreset` holds one graph; modulation data
-   now lives in Core exactly so this can be written. `docs/spec-v2.2.md` §11.3 shows the target JSON.
-4. **Vec/Color modulation lanes**: only `ParamType.Float` gets a lane today (one address per declaration).
-5. **Per-source capture pools** so a camera and a file can play at once.
-6. **Autopilot** (bank changes every N bars) — `TransportClock.Poll` already emits the beats it needs.
-7. **Multiview / PGM-PST** (`Вид мультивхода`) and the settings panel are still stubs with honest tooltips.
-8. Owner-verified items that a dev box cannot prove: a real MIDI controller, a real camera (this box never negotiates
-   NV12), and the minimum-class (UHD 620) budget.
+1. ~~IMPORT broken~~ — **FIXED** (`d0ca229` uploads system-memory samples via `UpdateSubresource`; live EOS looping fixed by reopening `IMFSourceReader`).
+2. ~~Presets banks/sources/routes + Save/Open UI~~ — **DONE** (`ScenePresetSerializer` + Save/Open pickers in `MainWindow`).
+3. ~~Vec/Color modulation lanes~~ — **DONE** (`ParamComponentViewModel` + `NodeParamsPopup.axaml`).
+4. ~~MIDI Learn / `IControlRouter` / `OpenVJ.map/1` / VJ hotkeys~~ — **DONE** (`ControlRouter` + `ControlMapSerializer` + `1-9` solo / `Shift+1-9` bypass / `R` / `F`).
+5. ~~Auto-degradation & `Настройки` panel~~ — **DONE** (`AutoDegradeController` + half-res target + `Настройки` overlay).
+6. ~~Golden-frame tests for 25 effects + `core.merge`~~ — **DONE** (`EffectGoldenTests`).
+7. **Phase 2 / non-Windows items remaining**:
+   - Per-source capture pools so a camera and a file can play simultaneously.
+   - `Вид мультивхода` (PGM/PST), `Автопилот`, MIDI Clock slave & LED-feedback, hardware H.264 encode, offline audio muxing.
+   - `OpenVJ.VCam.Win` (`MFCreateVirtualCamera`), `OpenVJ.Platform.Mac`, `android/OpenVJSource/`.
+   - Owner-verified hardware items: real MIDI controller, real NV12 camera, minimum-class (UHD 620) budget, real MediaPipe SS / RVM weights.
 
 ---
 

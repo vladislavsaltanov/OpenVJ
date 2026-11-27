@@ -164,13 +164,16 @@ public sealed class ParamLayout
 
     private static ParamValue Clamp(ParamValue value, ParamType type, float min, float max) => type switch
     {
-        ParamType.Vec2 => new ParamValue(Math.Clamp(value.X, min, max), Math.Clamp(value.Y, min, max)),
+        ParamType.Vec2 => new ParamValue(ClampFinite(value.X, min, max), ClampFinite(value.Y, min, max)),
         ParamType.Vec3 => new ParamValue(
-            Math.Clamp(value.X, min, max), Math.Clamp(value.Y, min, max), Math.Clamp(value.Z, min, max)),
+            ClampFinite(value.X, min, max), ClampFinite(value.Y, min, max), ClampFinite(value.Z, min, max)),
         ParamType.Color => new ParamValue(
-            Math.Clamp(value.X, min, max), Math.Clamp(value.Y, min, max),
-            Math.Clamp(value.Z, min, max), Math.Clamp(value.W, min, max)),
+            ClampFinite(value.X, min, max), ClampFinite(value.Y, min, max),
+            ClampFinite(value.Z, min, max), ClampFinite(value.W, min, max)),
         ParamType.Texture or ParamType.Curve => default,
-        _ => ParamValue.Of(Math.Clamp(value.X, min, max)),
+        _ => ParamValue.Of(ClampFinite(value.X, min, max)),
     };
+
+    private static float ClampFinite(float value, float min, float max)
+        => float.IsFinite(value) ? Math.Clamp(value, min, max) : min;
 }

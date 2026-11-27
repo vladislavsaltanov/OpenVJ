@@ -21,6 +21,18 @@ public sealed class ArchitectureTests
     public void Effects_ReferencesNeitherSkiaSharpNorAvalonia()
         => AssertQuarantined(Assembly.Load(new AssemblyName("OpenVJ.Effects")));
 
+    [Fact]
+    public void Control_ReferencesNeitherSkiaSharpNorAvalonia()
+        => AssertQuarantined(Assembly.Load(new AssemblyName("OpenVJ.Control")));
+
+    [Fact]
+    public void Audio_ReferencesNeitherSkiaSharpNorAvalonia()
+        => AssertQuarantined(Assembly.Load(new AssemblyName("OpenVJ.Audio")));
+
+    [Fact]
+    public void Inference_ReferencesNeitherSkiaSharpNorAvalonia()
+        => AssertQuarantined(Assembly.Load(new AssemblyName("OpenVJ.Inference")));
+
     private static void AssertQuarantined(Assembly assembly)
     {
         string[] forbidden = assembly.GetReferencedAssemblies()

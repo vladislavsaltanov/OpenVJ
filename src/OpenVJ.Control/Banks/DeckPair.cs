@@ -190,8 +190,8 @@ public sealed class DeckPair : IDisposable
         bool awakeA = crossfader < 1f;
         bool awakeB = crossfader > 0f;
 
-        GpuTextureRef a = awakeA ? _a.Scheduler.Execute(in ctx, render, sources) : default;
-        GpuTextureRef b = awakeB ? _b.Scheduler.Execute(in ctx, render, sources) : default;
+        GpuTextureRef a = awakeA ? _a.Scheduler.Execute(in ctx, render, sources, target.Width, target.Height) : default;
+        GpuTextureRef b = awakeB ? _b.Scheduler.Execute(in ctx, render, sources, target.Width, target.Height) : default;
 
         if (awakeA && awakeB)
         {
@@ -284,7 +284,8 @@ public sealed class DeckPair : IDisposable
         SceneGraph staged = slot.Graph;
         try
         {
-            slot.Scheduler.Apply(staged);
+            if (!slot.Scheduler.ApplyNodeEdits(staged))
+                slot.Scheduler.Apply(staged);
             slot.AppliedGraph = staged;
         }
         catch (Exception exception)
@@ -316,6 +317,9 @@ public sealed class DeckPair : IDisposable
     /// </summary>
     private SceneNode WithParam(SceneNode node, int slot, float value, float second)
     {
+        if (!float.IsFinite(value) || (!float.IsNaN(second) && !float.IsFinite(second)))
+            return node;
+
         if (!_compiler.Registry.TryGet(node.EffectId, out IEffect effect))
             return node;
 

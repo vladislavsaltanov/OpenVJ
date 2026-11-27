@@ -147,4 +147,44 @@ public sealed class SceneGraphTests
 
         Assert.Contains("already wired", error.Message);
     }
+
+    [Fact]
+    public void OutputAsProducerAndSourceAsConsumer_AreRejected()
+    {
+        Assert.Throws<SceneValidationException>(() => SceneGraph.Create(
+            [
+                SceneFixtures.Output("out"),
+                SceneFixtures.Effect("e", "fx.glitch"),
+            ],
+            [SceneFixtures.Edge("out", "e")]));
+
+        Assert.Throws<SceneValidationException>(() => SceneGraph.Create(
+            [
+                SceneFixtures.Effect("e", "fx.glitch"),
+                SceneFixtures.Source("s", "src.camera.1"),
+            ],
+            [SceneFixtures.Edge("e", "s")]));
+    }
+
+    [Fact]
+    public void CycleWithDeadEndDescendant_ReportsActualCycleNeverSelfLoop()
+    {
+        SceneValidationException error = Assert.Throws<SceneValidationException>(() => SceneGraph.Create(
+            [
+                SceneFixtures.Effect("a", "fx.glitch"),
+                SceneFixtures.Effect("b", "fx.glitch"),
+                SceneFixtures.Effect("dead", "fx.glitch"),
+                SceneFixtures.Merge("m"),
+            ],
+            [
+                SceneFixtures.Edge("a", "m", 0),
+                SceneFixtures.Edge("m", "dead"),
+                SceneFixtures.Edge("m", "b"),
+                SceneFixtures.Edge("b", "a"),
+            ]));
+
+        Assert.NotNull(error.CyclePath);
+        Assert.DoesNotContain("dead", error.CyclePath);
+        Assert.True(error.CyclePath.Count >= 2);
+    }
 }

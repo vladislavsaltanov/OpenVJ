@@ -89,72 +89,83 @@ public sealed class TransportClock : ITransportClock, IDisposable
         return beat;
     }
 
+    private readonly object _gate = new();
+
     public void Tap()
     {
-        TimeBase current = Volatile.Read(ref _state);
-        long now = _time.GetTimestamp();
-
-        if (!current.Tap.Started)
+        lock (_gate)
         {
-            // The first tap only starts the grid: there is no interval to average, so the tempo stays untouched.
+            TimeBase current = Volatile.Read(ref _state);
+            long now = _time.GetTimestamp();
+
+            if (!current.Tap.Started)
+            {
+                // The first tap only starts the grid: there is no interval to average, so the tempo stays untouched.
+                Publish(current with
+                {
+                    AnchorTimestamp = now,
+                    AnchorSeconds = SecondsAt(now),
+                    AnchorBeat = 0.0,
+                    Source = TransportSource.Tap,
+                    Tap = new TapTrack(true, now, Array.Empty<double>(), 0.0),
+                });
+                Interlocked.Exchange(ref _nextBeat, 1);
+                return;
+            }
+
+            double interval = _time.GetElapsedTime(current.Tap.LastTimestamp, now).TotalSeconds;
+            if (!double.IsFinite(interval) || interval <= 0)
+                return; // a second tap on the same timestamp carries no interval; averaging it would divide by zero
+
+            TapTrack tap = current.Tap.Record(interval, now);
+            Publish(current with
+            {
+                AnchorTimestamp = now,
+                AnchorSeconds = SecondsAt(now),
+                // Preserve the position: a new average shifts the grid's speed, never its phase.
+                AnchorBeat = PositionAt(current, now),
+                Bpm = Math.Clamp(60.0 / tap.AverageInterval, MinBpm, MaxBpm),
+                Source = TransportSource.Tap,
+                Tap = tap,
+            });
+        }
+    }
+
+    public void SetBpm(double bpm)
+    {
+        lock (_gate)
+        {
+            TimeBase current = Volatile.Read(ref _state);
+            double clamped = !double.IsFinite(bpm) ? current.Bpm : Math.Clamp(bpm, MinBpm, MaxBpm);
+            if (clamped == current.Bpm)
+                return;
+
+            long now = _time.GetTimestamp();
+            Publish(current with
+            {
+                AnchorTimestamp = now,
+                AnchorSeconds = SecondsAt(now),
+                AnchorBeat = PositionAt(current, now), // the beat position survives the tempo change: no phase jump
+                Bpm = clamped,
+            });
+        }
+    }
+
+    public void Start()
+    {
+        lock (_gate)
+        {
+            TimeBase current = Volatile.Read(ref _state);
+            long now = _time.GetTimestamp();
             Publish(current with
             {
                 AnchorTimestamp = now,
                 AnchorSeconds = SecondsAt(now),
                 AnchorBeat = 0.0,
-                Source = TransportSource.Tap,
-                Tap = new TapTrack(true, now, Array.Empty<double>(), 0.0),
+                Tap = TapTrack.Empty, // a restarted grid invalidates the taps that defined the previous one
             });
             Interlocked.Exchange(ref _nextBeat, 1);
-            return;
         }
-
-        double interval = _time.GetElapsedTime(current.Tap.LastTimestamp, now).TotalSeconds;
-        if (!double.IsFinite(interval) || interval <= 0)
-            return; // a second tap on the same timestamp carries no interval; averaging it would divide by zero
-
-        TapTrack tap = current.Tap.Record(interval, now);
-        Publish(current with
-        {
-            AnchorTimestamp = now,
-            AnchorSeconds = SecondsAt(now),
-            // Preserve the position: a new average shifts the grid's speed, never its phase.
-            AnchorBeat = PositionAt(current, now),
-            Bpm = Math.Clamp(60.0 / tap.AverageInterval, MinBpm, MaxBpm),
-            Source = TransportSource.Tap,
-            Tap = tap,
-        });
-    }
-
-    public void SetBpm(double bpm)
-    {
-        TimeBase current = Volatile.Read(ref _state);
-        double clamped = double.IsNaN(bpm) ? current.Bpm : Math.Clamp(bpm, MinBpm, MaxBpm);
-        if (clamped == current.Bpm)
-            return;
-
-        long now = _time.GetTimestamp();
-        Publish(current with
-        {
-            AnchorTimestamp = now,
-            AnchorSeconds = SecondsAt(now),
-            AnchorBeat = PositionAt(current, now), // the beat position survives the tempo change: no phase jump
-            Bpm = clamped,
-        });
-    }
-
-    public void Start()
-    {
-        TimeBase current = Volatile.Read(ref _state);
-        long now = _time.GetTimestamp();
-        Publish(current with
-        {
-            AnchorTimestamp = now,
-            AnchorSeconds = SecondsAt(now),
-            AnchorBeat = 0.0,
-            Tap = TapTrack.Empty, // a restarted grid invalidates the taps that defined the previous one
-        });
-        Interlocked.Exchange(ref _nextBeat, 1);
     }
 
     public void Dispose()

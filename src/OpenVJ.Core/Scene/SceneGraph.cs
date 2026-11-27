@@ -107,6 +107,17 @@ public sealed class SceneGraph
             throw new SceneValidationException($"the scene has a cycle: {path}", cycle);
         }
 
+        // Endpoint-kind check runs after cycle detection so cycles closed through Output/Source nodes still report CyclePath.
+        for (int e = 0; e < edgeArray.Length; e++)
+        {
+            int from = indexById[edgeArray[e].FromInstanceId];
+            int to = indexById[edgeArray[e].ToInstanceId];
+            if (nodeArray[from].Kind == NodeKind.Output)
+                throw new SceneValidationException($"output node '{edgeArray[e].FromInstanceId}' cannot produce edges");
+            if (nodeArray[to].Kind == NodeKind.Source)
+                throw new SceneValidationException($"source node '{edgeArray[e].ToInstanceId}' cannot accept input edges");
+        }
+
         return new SceneGraph(nodeArray, edgeArray);
     }
 
@@ -121,47 +132,59 @@ public sealed class SceneGraph
         for (int i = 0; i < onCycle.Length; i++)
             onCycle[i] = remaining[i] > 0;
 
-        int[] walkId = new int[nodes.Length];
-        int[] walkPos = new int[nodes.Length];
-        List<int> walk = new();
-        int id = 0;
+        byte[] state = new byte[nodes.Length]; // 0 = unvisited, 1 = visiting, 2 = visited
+        int[] edgeCursor = new int[nodes.Length];
+        int[] posInStack = new int[nodes.Length];
+        List<int> stack = new();
 
         for (int start = 0; start < nodes.Length; start++)
         {
-            if (!onCycle[start] || walkId[start] != 0)
+            if (!onCycle[start] || state[start] != 0)
                 continue;
 
-            id++;
-            walk.Clear();
-            int current = start;
-            while (walkId[current] == 0)
-            {
-                walkId[current] = id;
-                walkPos[current] = walk.Count;
-                walk.Add(current);
+            stack.Clear();
+            state[start] = 1;
+            posInStack[start] = 0;
+            edgeCursor[start] = 0;
+            stack.Add(start);
 
-                int next = -1;
-                foreach (int candidate in outgoing[current])
+            while (stack.Count > 0)
+            {
+                int current = stack[^1];
+                List<int> nexts = outgoing[current];
+                int cursor = edgeCursor[current];
+
+                while (cursor < nexts.Count && !onCycle[nexts[cursor]])
+                    cursor++;
+
+                if (cursor >= nexts.Count)
                 {
-                    if (!onCycle[candidate])
-                        continue;
-                    next = candidate;
-                    break;
+                    edgeCursor[current] = cursor;
+                    state[current] = 2;
+                    stack.RemoveAt(stack.Count - 1);
+                    continue;
                 }
 
-                if (next < 0)
-                    break;
-                current = next;
+                int next = nexts[cursor];
+                edgeCursor[current] = cursor + 1;
+
+                if (state[next] == 1)
+                {
+                    int begin = posInStack[next];
+                    string[] cycle = new string[stack.Count - begin];
+                    for (int i = begin; i < stack.Count; i++)
+                        cycle[i - begin] = nodes[stack[i]].InstanceId;
+                    return cycle;
+                }
+
+                if (state[next] == 0)
+                {
+                    state[next] = 1;
+                    posInStack[next] = stack.Count;
+                    edgeCursor[next] = 0;
+                    stack.Add(next);
+                }
             }
-
-            if (walkId[current] != id)
-                continue;
-
-            int begin = walkPos[current];
-            string[] cycle = new string[walk.Count - begin];
-            for (int i = begin; i < walk.Count; i++)
-                cycle[i - begin] = nodes[walk[i]].InstanceId;
-            return cycle;
         }
 
         return Array.Empty<string>();

@@ -63,4 +63,7 @@ public sealed class ExecutionPlan
             RequiresPersonMask = requiresPersonMask,
             HistoryFramesRequired = historyFramesRequired,
         };
+
+    internal void SetStepEnabled(int step, bool enabled)
+        => _steps[step] = _steps[step] with { Enabled = enabled };
 }

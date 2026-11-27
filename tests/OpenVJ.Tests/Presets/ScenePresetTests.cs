@@ -1,4 +1,5 @@
 using System.Text.Json;
+using OpenVJ.Core.Modulation;
 using OpenVJ.Core.Presets;
 using OpenVJ.Core.Scene;
 using OpenVJ.Plugin.Contract;
@@ -357,6 +358,124 @@ public sealed class ScenePresetTests
         {
             File.Delete(path);
         }
+    }
+
+    [Fact]
+    public void RoundTrip_PreservesBanksTransportAndAllModulationKinds()
+    {
+        ModSource[] sources =
+        [
+            new("sin_1", ModSourceKind.Lfo, "Sine", LfoShape.Saw, RateHz: 1.5, TempoSynced: true),
+            new("rnd_1", ModSourceKind.Random, "Random", Random: RandomMode.Smooth, RateHz: 0.8, Seed: 42),
+            new("aud_1", ModSourceKind.Audio, "Bass", Band: 1, Threshold: 0.2f, AttackMs: 12f, ReleaseMs: 220f, TriggerOnly: true),
+            new("mid_1", ModSourceKind.Midi, "CC74", MidiChannel: 2, MidiController: 74, Midi: MidiMode.NoteVelocity),
+        ];
+        ModRoute[] routes =
+        [
+            new("sin_1", "n_glitch/amount", Component: 0, Depth: 0.7f, RangeMin: 0.1f, RangeMax: 0.9f, Curve: ModCurve.SCurve, Bipolar: false),
+            new("aud_1", "n_merge/tint", Component: 2, Depth: 0.4f, RangeMin: 0f, RangeMax: 1f, Curve: ModCurve.Exponential, Bipolar: true),
+        ];
+
+        ScenePreset preset = new()
+        {
+            Id = "show-1",
+            Title = "Live Show",
+            Graph = Sample().Graph,
+            Transport = new PresetTransport(Bpm: 128.5, BeatsPerBar: 4),
+            MappingProfile = "APC40_Default",
+            Sources = sources,
+            Routes = routes,
+            Banks =
+            [
+                new PresetBank("bank_01", "Основной", Sample().Graph, sources, routes),
+                new PresetBank("bank_02", "Пустой", SceneGraph.Empty),
+            ],
+        };
+
+        string json = ScenePresetSerializer.Serialize(preset);
+        ScenePreset loaded = ScenePresetSerializer.Deserialize(json);
+
+        Assert.Equal("APC40_Default", loaded.MappingProfile);
+        Assert.Equal(new PresetTransport(128.5, 4), loaded.Transport);
+        Assert.Equal(sources, loaded.Sources);
+        Assert.Equal(routes, loaded.Routes);
+        Assert.Equal(2, loaded.Banks.Count);
+        Assert.Equal("bank_01", loaded.Banks[0].Id);
+        Assert.Equal("Основной", loaded.Banks[0].Title);
+        AssertGraphEqual(Sample().Graph, loaded.Banks[0].Graph);
+        Assert.Equal(sources, loaded.Banks[0].Sources);
+        Assert.Equal(routes, loaded.Banks[0].Routes);
+        Assert.Empty(loaded.Banks[1].Graph.Nodes);
+    }
+
+    [Fact]
+    public void Deserialize_BanksOnlyWithoutTopLevelNodes_UsesBankZeroAsPrimaryGraph()
+    {
+        const string json = """
+            {
+              "schema": "scene/2",
+              "schemaVersion": 2,
+              "id": "banks-only",
+              "title": "Banks Only",
+              "banks": [
+                {
+                  "id": "b1",
+                  "title": "First",
+                  "nodes": [
+                    { "instanceId": "n_cam", "kind": "source", "effectId": "src.camera.1", "enabled": true },
+                    { "instanceId": "n_out", "kind": "output", "effectId": "core.output", "enabled": true }
+                  ],
+                  "edges": [
+                    { "from": "n_cam", "to": "n_out", "toPort": 0 }
+                  ]
+                }
+              ]
+            }
+            """;
+
+        ScenePreset loaded = ScenePresetSerializer.Deserialize(json);
+
+        Assert.Single(loaded.Banks);
+        Assert.Equal(2, loaded.Graph.Nodes.Count);
+        Assert.Single(loaded.Graph.Edges);
+    }
+
+    [Fact]
+    public void Deserialize_RejectsInvalidRouteComponentAndUnknownSourceKind()
+    {
+        const string badComponent = """
+            {
+              "schema": "scene/2",
+              "schemaVersion": 2,
+              "id": "bad",
+              "title": "bad",
+              "nodes": [],
+              "edges": [],
+              "routes": [
+                { "sourceId": "s1", "target": "n/p", "component": 4 }
+              ]
+            }
+            """;
+
+        ScenePresetException componentError = Assert.Throws<ScenePresetException>(() => ScenePresetSerializer.Deserialize(badComponent));
+        Assert.Contains("component", componentError.Message);
+
+        const string badKind = """
+            {
+              "schema": "scene/2",
+              "schemaVersion": 2,
+              "id": "bad2",
+              "title": "bad2",
+              "nodes": [],
+              "edges": [],
+              "sources": [
+                { "id": "s1", "kind": "Osc" }
+              ]
+            }
+            """;
+
+        ScenePresetException kindError = Assert.Throws<ScenePresetException>(() => ScenePresetSerializer.Deserialize(badKind));
+        Assert.Contains("Osc", kindError.Message);
     }
 
     private static ScenePreset Sample() => new()
