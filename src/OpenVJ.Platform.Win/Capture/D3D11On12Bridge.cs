@@ -67,6 +67,8 @@ public sealed class D3D11On12Bridge : IDisposable
     private readonly FramePool _pool;
     private readonly int _width;
     private readonly int _height;
+    private readonly int _stagingWidth;
+    private readonly int _stagingHeight;
 
     // TEMPORARY diagnostic state (OPENVJ_PROBE_ROUTING / OPENVJ_PROBE_ROUTING_DUMP): staging readbacks that
     // split the NV12 -> Rgba8 conversion into its three GPU stages. The dump flag implies the probe.
@@ -76,6 +78,7 @@ public sealed class D3D11On12Bridge : IDisposable
     private readonly bool _probeRoutingDump = Environment.GetEnvironmentVariable("OPENVJ_PROBE_ROUTING_DUMP") is not null;
     private ID3D11Texture2D? _probeLumaStaging;
     private ID3D11Texture2D? _probeRgbaStaging;
+    private ID3D11Texture2D? _uploadStaging;
     private long _uploadsSeen;
     private long _conversionsSeen;
 
@@ -104,6 +107,9 @@ public sealed class D3D11On12Bridge : IDisposable
 
         _width = width;
         _height = height;
+        // Hardware VideoProcessor / 11on12 align NV12 subresource plane offsets to 16-pixel macroblocks.
+        _stagingWidth = StrideMath.AlignUp16(width);
+        _stagingHeight = StrideMath.AlignUp16(height);
 
         // Borrowed handles: the swapchain owns these D3D12 objects, so the wrappers take no reference and are
         // never disposed by the bridge.
@@ -141,8 +147,8 @@ public sealed class D3D11On12Bridge : IDisposable
         VideoProcessorContentDescription content = new()
         {
             InputFrameFormat = VideoFrameFormat.Progressive,
-            InputWidth = (uint)_width,
-            InputHeight = (uint)_height,
+            InputWidth = (uint)_stagingWidth,
+            InputHeight = (uint)_stagingHeight,
             InputFrameRate = new Rational(60, 1),
             OutputWidth = (uint)_width,
             OutputHeight = (uint)_height,
@@ -172,6 +178,7 @@ public sealed class D3D11On12Bridge : IDisposable
         // frame, and pin the output rate to Normal (no rate conversion; only Custom/Half depend on the caps).
         // RawRect exposes readonly fields only, so the documented Rectangle -> RawRect conversion builds it.
         RawRect frameRect = new System.Drawing.Rectangle(0, 0, _width, _height);
+        _videoContext.VideoProcessorSetStreamSourceRect(_videoProcessor, 0, new RawBool(true), frameRect);
         _videoContext.VideoProcessorSetOutputTargetRect(_videoProcessor, new RawBool(true), frameRect);
         _videoContext.VideoProcessorSetStreamDestRect(_videoProcessor, 0, new RawBool(true), frameRect);
         _videoContext.VideoProcessorSetStreamOutputRate(_videoProcessor, 0, VideoProcessorOutputRate.Normal,
@@ -307,14 +314,35 @@ public sealed class D3D11On12Bridge : IDisposable
             throw new ArgumentException("An upload needs both NV12 planes.", nameof(luma));
 
         PoolEntry target = EntryAt(entry);
+        // Upload via Map(Write) + CopyResource on a 16-aligned NV12 staging surface: 11on12 UpdateSubresource
+        // on subresource 1 misaligns chroma rows when srcRowPitch != width or height is non-16-aligned.
+        _uploadStaging ??= _device11.CreateTexture2D(new Texture2DDescription(
+            Format.NV12, (uint)_stagingWidth, (uint)_stagingHeight, 1, 1,
+            BindFlags.None, ResourceUsage.Staging, CpuAccessFlags.Write, 1, 0, ResourceOptionFlags.None));
+
         unsafe
         {
-            _context11.UpdateSubresource(
-                new ReadOnlySpan<byte>((void*)luma, (int)(lumaPitch * (uint)_height)),
-                target.Staging, StrideMath.LumaSubresource, lumaPitch, 0u, null);
-            _context11.UpdateSubresource(
-                new ReadOnlySpan<byte>((void*)chroma, (int)(chromaPitch * (uint)(_height / 2))),
-                target.Staging, StrideMath.ChromaSubresource, chromaPitch, 0u, null);
+            MappedSubresource mapped = _context11.Map(_uploadStaging, 0, MapMode.Write, Vortice.Direct3D11.MapFlags.None);
+            try
+            {
+                byte* dst = (byte*)mapped.DataPointer;
+                uint dstPitch = mapped.RowPitch;
+                byte* srcY = (byte*)luma;
+                for (int y = 0; y < _height; y++)
+                    Buffer.MemoryCopy(srcY + (long)y * lumaPitch, dst + (long)y * dstPitch, _width, _width);
+
+                byte* dstUv = dst + (long)_stagingHeight * dstPitch;
+                byte* srcUv = (byte*)chroma;
+                int uvHeight = _height / 2;
+                for (int y = 0; y < uvHeight; y++)
+                    Buffer.MemoryCopy(srcUv + (long)y * chromaPitch, dstUv + (long)y * dstPitch, _width, _width);
+            }
+            finally
+            {
+                _context11.Unmap(_uploadStaging, 0);
+            }
+
+            _context11.CopyResource(target.Staging, _uploadStaging);
         }
     }
 
@@ -516,7 +544,10 @@ public sealed class D3D11On12Bridge : IDisposable
         ThrowIfDisposed();
         PoolEntry target = AcquiredEntry(entry);
 
-        _context11.UpdateSubresource(bytes, target.Staging, (uint)StrideMath.Subresource(plane), (uint)rowPitch, 0u, null);
+        Box planeBox = plane == Nv12Plane.Luma
+            ? new Box(0, 0, 0, _width, _height, 1)
+            : new Box(0, 0, 0, _width / 2, _height / 2, 1);
+        _context11.UpdateSubresource(bytes, target.Staging, (uint)StrideMath.Subresource(plane), (uint)rowPitch, 0u, planeBox);
 
         // Every Vortice UpdateSubresource overload is void, so a rejected upload is silent. The device removal
         // reason is the one HRESULT the upload can surface; the staging readback in ProbeConversion is the proof.
@@ -586,6 +617,7 @@ public sealed class D3D11On12Bridge : IDisposable
 
         _probeLumaStaging?.Dispose();
         _probeRgbaStaging?.Dispose();
+        _uploadStaging?.Dispose();
         _readbackStaging?.Dispose();
         _bltTargetView?.Dispose();
         _bltTarget?.Dispose();
@@ -609,7 +641,7 @@ public sealed class D3D11On12Bridge : IDisposable
         // The converted plane lives on the D3D12 default heap because Skia samples it; it is created in
         // the sampled state, which is also the 11on12 acquire/release boundary.
         ID3D11Texture2D staging = _device11.CreateTexture2D(new Texture2DDescription(
-            Format.NV12, (uint)_width, (uint)_height, 1, 1,
+            Format.NV12, (uint)_stagingWidth, (uint)_stagingHeight, 1, 1,
             BindFlags.None, ResourceUsage.Default, CpuAccessFlags.None, 1, 0, ResourceOptionFlags.None));
         WrappedTexture rgba = CreateTexture(Format.R8G8B8A8_UNorm, _width, _height, ResourceStates.PixelShaderResource);
 
@@ -713,7 +745,7 @@ public sealed class D3D11On12Bridge : IDisposable
     private void EnsureProbeStaging()
     {
         _probeLumaStaging ??= _device11.CreateTexture2D(new Texture2DDescription(
-            Format.NV12, (uint)_width, (uint)_height, 1, 1,
+            Format.NV12, (uint)_stagingWidth, (uint)_stagingHeight, 1, 1,
             BindFlags.None, ResourceUsage.Staging, CpuAccessFlags.Read, 1, 0, ResourceOptionFlags.None));
         _probeRgbaStaging ??= _device11.CreateTexture2D(new Texture2DDescription(
             Format.R8G8B8A8_UNorm, (uint)_width, (uint)_height, 1, 1,

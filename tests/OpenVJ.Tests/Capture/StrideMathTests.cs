@@ -73,4 +73,36 @@ public sealed class StrideMathTests
         Assert.Equal(StrideMath.LumaSubresource, StrideMath.Subresource(Nv12Plane.Luma));
         Assert.Equal(StrideMath.ChromaSubresource, StrideMath.Subresource(Nv12Plane.Chroma));
     }
+
+    [Fact]
+    public void AlignUp16_RoundsNonMultipleDimensionsToMacroblockBoundary()
+    {
+        Assert.Equal(544, StrideMath.AlignUp16(540));
+        Assert.Equal(688, StrideMath.AlignUp16(674));
+        Assert.Equal(1280, StrideMath.AlignUp16(1280));
+        Assert.Equal(720, StrideMath.AlignUp16(720));
+        Assert.Equal(0, StrideMath.AlignUp16(0));
+    }
+
+    [Fact]
+    public void ResolveNv12Layout_DetectsMacroblockAlignedDecoderPadding()
+    {
+        // 540x674 decoded into 544x688 NV12 buffer while nominal MF_MT_DEFAULT_STRIDE reports 540.
+        uint alignedBytes = 544u * (688u + 344u);
+        StrideMath.ResolveNv12Layout(540, 674, 540, alignedBytes, out int pitch, out int lumaRows);
+        Assert.Equal(544, pitch);
+        Assert.Equal(688, lumaRows);
+
+        // Tight 1280x720 stays nominal.
+        uint tightBytes = 1280u * (720u + 360u);
+        StrideMath.ResolveNv12Layout(1280, 720, 1280, tightBytes, out int pitch720, out int rows720);
+        Assert.Equal(1280, pitch720);
+        Assert.Equal(720, rows720);
+
+        // Explicit aligned stride with padded vertical UV offset.
+        uint strideAlignedBytes = 608u * (1280u + 640u);
+        StrideMath.ResolveNv12Layout(588, 1272, 608, strideAlignedBytes, out int pitch588, out int rows588);
+        Assert.Equal(608, pitch588);
+        Assert.Equal(1280, rows588);
+    }
 }

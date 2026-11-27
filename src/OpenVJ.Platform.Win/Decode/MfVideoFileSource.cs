@@ -544,7 +544,7 @@ public sealed class MfVideoFileSource : IVideoSource
                     Marshal.ReleaseComObject(deviceUnknown);
                 }
                 SetUnknown(attributes, PInvoke.MF_SOURCE_READER_D3D_MANAGER, manager);
-                SetUint32(attributes, PInvoke.MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1);
+                SetUint32(attributes, PInvoke.MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
 
                 PInvoke.MFCreateSourceReaderFromURL(path, attributes, out IMFSourceReader reader);
                 return reader;

@@ -59,4 +59,41 @@ public static class StrideMath
     /// <summary>[Query] True when a mapped surface pads its rows, i.e. rows must be copied individually.</summary>
     public static bool HasRowPadding(int planeWidthTexels, int bytesPerTexel, long mappedRowPitch)
         => mappedRowPitch > TightRowPitch(planeWidthTexels, bytesPerTexel);
+
+    /// <summary>[Query] Rounds a dimension up to the next 16-pixel macroblock boundary.</summary>
+    public static int AlignUp16(int value) => value <= 0 ? 0 : (value + 15) & ~15;
+
+    /// <summary>
+    /// [Query] Infers actual NV12 buffer pitch and luma row stride from contiguous buffer size.
+    /// Hardware decoders align non-16 frames (e.g. 540x674 -> 544x688) even when MF_MT_DEFAULT_STRIDE reports nominal width.
+    /// </summary>
+    public static void ResolveNv12Layout(int width, int height, int stride, uint currentLength,
+        out int pitch, out int lumaRows)
+    {
+        pitch = stride;
+        lumaRows = height;
+
+        ulong tightBytes = (ulong)stride * (uint)(height + height / 2);
+        if (currentLength <= tightBytes)
+            return;
+
+        if (stride >= width && currentLength % (uint)stride == 0)
+        {
+            int totalRows = (int)(currentLength / (uint)stride);
+            int candidateLuma = (totalRows * 2) / 3;
+            if (candidateLuma >= height && (ulong)stride * (uint)(candidateLuma + candidateLuma / 2) == currentLength)
+            {
+                lumaRows = candidateLuma;
+                return;
+            }
+        }
+
+        int alignedW = AlignUp16(width);
+        int alignedH = AlignUp16(height);
+        if ((ulong)alignedW * (uint)(alignedH + alignedH / 2) == currentLength)
+        {
+            pitch = alignedW;
+            lumaRows = alignedH;
+        }
+    }
 }

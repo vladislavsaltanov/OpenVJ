@@ -234,7 +234,7 @@ internal sealed class SkiaRenderBackend : IRenderBackend
             };
 
             _bufferTargets[index] = new GRBackendRenderTarget(_swapchain.Width, _swapchain.Height, info);
-            _bufferSurfaces[index] = SKSurface.Create(_gr, _bufferTargets[index]!, GRSurfaceOrigin.BottomLeft, SKColorType.Rgba8888)
+            _bufferSurfaces[index] = SKSurface.Create(_gr, _bufferTargets[index]!, GRSurfaceOrigin.TopLeft, SKColorType.Rgba8888)
                 ?? throw new InvalidOperationException("SKSurface.Create over the swapchain back buffer returned null: the D3D12 wrap failed.");
         }
 

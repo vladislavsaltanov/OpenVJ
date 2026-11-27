@@ -103,31 +103,15 @@ internal static class MfSampleTransfer
             buffer.Lock(&luma, null, &currentLength);
             try
             {
-                ulong requiredBytes = (ulong)stride * (uint)(bridge.Height + bridge.Height / 2);
-                if (luma == null || currentLength < requiredBytes)
+                if (luma == null)
                     return false;
 
-                int entry = bridge.PublishEntry();
-                if (entry == FramePool.NoEntry)
-                    return false; // the renderer holds every entry: newest-wins drop instead of a stall
+                StrideMath.ResolveNv12Layout(bridge.Width, bridge.Height, stride, currentLength, out int pitch, out int lumaRows);
+                ulong requiredBytes = (ulong)pitch * (uint)(lumaRows + bridge.Height / 2);
+                if (currentLength < requiredBytes)
+                    return false;
 
-                try
-                {
-                    // Same order as a camera frame: claim, upload both planes while the entry is acquired, run the
-                    // hardware NV12 -> RGBA conversion, publish.
-                    bridge.BeginD3D11(entry);
-                    // NV12 in one buffer: the interleaved chroma plane starts after the luma rows.
-                    bridge.UploadEntry(entry, (nint)luma, (uint)stride,
-                        (nint)((byte*)luma + (long)stride * bridge.Height), (uint)stride);
-                    bridge.ConvertToRgba(entry);
-                    bridge.EndD3D11(entry);
-                    return true;
-                }
-                catch
-                {
-                    bridge.AbandonEntry(entry);
-                    throw;
-                }
+                return PublishSystemPlanes(bridge, luma, (uint)pitch, luma + (long)pitch * lumaRows);
             }
             finally
             {
@@ -137,6 +121,29 @@ internal static class MfSampleTransfer
         finally
         {
             ReleaseCom(buffer);
+        }
+    }
+
+    private static unsafe bool PublishSystemPlanes(D3D11On12Bridge bridge, byte* luma, uint pitch, byte* chroma)
+    {
+        int entry = bridge.PublishEntry();
+        if (entry == FramePool.NoEntry)
+            return false; // the renderer holds every entry: newest-wins drop instead of a stall
+
+        try
+        {
+            // Same order as a camera frame: claim, upload both planes while the entry is acquired, run the
+            // hardware NV12 -> RGBA conversion, publish.
+            bridge.BeginD3D11(entry);
+            bridge.UploadEntry(entry, (nint)luma, pitch, (nint)chroma, pitch);
+            bridge.ConvertToRgba(entry);
+            bridge.EndD3D11(entry);
+            return true;
+        }
+        catch
+        {
+            bridge.AbandonEntry(entry);
+            throw;
         }
     }
 
