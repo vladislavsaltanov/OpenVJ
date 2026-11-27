@@ -32,7 +32,6 @@ internal sealed class SkiaRenderBackend : IRenderBackend
     private readonly D3D12Swapchain _swapchain;
     private readonly GRContext _gr;
     private readonly Dictionary<int, TextureSlot> _slots = new();
-    private readonly Stack<int> _freeSlots = new();
     private readonly Dictionary<long, CompiledSkShader> _shaders = new();
     private readonly Dictionary<CompiledSkShader, bool> _declaresMaskChild = new();
     private readonly Dictionary<TempKey, List<GpuTextureRef>> _tempPools = new();
@@ -133,7 +132,6 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         slot.Dispose();
         if (_drawableTargets.Remove(texture.SlotId, out GRBackendRenderTarget? target))
             target.Dispose(); // the Skia views die with the slot; the D3D12 resource belongs to the caller
-        _freeSlots.Push(texture.SlotId);
     }
 
     /// <summary>Backend render targets of the slots Skia draws into for a consumer outside Skia (the recorder).</summary>
@@ -177,7 +175,7 @@ internal sealed class SkiaRenderBackend : IRenderBackend
             ?? throw new InvalidOperationException(
                 $"Skia rejected the {width}x{height} encoder surface: the handle must be a live ID3D12Resource* on this device.");
 
-        int slotId = _freeSlots.Count > 0 ? _freeSlots.Pop() : _nextSlot++;
+        int slotId = _nextSlot++;
         _slots.Add(slotId, new TextureSlot(surface, width, height, shared: false, temp: false));
         _drawableTargets.Add(slotId, target);
         return new GpuTextureRef(slotId, slotId, width, height, format);
@@ -391,7 +389,7 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         int slotId = _nextSlot++;
         GpuTextureRef reference = new(slotId, slotId, width, height, format);
         ExternalTexture external = new(reference, key, backendTexture, image,
-            image.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp, SKMatrix.Identity));
+            image.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp, LinearSampling, SKMatrix.Identity));
         _externalTextures.Add(key, external);
         _externalBySlot.Add(slotId, external);
         return reference;
@@ -791,6 +789,7 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         TextureSlot target = RequireSlot(destination, nameof(destination));
 
         _shaderPaint.Shader = external.Shader;
+        _shaderPaint.BlendMode = SKBlendMode.Src;
         if (source.Width == target.Width && source.Height == target.Height)
         {
             target.Surface.Canvas.DrawRect(0, 0, target.Width, target.Height, _shaderPaint);
@@ -803,6 +802,7 @@ internal sealed class SkiaRenderBackend : IRenderBackend
             target.Surface.Canvas.Restore();
         }
         _shaderPaint.Shader = null; // unref before the cached shader wrapper is reused
+        _shaderPaint.BlendMode = SKBlendMode.SrcOver;
         MarkWritten(target); // write site: the captured plane overwrote the destination slot
     }
 
@@ -850,7 +850,7 @@ internal sealed class SkiaRenderBackend : IRenderBackend
             new SKImageInfo(width, height, ToColorType(format), SKAlphaType.Premul))
             ?? throw new InvalidOperationException($"SKSurface.Create failed for a {width}x{height} {format} texture.");
 
-        int slotId = _freeSlots.Count > 0 ? _freeSlots.Pop() : _nextSlot++;
+        int slotId = _nextSlot++;
         _slots.Add(slotId, new TextureSlot(surface, width, height, shared, temp));
 
         // NativeHandle only echoes the slot id: no Skia handle ever enters the plugin contract.
@@ -883,10 +883,7 @@ internal sealed class SkiaRenderBackend : IRenderBackend
             return;
 
         if (_slots.Remove(_maskTexture.SlotId, out TextureSlot? previous))
-        {
             previous.Dispose();
-            _freeSlots.Push(_maskTexture.SlotId);
-        }
 
         _maskTexture = CreateSlot(size, size, TexturePixelFormat.R8, shared: true, temp: false);
     }
@@ -925,7 +922,6 @@ internal sealed class SkiaRenderBackend : IRenderBackend
                 continue;
 
             slot.Dispose();
-            _freeSlots.Push(slotId);
         }
 
         _historyTextures = Array.Empty<GpuTextureRef>();

@@ -677,16 +677,20 @@ internal sealed class RenderLoop : IDisposable
 
             _backend.DebugCaptureRgba(texture, _probeRgb, 16);
             long r = 0, g = 0, b = 0, a = 0;
+            byte minR = 255, maxR = 0;
             for (int i = 0; i < _probeRgb.Length; i += 4)
             {
                 r += _probeRgb[i];
                 g += _probeRgb[i + 1];
                 b += _probeRgb[i + 2];
                 a += _probeRgb[i + 3];
+                if (_probeRgb[i] < minR) minR = _probeRgb[i];
+                if (_probeRgb[i] > maxR) maxR = _probeRgb[i];
             }
 
             int pixels = _probeRgb.Length / 4;
-            Console.WriteLine($"[probe] {label} mean=({r / pixels},{g / pixels},{b / pixels},{a / pixels})");
+            int mid = (8 * 16 + 8) * 4;
+            Console.WriteLine($"[probe] {label} ({texture.Width}x{texture.Height}) mean=({r / pixels},{g / pixels},{b / pixels},{a / pixels}) R=[{minR}..{maxR}] p0=({_probeRgb[0]},{_probeRgb[1]},{_probeRgb[2]}) pMid=({_probeRgb[mid]},{_probeRgb[mid + 1]},{_probeRgb[mid + 2]})");
         }
     }
 
@@ -769,20 +773,45 @@ internal sealed class RenderLoop : IDisposable
         if (width == _swapchain.Width && height == _swapchain.Height)
             return;
 
+        GpuTextureRef oldSource = _sourceTexture;
+        GpuTextureRef oldFile = _fileTexture;
+        bool hadInput = _hasInput;
+        bool hadFile = _fileSource is not null && !string.IsNullOrEmpty(_fileSourceId);
+
         _backend.ReleaseTexture(_frameTexture);
         _frameTexture = default;
         _backend.ReleaseTexture(_halfFrameTexture);
         _halfFrameTexture = default;
-        _backend.ReleaseTexture(_sourceTexture);
         _sourceTexture = default;
-        _backend.ReleaseTexture(_fileTexture);
         _fileTexture = default;
         // Ring frames hold the old geometry: a feedback node must never sample a stale-size texture.
         _backend.ResetHistory();
-        _hasInput = false;
         _backend.InvalidateBackBuffers(); // wraps pin the current back-buffer COM objects; ResizeBuffers fails while alive
         _swapchain.Resize(width, height);
         CreateFrameTarget(width, height);
+
+        // Preserve live source/file pixels across resize and re-bind _scene before the next frame executes.
+        if (oldSource.IsValid)
+        {
+            _backend.Clear(_sourceTexture);
+            _backend.Blit(oldSource, _sourceTexture, BlendMode.Normal);
+            _backend.ReleaseTexture(oldSource);
+        }
+
+        if (oldFile.IsValid)
+        {
+            _backend.Clear(_fileTexture);
+            _backend.Blit(oldFile, _fileTexture, BlendMode.Normal);
+            _backend.ReleaseTexture(oldFile);
+        }
+
+        _hasInput = hadInput;
+        if (hadInput)
+        {
+            PublishSceneSources();
+            if (hadFile)
+                _scene?.SetSource(_fileSourceId, _fileTexture);
+        }
     }
 
     private void RecordFrame(Stopwatch clock, long frameStart, long renderEnd)
