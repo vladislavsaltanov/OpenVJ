@@ -373,4 +373,67 @@ public sealed class NodeCanvasViewModelTests
         Assert.True(removed);
         Assert.Equal(3, canvas.Graph.Nodes.Count);
     }
+
+    [Fact]
+    public void FileSourceNode_UsesShortVideoTitleAndCloseParamsOnRemove()
+    {
+        Assert.Equal("Видео", NodeLabels.For(
+            new SceneNode("n_any", NodeKind.Source, @"src.file:C:\clips\demo.mp4", true, SceneNode.EmptyParams),
+            _ => "ignored"));
+
+        NodeCanvasViewModel canvas = new(_ => { });
+        canvas.SetCatalog(Catalog);
+        canvas.Load(SceneRenderer.DefaultScene);
+
+        NodeViewModel source = Node(canvas, "n_cam1");
+        canvas.OpenParams(source);
+        Assert.True(canvas.IsParamsOpen);
+
+        Assert.True(canvas.ChangeSourceNode("n_cam1", @"src.file:C:\clips\demo.mp4"));
+        Assert.Equal("Видео", Node(canvas, "n_cam1").Title);
+
+        Assert.True(canvas.RemoveNodeById("n_cam1"));
+        Assert.False(canvas.IsParamsOpen);
+        Assert.DoesNotContain(canvas.Graph.Nodes, n => n.InstanceId == "n_cam1");
+    }
+
+    [Fact]
+    public void ShellVideoTimeline_RespectsScrubbingAndForwardsControls()
+    {
+        ShellViewModel shell = new();
+        double? lastSeek = null;
+        int pauseToggles = 0;
+        int restarts = 0;
+        shell.SeekVideoRequested = s => lastSeek = s;
+        shell.ToggleVideoPlayPauseRequested = () => pauseToggles++;
+        shell.RestartVideoRequested = () => restarts++;
+
+        shell.UpdateVideoTimeline(true, false, 12.4, 65.0);
+        Assert.True(shell.HasVideo);
+        Assert.False(shell.VideoPaused);
+        Assert.Equal("⏸ Пауза", shell.VideoPlayPauseLabel);
+        Assert.Equal("00:12 / 01:05", shell.VideoTimeText);
+        Assert.Null(lastSeek);
+
+        shell.BeginVideoScrub();
+        shell.UpdateVideoTimeline(true, false, 13.8, 65.0);
+        Assert.Equal(12.4, shell.VideoPositionSeconds, 3);
+
+        shell.VideoPositionSeconds = 30.0;
+        Assert.Equal(30.0, lastSeek);
+        shell.EndVideoScrub();
+
+        shell.ToggleVideoPlayPauseCommand.Execute(null);
+        Assert.True(shell.VideoPaused);
+        Assert.Equal("▶ Старт", shell.VideoPlayPauseLabel);
+        Assert.Equal(1, pauseToggles);
+
+        shell.RestartVideoCommand.Execute(null);
+        Assert.False(shell.VideoPaused);
+        Assert.Equal(0d, shell.VideoPositionSeconds, 3);
+        Assert.Equal(1, restarts);
+
+        shell.UpdateVideoTimeline(false, false, 0d, 0d);
+        Assert.False(shell.HasVideo);
+    }
 }

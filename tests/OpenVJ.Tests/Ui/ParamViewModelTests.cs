@@ -279,6 +279,20 @@ public sealed class ParamViewModelTests
         Assert.Empty(router.Bindings);
     }
 
+    [Fact]
+    public void SourceInspector_ShowsFullVideoPathDetailsInsidePopup()
+    {
+        const string filePath = @"C:\clips\folder\sample_clip.mp4";
+        NodeViewModel node = new(0, new SceneNode("n_vid", NodeKind.Source, $"src.file:{filePath}", true, SceneNode.EmptyParams),
+            "Видео", false, _ => { }, _ => { });
+        NodeParamsViewModel popover = new(node, null, _ => { }, () => { }, changeSource: _ => { });
+
+        Assert.True(popover.IsSourceNode);
+        Assert.Equal("Видео", popover.Title);
+        Assert.Contains("sample_clip.mp4", popover.SourceDetailsText, StringComparison.Ordinal);
+        Assert.Contains(filePath, popover.SourceDetailsText, StringComparison.Ordinal);
+    }
+
     private sealed class InlineEffect : IEffect
     {
         private readonly EffectParam[] _parameters;

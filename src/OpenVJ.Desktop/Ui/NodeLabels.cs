@@ -34,11 +34,11 @@ public static class NodeLabels
         ArgumentNullException.ThrowIfNull(node);
         ArgumentNullException.ThrowIfNull(effectTitle);
 
-        if (ReferenceLabels.TryGetValue(node.InstanceId, out string? known))
-            return known;
-
         if (node.Kind == NodeKind.Source && node.EffectId.StartsWith("src.file:", StringComparison.Ordinal))
             return "Видео";
+
+        if (ReferenceLabels.TryGetValue(node.InstanceId, out string? known))
+            return known;
 
         return node.Kind switch
         {
