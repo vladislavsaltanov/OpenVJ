@@ -599,14 +599,15 @@ public sealed class NodeCanvasViewModel : ObservableObject
 
         double contentW = Math.Max(1, maxX - minX);
         double contentH = Math.Max(1, maxY - minY);
-        const double Margin = 24.0;
-        double availW = Math.Max(40, viewportWidth - 2 * Margin);
-        double availH = Math.Max(40, viewportHeight - 2 * Margin);
+        const double SideMargin = 20.0;
+        const double TopHudInset = 38.0;
+        double availW = Math.Max(40, viewportWidth - 2 * SideMargin);
+        double availH = Math.Max(40, viewportHeight - TopHudInset - SideMargin);
         double fitZoom = Math.Clamp(Math.Min(availW / contentW, availH / contentH), MinZoom, 1.0);
 
         Zoom = fitZoom;
         PanX = (viewportWidth - contentW * fitZoom) / 2.0 - minX * fitZoom;
-        PanY = (viewportHeight - contentH * fitZoom) / 2.0 - minY * fitZoom;
+        PanY = TopHudInset + Math.Max(0.0, (viewportHeight - TopHudInset - contentH * fitZoom) / 2.0) - minY * fitZoom;
     }
 
     /// <summary>[Command] Unpins every manually moved node and restores the automatic topological tree layout.</summary>

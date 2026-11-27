@@ -52,6 +52,7 @@ public sealed partial class NodeCanvas : UserControl
     {
         InitializeComponent();
         DataContextChanged += OnDataContextChanged;
+        Loaded += (_, _) => TryFitInitialViewport();
         DetachedFromVisualTree += (_, _) =>
         {
             CancelPan();
@@ -69,8 +70,16 @@ public sealed partial class NodeCanvas : UserControl
 
         _attachedModel = model;
         model.ViewFitRequested += OnViewFitRequested;
-        if (!model.HasCustomViewport && Viewport.Bounds.Width > 10 && Viewport.Bounds.Height > 10 && model.Nodes.Count > 0)
+        TryFitInitialViewport();
+    }
+
+    private void TryFitInitialViewport()
+    {
+        if (Model is { Nodes.Count: > 0 } model && !model.HasCustomViewport
+            && Viewport.Bounds.Width > 10 && Viewport.Bounds.Height > 10)
+        {
             model.FitToView(Viewport.Bounds.Width, Viewport.Bounds.Height);
+        }
     }
 
     private void DetachModel()
@@ -84,10 +93,18 @@ public sealed partial class NodeCanvas : UserControl
 
     private void OnViewFitRequested()
     {
-        if (Model is not { } model || Viewport.Bounds.Width <= 10 || Viewport.Bounds.Height <= 10)
+        if (Model is not { } model)
             return;
+        if (Viewport.Bounds.Width > 10 && Viewport.Bounds.Height > 10)
+        {
+            model.FitToView(Viewport.Bounds.Width, Viewport.Bounds.Height);
+            return;
+        }
 
-        model.FitToView(Viewport.Bounds.Width, Viewport.Bounds.Height);
+        // Initial Load often runs before the first measure pass; re-try once Loaded layout settles.
+        Avalonia.Threading.Dispatcher.UIThread.Post(
+            TryFitInitialViewport,
+            Avalonia.Threading.DispatcherPriority.Loaded);
     }
 
     private void OnViewportSizeChanged(object? sender, SizeChangedEventArgs e)

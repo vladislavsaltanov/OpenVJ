@@ -436,4 +436,24 @@ public sealed class NodeCanvasViewModelTests
         shell.UpdateVideoTimeline(false, false, 0d, 0d);
         Assert.False(shell.HasVideo);
     }
+
+    [Fact]
+    public void FitToView_DefaultScene_CentersHorizontallyAndClearsTopHud()
+    {
+        NodeCanvasViewModel canvas = new(_ => { });
+        canvas.SetCatalog(Catalog);
+        canvas.Load(SceneRenderer.DefaultScene);
+
+        canvas.FitToView(380, 500);
+
+        double minX = canvas.Nodes.Min(n => n.X * canvas.Zoom + canvas.PanX);
+        double maxX = canvas.Nodes.Max(n => (n.X + n.Width) * canvas.Zoom + canvas.PanX);
+        double minY = canvas.Nodes.Min(n => n.Y * canvas.Zoom + canvas.PanY);
+        double maxY = canvas.Nodes.Max(n => (n.Y + n.Height) * canvas.Zoom + canvas.PanY);
+
+        double centerX = (minX + maxX) / 2.0;
+        Assert.Equal(190.0, centerX, 1);
+        Assert.True(minY >= 38.0);
+        Assert.True(maxY <= 480.0);
+    }
 }
