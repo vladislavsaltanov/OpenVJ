@@ -47,7 +47,7 @@ internal sealed class ViewportSession : IDisposable
     private D3D11On12Bridge.EncoderSurface _encoderSurface;
     private GpuTextureRef _encoderTexture;
     private byte[]? _cpuFrame;
-    private D3D11On12Bridge? _fileBridge;
+    private readonly Dictionary<(int Width, int Height), D3D11On12Bridge> _fileBridges = new();
     private MfVideoFileSource? _fileSource;
     private string? _filePath;
     private GCHandle _cpuFrameHandle;
@@ -428,7 +428,7 @@ internal sealed class ViewportSession : IDisposable
 
         D3D11On12Bridge decodeBridge = offline
             ? _bridge
-            : _fileBridge ??= new D3D11On12Bridge(_swapchain.AdapterPointer, _swapchain.DevicePointer, _swapchain.QueuePointer);
+            : GetOrCreateFileBridge(path);
 
         MfVideoFileSource source = new(decodeBridge, path);
         try
@@ -538,6 +538,24 @@ internal sealed class ViewportSession : IDisposable
         return Path.Combine(folder, name + "-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + ".mp4");
     }
 
+    private D3D11On12Bridge GetOrCreateFileBridge(string path)
+    {
+        int width = SourceSettings.Default720p.Width;
+        int height = SourceSettings.Default720p.Height;
+        if (MfVideoFileSource.TryProbeFrameSize(path, out int nativeW, out int nativeH))
+        {
+            width = nativeW;
+            height = nativeH;
+        }
+
+        if (_fileBridges.TryGetValue((width, height), out D3D11On12Bridge? existing))
+            return existing;
+
+        D3D11On12Bridge created = new(_swapchain.AdapterPointer, _swapchain.DevicePointer, _swapchain.QueuePointer, width, height);
+        _fileBridges.Add((width, height), created);
+        return created;
+    }
+
     /// <summary>[Command] Stops the decoder; the camera (or the generator) takes the viewport back.</summary>
     public void CloseFile()
     {
@@ -609,7 +627,9 @@ internal sealed class ViewportSession : IDisposable
             DisposeDetached(_mask.DisposeAsync(), "mask");
 
         _backend.Dispose();
-        _fileBridge?.Dispose();
+        foreach (D3D11On12Bridge fileBridge in _fileBridges.Values)
+            fileBridge.Dispose();
+        _fileBridges.Clear();
         _bridge.Dispose();
         _swapchain.Dispose();
     }

@@ -158,7 +158,9 @@ internal sealed class D3D12Swapchain : IDisposable
 
         WaitForGpuIdle();
         ReleaseBackBuffers();
-        _swapChain.ResizeBuffers(BufferCount, (uint)width, (uint)height, Format.R8G8B8A8_UNorm, SwapChainFlags.None);
+        // CheckError fails loudly rather than leaving 1x1 back buffers stretched across the viewport.
+        _swapChain.ResizeBuffers(BufferCount, (uint)width, (uint)height, Format.R8G8B8A8_UNorm, SwapChainFlags.None)
+            .CheckError();
         CacheBackBuffers();
         Array.Clear(_bufferFenceValues);
         _width = width;

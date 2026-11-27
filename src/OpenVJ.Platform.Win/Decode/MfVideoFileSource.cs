@@ -69,6 +69,61 @@ public sealed class MfVideoFileSource : IVideoSource
 
     public SourceInfo Info => _info;
 
+    /// <summary>
+    /// [Query] Probes native frame size (rounded to even pixels and capped at 1920px) so the decode bridge matches
+    /// portrait/non-16:9 clips without Media Foundation AVP zero-padding NV12 edges green.
+    /// </summary>
+    public static unsafe bool TryProbeFrameSize(string path, out int width, out int height)
+    {
+        width = 0;
+        height = 0;
+        if (string.IsNullOrWhiteSpace(path))
+            return false;
+
+        bool started = false;
+        IMFSourceReader? reader = null;
+        IMFMediaType? native = null;
+        try
+        {
+            PInvoke.MFStartup(MfVersion, 0);
+            started = true;
+            PInvoke.MFCreateSourceReaderFromURL(path, null, out reader);
+            reader.GetNativeMediaType(FirstVideoStream, 0, out native);
+            if (native is null)
+                return false;
+
+            Guid key = PInvoke.MF_MT_FRAME_SIZE;
+            native.GetUINT64(&key, out ulong packed);
+            int rawW = (int)(packed >> 32);
+            int rawH = (int)(packed & 0xFFFF_FFFF);
+            if (rawW <= 0 || rawH <= 0)
+                return false;
+
+            const int MaxSide = 1920;
+            if (rawW > MaxSide || rawH > MaxSide)
+            {
+                double scale = MaxSide / (double)Math.Max(rawW, rawH);
+                rawW = (int)Math.Round(rawW * scale);
+                rawH = (int)Math.Round(rawH * scale);
+            }
+
+            width = Math.Max(16, (rawW / 2) * 2);
+            height = Math.Max(16, (rawH / 2) * 2);
+            return true;
+        }
+        catch (COMException)
+        {
+            return false;
+        }
+        finally
+        {
+            ReleaseCom(native);
+            ReleaseCom(reader);
+            if (started)
+                PInvoke.MFShutdown();
+        }
+    }
+
     public long SamplesSeen => Volatile.Read(ref _samplesSeen);
 
     public double DurationSeconds => Volatile.Read(ref _durationSeconds);

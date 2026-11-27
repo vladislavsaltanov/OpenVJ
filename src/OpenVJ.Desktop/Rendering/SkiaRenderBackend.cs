@@ -275,6 +275,10 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         _backBufferSurface = null;
         _backBufferTarget = null;
         _backBufferResource = 0;
+
+        // Skia's D3D12 backend keeps command-list/cache refs to wrapped back buffers until a synchronous flush + purge.
+        _gr.Flush(submit: true, synchronous: true);
+        _gr.PurgeResources();
     }
 
     /// <summary>[Command] Called with the back-buffer resource right after the frame is drawn into it and before the
@@ -796,8 +800,23 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         }
         else
         {
+            float srcAspect = (float)source.Width / source.Height;
+            float dstAspect = (float)target.Width / target.Height;
             target.Surface.Canvas.Save();
-            target.Surface.Canvas.Scale((float)target.Width / source.Width, (float)target.Height / source.Height);
+            if (MathF.Abs(srcAspect - dstAspect) > 0.03f)
+            {
+                // Aspect-fit portrait/ultrawide sources over black instead of stretching across the frame.
+                target.Surface.Canvas.Clear(SKColors.Black);
+                float scale = MathF.Min((float)target.Width / source.Width, (float)target.Height / source.Height);
+                float dx = (target.Width - source.Width * scale) * 0.5f;
+                float dy = (target.Height - source.Height * scale) * 0.5f;
+                target.Surface.Canvas.Translate(dx, dy);
+                target.Surface.Canvas.Scale(scale, scale);
+            }
+            else
+            {
+                target.Surface.Canvas.Scale((float)target.Width / source.Width, (float)target.Height / source.Height);
+            }
             target.Surface.Canvas.DrawRect(0, 0, source.Width, source.Height, _shaderPaint);
             target.Surface.Canvas.Restore();
         }
