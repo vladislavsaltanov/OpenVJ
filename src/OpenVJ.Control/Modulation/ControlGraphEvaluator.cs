@@ -1,0 +1,1010 @@
+using OpenVJ.Control.Transport;
+using OpenVJ.Core.Modulation;
+using OpenVJ.Core.Scene;
+using OpenVJ.Plugin.Contract;
+
+namespace OpenVJ.Control.Modulation;
+
+/// <summary>
+/// Precompiled, zero-allocation evaluator for modular control nodes and <see cref="ControlEdge"/>s (TZ §5).
+/// <para>
+/// Compilation runs once between frames in <see cref="Compile"/> and allocates all topological steps, signal slots,
+/// incoming port/param edges, and CSR-bucketed video parameter targets up front. On the render thread
+/// <see cref="Evaluate"/> walks flat arrays with zero heap allocations, zero LINQ, and zero dictionary lookups.
+/// </para>
+/// </summary>
+public sealed class ControlGraphEvaluator
+{
+    private const double MaxCycleCount = 1e15;
+
+    private readonly ITransportClock _clock;
+    private CompiledControlPlan _plan = CompiledControlPlan.Empty;
+    private IModulationInput? _input;
+
+    private long _lastFrameIndex = -1;
+    private double _lastTimeSeconds = -1.0;
+    private BeatState _beat;
+
+    // Live UI telemetry: written atomically per frame into preallocated array and read lazily by UI metrics snapshots.
+    private float[] _primaryOutputs = Array.Empty<float>();
+
+    public ControlGraphEvaluator(ITransportClock clock)
+        => _clock = clock ?? throw new ArgumentNullException(nameof(clock));
+
+    /// <summary>[Command] Shared audio/MIDI probe read once per frame.</summary>
+    public IModulationInput? Input
+    {
+        get => Volatile.Read(ref _input);
+        set => Volatile.Write(ref _input, value);
+    }
+
+    /// <summary>[Query] True when the compiled scene contains at least one control node.</summary>
+    public bool HasControlNodes => Volatile.Read(ref _plan).Steps.Length > 0;
+
+    /// <summary>
+    /// [Command] Compiles the control subgraph of <paramref name="graph"/> between frames. Invalid control edges or
+    /// missing targets are dropped safely so the frame path never throws.
+    /// </summary>
+    public void Compile(SceneGraph graph, IReadOnlyList<IEffect> catalog)
+    {
+        ArgumentNullException.ThrowIfNull(graph);
+        ArgumentNullException.ThrowIfNull(catalog);
+
+        CompiledControlPlan compiled = CompiledControlPlan.Build(graph, catalog);
+        Volatile.Write(ref _plan, compiled);
+        Volatile.Write(ref _primaryOutputs, new float[compiled.Steps.Length]);
+        _lastFrameIndex = -1;
+        _lastTimeSeconds = -1.0;
+    }
+
+    /// <summary>
+    /// [Command] Updates node parameter overrides and bypass flags in place when topology matches the compiled plan,
+    /// preserving live oscillator phases and envelope followers during UI slider drags or MIDI sweeps.
+    /// </summary>
+    public bool UpdateNodeParams(SceneGraph graph)
+    {
+        ArgumentNullException.ThrowIfNull(graph);
+
+        CompiledControlPlan plan = Volatile.Read(ref _plan);
+        if (plan.Steps.Length == 0)
+            return true;
+
+        for (int s = 0; s < plan.Steps.Length; s++)
+        {
+            ref StepState step = ref plan.Steps[s];
+            if ((uint)step.NodeIndex >= (uint)graph.Nodes.Count)
+                return false;
+
+            SceneNode node = graph.Nodes[step.NodeIndex];
+            if (!string.Equals(node.InstanceId, step.InstanceId, StringComparison.Ordinal)
+                || !string.Equals(node.EffectId, step.EffectId, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            step.Enabled = node.Enabled;
+            step.ParamLayout.Resolve(node.Params, default, step.BaseParamBuffer);
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// [Command] Evaluates all control nodes once for <paramref name="ctx"/> (cached by frame index) and applies all
+    /// matching <see cref="ControlEdge"/> offsets onto <paramref name="values"/> of video node <paramref name="nodeIndex"/>.
+    /// </summary>
+    public void ModulateVideoNode(int nodeIndex, ParamLayout layout, Span<ParamValue> values, in FrameContext ctx)
+    {
+        CompiledControlPlan plan = Volatile.Read(ref _plan);
+        if ((uint)nodeIndex >= (uint)(plan.VideoStart.Length - 1))
+            return;
+
+        int begin = plan.VideoStart[nodeIndex];
+        int end = plan.VideoStart[nodeIndex + 1];
+        if (begin == end)
+            return;
+
+        EvaluatePlan(plan, in ctx);
+
+        for (int i = begin; i < end; i++)
+        {
+            VideoEdgeTarget edge = plan.VideoTargets[i];
+            if ((uint)edge.SourceSlot >= (uint)plan.SlotValid.Length || !plan.SlotValid[edge.SourceSlot])
+                continue;
+            if ((uint)edge.ParamIndex >= (uint)layout.Count || edge.ParamIndex >= values.Length)
+                continue;
+
+            float raw = plan.SlotValues[edge.SourceSlot];
+            float windowed = ModMap.Window(raw, edge.RangeMin, edge.RangeMax);
+            float delta = ModMap.Signed(ModMap.Apply(edge.Curve, windowed), edge.Bipolar) * edge.Scale
+                + edge.OffsetScale;
+            values[edge.ParamIndex] = layout.ClampTo(edge.ParamIndex,
+                AddOffset(values[edge.ParamIndex], edge.Component, delta));
+        }
+    }
+
+    /// <summary>
+    /// [Command] Evaluates the control subgraph even if no video node consumes it this frame (for UI live meters
+    /// and headless testing).
+    /// </summary>
+    public void Evaluate(in FrameContext ctx)
+    {
+        CompiledControlPlan plan = Volatile.Read(ref _plan);
+        if (plan.Steps.Length == 0)
+            return;
+
+        EvaluatePlan(plan, in ctx);
+    }
+
+    /// <summary>[Query] Reads the primary output slot value of a control node for UI live meters.</summary>
+    public bool TryGetPrimaryOutput(string instanceId, out float value)
+    {
+        CompiledControlPlan plan = Volatile.Read(ref _plan);
+        float[] outputs = Volatile.Read(ref _primaryOutputs);
+        for (int i = 0; i < plan.Steps.Length; i++)
+        {
+            if (string.Equals(plan.Steps[i].InstanceId, instanceId, StringComparison.Ordinal))
+            {
+                value = (uint)i < (uint)outputs.Length ? outputs[i] : 0f;
+                return true;
+            }
+        }
+
+        value = 0f;
+        return false;
+    }
+
+    /// <summary>
+    /// [Query] Copies primary outputs for all control nodes into <paramref name="destination"/> (keyed by
+    /// <see cref="SceneNode.InstanceId"/>) for UI metrics snapshots. Runs off the hot loop (every ~50 ms).
+    /// </summary>
+    public void SnapshotPrimaryOutputs(Dictionary<string, float> destination)
+    {
+        ArgumentNullException.ThrowIfNull(destination);
+        destination.Clear();
+
+        CompiledControlPlan plan = Volatile.Read(ref _plan);
+        float[] outputs = Volatile.Read(ref _primaryOutputs);
+        int count = Math.Min(plan.Steps.Length, outputs.Length);
+        for (int i = 0; i < count; i++)
+            destination[plan.Steps[i].InstanceId] = Volatile.Read(ref outputs[i]);
+    }
+
+    private void EvaluatePlan(CompiledControlPlan plan, in FrameContext ctx)
+    {
+        if (ctx.FrameIndex == _lastFrameIndex)
+            return;
+
+        float dt = _lastTimeSeconds >= 0.0 && ctx.TimeSeconds > _lastTimeSeconds
+            ? Math.Clamp((float)(ctx.TimeSeconds - _lastTimeSeconds), 0.0001f, 0.25f)
+            : (1f / 60f);
+
+        _lastFrameIndex = ctx.FrameIndex;
+        _lastTimeSeconds = ctx.TimeSeconds;
+        _beat = _clock.CurrentBeat;
+        IModulationInput? input = Input;
+        float[] telemetry = Volatile.Read(ref _primaryOutputs);
+
+        for (int s = 0; s < plan.Steps.Length; s++)
+        {
+            ref StepState step = ref plan.Steps[s];
+            EvaluateStep(plan, ref step, in ctx, dt, input);
+            if ((uint)s < (uint)telemetry.Length && step.OutputCount > 0)
+            {
+                int primarySlot = step.OutputStart;
+                Volatile.Write(ref telemetry[s], plan.SlotValid[primarySlot] ? plan.SlotValues[primarySlot] : 0f);
+            }
+        }
+    }
+
+    private void EvaluateStep(CompiledControlPlan plan, ref StepState step, in FrameContext ctx, float dt,
+        IModulationInput? input)
+    {
+        // Copy base parameters and apply any ControlEdges targeting this control node's parameters.
+        step.BaseParamBuffer.CopyTo(step.EvalParamBuffer, 0);
+        for (int i = 0; i < step.ParamModCount; i++)
+        {
+            ControlParamEdge mod = plan.ControlParamEdges[step.ParamModStart + i];
+            if ((uint)mod.SourceSlot >= (uint)plan.SlotValid.Length || !plan.SlotValid[mod.SourceSlot])
+                continue;
+
+            float windowed = ModMap.Window(plan.SlotValues[mod.SourceSlot], mod.RangeMin, mod.RangeMax);
+            float delta = ModMap.Signed(ModMap.Apply(mod.Curve, windowed), mod.Bipolar) * mod.Scale + mod.OffsetScale;
+            step.EvalParamBuffer[mod.ParamIndex] = step.ParamLayout.ClampTo(
+                mod.ParamIndex, AddOffset(step.EvalParamBuffer[mod.ParamIndex], 0, delta));
+        }
+
+        if (!step.Enabled)
+        {
+            // Bypassing Math/Mix passes input 0 through; bypassing sources/audio_react mutes them.
+            if (step.Op is ControlNodeOp.Math or ControlNodeOp.Mix)
+            {
+                bool hasIn0 = TryReadInput(plan, ref step, 0, out float passthrough);
+                SetOutput(plan, ref step, 0, hasIn0 ? passthrough : 0f, hasIn0);
+            }
+            else
+            {
+                for (int o = 0; o < step.OutputCount; o++)
+                    SetOutput(plan, ref step, o, 0f, false);
+            }
+            return;
+        }
+
+        switch (step.Op)
+        {
+            case ControlNodeOp.AudioIn:
+                EvalAudioIn(plan, ref step, dt, input);
+                break;
+            case ControlNodeOp.AudioReact:
+                EvalAudioReact(plan, ref step, dt, input);
+                break;
+            case ControlNodeOp.Sine:
+                EvalSine(plan, ref step, in ctx, dt);
+                break;
+            case ControlNodeOp.Random:
+                EvalRandom(plan, ref step, in ctx);
+                break;
+            case ControlNodeOp.MidiIn:
+                EvalMidiIn(plan, ref step, input);
+                break;
+            case ControlNodeOp.Math:
+                EvalMath(plan, ref step);
+                break;
+            case ControlNodeOp.Mix:
+                EvalMix(plan, ref step);
+                break;
+        }
+    }
+
+    private static void EvalAudioIn(CompiledControlPlan plan, ref StepState step, float dt, IModulationInput? input)
+    {
+        if (input is null || !input.TryGetBands(out ReadOnlySpan<float> bands) || bands.Length == 0)
+        {
+            SetOutput(plan, ref step, 0, 0f, false); // spectrum
+            SetOutput(plan, ref step, 1, 0f, false); // level
+            return;
+        }
+
+        float gain = step.EvalParamBuffer[0].X;
+        float smooth = Math.Clamp(step.EvalParamBuffer[1].X, 0f, 0.95f);
+
+        float sum = 0f;
+        for (int i = 0; i < bands.Length; i++)
+            sum += Unit(bands[i]);
+        float raw = Math.Clamp((sum / bands.Length) * gain, 0f, 1f);
+
+        float alpha = smooth <= 0f ? 1f : Math.Clamp(1f - MathF.Pow(smooth, dt * 60f), 0.01f, 1f);
+        step.StateA += (raw - step.StateA) * alpha;
+
+        SetOutput(plan, ref step, 0, gain, true);          // spectrum ref carries gain multiplier
+        SetOutput(plan, ref step, 1, step.StateA, true);   // level
+    }
+
+    private static void EvalAudioReact(CompiledControlPlan plan, ref StepState step, float dt, IModulationInput? input)
+    {
+        bool spectrumWired = step.InputSlots[0] >= 0;
+        float gain = 1f;
+        if (spectrumWired)
+        {
+            if (!TryReadInput(plan, ref step, 0, out gain))
+            {
+                SetOutput(plan, ref step, 0, 0f, false);
+                SetOutput(plan, ref step, 1, 0f, false);
+                return;
+            }
+        }
+
+        if (input is null || !input.TryGetBands(out ReadOnlySpan<float> bands) || bands.Length == 0)
+        {
+            SetOutput(plan, ref step, 0, 0f, false);
+            SetOutput(plan, ref step, 1, 0f, false);
+            return;
+        }
+
+        int bandGroup = (int)MathF.Round(step.EvalParamBuffer[0].X);
+        float threshold = Math.Clamp(step.EvalParamBuffer[1].X, 0f, 0.95f);
+        float attackSec = Math.Max(0.001f, step.EvalParamBuffer[2].X * 0.001f);
+        float releaseSec = Math.Max(0.005f, step.EvalParamBuffer[3].X * 0.001f);
+
+        float raw = Math.Clamp(SampleBandGroup(bands, bandGroup) * gain, 0f, 1f);
+        float previous = step.StateB;
+        step.StateB = raw;
+
+        float gated = raw < threshold || threshold >= 1f ? 0f : (raw - threshold) / (1f - threshold);
+        float tau = gated > step.StateA ? attackSec : releaseSec;
+        float coeff = 1f - MathF.Exp(-dt / tau);
+        step.StateA += (gated - step.StateA) * coeff;
+
+        float trigger = raw >= threshold && previous < threshold ? 1f : 0f;
+        SetOutput(plan, ref step, 0, Math.Clamp(step.StateA, 0f, 1f), true);
+        SetOutput(plan, ref step, 1, trigger, true);
+    }
+
+    private void EvalSine(CompiledControlPlan plan, ref StepState step, in FrameContext ctx, float dt)
+    {
+        LfoShape shape = (LfoShape)Math.Clamp((int)MathF.Round(step.EvalParamBuffer[0].X), 0, (int)LfoShape.NoiseHold);
+        double rateHz = step.EvalParamBuffer[1].X;
+        bool tempoSynced = step.EvalParamBuffer[2].X >= 0.5f;
+        double phaseOffset = step.EvalParamBuffer[3].X;
+        bool bipolar = step.EvalParamBuffer[4].X >= 0.5f;
+
+        bool hasRateMod = TryReadInput(plan, ref step, 0, out float rateMod);
+        bool hasReset = TryReadInput(plan, ref step, 1, out float resetVal);
+        bool resetEdge = hasReset && resetVal >= 0.5f && step.StateB < 0.5f;
+        step.StateB = hasReset ? resetVal : 0f;
+
+        double cycles;
+        if (hasRateMod || hasReset || step.HasAccumulator)
+        {
+            if (!step.HasAccumulator)
+            {
+                step.HasAccumulator = true;
+                step.PhaseAccumulator = (tempoSynced ? _beat.ContinuousBeats : ctx.TimeSeconds) * rateHz;
+            }
+            else if (resetEdge)
+            {
+                step.PhaseAccumulator = 0.0;
+            }
+            else
+            {
+                double effectiveRate = hasRateMod ? Math.Max(0.01, rateHz * (1.0 + rateMod)) : rateHz;
+                double delta = tempoSynced ? dt * (_beat.Bpm / 60.0) * effectiveRate : dt * effectiveRate;
+                step.PhaseAccumulator += delta;
+            }
+
+            cycles = step.PhaseAccumulator + phaseOffset;
+        }
+        else
+        {
+            cycles = (tempoSynced ? _beat.ContinuousBeats : ctx.TimeSeconds) * rateHz + phaseOffset;
+        }
+
+        SplitCycles(cycles, out long cycleIndex, out double fracPhase);
+        double evaluated = Lfo.Evaluate(shape, fracPhase, cycleIndex);
+        float output = bipolar ? (float)evaluated : (float)((evaluated + 1.0) * 0.5);
+        SetOutput(plan, ref step, 0, output, true);
+    }
+
+    private void EvalRandom(CompiledControlPlan plan, ref StepState step, in FrameContext ctx)
+    {
+        RandomMode mode = (RandomMode)Math.Clamp((int)MathF.Round(step.EvalParamBuffer[0].X), 0, (int)RandomMode.Trigger);
+        double rateHz = step.EvalParamBuffer[1].X;
+        bool tempoSynced = step.EvalParamBuffer[2].X >= 0.5f;
+        int seed = (int)MathF.Round(step.EvalParamBuffer[3].X);
+
+        if (step.InputSlots[0] >= 0)
+        {
+            bool clockValid = TryReadInput(plan, ref step, 0, out float clockVal);
+            bool rising = clockValid && clockVal >= 0.5f && step.StateB < 0.5f;
+            step.StateB = clockValid ? clockVal : 0f;
+            if (rising)
+                step.CycleCounter++;
+
+            float held = (float)Hash01(step.CycleCounter, seed);
+            SetOutput(plan, ref step, 0, held, true);
+            return;
+        }
+
+        double cycles = (tempoSynced ? _beat.ContinuousBeats : ctx.TimeSeconds) * rateHz;
+        SplitCycles(cycles, out long cycleIndex, out double phase);
+        double value = mode switch
+        {
+            RandomMode.Smooth => Hash01(cycleIndex, seed)
+                + (Hash01(cycleIndex + 1, seed) - Hash01(cycleIndex, seed)) * phase,
+            RandomMode.Trigger => Hash01(cycleIndex, seed) * (1.0 - phase),
+            _ => Hash01(cycleIndex, seed),
+        };
+        SetOutput(plan, ref step, 0, (float)value, true);
+    }
+
+    private static void EvalMidiIn(CompiledControlPlan plan, ref StepState step, IModulationInput? input)
+    {
+        if (input is null)
+        {
+            SetOutput(plan, ref step, 0, 0f, false);
+            SetOutput(plan, ref step, 1, 0f, false);
+            return;
+        }
+
+        int channel = Math.Clamp((int)MathF.Round(step.EvalParamBuffer[0].X), 0, 15);
+        int controller = Math.Clamp((int)MathF.Round(step.EvalParamBuffer[1].X), 0, 130);
+        int mode = Math.Clamp((int)MathF.Round(step.EvalParamBuffer[2].X), 0, 4);
+
+        bool hasTrigger = input.TryGetTrigger(channel, out float gate, out float velocity);
+        float gateOut = hasTrigger ? Unit(gate) : 0f;
+
+        switch (mode)
+        {
+            case 1: // NoteGate
+                SetOutput(plan, ref step, 0, gateOut, hasTrigger);
+                SetOutput(plan, ref step, 1, gateOut, hasTrigger);
+                break;
+            case 2: // NoteVelocity
+                SetOutput(plan, ref step, 0, hasTrigger ? Unit(velocity) : 0f, hasTrigger);
+                SetOutput(plan, ref step, 1, gateOut, hasTrigger);
+                break;
+            case 3: // Toggle (latches on note gate or CC >= 0.5 rising edge)
+            {
+                bool active = hasTrigger ? gateOut >= 0.5f : (input.TryGetController(channel, controller, out float cc) && cc >= 0.5f);
+                bool seen = hasTrigger || input.TryGetController(channel, controller, out _);
+                if (active && step.StateB < 0.5f)
+                    step.StateA = step.StateA >= 0.5f ? 0f : 1f;
+                step.StateB = active ? 1f : 0f;
+                SetOutput(plan, ref step, 0, step.StateA, seen);
+                SetOutput(plan, ref step, 1, gateOut, hasTrigger);
+                break;
+            }
+            case 4: // Trigger (1-frame pulse on rising edge)
+            {
+                bool active = hasTrigger && gateOut >= 0.5f;
+                float pulse = active && step.StateB < 0.5f ? 1f : 0f;
+                step.StateB = active ? 1f : 0f;
+                SetOutput(plan, ref step, 0, pulse, hasTrigger);
+                SetOutput(plan, ref step, 1, pulse, hasTrigger);
+                break;
+            }
+            default: // Continuous CC
+            {
+                bool hasCc = input.TryGetController(channel, controller, out float ccVal);
+                SetOutput(plan, ref step, 0, hasCc ? Unit(ccVal) : 0f, hasCc);
+                SetOutput(plan, ref step, 1, gateOut, hasTrigger);
+                break;
+            }
+        }
+    }
+
+    private static void EvalMath(CompiledControlPlan plan, ref StepState step)
+    {
+        bool hasA = TryReadInput(plan, ref step, 0, out float a);
+        bool hasB = TryReadInput(plan, ref step, 1, out float b);
+        if (!hasA)
+            a = 0f;
+        if (!hasB)
+            b = step.EvalParamBuffer[5].X; // constB fallback when port B is unwired
+
+        int op = Math.Clamp((int)MathF.Round(step.EvalParamBuffer[0].X), 0, 7);
+        float inMin = step.EvalParamBuffer[1].X;
+        float inMax = step.EvalParamBuffer[2].X;
+        float outMin = step.EvalParamBuffer[3].X;
+        float outMax = step.EvalParamBuffer[4].X;
+
+        float result = op switch
+        {
+            0 => a * b,
+            1 => a + b,
+            2 => a - b,
+            3 => MathF.Min(a, b),
+            4 => MathF.Max(a, b),
+            5 => Remap(a, inMin, inMax, outMin, outMax),
+            6 => 1f - a,
+            7 => Math.Clamp(a, MathF.Min(outMin, outMax), MathF.Max(outMin, outMax)),
+            _ => a,
+        };
+
+        if (!float.IsFinite(result))
+            result = 0f;
+
+        bool valid = hasA || hasB;
+        SetOutput(plan, ref step, 0, result, valid);
+    }
+
+    private static void EvalMix(CompiledControlPlan plan, ref StepState step)
+    {
+        int mode = Math.Clamp((int)MathF.Round(step.EvalParamBuffer[0].X), 0, 3);
+        float sum = 0f;
+        float product = 1f;
+        float bestWeight = -1f;
+        float selected = 0f;
+        int count = 0;
+
+        for (int i = 0; i < 4; i++)
+        {
+            if (!TryReadInput(plan, ref step, i, out float val))
+                continue;
+
+            float weight = step.EvalParamBuffer[1 + i].X;
+            float weighted = val * weight;
+            sum += weighted;
+            product *= weighted;
+            float absW = MathF.Abs(weight);
+            if (absW > bestWeight)
+            {
+                bestWeight = absW;
+                selected = weighted;
+            }
+            count++;
+        }
+
+        if (count == 0)
+        {
+            SetOutput(plan, ref step, 0, 0f, false);
+            return;
+        }
+
+        float result = mode switch
+        {
+            1 => sum / count,
+            2 => product,
+            3 => selected,
+            _ => sum,
+        };
+        SetOutput(plan, ref step, 0, float.IsFinite(result) ? result : 0f, true);
+    }
+
+    private static bool TryReadInput(CompiledControlPlan plan, ref StepState step, int inputIndex, out float value)
+    {
+        if ((uint)inputIndex >= (uint)step.InputSlots.Length)
+        {
+            value = 0f;
+            return false;
+        }
+
+        int slot = step.InputSlots[inputIndex];
+        if ((uint)slot >= (uint)plan.SlotValid.Length || !plan.SlotValid[slot])
+        {
+            value = 0f;
+            return false;
+        }
+
+        float raw = plan.SlotValues[slot];
+        ControlInputScale scale = step.InputScales[inputIndex];
+        if (!scale.IsIdentity)
+        {
+            float windowed = ModMap.Window(raw, scale.RangeMin, scale.RangeMax);
+            value = ModMap.Signed(ModMap.Apply(scale.Curve, windowed), scale.Bipolar) * scale.Amount + scale.Offset;
+        }
+        else
+        {
+            value = raw;
+        }
+
+        return true;
+    }
+
+    private static void SetOutput(CompiledControlPlan plan, ref StepState step, int portIndex, float value, bool valid)
+    {
+        if ((uint)portIndex >= (uint)step.OutputCount)
+            return;
+
+        int slot = step.OutputStart + portIndex;
+        plan.SlotValues[slot] = float.IsFinite(value) ? value : 0f;
+        plan.SlotValid[slot] = valid;
+    }
+
+    private static float SampleBandGroup(ReadOnlySpan<float> bands, int group)
+    {
+        int start;
+        int end;
+        switch (group)
+        {
+            case 1: start = 0; end = 2; break;   // Sub
+            case 2: start = 2; end = 5; break;   // Bass
+            case 3: start = 5; end = 9; break;   // Mid
+            case 4: start = 9; end = 12; break;  // High
+            default: start = 0; end = bands.Length; break; // All
+        }
+
+        end = Math.Min(end, bands.Length);
+        if (start >= end)
+            return 0f;
+
+        if (group == 0)
+        {
+            float peak = 0f;
+            for (int i = start; i < end; i++)
+                peak = MathF.Max(peak, Unit(bands[i]));
+            return peak;
+        }
+
+        float total = 0f;
+        for (int i = start; i < end; i++)
+            total += Unit(bands[i]);
+        return total / (end - start);
+    }
+
+    private static float Remap(float value, float inMin, float inMax, float outMin, float outMax)
+    {
+        float span = inMax - inMin;
+        if (MathF.Abs(span) < 1e-6f)
+            return outMin;
+
+        float t = Math.Clamp((value - inMin) / span, 0f, 1f);
+        return outMin + t * (outMax - outMin);
+    }
+
+    private static ParamValue AddOffset(ParamValue value, int component, float offset) => component switch
+    {
+        0 => new ParamValue(value.X + offset, value.Y, value.Z, value.W),
+        1 => new ParamValue(value.X, value.Y + offset, value.Z, value.W),
+        2 => new ParamValue(value.X, value.Y, value.Z + offset, value.W),
+        _ => new ParamValue(value.X, value.Y, value.Z, value.W + offset),
+    };
+
+    private static void SplitCycles(double cycles, out long cycleIndex, out double phase)
+    {
+        if (!double.IsFinite(cycles))
+        {
+            cycleIndex = 0;
+            phase = 0.0;
+            return;
+        }
+
+        double bounded = Math.Clamp(cycles, -MaxCycleCount, MaxCycleCount);
+        double edge = Math.Floor(bounded);
+        cycleIndex = (long)edge;
+        phase = bounded - edge;
+    }
+
+    private static double Hash01(long cycleIndex, int seed)
+    {
+        ulong z = unchecked((ulong)cycleIndex + ((ulong)(uint)seed * 0x9E3779B97F4A7C15UL));
+        z = unchecked((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9UL);
+        z = unchecked((z ^ (z >> 27)) * 0x94D049BB133111EBUL);
+        z ^= z >> 31;
+        return (z >> 11) * (1.0 / 9007199254740992.0);
+    }
+
+    private static float Unit(float value) => float.IsFinite(value) ? Math.Clamp(value, 0f, 1f) : 0f;
+
+    private enum ControlNodeOp
+    {
+        AudioIn,
+        AudioReact,
+        Sine,
+        Random,
+        MidiIn,
+        Math,
+        Mix,
+    }
+
+    private readonly record struct ControlInputScale(
+        bool IsIdentity,
+        float Amount,
+        float Offset,
+        float RangeMin,
+        float RangeMax,
+        ModCurve Curve,
+        bool Bipolar);
+
+    private readonly record struct ControlParamEdge(
+        int SourceSlot,
+        int ParamIndex,
+        float Scale,
+        float OffsetScale,
+        float RangeMin,
+        float RangeMax,
+        ModCurve Curve,
+        bool Bipolar);
+
+    private readonly record struct VideoEdgeTarget(
+        int SourceSlot,
+        int ParamIndex,
+        int Component,
+        float Scale,
+        float OffsetScale,
+        float RangeMin,
+        float RangeMax,
+        ModCurve Curve,
+        bool Bipolar);
+
+    private struct StepState
+    {
+        public int NodeIndex;
+        public string InstanceId;
+        public string EffectId;
+        public ControlNodeOp Op;
+        public bool Enabled;
+        public ParamLayout ParamLayout;
+        public ParamValue[] BaseParamBuffer;
+        public ParamValue[] EvalParamBuffer;
+        public int[] InputSlots;
+        public ControlInputScale[] InputScales;
+        public int OutputStart;
+        public int OutputCount;
+        public int ParamModStart;
+        public int ParamModCount;
+
+        // Preallocated per-node state (envelope, previous sample, phase accumulator, clock counter).
+        public float StateA;
+        public float StateB;
+        public double PhaseAccumulator;
+        public bool HasAccumulator;
+        public long CycleCounter;
+    }
+
+    private sealed class CompiledControlPlan
+    {
+        public static CompiledControlPlan Empty { get; } = new(
+            Array.Empty<StepState>(),
+            0,
+            Array.Empty<ControlParamEdge>(),
+            [0],
+            Array.Empty<VideoEdgeTarget>());
+
+        public StepState[] Steps { get; }
+        public float[] SlotValues { get; }
+        public bool[] SlotValid { get; }
+        public ControlParamEdge[] ControlParamEdges { get; }
+        public int[] VideoStart { get; }
+        public VideoEdgeTarget[] VideoTargets { get; }
+
+        private CompiledControlPlan(
+            StepState[] steps,
+            int totalSlots,
+            ControlParamEdge[] controlParamEdges,
+            int[] videoStart,
+            VideoEdgeTarget[] videoTargets)
+        {
+            Steps = steps;
+            SlotValues = totalSlots > 0 ? new float[totalSlots] : Array.Empty<float>();
+            SlotValid = totalSlots > 0 ? new bool[totalSlots] : Array.Empty<bool>();
+            ControlParamEdges = controlParamEdges;
+            VideoStart = videoStart;
+            VideoTargets = videoTargets;
+        }
+
+        public static CompiledControlPlan Build(SceneGraph graph, IReadOnlyList<IEffect> catalog)
+        {
+            IReadOnlyList<SceneNode> nodes = graph.Nodes;
+            int nodeCount = nodes.Count;
+            if (nodeCount == 0)
+                return Empty;
+
+            List<int> controlNodes = new();
+            Dictionary<string, int> ctrlPosById = new(StringComparer.Ordinal);
+            for (int i = 0; i < nodeCount; i++)
+            {
+                if (!nodes[i].Kind.IsControl())
+                    continue;
+                if (!ControlNodeCatalog.TryGet(nodes[i].EffectId, out _))
+                    continue;
+
+                ctrlPosById[nodes[i].InstanceId] = controlNodes.Count;
+                controlNodes.Add(i);
+            }
+
+            if (controlNodes.Count == 0)
+                return Empty;
+
+            // Topological sort over control nodes using ControlEdges.
+            int ctrlCount = controlNodes.Count;
+            List<int>[] outgoing = new List<int>[ctrlCount];
+            int[] inDegree = new int[ctrlCount];
+            for (int i = 0; i < ctrlCount; i++)
+                outgoing[i] = new List<int>();
+
+            foreach (ControlEdge edge in graph.ControlEdges)
+            {
+                if (edge.Bypass)
+                    continue;
+                if (!ctrlPosById.TryGetValue(edge.FromInstanceId, out int fromCtrl)
+                    || !ctrlPosById.TryGetValue(edge.ToInstanceId, out int toCtrl))
+                {
+                    continue;
+                }
+
+                outgoing[fromCtrl].Add(toCtrl);
+                inDegree[toCtrl]++;
+            }
+
+            PriorityQueue<int, int> ready = new();
+            for (int i = 0; i < ctrlCount; i++)
+            {
+                if (inDegree[i] == 0)
+                    ready.Enqueue(i, i);
+            }
+
+            int[] order = new int[ctrlCount];
+            int filled = 0;
+            while (ready.TryDequeue(out int nextCtrl, out _))
+            {
+                order[filled++] = nextCtrl;
+                foreach (int consumer in outgoing[nextCtrl])
+                {
+                    if (--inDegree[consumer] == 0)
+                        ready.Enqueue(consumer, consumer);
+                }
+            }
+
+            if (filled != ctrlCount)
+                return Empty; // defensive: SceneGraph already prevents cycles
+
+            StepState[] steps = new StepState[ctrlCount];
+            Dictionary<string, int> stepById = new(ctrlCount, StringComparer.Ordinal);
+            Dictionary<string, ControlNodeDescriptor> descById = new(ctrlCount, StringComparer.Ordinal);
+            int totalSlots = 0;
+
+            for (int s = 0; s < ctrlCount; s++)
+            {
+                int nodeIndex = controlNodes[order[s]];
+                SceneNode node = nodes[nodeIndex];
+                ControlNodeCatalog.TryGet(node.EffectId, out ControlNodeDescriptor desc);
+
+                ParamLayout paramLayout = new(desc.Params);
+                ParamValue[] baseBuffer = paramLayout.CreateBuffer();
+                paramLayout.Resolve(node.Params, default, baseBuffer);
+
+                int[] inputSlots = new int[desc.Inputs.Count];
+                Array.Fill(inputSlots, -1);
+                ControlInputScale[] inputScales = new ControlInputScale[desc.Inputs.Count];
+                Array.Fill(inputScales, new ControlInputScale(true, 1f, 0f, 0f, 1f, ModCurve.Linear, false));
+
+                steps[s] = new StepState
+                {
+                    NodeIndex = nodeIndex,
+                    InstanceId = node.InstanceId,
+                    EffectId = node.EffectId,
+                    Op = MapOp(node.EffectId),
+                    Enabled = node.Enabled,
+                    ParamLayout = paramLayout,
+                    BaseParamBuffer = baseBuffer,
+                    EvalParamBuffer = paramLayout.CreateBuffer(),
+                    InputSlots = inputSlots,
+                    InputScales = inputScales,
+                    OutputStart = totalSlots,
+                    OutputCount = desc.Outputs.Count,
+                };
+
+                totalSlots += desc.Outputs.Count;
+                stepById[node.InstanceId] = s;
+                descById[node.InstanceId] = desc;
+            }
+
+            // Wire incoming control->control edges and bucket video target edges.
+            List<ControlParamEdge>[] paramModsPerStep = new List<ControlParamEdge>[ctrlCount];
+            List<VideoEdgeTarget> videoTargets = new();
+            List<int> videoOwners = new();
+
+            Dictionary<string, int> nodeIndexById = new(nodeCount, StringComparer.Ordinal);
+            for (int i = 0; i < nodeCount; i++)
+                nodeIndexById[nodes[i].InstanceId] = i;
+
+            foreach (ControlEdge edge in graph.ControlEdges)
+            {
+                if (edge.Bypass)
+                    continue;
+                if (!stepById.TryGetValue(edge.FromInstanceId, out int fromStep))
+                    continue;
+
+                ControlNodeDescriptor fromDesc = descById[edge.FromInstanceId];
+                int fromPortIndex = IndexOfOutputPort(fromDesc, edge.FromPortId);
+                if (fromPortIndex < 0)
+                    continue;
+
+                int sourceSlot = steps[fromStep].OutputStart + fromPortIndex;
+
+                if (stepById.TryGetValue(edge.ToInstanceId, out int toStep))
+                {
+                    ControlNodeDescriptor toDesc = descById[edge.ToInstanceId];
+                    int inPortIndex = IndexOfInputPort(toDesc, edge.ToTargetId);
+                    if (inPortIndex >= 0)
+                    {
+                        steps[toStep].InputSlots[inPortIndex] = sourceSlot;
+                        bool identity = MathF.Abs(edge.Amount - 1f) < 1e-6f
+                            && MathF.Abs(edge.Offset) < 1e-6f
+                            && MathF.Abs(edge.RangeMin) < 1e-6f
+                            && MathF.Abs(edge.RangeMax - 1f) < 1e-6f
+                            && edge.Curve == ModCurve.Linear
+                            && !edge.Bipolar;
+                        steps[toStep].InputScales[inPortIndex] = new ControlInputScale(
+                            identity, edge.Amount, edge.Offset, edge.RangeMin, edge.RangeMax, edge.Curve, edge.Bipolar);
+                        continue;
+                    }
+
+                    int paramIdx = steps[toStep].ParamLayout.IndexOf(edge.ToTargetId);
+                    if (paramIdx >= 0)
+                    {
+                        ParamDescriptor pDesc = steps[toStep].ParamLayout.Describe(paramIdx);
+                        if (pDesc.SlotCount > 0)
+                        {
+                            float span = pDesc.Max - pDesc.Min;
+                            float scale = ModMap.Scale(edge.Amount, span, edge.Bipolar);
+                            float offsetScale = edge.Offset * span;
+                            (paramModsPerStep[toStep] ??= new List<ControlParamEdge>()).Add(new ControlParamEdge(
+                                sourceSlot, paramIdx, scale, offsetScale, edge.RangeMin, edge.RangeMax, edge.Curve, edge.Bipolar));
+                        }
+                    }
+                    continue;
+                }
+
+                if (!nodeIndexById.TryGetValue(edge.ToInstanceId, out int targetNodeIndex))
+                    continue;
+
+                IEffect? effect = FindEffect(catalog, nodes[targetNodeIndex].EffectId);
+                if (effect is null)
+                    continue;
+
+                ParamLayout targetLayout = new(effect.Params);
+                int targetParamIndex = targetLayout.IndexOf(edge.ToTargetId);
+                if (targetParamIndex < 0)
+                    continue;
+
+                ParamDescriptor targetDesc = targetLayout.Describe(targetParamIndex);
+                if (targetDesc.SlotCount <= 0 || edge.TargetComponent < 0 || edge.TargetComponent >= targetDesc.SlotCount)
+                    continue;
+
+                float targetSpan = targetDesc.Max - targetDesc.Min;
+                float targetScale = ModMap.Scale(edge.Amount, targetSpan, edge.Bipolar);
+                float targetOffset = edge.Offset * targetSpan;
+                if (!float.IsFinite(targetScale) || !float.IsFinite(targetOffset))
+                    continue;
+
+                videoTargets.Add(new VideoEdgeTarget(
+                    sourceSlot, targetParamIndex, edge.TargetComponent, targetScale, targetOffset,
+                    edge.RangeMin, edge.RangeMax, edge.Curve, edge.Bipolar));
+                videoOwners.Add(targetNodeIndex);
+            }
+
+            List<ControlParamEdge> flatParamEdges = new();
+            for (int s = 0; s < ctrlCount; s++)
+            {
+                if (paramModsPerStep[s] is not { Count: > 0 } list)
+                    continue;
+
+                steps[s].ParamModStart = flatParamEdges.Count;
+                steps[s].ParamModCount = list.Count;
+                flatParamEdges.AddRange(list);
+            }
+
+            int[] videoStart = new int[nodeCount + 1];
+            for (int i = 0; i < videoOwners.Count; i++)
+                videoStart[videoOwners[i] + 1]++;
+            for (int i = 1; i <= nodeCount; i++)
+                videoStart[i] += videoStart[i - 1];
+
+            int[] cursor = (int[])videoStart.Clone();
+            VideoEdgeTarget[] compiledVideoTargets = new VideoEdgeTarget[videoTargets.Count];
+            for (int i = 0; i < videoTargets.Count; i++)
+                compiledVideoTargets[cursor[videoOwners[i]]++] = videoTargets[i];
+
+            return new CompiledControlPlan(
+                steps,
+                totalSlots,
+                flatParamEdges.ToArray(),
+                videoStart,
+                compiledVideoTargets);
+        }
+
+        private static ControlNodeOp MapOp(string effectId) => effectId switch
+        {
+            ControlNodeCatalog.AudioInId => ControlNodeOp.AudioIn,
+            ControlNodeCatalog.AudioReactId => ControlNodeOp.AudioReact,
+            ControlNodeCatalog.SineId => ControlNodeOp.Sine,
+            ControlNodeCatalog.RandomId => ControlNodeOp.Random,
+            ControlNodeCatalog.MidiInId => ControlNodeOp.MidiIn,
+            ControlNodeCatalog.MathId => ControlNodeOp.Math,
+            ControlNodeCatalog.MixId => ControlNodeOp.Mix,
+            _ => ControlNodeOp.Sine,
+        };
+
+        private static int IndexOfOutputPort(ControlNodeDescriptor descriptor, string portId)
+        {
+            for (int i = 0; i < descriptor.Outputs.Count; i++)
+            {
+                if (string.Equals(descriptor.Outputs[i].Id, portId, StringComparison.Ordinal))
+                    return i;
+            }
+            return -1;
+        }
+
+        private static int IndexOfInputPort(ControlNodeDescriptor descriptor, string portId)
+        {
+            for (int i = 0; i < descriptor.Inputs.Count; i++)
+            {
+                if (string.Equals(descriptor.Inputs[i].Id, portId, StringComparison.Ordinal))
+                    return i;
+            }
+            return -1;
+        }
+
+        private static IEffect? FindEffect(IReadOnlyList<IEffect> catalog, string effectId)
+        {
+            for (int i = 0; i < catalog.Count; i++)
+            {
+                if (string.Equals(catalog[i].Id, effectId, StringComparison.Ordinal))
+                    return catalog[i];
+            }
+            return null;
+        }
+    }
+}

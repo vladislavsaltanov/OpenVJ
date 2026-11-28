@@ -417,13 +417,16 @@ public sealed class ControlRouter : IControlRouter
             }
         }
 
-        if (effect is null)
+        IReadOnlyList<EffectParam>? declared = effect?.Params;
+        if (declared is null && node.Kind.IsControl() && ControlNodeCatalog.TryGet(node.EffectId, out ControlNodeDescriptor? control))
+            declared = control.Params;
+        if (declared is null)
             return false;
 
         int slot = 0;
-        for (int i = 0; i < effect.Params.Count; i++)
+        for (int i = 0; i < declared.Count; i++)
         {
-            EffectParam p = effect.Params[i];
+            EffectParam p = declared[i];
             int width = ParamValue.SlotCountOf(p.Type);
             if (string.Equals(p.Id, target.ParamId, StringComparison.Ordinal))
             {

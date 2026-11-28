@@ -252,6 +252,11 @@ public sealed class DeckPair : IDisposable
         bool awakeA = crossfader < 1f;
         bool awakeB = crossfader > 0f;
 
+        if (awakeA)
+            _a.Matrix.EvaluateControlGraph(in ctx);
+        if (awakeB)
+            _b.Matrix.EvaluateControlGraph(in ctx);
+
         GpuTextureRef a = awakeA ? _a.Scheduler.Execute(in ctx, render, sources, target.Width, target.Height) : default;
         GpuTextureRef b = awakeB ? _b.Scheduler.Execute(in ctx, render, sources, target.Width, target.Height) : default;
 
@@ -279,6 +284,10 @@ public sealed class DeckPair : IDisposable
         render.Blit(single, target);
         return true;
     }
+
+    /// <summary>[Query] Snapshots live primary output values of control nodes on <paramref name="deck"/> for UI meters.</summary>
+    public void SnapshotControlOutputs(Deck deck, Dictionary<string, float> destination)
+        => SlotOf(deck).Matrix.ControlGraph.SnapshotPrimaryOutputs(destination);
 
     public void Dispose()
     {
@@ -348,6 +357,8 @@ public sealed class DeckPair : IDisposable
         {
             if (!slot.Scheduler.ApplyNodeEdits(staged))
                 slot.Scheduler.Apply(staged);
+            else
+                slot.Matrix.UpdateControlParams(staged);
             slot.AppliedGraph = staged;
         }
         catch (Exception exception)
@@ -382,13 +393,18 @@ public sealed class DeckPair : IDisposable
         if (!float.IsFinite(value) || (!float.IsNaN(second) && !float.IsFinite(second)))
             return node;
 
-        if (!_compiler.Registry.TryGet(node.EffectId, out IEffect effect))
+        IReadOnlyList<EffectParam>? declaredParams = null;
+        if (_compiler.Registry.TryGet(node.EffectId, out IEffect effect))
+            declaredParams = effect.Params;
+        else if (node.Kind.IsControl() && ControlNodeCatalog.TryGet(node.EffectId, out ControlNodeDescriptor? control))
+            declaredParams = control.Params;
+        else
             return node;
 
         int first = 0;
-        for (int i = 0; i < effect.Params.Count; i++)
+        for (int i = 0; i < declaredParams.Count; i++)
         {
-            EffectParam declaration = effect.Params[i];
+            EffectParam declaration = declaredParams[i];
             int width = ParamValue.SlotCountOf(declaration.Type);
             if (width == 0)
                 continue; // Texture/Curve carry no uniform slot

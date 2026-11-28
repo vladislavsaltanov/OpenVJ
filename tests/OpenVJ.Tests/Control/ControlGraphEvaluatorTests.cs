@@ -1,0 +1,201 @@
+using Microsoft.Extensions.Time.Testing;
+using OpenVJ.Control.Banks;
+using OpenVJ.Control.Commands;
+using OpenVJ.Control.Modulation;
+using OpenVJ.Control.Transport;
+using OpenVJ.Core.Modulation;
+using OpenVJ.Core.Scene;
+using OpenVJ.Plugin.Contract;
+using OpenVJ.Tests.Scene;
+using Xunit;
+
+namespace OpenVJ.Tests.Control;
+
+/// <summary>
+/// Modular control graph evaluation tests (TZ §4, §5): verifies all 7 control nodes, signal chaining,
+/// parameter-on-parameter modulation, zero-alloc frame evaluation, and DeckPair integration.
+/// </summary>
+public sealed class ControlGraphEvaluatorTests
+{
+    [Fact]
+    public void AudioChain_AudioInToAudioReactToMath_ModulatesVideoParamZeroAlloc()
+    {
+        FakeTimeProvider time = new();
+        using TransportClock clock = new(time);
+        FakeEffect effect = new("fx.a", parameters: [new EffectParam("amount", ParamType.Float, "Amount", 0f, 0f, 1f)]);
+        SceneGraph graph = SceneGraph.Create(
+            [
+                new SceneNode("c_in", NodeKind.ControlSource, ControlNodeCatalog.AudioInId, true,
+                    new Dictionary<string, ParamValue> { ["gain"] = 2f, ["smooth"] = 0f }),
+                new SceneNode("c_react", NodeKind.ControlProcessor, ControlNodeCatalog.AudioReactId, true,
+                    new Dictionary<string, ParamValue>
+                    {
+                        ["band"] = 2f, // Bass (bands 2..4)
+                        ["threshold"] = 0.2f,
+                        ["attackMs"] = 1f,
+                        ["releaseMs"] = 50f,
+                    }),
+                new SceneNode("c_math", NodeKind.ControlProcessor, ControlNodeCatalog.MathId, true,
+                    new Dictionary<string, ParamValue>
+                    {
+                        ["op"] = 0f, // Multiply
+                        ["constB"] = 0.5f,
+                    }),
+                SceneFixtures.Source("s", "src.camera.1"),
+                SceneFixtures.Effect("e", "fx.a"),
+                SceneFixtures.Output("out"),
+            ],
+            [SceneFixtures.Edge("s", "e"), SceneFixtures.Edge("e", "out")],
+            [
+                new ControlEdge("c_in", "spectrum", "c_react", "spectrum", Amount: 1f, Bipolar: false),
+                new ControlEdge("c_react", "envelope", "c_math", "a", Amount: 1f, Bipolar: false),
+                new ControlEdge("c_math", "out", "e", "amount", Amount: 1f, Bipolar: false),
+            ]);
+
+        ControlGraphEvaluator evaluator = new(clock);
+        FakeProbe probe = new() { Bands = [0f, 0f, 0.4f, 0.4f, 0.4f] }; // * gain(2) = 0.8 -> gated (0.8-0.2)/0.8 = 0.75
+        evaluator.Input = probe;
+        evaluator.Compile(graph, [effect]);
+
+        ParamLayout layout = new(effect.Params);
+        ParamValue[] values = layout.CreateBuffer();
+
+        // Warm up once before measuring steady-state allocations on the render thread.
+        FrameContext f0 = new(0, 0.0);
+        layout.Resolve(null, in f0, values);
+        evaluator.ModulateVideoNode(4, layout, values, in f0);
+
+        long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (int frame = 1; frame <= 10; frame++)
+        {
+            FrameContext ctx = new(frame, frame * (1.0 / 60.0));
+            layout.Resolve(null, in ctx, values);
+            evaluator.ModulateVideoNode(4, layout, values, in ctx);
+        }
+        long allocAfter = GC.GetAllocatedBytesForCurrentThread();
+
+        Assert.Equal(0, allocAfter - allocBefore);
+        Assert.True(values[0].X > 0.35f && values[0].X <= 0.4f, $"expected ~0.375, got {values[0].X}");
+        Assert.True(evaluator.TryGetPrimaryOutput("c_in", out float gainOut) && gainOut > 0f);
+        Assert.True(evaluator.TryGetPrimaryOutput("c_math", out float mathOut) && mathOut > 0.35f);
+    }
+
+    [Fact]
+    public void MixAndRandomAndMidiNodes_ProduceExpectedOutputs()
+    {
+        FakeTimeProvider time = new();
+        using TransportClock clock = new(time, bpm: 120.0);
+        FakeEffect effect = new("fx.a", parameters: [new EffectParam("gain", ParamType.Float, "Gain", 0f, 0f, 2f)]);
+
+        SceneGraph graph = SceneGraph.Create(
+            [
+                new SceneNode("c_midi", NodeKind.ControlSource, ControlNodeCatalog.MidiInId, true,
+                    new Dictionary<string, ParamValue> { ["channel"] = 0f, ["controller"] = 74f, ["mode"] = 0f }),
+                new SceneNode("c_rnd", NodeKind.ControlSource, ControlNodeCatalog.RandomId, true,
+                    new Dictionary<string, ParamValue> { ["mode"] = 0f, ["rateHz"] = 2f, ["seed"] = 7f }),
+                new SceneNode("c_mix", NodeKind.ControlProcessor, ControlNodeCatalog.MixId, true,
+                    new Dictionary<string, ParamValue> { ["mode"] = 1f, ["weight0"] = 1f, ["weight1"] = 1f }), // Average
+                SceneFixtures.Effect("e", "fx.a"),
+                SceneFixtures.Output("out"),
+            ],
+            [SceneFixtures.Edge("e", "out")],
+            [
+                new ControlEdge("c_midi", "value", "c_mix", "in0", Amount: 1f, Bipolar: false),
+                new ControlEdge("c_rnd", "value", "c_mix", "in1", Amount: 1f, Bipolar: false),
+                new ControlEdge("c_mix", "out", "e", "gain", Amount: 1f, Bipolar: false),
+            ]);
+
+        ControlGraphEvaluator evaluator = new(clock);
+        evaluator.Input = new FakeProbe { Controller = 0.8f };
+        evaluator.Compile(graph, [effect]);
+
+        ParamLayout layout = new(effect.Params);
+        ParamValue[] values = layout.CreateBuffer();
+        FrameContext ctx = new(1, 0.25);
+        layout.Resolve(null, in ctx, values);
+        evaluator.ModulateVideoNode(3, layout, values, in ctx);
+
+        Assert.True(evaluator.TryGetPrimaryOutput("c_rnd", out float rndVal));
+        Assert.InRange(rndVal, 0f, 1f);
+        Assert.True(evaluator.TryGetPrimaryOutput("c_mix", out float mixVal));
+        Assert.Equal((0.8f + rndVal) * 0.5f, mixVal, 4);
+        Assert.Equal(mixVal * 2f, values[0].X, 4);
+    }
+
+    [Fact]
+    public void DeckPair_ControlNodeParamEditAndMergeModulation_WorkInPlace()
+    {
+        FakeTimeProvider time = new();
+        using TransportClock clock = new(time, bpm: 120.0);
+        FakeEffect mergeDesc = new("core.merge", parameters:
+        [
+            new EffectParam("blendMode", ParamType.Enum, "Blend Mode", 0, 0f, 6f, 1f),
+            new EffectParam("opacity", ParamType.Float, "Opacity", 0f, 0f, 1f),
+            new EffectParam("swapInputs", ParamType.Toggle, "Swap", false),
+        ]);
+        using DeckPair pair = new(SceneFixtures.Compiler(mergeDesc), clock);
+
+        SceneGraph graph = SceneGraph.Create(
+            [
+                new SceneNode("c_sin", NodeKind.ControlSource, ControlNodeCatalog.SineId, true,
+                    new Dictionary<string, ParamValue> { ["rateHz"] = 1f, ["tempoSynced"] = 1f, ["bipolar"] = 0f }),
+                SceneFixtures.Source("s1", "src.camera.1"),
+                SceneFixtures.Source("s2", "src.camera.bg"),
+                SceneFixtures.Merge("m"),
+                SceneFixtures.Output("out"),
+            ],
+            [
+                SceneFixtures.Edge("s1", "m", 0),
+                SceneFixtures.Edge("s2", "m", 1),
+                SceneFixtures.Edge("m", "out"),
+            ],
+            [
+                new ControlEdge("c_sin", "value", "m", "opacity", Amount: 1f, Bipolar: false),
+            ]);
+
+        pair.Load(Deck.A, new SceneBank("b", "Test", graph));
+        pair.SetEditDeck(Deck.A);
+
+        // Edit control node parameter (rateHz -> slot 1 on ctrl.sine) via FrameCommand.
+        Assert.True(pair.ApplyCommand(new FrameCommand(CommandKind.SetParam, 0, 1, 2f, float.NaN)));
+        pair.FlushEdits();
+        Assert.Equal(2f, pair.GraphOf(Deck.A).Nodes[0].Params["rateHz"].X);
+
+        FakeSourceProvider sources = new();
+        sources.Sources["src.camera.1"] = FakeRenderContext.Texture(1, 64, 64);
+        sources.Sources["src.camera.bg"] = FakeRenderContext.Texture(2, 64, 64);
+        FakeRenderContext render = new();
+
+        // At t=0.0625s (1/8 beat at 120 BPM) and rateHz=2, cycle=0.25 -> sin(pi/2)=1 -> unipolar=(1+1)/2=1.
+        time.Advance(TimeSpan.FromMilliseconds(62.5));
+        Assert.True(pair.Render(new FrameContext(1, 0.0625), render, sources, FakeRenderContext.Texture(50, 64, 64)));
+        MergeCall merge = Assert.Single(render.Merges);
+        Assert.Equal(1f, merge.Opacity, 3);
+    }
+
+    private sealed class FakeProbe : IModulationInput
+    {
+        public float[] Bands { get; set; } = [];
+        public float Controller { get; set; }
+        public float Gate { get; set; }
+
+        public bool TryGetBands(out ReadOnlySpan<float> bands)
+        {
+            bands = Bands;
+            return Bands.Length > 0;
+        }
+
+        public bool TryGetController(int channel, int controller, out float value)
+        {
+            value = Controller;
+            return true;
+        }
+
+        public bool TryGetTrigger(int channel, out float gate, out float velocity)
+        {
+            gate = Gate;
+            velocity = Gate;
+            return true;
+        }
+    }
+}

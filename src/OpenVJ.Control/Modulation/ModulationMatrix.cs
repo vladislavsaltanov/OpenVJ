@@ -24,11 +24,16 @@ namespace OpenVJ.Control.Modulation;
 public sealed class ModulationMatrix : IParamModulator
 {
     private readonly SourceResolver _resolver;
+    private readonly ControlGraphEvaluator _controlGraph;
 
     private CompiledTable _table = CompiledTable.Empty;
     private IReadOnlyList<ModRoute> _routeSource = Array.Empty<ModRoute>();
 
-    public ModulationMatrix(ITransportClock clock) => _resolver = new SourceResolver(clock);
+    public ModulationMatrix(ITransportClock clock)
+    {
+        _resolver = new SourceResolver(clock);
+        _controlGraph = new ControlGraphEvaluator(clock);
+    }
 
     /// <summary>[Query] The sources in index order, sanitised, exactly as the frame path reads them.</summary>
     public IReadOnlyList<ModSource> Sources => _resolver.Sources;
@@ -36,17 +41,22 @@ public sealed class ModulationMatrix : IParamModulator
     /// <summary>[Query] The routes as given, unknown addresses and unknown sources included: the preset writer stores what was shown.</summary>
     public IReadOnlyList<ModRoute> Routes => Volatile.Read(ref _routeSource);
 
+    /// <summary>[Query] Compiled evaluator for modular control nodes and <see cref="ControlEdge"/>s in the scene graph.</summary>
+    public ControlGraphEvaluator ControlGraph => _controlGraph;
+
     /// <summary>[Command] Audio bands and MIDI values, settable from any thread between frames; null means "no probe".</summary>
     public IModulationInput? Input
     {
         get => _resolver.Input;
-        set => _resolver.Input = value;
+        set
+        {
+            _resolver.Input = value;
+            _controlGraph.Input = value;
+        }
     }
 
     /// <summary>
-    /// [Command] Binds a bank's sources and routes between frames. <paramref name="catalog"/> supplies the
-    /// declarations that turn a param id into a declaration index; a route naming no node, no param, no uniform slot
-    /// or no source of this bank is dropped here, never on the frame path.
+    /// [Command] Binds a bank's sources, routes, and modular control subgraph between frames.
     /// </summary>
     public void SetRoutes(SceneGraph graph, IReadOnlyList<IEffect> catalog, IReadOnlyList<ModSource> sources,
         IReadOnlyList<ModRoute> routes)
@@ -60,39 +70,48 @@ public sealed class ModulationMatrix : IParamModulator
         CompiledTable table = Compile(graph, catalog, _resolver.Sources, routes);
         Volatile.Write(ref _table, table);
         Volatile.Write(ref _routeSource, routes);
+        _controlGraph.Compile(graph, catalog);
     }
+
+    /// <summary>[Command] Updates modular control node params/bypass in place without resetting phases or envelopes.</summary>
+    public bool UpdateControlParams(SceneGraph graph) => _controlGraph.UpdateNodeParams(graph);
+
+    /// <summary>[Command] Evaluates standalone modular control nodes even when no video effect consumes them yet.</summary>
+    public void EvaluateControlGraph(in FrameContext ctx) => _controlGraph.Evaluate(in ctx);
 
     public void Modulate(int nodeIndex, ParamLayout layout, Span<ParamValue> values, in FrameContext ctx)
     {
         CompiledTable table = Volatile.Read(ref _table);
-        if ((uint)nodeIndex >= (uint)(table.Start.Length - 1))
-            return;
-
-        int begin = table.Start[nodeIndex];
-        int end = table.Start[nodeIndex + 1];
-        if (begin == end)
-            return; // nothing addresses this node
-
-        // One resolution for the whole frame: every route below reads the same values and the same beat.
-        _resolver.Resolve(in ctx);
-        ReadOnlySpan<float> resolved = _resolver.Values;
-        ReadOnlySpan<bool> producing = _resolver.Validity;
-
-        for (int i = begin; i < end; i++)
+        if ((uint)nodeIndex < (uint)(table.Start.Length - 1))
         {
-            Route route = table.Routes[i];
-            if ((uint)route.SourceIndex >= (uint)producing.Length || !producing[route.SourceIndex])
-                continue; // no analyzer, no controller, or a gated-to-silence band: no contribution
+            int begin = table.Start[nodeIndex];
+            int end = table.Start[nodeIndex + 1];
+            if (begin != end)
+            {
+                // One resolution for the whole frame: every route below reads the same values and the same beat.
+                _resolver.Resolve(in ctx);
+                ReadOnlySpan<float> resolved = _resolver.Values;
+                ReadOnlySpan<bool> producing = _resolver.Validity;
 
-            // A layout rebuilt since the routes were compiled would make ClampTo throw; skip instead.
-            if ((uint)route.ParamIndex >= (uint)layout.Count || route.ParamIndex >= values.Length)
-                continue;
+                for (int i = begin; i < end; i++)
+                {
+                    Route route = table.Routes[i];
+                    if ((uint)route.SourceIndex >= (uint)producing.Length || !producing[route.SourceIndex])
+                        continue; // no analyzer, no controller, or a gated-to-silence band: no contribution
 
-            float windowed = ModMap.Window(resolved[route.SourceIndex], route.RangeMin, route.RangeMax);
-            float offset = ModMap.Signed(ModMap.Apply(route.Curve, windowed), route.Bipolar) * route.Scale;
-            values[route.ParamIndex] = layout.ClampTo(route.ParamIndex,
-                AddOffset(values[route.ParamIndex], route.Component, offset));
+                    // A layout rebuilt since the routes were compiled would make ClampTo throw; skip instead.
+                    if ((uint)route.ParamIndex >= (uint)layout.Count || route.ParamIndex >= values.Length)
+                        continue;
+
+                    float windowed = ModMap.Window(resolved[route.SourceIndex], route.RangeMin, route.RangeMax);
+                    float offset = ModMap.Signed(ModMap.Apply(route.Curve, windowed), route.Bipolar) * route.Scale;
+                    values[route.ParamIndex] = layout.ClampTo(route.ParamIndex,
+                        AddOffset(values[route.ParamIndex], route.Component, offset));
+                }
+            }
         }
+
+        _controlGraph.ModulateVideoNode(nodeIndex, layout, values, in ctx);
     }
 
     private static ParamValue AddOffset(ParamValue value, int component, float offset) => component switch
