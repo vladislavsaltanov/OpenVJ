@@ -233,6 +233,33 @@ public sealed class DeckPairTests
         Assert.Equal(0.5f, effect.Instances[^1].LastParams[0].X, 3);
     }
 
+    [Fact]
+    public void TryUpdatePositions_PreservesLiveParamsAndInstancesWithoutRebuild()
+    {
+        FakeEffect effect = new("fx.a", parameters: [Gain()]);
+        using DeckPair pair = NewPair(effect);
+        SceneBank bank = Bank("a", effect);
+        pair.Load(Deck.A, bank);
+        pair.SetEditDeck(Deck.A);
+        int instancesBefore = effect.Instances.Count;
+
+        Assert.True(pair.ApplyCommand(new FrameCommand(CommandKind.SetParam, 1, 0, 0.77f, float.NaN)));
+        Assert.True(pair.ApplyCommand(new FrameCommand(CommandKind.SetBypass, 1, 0, 0f, float.NaN)));
+        pair.FlushEdits();
+
+        // Incoming drag graph carries stale params/bypass but identical topology and updated canvas position.
+        SceneNode[] moved = bank.Graph.Nodes.ToArray();
+        moved[1] = moved[1] with { Position = new CanvasPosition(240f, 180f) };
+        SceneGraph dragged = SceneGraph.Create(moved, bank.Graph.Edges);
+
+        Assert.True(pair.TryUpdatePositions(Deck.A, dragged));
+        Assert.Equal(instancesBefore, effect.Instances.Count);
+        SceneNode live = pair.GraphOf(Deck.A).Nodes[1];
+        Assert.Equal(0.77f, live.Params["gain"].X, 4);
+        Assert.False(live.Enabled);
+        Assert.Equal(new CanvasPosition(240f, 180f), live.Position);
+    }
+
     private const string CameraSource = "src.camera.1";
 
     private static DeckPair NewPair(params FakeEffect[] effects)

@@ -12,6 +12,7 @@ namespace OpenVJ.Desktop.Ui;
 public sealed class NodeViewModel : ObservableObject
 {
     private readonly Action<FrameCommand> _send;
+    private readonly Action<string, bool>? _onBypassChanged;
     private bool _enabled;
     private bool _isSelected;
     private double _x;
@@ -20,7 +21,7 @@ public sealed class NodeViewModel : ObservableObject
     /// <param name="slot">Index of the node in the scene graph the engine holds; the command address.</param>
     /// <param name="hasParams">True when the catalog declares editable params for this node kind.</param>
     public NodeViewModel(int slot, SceneNode node, string title, bool hasParams, Action<FrameCommand> send,
-        Action<NodeViewModel> openParams)
+        Action<NodeViewModel> openParams, Action<string, bool>? onBypassChanged = null)
     {
         ArgumentNullException.ThrowIfNull(node);
         ArgumentNullException.ThrowIfNull(send);
@@ -35,6 +36,7 @@ public sealed class NodeViewModel : ObservableObject
         HasParams = hasParams;
         _enabled = node.Enabled;
         _send = send;
+        _onBypassChanged = onBypassChanged;
         EditParamsCommand = new RelayCommand(() => openParams(this));
     }
 
@@ -48,8 +50,12 @@ public sealed class NodeViewModel : ObservableObject
 
     public string Title { get; }
 
-    /// <summary>Node parameter overrides as the scene declared them, read when the popover opens.</summary>
-    public IReadOnlyDictionary<string, ParamValue> Params { get; }
+    /// <summary>Node parameter overrides as the scene declared them, updated in place on UI edits.</summary>
+    public IReadOnlyDictionary<string, ParamValue> Params { get; private set; }
+
+    /// <summary>[Command] Replaces the cached parameter overrides when the UI edits a slider, toggle, enum, or vector.</summary>
+    internal void UpdateParams(IReadOnlyDictionary<string, ParamValue> parameters)
+        => Params = parameters ?? throw new ArgumentNullException(nameof(parameters));
 
     public string Glyph => Kind switch
     {
@@ -112,6 +118,7 @@ public sealed class NodeViewModel : ObservableObject
             if (!SetProperty(ref _enabled, value))
                 return;
 
+            _onBypassChanged?.Invoke(InstanceId, value);
             _send(new FrameCommand(CommandKind.SetBypass, Slot, 0, value ? 1f : 0f, float.NaN));
         }
     }

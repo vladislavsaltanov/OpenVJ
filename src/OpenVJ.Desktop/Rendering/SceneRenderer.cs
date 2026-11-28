@@ -144,6 +144,13 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
         ArgumentNullException.ThrowIfNull(graph);
         ObjectDisposedException.ThrowIf(_disposed, this);
 
+        if (_decks.TryUpdatePositions(_decks.EditDeck, graph))
+        {
+            SceneBank positionedBank = CurrentBank() with { Graph = _decks.GraphOf(_decks.EditDeck) };
+            Volatile.Write(ref _banks[IndexOf(positionedBank)], positionedBank);
+            return;
+        }
+
         SceneBank bank = CurrentBank() with { Graph = graph };
         Volatile.Write(ref _banks[IndexOf(bank)], bank);
         _decks.Load(_decks.EditDeck, bank);

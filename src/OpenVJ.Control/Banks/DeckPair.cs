@@ -88,6 +88,68 @@ public sealed class DeckPair : IDisposable
         Remember(bank);
     }
 
+    /// <summary>
+    /// [Command] Updates canvas positions in place when node identities, kinds, effect ids, and edges match the
+    /// running deck, avoiding GPU instance teardown or overwriting live parameter/bypass edits on node drag.
+    /// </summary>
+    public bool TryUpdatePositions(Deck deck, SceneGraph positionedGraph)
+    {
+        ArgumentNullException.ThrowIfNull(positionedGraph);
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        DeckSlot slot = SlotOf(deck);
+        SceneGraph current = Volatile.Read(ref slot.Graph);
+        if (!HasIdenticalTopology(current, positionedGraph))
+            return false;
+
+        SceneNode[] updatedNodes = new SceneNode[current.Nodes.Count];
+        bool anyPositionChanged = false;
+        for (int i = 0; i < updatedNodes.Length; i++)
+        {
+            SceneNode live = current.Nodes[i];
+            CanvasPosition? pos = positionedGraph.Nodes[i].Position;
+            if (live.Position != pos)
+                anyPositionChanged = true;
+            updatedNodes[i] = live with { Position = pos };
+        }
+
+        if (!anyPositionChanged)
+            return true;
+
+        SceneGraph next = SceneGraph.Create(updatedNodes, current.Edges);
+        slot.AppliedGraph = next;
+        Volatile.Write(ref slot.Graph, next);
+        if (Volatile.Read(ref slot.Bank) is { } bank)
+            Volatile.Write(ref slot.Bank, bank with { Graph = next });
+        return true;
+    }
+
+    private static bool HasIdenticalTopology(SceneGraph left, SceneGraph right)
+    {
+        if (left.Nodes.Count != right.Nodes.Count || left.Edges.Count != right.Edges.Count)
+            return false;
+
+        for (int i = 0; i < left.Nodes.Count; i++)
+        {
+            SceneNode a = left.Nodes[i];
+            SceneNode b = right.Nodes[i];
+            if (!string.Equals(a.InstanceId, b.InstanceId, StringComparison.Ordinal)
+                || a.Kind != b.Kind
+                || !string.Equals(a.EffectId, b.EffectId, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        for (int i = 0; i < left.Edges.Count; i++)
+        {
+            if (left.Edges[i] != right.Edges[i])
+                return false;
+        }
+
+        return true;
+    }
+
     /// <summary>[Query] The bank last loaded into <paramref name="deck"/>, or null before the first successful load.</summary>
     public SceneBank? BankOf(Deck deck)
     {

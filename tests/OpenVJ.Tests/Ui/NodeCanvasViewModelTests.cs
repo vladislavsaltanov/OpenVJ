@@ -456,4 +456,45 @@ public sealed class NodeCanvasViewModelTests
         Assert.True(minY >= 38.0);
         Assert.True(maxY <= 480.0);
     }
+
+    [Fact]
+    public void ParamAndBypassEdits_SurviveNodeDragReopenAndSiblingEdits()
+    {
+        NodeCanvasViewModel canvas = Loaded();
+        SceneGraph? announced = null;
+        canvas.SceneChanged += graph => announced = graph;
+
+        NodeViewModel glitch = Node(canvas, "n_glitch");
+        glitch.Enabled = false;
+
+        canvas.OpenParams(glitch);
+        ParamViewModel amount = canvas.Params!.Params.Single(param => param.Title == "Amount");
+        amount.Value = 0.042;
+        ParamViewModel splitMode = canvas.Params!.Params.Single(param => param.Title == "Split Mode");
+        splitMode.SelectedIndex = 1;
+        canvas.CloseParams();
+
+        // Dragging the node must emit a graph that still carries the edited params and bypass flag.
+        canvas.BeginDrag(glitch, glitch.X + 10, glitch.Y + 10);
+        canvas.DragTo(glitch.X + 70, glitch.Y + 50);
+        canvas.EndDrag(9999, 9999);
+
+        Assert.NotNull(announced);
+        SceneNode moved = announced!.Nodes.Single(n => n.InstanceId == "n_glitch");
+        Assert.False(moved.Enabled);
+        Assert.Equal(0.042f, moved.Params["amount"].X, 4);
+        Assert.Equal(1f, moved.Params["splitMode"].X, 4);
+
+        // Reopening the parameter sheet must reflect the saved values rather than resetting to defaults.
+        canvas.OpenParams(glitch);
+        Assert.Equal(0.042, canvas.Params!.Params.Single(param => param.Title == "Amount").Value, 4);
+        Assert.Equal(1, canvas.Params!.Params.Single(param => param.Title == "Split Mode").SelectedIndex);
+
+        // Structural edits on sibling nodes must also preserve existing node overrides.
+        IEffect blockGlitch = Catalog.Single(effect => effect.Id == "fx.block_glitch");
+        SceneGraph afterAdd = canvas.AddEffect(blockGlitch);
+        SceneNode preserved = afterAdd.Nodes.Single(n => n.InstanceId == "n_glitch");
+        Assert.False(preserved.Enabled);
+        Assert.Equal(0.042f, preserved.Params["amount"].X, 4);
+    }
 }

@@ -29,7 +29,8 @@ public sealed class NodeParamsViewModel : ObservableObject
         ModulationViewModel? modulation = null, Action<ControlTarget>? beginLearn = null,
         Action? cancelLearn = null, Func<ControlTarget, ControlBinding?>? queryBinding = null,
         Func<ControlTarget, bool>? unbind = null, Func<ControlTarget?>? getPendingLearn = null,
-        Action<string>? changeSource = null, Func<Task<string?>>? pickVideo = null, Action? deleteNode = null)
+        Action<string>? changeSource = null, Func<Task<string?>>? pickVideo = null, Action? deleteNode = null,
+        Action<string, ParamValue>? onParamChanged = null)
     {
         ArgumentNullException.ThrowIfNull(node);
         ArgumentNullException.ThrowIfNull(send);
@@ -108,7 +109,7 @@ public sealed class NodeParamsViewModel : ObservableObject
                         : new ControlTarget(ControlTargetKind.NodeParam, node.InstanceId, declaration.Id, 0);
                     parameters.Add(ParamViewModel.Create(
                         node.Slot, slot, declaration, node.Params, send, mod, modulation, address,
-                        target, beginLearn, cancelLearn, unbind));
+                        target, beginLearn, cancelLearn, unbind, onParamChanged));
                 }
 
                 slot += width; // auto-driven slots stay addressable even though they have no control
@@ -271,12 +272,15 @@ public sealed class ParamViewModel : ObservableObject
     private readonly Action<FrameCommand> _send;
     private readonly int _nodeSlot;
     private readonly int _slot;
+    private readonly string _paramId;
     private readonly float _min;
     private readonly float _max;
     private readonly ControlTarget? _learnTarget;
     private readonly Action<ControlTarget>? _beginLearn;
     private readonly Action? _cancelLearn;
     private readonly Func<ControlTarget, bool>? _unbind;
+    private readonly Action<string, ParamValue>? _onParamChanged;
+    private ParamValue _currentValue;
     private double _value;
     private int _selectedIndex;
     private bool _isChecked;
@@ -286,16 +290,20 @@ public sealed class ParamViewModel : ObservableObject
 
     private ParamViewModel(int nodeSlot, int slot, EffectParam declaration, ParamValue current,
         Action<FrameCommand> send, ParamModViewModel? mod, ModulationViewModel? modulation, string? address,
-        ControlTarget? learnTarget, Action<ControlTarget>? beginLearn, Action? cancelLearn, Func<ControlTarget, bool>? unbind)
+        ControlTarget? learnTarget, Action<ControlTarget>? beginLearn, Action? cancelLearn, Func<ControlTarget, bool>? unbind,
+        Action<string, ParamValue>? onParamChanged)
     {
         _send = send;
         _nodeSlot = nodeSlot;
         _slot = slot;
+        _paramId = declaration.Id;
+        _currentValue = current;
         Mod = mod;
         _learnTarget = learnTarget;
         _beginLearn = beginLearn;
         _cancelLearn = cancelLearn;
         _unbind = unbind;
+        _onParamChanged = onParamChanged;
         HasLearn = learnTarget is not null && beginLearn is not null;
         LearnCommand = new RelayCommand(ToggleLearn);
         UnbindCommand = new RelayCommand(Unbind);
@@ -311,7 +319,7 @@ public sealed class ParamViewModel : ObservableObject
         _selectedIndex = Math.Clamp((int)MathF.Round(current.X - _min), 0, Math.Max(0, EnumCount(declaration) - 1));
         _isChecked = current.X >= 0.5f;
         Options = declaration.Type == ParamType.Enum ? EnumOptions(declaration) : Array.Empty<string>();
-        Components = CreateComponents(nodeSlot, slot, declaration, current, send, modulation, address);
+        Components = CreateComponents(nodeSlot, slot, declaration, current, send, modulation, address, UpdateComponent);
     }
 
     public string Title { get; }
@@ -408,7 +416,10 @@ public sealed class ParamViewModel : ObservableObject
                 return;
 
             OnPropertyChanged(nameof(ValueText));
-            _send(new FrameCommand(CommandKind.SetParam, _nodeSlot, _slot, (float)clamped, float.NaN));
+            float scalar = (float)clamped;
+            _currentValue = new ParamValue(scalar, _currentValue.Y, _currentValue.Z, _currentValue.W);
+            _onParamChanged?.Invoke(_paramId, _currentValue);
+            _send(new FrameCommand(CommandKind.SetParam, _nodeSlot, _slot, scalar, float.NaN));
         }
     }
 
@@ -423,7 +434,10 @@ public sealed class ParamViewModel : ObservableObject
             if (!SetProperty(ref _selectedIndex, clamped))
                 return;
 
-            _send(new FrameCommand(CommandKind.SetParam, _nodeSlot, _slot, _min + clamped, float.NaN));
+            float encoded = _min + clamped;
+            _currentValue = new ParamValue(encoded, _currentValue.Y, _currentValue.Z, _currentValue.W);
+            _onParamChanged?.Invoke(_paramId, _currentValue);
+            _send(new FrameCommand(CommandKind.SetParam, _nodeSlot, _slot, encoded, float.NaN));
         }
     }
 
@@ -435,15 +449,31 @@ public sealed class ParamViewModel : ObservableObject
             if (!SetProperty(ref _isChecked, value))
                 return;
 
-            _send(new FrameCommand(CommandKind.SetParam, _nodeSlot, _slot, value ? 1f : 0f, float.NaN));
+            float encoded = value ? 1f : 0f;
+            _currentValue = new ParamValue(encoded, _currentValue.Y, _currentValue.Z, _currentValue.W);
+            _onParamChanged?.Invoke(_paramId, _currentValue);
+            _send(new FrameCommand(CommandKind.SetParam, _nodeSlot, _slot, encoded, float.NaN));
         }
+    }
+
+    private void UpdateComponent(int component, float value)
+    {
+        _currentValue = component switch
+        {
+            0 => new ParamValue(value, _currentValue.Y, _currentValue.Z, _currentValue.W),
+            1 => new ParamValue(_currentValue.X, value, _currentValue.Z, _currentValue.W),
+            2 => new ParamValue(_currentValue.X, _currentValue.Y, value, _currentValue.W),
+            _ => new ParamValue(_currentValue.X, _currentValue.Y, _currentValue.Z, value),
+        };
+        _onParamChanged?.Invoke(_paramId, _currentValue);
     }
 
     public static ParamViewModel Create(int nodeSlot, int slot, EffectParam declaration,
         IReadOnlyDictionary<string, ParamValue> overrides, Action<FrameCommand> send,
         ParamModViewModel? mod = null, ModulationViewModel? modulation = null, string? address = null,
         ControlTarget? learnTarget = null, Action<ControlTarget>? beginLearn = null,
-        Action? cancelLearn = null, Func<ControlTarget, bool>? unbind = null)
+        Action? cancelLearn = null, Func<ControlTarget, bool>? unbind = null,
+        Action<string, ParamValue>? onParamChanged = null)
     {
         ArgumentNullException.ThrowIfNull(declaration);
         ArgumentNullException.ThrowIfNull(send);
@@ -452,7 +482,7 @@ public sealed class ParamViewModel : ObservableObject
             ? stored
             : ParamLayout.ToParamValue(declaration.Default);
         return new ParamViewModel(nodeSlot, slot, declaration, current, send, mod, modulation, address,
-            learnTarget, beginLearn, cancelLearn, unbind);
+            learnTarget, beginLearn, cancelLearn, unbind, onParamChanged);
     }
 
     public static ParamViewModel Create(int nodeSlot, int slot, EffectParam declaration,
@@ -485,7 +515,7 @@ public sealed class ParamViewModel : ObservableObject
 
     private static IReadOnlyList<ParamComponentViewModel> CreateComponents(int nodeSlot, int slot,
         EffectParam declaration, ParamValue current, Action<FrameCommand> send,
-        ModulationViewModel? modulation, string? address)
+        ModulationViewModel? modulation, string? address, Action<int, float> onComponentChanged)
     {
         int width = ParamValue.SlotCountOf(declaration.Type);
         if (width <= 1)
@@ -499,10 +529,12 @@ public sealed class ParamViewModel : ObservableObject
         ParamComponentViewModel[] components = new ParamComponentViewModel[width];
         for (int i = 0; i < width; i++)
         {
+            int componentIndex = i;
             ParamModViewModel? mod = modulation is not null && !string.IsNullOrEmpty(address)
                 ? modulation.ForParam(address, $"{declaration.Title} · {labels[i]}", i)
                 : null;
-            components[i] = new ParamComponentViewModel(labels[i], nodeSlot, slot + i, values[i], declaration.Step, send, mod);
+            components[i] = new ParamComponentViewModel(labels[i], nodeSlot, slot + i, values[i], declaration.Step, send,
+                mod, val => onComponentChanged(componentIndex, val));
         }
 
         return components;
@@ -515,16 +547,18 @@ public sealed class ParamComponentViewModel : ObservableObject
     private readonly Action<FrameCommand> _send;
     private readonly int _nodeSlot;
     private readonly int _slot;
+    private readonly Action<float>? _onChanged;
     private string _text;
 
     public ParamComponentViewModel(string label, int nodeSlot, int slot, float value, double step,
-        Action<FrameCommand> send, ParamModViewModel? mod = null)
+        Action<FrameCommand> send, ParamModViewModel? mod = null, Action<float>? onChanged = null)
     {
         Label = label;
         _nodeSlot = nodeSlot;
         _slot = slot;
         _send = send;
         Mod = mod;
+        _onChanged = onChanged;
         _text = ParamFormat.Scalar(value, step);
     }
 
@@ -543,7 +577,10 @@ public sealed class ParamComponentViewModel : ObservableObject
                 return;
 
             if (float.TryParse(_text, NumberStyles.Float, CultureInfo.InvariantCulture, out float parsed))
+            {
+                _onChanged?.Invoke(parsed);
                 _send(new FrameCommand(CommandKind.SetParam, _nodeSlot, _slot, parsed, float.NaN));
+            }
         }
     }
 }

@@ -214,7 +214,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
             }
 
             IEffect? effect = Find(node.EffectId);
-            Nodes.Add(new NodeViewModel(i, node, NodeLabels.For(node, TitleOf), effect is not null, _send, OpenParams)
+            Nodes.Add(new NodeViewModel(i, node, NodeLabels.For(node, TitleOf), effect is not null, _send, OpenParams, SyncNodeBypass)
             {
                 X = x,
                 Y = y,
@@ -280,7 +280,8 @@ public sealed class NodeCanvasViewModel : ObservableObject
             GetPendingLearn,
             newId => ChangeSourceNode(node.InstanceId, newId),
             PickVideoSourceRequested,
-            () => RemoveNodeById(node.InstanceId));
+            () => RemoveNodeById(node.InstanceId),
+            (paramId, value) => SyncNodeParam(node.InstanceId, paramId, value));
     }
 
     public void CloseParams()
@@ -1083,6 +1084,57 @@ public sealed class NodeCanvasViewModel : ObservableObject
         }
 
         return changed ? SceneGraph.Create(updated, graph.Edges) : graph;
+    }
+
+    /// <summary>[Command] Mirrors a UI parameter change into the local graph and node card without triggering a full scene reload.</summary>
+    private void SyncNodeParam(string instanceId, string paramId, ParamValue value)
+    {
+        for (int i = 0; i < _graph.Nodes.Count; i++)
+        {
+            SceneNode current = _graph.Nodes[i];
+            if (!string.Equals(current.InstanceId, instanceId, StringComparison.Ordinal))
+                continue;
+
+            Dictionary<string, ParamValue> updatedParams = new(current.Params.Count + 1, StringComparer.Ordinal);
+            foreach (KeyValuePair<string, ParamValue> pair in current.Params)
+                updatedParams[pair.Key] = pair.Value;
+            updatedParams[paramId] = value;
+
+            SceneNode[] nodes = new SceneNode[_graph.Nodes.Count];
+            for (int n = 0; n < nodes.Length; n++)
+                nodes[n] = n == i ? current with { Params = updatedParams } : _graph.Nodes[n];
+
+            _graph = SceneGraph.Create(nodes, _graph.Edges);
+            for (int v = 0; v < Nodes.Count; v++)
+            {
+                if (string.Equals(Nodes[v].InstanceId, instanceId, StringComparison.Ordinal))
+                {
+                    Nodes[v].UpdateParams(updatedParams);
+                    break;
+                }
+            }
+            return;
+        }
+    }
+
+    /// <summary>[Command] Mirrors a UI bypass toggle into the local graph so subsequent moves or structural edits keep it.</summary>
+    private void SyncNodeBypass(string instanceId, bool enabled)
+    {
+        for (int i = 0; i < _graph.Nodes.Count; i++)
+        {
+            SceneNode current = _graph.Nodes[i];
+            if (!string.Equals(current.InstanceId, instanceId, StringComparison.Ordinal))
+                continue;
+            if (current.Enabled == enabled)
+                return;
+
+            SceneNode[] nodes = new SceneNode[_graph.Nodes.Count];
+            for (int n = 0; n < nodes.Length; n++)
+                nodes[n] = n == i ? current with { Enabled = enabled } : _graph.Nodes[n];
+
+            _graph = SceneGraph.Create(nodes, _graph.Edges);
+            return;
+        }
     }
 
     private static void Clip(out double left, out double top, out double right, out double bottom)
