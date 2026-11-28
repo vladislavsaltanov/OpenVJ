@@ -188,6 +188,15 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         _gr.Flush(submit: true);
     }
 
+    /// <summary>[Command] Releases unlocked GPU cache entries in Ganesh so native driver allocations stay bounded.</summary>
+    internal void PurgeUnlockedResources()
+    {
+        if (_disposed)
+            return;
+
+        _gr.PurgeUnlockedResources(scratchResourcesOnly: false);
+    }
+
     public ICompiledShader CompileShader(string shaderSource, ShaderLanguage lang, ReadOnlySpan<UniformField> layout)
     {
         ThrowIfDisposed();

@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using SharpGen.Runtime;
 using Vortice.Direct3D;
 using Vortice.Direct3D12;
 using Vortice.DXGI;
@@ -36,6 +37,7 @@ internal sealed class D3D12Swapchain : IDisposable
 
     internal const int BufferCount = 3;
     private const uint IdleTimeoutMilliseconds = 2000;
+    private const int DxgiStatusOccluded = 0x087A0001; // DXGI_STATUS_OCCLUDED (not projected in Vortice.DXGI.ResultCode)
 
     private readonly IDXGIAdapter1 _adapter;
     private readonly ID3D12Device _device;
@@ -50,6 +52,7 @@ internal sealed class D3D12Swapchain : IDisposable
     private int _currentBufferIndex;
     private int _width;
     private int _height;
+    private volatile bool _occluded;
     private bool _disposed;
 
     public D3D12Swapchain(nint hwnd, int width, int height)
@@ -136,7 +139,22 @@ internal sealed class D3D12Swapchain : IDisposable
         return _backBuffers[index]!.NativePointer;
     }
 
-    /// <summary>Queues the frame fence, then flips with vsync pacing (sync interval 1).</summary>
+    /// <summary>[Query] True after DXGI reported DXGI_STATUS_OCCLUDED on Present; cleared once PresentFlags.Test succeeds.</summary>
+    public bool IsOccluded => _occluded;
+
+    /// <summary>[Query] Probes DXGI visibility without presenting; returns true while the swapchain stays occluded.</summary>
+    public bool CheckOccluded()
+    {
+        if (_disposed)
+            return false;
+
+        Result probe = _swapChain.Present(0, PresentFlags.Test);
+        bool stillOccluded = probe.Code == DxgiStatusOccluded;
+        _occluded = stillOccluded;
+        return stillOccluded;
+    }
+
+    /// <summary>[Command] Queues the frame fence, then flips with vsync pacing (sync interval 1); tracks DXGI occlusion.</summary>
     public void Present()
     {
         ThrowIfDisposed();
@@ -144,7 +162,16 @@ internal sealed class D3D12Swapchain : IDisposable
         _fenceValue++;
         _queue.Signal(_fence, _fenceValue);
         _bufferFenceValues[_currentBufferIndex] = _fenceValue;
-        _swapChain.Present(1, PresentFlags.None);
+        Result result = _swapChain.Present(1, PresentFlags.None);
+        if (result.Code == DxgiStatusOccluded)
+        {
+            _occluded = true;
+            return;
+        }
+
+        _occluded = false;
+        if (result == Vortice.DXGI.ResultCode.DeviceRemoved || result == Vortice.DXGI.ResultCode.DeviceReset)
+            throw new InvalidOperationException($"DXGI device lost during Present (0x{result.Code:X8}).");
     }
 
     /// <summary>Blocks for the GPU, drops the cached back buffers, resizes and re-caches them.</summary>

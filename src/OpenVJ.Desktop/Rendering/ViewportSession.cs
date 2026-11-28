@@ -269,6 +269,9 @@ internal sealed class ViewportSession : IDisposable
     /// <summary>[Command] Freezes or resumes the frame loop; the last presented frame stays on screen meanwhile.</summary>
     public void SetPaused(bool paused) => _loop.Paused = paused;
 
+    /// <summary>[Command] Pauses non-recording rendering and UI telemetry while the host window or display is inactive.</summary>
+    public void SetDisplaySuspended(bool suspended) => _loop.DisplaySuspended = suspended;
+
     /// <summary>[Query] True while the encoder is open; the shell labels the record button from it.</summary>
     public bool IsRecording => _writer is not null;
 
@@ -640,7 +643,6 @@ internal sealed class ViewportSession : IDisposable
         _loop.Dispose();
         StopRecording();
         _midi?.Dispose();
-        _audio?.Dispose();
         _audio?.Dispose();
         _audio = null;
         // Instances only reference shaders the backend owns: drop them before the backend tears its cache down.

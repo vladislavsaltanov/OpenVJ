@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -20,8 +21,25 @@ namespace OpenVJ.Desktop;
 /// </summary>
 public sealed partial class MainWindow : Window
 {
+    private const uint WmPowerBroadcast = 0x0218;
+    private const uint WmWtsSessionChange = 0x02B1;
+    private const int PbtPowerSettingChange = 0x8013;
+    private const int WtsSessionLock = 7;
+    private const int WtsSessionUnlock = 8;
+    private const uint NotifyForThisSession = 0;
+    private const uint DeviceNotifyWindowHandle = 0;
+    private static readonly Guid GuidConsoleDisplayState = new("6FE69556-704A-47A0-8F24-C28D936FDA47");
+
     private readonly ShellViewModel _shell = new();
     private ViewportSession? _session;
+    private Win32Properties.CustomWndProcHookCallback? _wndProcHook;
+    private nint _hookHwnd;
+    private nint _powerNotifyHandle;
+    private bool _wtsRegistered;
+    private bool _isMinimized;
+    private bool _isSessionLocked;
+    private bool _isDisplayOff;
+    private bool _displaySuspended;
 
     public MainWindow()
     {
@@ -48,6 +66,8 @@ public sealed partial class MainWindow : Window
 
         KeyDown += OnKeyDown;
         AddHandler(KeyDownEvent, OnWindowKeyDownTunnel, Avalonia.Interactivity.RoutingStrategies.Tunnel);
+        PropertyChanged += OnWindowPropertyChanged;
+        Opened += OnWindowOpened;
         Closing += OnClosing;
     }
 
@@ -65,6 +85,7 @@ public sealed partial class MainWindow : Window
     private void OnViewportReady(nint childHwnd, int width, int height)
     {
         _session = new ViewportSession(childHwnd, width, height, OnMetrics);
+        _session.SetDisplaySuspended(Volatile.Read(ref _displaySuspended));
         // The palette lists what the engine actually registered: titles, params and categories come from there.
         _shell.LoadCatalog(_session.Effects);
 
@@ -496,6 +517,9 @@ public sealed partial class MainWindow : Window
     // [Command] metrics travel render thread -> Dispatcher -> status row; no GPU object crosses this boundary.
     private void OnMetrics(FrameMetrics metrics)
     {
+        if (_session is null || Volatile.Read(ref _displaySuspended))
+            return;
+
         // Measurement harness (spec §9): echo metrics to stdout when OPENVJ_METRICS_STDOUT is set,
         // so automated runs capture the DoD bytes/frame number without reading the HUD.
         string line = FormatMetrics(metrics);
@@ -553,8 +577,106 @@ public sealed partial class MainWindow : Window
     // does Avalonia destroy the child HWND (DestroyNativeControlCore).
     private void OnClosing(object? sender, WindowClosingEventArgs e)
     {
+        UnregisterDisplayHooks();
+        Volatile.Write(ref _displaySuspended, true);
+
         ViewportSession? session = _session;
         _session = null;
         session?.Dispose();
     }
+
+    private void OnWindowOpened(object? sender, EventArgs e)
+    {
+        _isMinimized = WindowState == WindowState.Minimized;
+        UpdateDisplaySuspended();
+
+        nint hwnd = TryGetPlatformHandle()?.Handle ?? 0;
+        if (hwnd == 0 || _wndProcHook is not null)
+            return;
+
+        _hookHwnd = hwnd;
+        _wndProcHook = WndProcHook;
+        Win32Properties.AddWndProcHookCallback(this, _wndProcHook);
+        _wtsRegistered = WTSRegisterSessionNotification(hwnd, NotifyForThisSession);
+        Guid displayGuid = GuidConsoleDisplayState;
+        _powerNotifyHandle = RegisterPowerSettingNotification(hwnd, in displayGuid, DeviceNotifyWindowHandle);
+    }
+
+    private void OnWindowPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (e.Property != WindowStateProperty)
+            return;
+
+        _isMinimized = WindowState == WindowState.Minimized;
+        UpdateDisplaySuspended();
+    }
+
+    private nint WndProcHook(nint hWnd, uint msg, nint wParam, nint lParam, ref bool handled)
+    {
+        if (msg == WmWtsSessionChange)
+        {
+            int state = unchecked((int)wParam);
+            if (state == WtsSessionLock)
+                _isSessionLocked = true;
+            else if (state == WtsSessionUnlock)
+                _isSessionLocked = false;
+            UpdateDisplaySuspended();
+        }
+        else if (msg == WmPowerBroadcast && unchecked((int)wParam) == PbtPowerSettingChange && lParam != 0)
+        {
+            // POWERBROADCAST_SETTING: GUID (16B) + DWORD DataLength (4B) + DWORD Data at offset 20.
+            Guid setting = Marshal.PtrToStructure<Guid>(lParam);
+            int length = Marshal.ReadInt32(lParam, 16);
+            if (setting == GuidConsoleDisplayState && length >= 4)
+            {
+                int displayState = Marshal.ReadInt32(lParam, 20);
+                _isDisplayOff = displayState == 0;
+                UpdateDisplaySuspended();
+            }
+        }
+
+        return 0;
+    }
+
+    private void UpdateDisplaySuspended()
+    {
+        bool suspended = _isMinimized || _isSessionLocked || _isDisplayOff;
+        Volatile.Write(ref _displaySuspended, suspended);
+        _session?.SetDisplaySuspended(suspended);
+    }
+
+    private void UnregisterDisplayHooks()
+    {
+        if (_wndProcHook is not null)
+        {
+            Win32Properties.RemoveWndProcHookCallback(this, _wndProcHook);
+            _wndProcHook = null;
+        }
+
+        if (_powerNotifyHandle != 0)
+        {
+            UnregisterPowerSettingNotification(_powerNotifyHandle);
+            _powerNotifyHandle = 0;
+        }
+
+        if (_wtsRegistered && _hookHwnd != 0)
+        {
+            WTSUnRegisterSessionNotification(_hookHwnd);
+            _wtsRegistered = false;
+        }
+
+        _hookHwnd = 0;
+    }
+
+    [DllImport("wtsapi32.dll", SetLastError = true)]
+    private static extern bool WTSRegisterSessionNotification(nint hWnd, uint dwFlags);
+
+    [DllImport("wtsapi32.dll", SetLastError = true)]
+    private static extern bool WTSUnRegisterSessionNotification(nint hWnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern nint RegisterPowerSettingNotification(nint hRecipient, in Guid powerSettingGuid, uint flags);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool UnregisterPowerSettingNotification(nint handle);
 }

@@ -118,6 +118,24 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
     /// <summary>True when an awake deck asks for the person mask (fx.cutout, fx.bg_replace).</summary>
     public bool RequiresPersonMask => _decks.RequiresPersonMask;
 
+    /// <summary>[Query] True when the edited deck holds any control node or control cable needing fast UI meters.</summary>
+    public bool HasControlNodes => ContainsControlNodes(Graph);
+
+    /// <summary>[Query] Returns true when <paramref name="graph"/> contains a control node or control edge.</summary>
+    internal static bool ContainsControlNodes(SceneGraph graph)
+    {
+        if (graph.ControlEdges.Count > 0)
+            return true;
+
+        for (int i = 0; i < graph.Nodes.Count; i++)
+        {
+            if (graph.Nodes[i].Kind.IsControl())
+                return true;
+        }
+
+        return false;
+    }
+
     /// <summary>Ring depth the live scene reads; 0 means no node samples history this frame.</summary>
     public int HistoryFramesRequired => _decks.HistoryFramesRequired;
 

@@ -36,6 +36,9 @@ internal sealed class RenderLoop : IDisposable
     private const long NoPendingResize = 0;
     private const int MaskSize = 256;
     private const int MaskSubmitInterval = 2;
+    private const int PurgeFrameInterval = 600;
+    private const int OccludedWaitMs = 50;
+    private const int OccludedProbeStep = 5;
     private static readonly double MillisecondsPerTick = 1000.0 / Stopwatch.Frequency;
 
     private readonly D3D12Swapchain _swapchain;
@@ -58,7 +61,7 @@ internal sealed class RenderLoop : IDisposable
     // delegate is allocated when recording starts, never per frame.
     private volatile Action<GpuTextureRef, long>? _recordSink;
     private int _recordFrames;
-    private bool _recording;
+    private volatile bool _recording;
     private OfflinePass? _offline;
     private readonly string _sourceSuffix;
     private readonly Action<FrameMetrics> _onMetrics;
@@ -94,6 +97,7 @@ internal sealed class RenderLoop : IDisposable
     private volatile bool _fileCloseRequested;
     private string _fileSourceId = string.Empty;
     private volatile bool _paused;
+    private volatile bool _displaySuspended;
     private long _frameIndex;
     private long _lastAllocBytes;
     private long _allocBytesInWindow;
@@ -219,6 +223,16 @@ internal sealed class RenderLoop : IDisposable
         set => _paused = value;
     }
 
+    /// <summary>
+    /// [Command] Suspends GPU frame submission and UI telemetry while the window is minimized, locked, or its display
+    /// is powered off — unless a recording or offline render is active.
+    /// </summary>
+    public bool DisplaySuspended
+    {
+        get => _displaySuspended;
+        set => _displaySuspended = value;
+    }
+
     /// <summary>[Command] Hands a new scene to the render thread; the last request wins, applied between frames.</summary>
     public void RequestScene(SceneGraph graph)
     {
@@ -312,11 +326,12 @@ internal sealed class RenderLoop : IDisposable
 
         while (!_stopSignal.IsSet)
         {
-            if (!WaitWhilePaused())
-                break;
-
             try
             {
+                ApplyPendingResize();
+                if (!WaitWhilePaused() || !WaitWhileOccludedOrSuspended())
+                    break;
+
                 ApplyPendingResize();
                 ApplySceneAndCommands();
                 DrainMidi();
@@ -396,6 +411,8 @@ internal sealed class RenderLoop : IDisposable
                 }
 
                 RecordFrame(clock, frameStart, renderEndTimestamp);
+                if (frameNumber > 0 && (frameNumber % PurgeFrameInterval) == 0)
+                    _backend.PurgeUnlockedResources();
             }
             catch (Exception exception)
             {
@@ -728,6 +745,45 @@ internal sealed class RenderLoop : IDisposable
         return !_stopSignal.IsSet;
     }
 
+    /// <summary>[Query] True when the frame loop should park GPU work (display off/minimized/locked/occluded unless recording/offline).</summary>
+    internal static bool ShouldSuspendFrame(bool displaySuspended, bool isOccluded, bool isRecording, bool hasOfflinePass)
+        => !isRecording && !hasOfflinePass && (displaySuspended || isOccluded);
+
+    /// <summary>
+    /// Parks GPU frame work and UI telemetry while occluded, minimized, locked, or with display off so DXGI/driver
+    /// queues cannot churn or leak native adapter resources overnight; active recording/offline render bypasses this.
+    /// </summary>
+    private bool WaitWhileOccludedOrSuspended()
+    {
+        bool purged = false;
+        int probeTick = 0;
+
+        while (!_stopSignal.IsSet && ShouldSuspendFrame(_displaySuspended, _swapchain.IsOccluded, _recording, _offline is not null))
+        {
+            if (!purged)
+            {
+                _backend.PurgeUnlockedResources();
+                purged = true;
+            }
+
+            _stopSignal.Wait(OccludedWaitMs);
+            if (_stopSignal.IsSet)
+                break;
+
+            if (Interlocked.Read(ref _pendingResize) != NoPendingResize)
+            {
+                ApplyPendingResize();
+                _swapchain.CheckOccluded();
+                continue;
+            }
+
+            if (!_displaySuspended && _swapchain.IsOccluded && (++probeTick % OccludedProbeStep) == 0)
+                _swapchain.CheckOccluded();
+        }
+
+        return !_stopSignal.IsSet;
+    }
+
     /// <summary>
     /// Frame boundary, part two: a requested scene replaces the graph, then the control queue is drained and the
     /// batched edits are applied once. Both happen before BeginFrame, so a frame never renders a half-applied plan.
@@ -838,7 +894,7 @@ internal sealed class RenderLoop : IDisposable
         _framesInWindow++;
 
         double elapsed = clock.Elapsed.TotalSeconds - _windowStart;
-        bool hasControlTelemetry = _scene is not null && _scene.Graph.ControlEdges.Count + _scene.Graph.Nodes.Count > 0;
+        bool hasControlTelemetry = _scene is not null && _scene.HasControlNodes;
         double reportInterval = _fileSource is not null || hasControlTelemetry
             ? VideoReportIntervalSeconds
             : ReportIntervalSeconds;
