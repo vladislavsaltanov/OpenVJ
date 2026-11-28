@@ -1,16 +1,20 @@
+using OpenVJ.Core.Scene;
+
 namespace OpenVJ.Desktop.Ui;
 
 /// <summary>
-/// One drawn cubic Bezier cable in canvas coordinates plus the optional port label: the graph speaks ports 0..3,
-/// the merge contract speaks inputs 1..4, and the mockup prints the contract number next to the head.
+/// One drawn cubic Bezier cable in canvas coordinates (either a vertical video stream cable or a horizontal
+/// dashed control/signal cable) plus an optional port/parameter label.
 /// </summary>
 public sealed class EdgeViewModel
 {
-    private const double LabelPosition = 0.78;
+    private const double LabelPosition = 0.72;
     private const int HitSampleSteps = 16;
 
     public EdgeViewModel(double x1, double y1, double x2, double y2, string? label = null,
-        string fromId = "", string toId = "", int toPort = 0)
+        string fromId = "", string toId = "", int toPort = 0,
+        bool isControl = false, string fromPortId = "", string toTargetId = "", int targetComponent = 0,
+        PortKind signalKind = PortKind.Video, bool bypass = false)
     {
         X1 = x1;
         Y1 = y1;
@@ -20,8 +24,14 @@ public sealed class EdgeViewModel
         FromId = fromId;
         ToId = toId;
         ToPort = toPort;
+        IsControl = isControl;
+        FromPortId = fromPortId;
+        ToTargetId = toTargetId;
+        TargetComponent = targetComponent;
+        SignalKind = signalKind;
+        Bypass = bypass;
         (double lx, double ly) = PointAt(LabelPosition);
-        LabelX = lx + 4;
+        LabelX = lx + (isControl ? 0 : 4);
         LabelY = ly - 12;
     }
 
@@ -48,20 +58,45 @@ public sealed class EdgeViewModel
 
     public int ToPort { get; }
 
-    /// <summary>[Query] Vertical cubic Bezier control-point offset for smooth S-curve cables.</summary>
+    public bool IsControl { get; }
+
+    public string FromPortId { get; }
+
+    public string ToTargetId { get; }
+
+    public int TargetComponent { get; }
+
+    public PortKind SignalKind { get; }
+
+    public bool Bypass { get; }
+
+    /// <summary>[Query] Vertical cubic Bezier tangent offset for video cables.</summary>
     public double ControlOffsetY => Math.Max(24.0, Math.Abs(Y2 - Y1) * 0.45);
+
+    /// <summary>[Query] Horizontal cubic Bezier tangent offset for side-wired control cables.</summary>
+    public double ControlOffsetX => Math.Max(28.0, Math.Abs(X2 - X1) * 0.45);
 
     /// <summary>[Query] Evaluates a point along the cubic Bezier cable for <paramref name="t"/> in [0, 1].</summary>
     public (double X, double Y) PointAt(double t)
     {
         double u = 1.0 - t;
-        double cy1 = Y1 + ControlOffsetY;
-        double cy2 = Y2 - ControlOffsetY;
         double u2 = u * u;
         double t2 = t * t;
-        double x = (u2 * u * X1) + (3.0 * u2 * t * X1) + (3.0 * u * t2 * X2) + (t2 * t * X2);
-        double y = (u2 * u * Y1) + (3.0 * u2 * t * cy1) + (3.0 * u * t2 * cy2) + (t2 * t * Y2);
-        return (x, y);
+
+        if (IsControl)
+        {
+            double cx1 = X1 + ControlOffsetX;
+            double cx2 = X2 - ControlOffsetX;
+            double x = (u2 * u * X1) + (3.0 * u2 * t * cx1) + (3.0 * u * t2 * cx2) + (t2 * t * X2);
+            double y = (u2 * u * Y1) + (3.0 * u2 * t * Y1) + (3.0 * u * t2 * Y2) + (t2 * t * Y2);
+            return (x, y);
+        }
+
+        double cy1 = Y1 + ControlOffsetY;
+        double cy2 = Y2 - ControlOffsetY;
+        double vx = (u2 * u * X1) + (3.0 * u2 * t * X1) + (3.0 * u * t2 * X2) + (t2 * t * X2);
+        double vy = (u2 * u * Y1) + (3.0 * u2 * t * cy1) + (3.0 * u * t2 * cy2) + (t2 * t * Y2);
+        return (vx, vy);
     }
 
     /// <summary>[Query] Shortest distance from a point to this Bezier cable, for drop-on-cable or click-to-cut.</summary>
@@ -84,10 +119,23 @@ public sealed class EdgeViewModel
     }
 
     public bool SameConnection(EdgeViewModel? other)
-        => other is not null
-            && ToPort == other.ToPort
+    {
+        if (other is null || IsControl != other.IsControl)
+            return false;
+
+        if (IsControl)
+        {
+            return TargetComponent == other.TargetComponent
+                && string.Equals(FromId, other.FromId, StringComparison.Ordinal)
+                && string.Equals(FromPortId, other.FromPortId, StringComparison.Ordinal)
+                && string.Equals(ToId, other.ToId, StringComparison.Ordinal)
+                && string.Equals(ToTargetId, other.ToTargetId, StringComparison.Ordinal);
+        }
+
+        return ToPort == other.ToPort
             && string.Equals(FromId, other.FromId, StringComparison.Ordinal)
             && string.Equals(ToId, other.ToId, StringComparison.Ordinal);
+    }
 
     private static double DistanceToSegmentSquared(double px, double py, double x1, double y1, double x2, double y2)
     {

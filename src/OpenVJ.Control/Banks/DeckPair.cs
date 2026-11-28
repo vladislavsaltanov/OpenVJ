@@ -116,11 +116,39 @@ public sealed class DeckPair : IDisposable
         if (!anyPositionChanged)
             return true;
 
-        SceneGraph next = SceneGraph.Create(updatedNodes, current.Edges);
+        SceneGraph next = SceneGraph.Create(updatedNodes, current.Edges, current.ControlEdges);
         slot.AppliedGraph = next;
         Volatile.Write(ref slot.Graph, next);
         if (Volatile.Read(ref slot.Bank) is { } bank)
             Volatile.Write(ref slot.Bank, bank with { Graph = next });
+        return true;
+    }
+
+    /// <summary>
+    /// [Command] Rebinds control edges and modulation tables in place when video topology and node ids are unchanged,
+    /// avoiding GPU shader/instance teardown while editing or wiring control cables.
+    /// </summary>
+    public bool TryUpdateControlEdges(Deck deck, SceneGraph updatedGraph)
+    {
+        ArgumentNullException.ThrowIfNull(updatedGraph);
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        DeckSlot slot = SlotOf(deck);
+        SceneGraph current = Volatile.Read(ref slot.Graph);
+        if (!HasIdenticalTopology(current, updatedGraph))
+            return false;
+
+        SceneBank? bank = Volatile.Read(ref slot.Bank);
+        slot.Matrix.SetRoutes(
+            updatedGraph,
+            _compiler.Registry.All,
+            bank?.Sources ?? Array.Empty<ModSource>(),
+            bank?.Routes ?? Array.Empty<ModRoute>());
+
+        slot.AppliedGraph = updatedGraph;
+        Volatile.Write(ref slot.Graph, updatedGraph);
+        if (bank is not null)
+            Volatile.Write(ref slot.Bank, bank with { Graph = updatedGraph });
         return true;
     }
 

@@ -497,4 +497,52 @@ public sealed class NodeCanvasViewModelTests
         Assert.False(preserved.Enabled);
         Assert.Equal(0.042f, preserved.Params["amount"].X, 4);
     }
+
+    [Fact]
+    public void ModularControlNodes_SupportAddCablePickerLiveMeterAndDisconnect()
+    {
+        NodeCanvasViewModel canvas = new(_ => { });
+        canvas.SetCatalog(Catalog);
+        canvas.Load(SceneRenderer.DefaultScene);
+
+        SceneGraph withAudioIn = canvas.AddControlNode(ControlNodeCatalog.AudioInId, 40, 40);
+        SceneGraph withReact = canvas.AddControlNode(ControlNodeCatalog.AudioReactId, 200, 40);
+        Assert.Equal(5, withReact.Nodes.Count);
+
+        NodeViewModel audioIn = canvas.Nodes.Single(n => n.EffectId == ControlNodeCatalog.AudioInId);
+        NodeViewModel audioReact = canvas.Nodes.Single(n => n.EffectId == ControlNodeCatalog.AudioReactId);
+        NodeViewModel dither = Node(canvas, "n_dither");
+
+        // Spectrum cannot connect to a video effect; DragCable marks it invalid.
+        canvas.BeginControlCable(audioIn, "spectrum", PortKind.Spectrum);
+        canvas.DragCable(dither.X, dither.Y, dither);
+        Assert.True(canvas.PendingEdgeInvalid);
+
+        // Spectrum connects cleanly to AudioReact's spectrum input port.
+        canvas.DragCable(audioReact.X, audioReact.Y, audioReact, audioReact.ControlInputs[0]);
+        Assert.False(canvas.PendingEdgeInvalid);
+        Assert.True(canvas.TryCompleteControlCable(audioReact, audioReact.ControlInputs[0], out _, out _));
+        Assert.Single(canvas.Graph.ControlEdges);
+
+        // Envelope from AudioReact dropped on Dither yields target param candidates and wires on pick.
+        canvas.BeginControlCable(audioReact, "envelope", PortKind.Scalar);
+        Assert.False(canvas.TryCompleteControlCable(dither, null, out EdgeViewModel? pending, out IReadOnlyList<ControlTargetCandidate> candidates));
+        Assert.NotNull(pending);
+        Assert.NotEmpty(candidates);
+        Assert.True(canvas.CompleteControlCableToTarget(pending!, dither, candidates[0]));
+        Assert.Equal(2, canvas.Graph.ControlEdges.Count);
+        Assert.Equal(2, canvas.Edges.Count(e => e.IsControl));
+
+        // Live signal level updates control-card meter width.
+        NodeViewModel liveAudioReact = canvas.Nodes.Single(n => n.EffectId == ControlNodeCatalog.AudioReactId);
+        canvas.UpdateControlLevels(new Dictionary<string, float> { [liveAudioReact.InstanceId] = 0.75f });
+        Assert.Equal(0.75, liveAudioReact.LiveSignal, 3);
+        Assert.True(liveAudioReact.LiveMeterWidth > 0);
+
+        // Disconnecting a control cable leaves video edges intact.
+        EdgeViewModel controlCable = canvas.Edges.First(e => e.IsControl && e.ToId == "n_dither");
+        Assert.True(canvas.DisconnectEdge(controlCable));
+        Assert.Single(canvas.Graph.ControlEdges);
+        Assert.Equal(2, canvas.Graph.Edges.Count);
+    }
 }

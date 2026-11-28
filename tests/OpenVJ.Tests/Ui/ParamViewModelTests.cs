@@ -184,56 +184,63 @@ public sealed class ParamViewModelTests
     }
 
     [Fact]
-    public void VectorComponents_ExposePerComponentModulationLanes()
+    public void VectorComponents_AndScalarParams_ExposeIncomingControlEdgeLanes()
     {
-        ModulationViewModel modulation = new();
         InlineEffect effect = new(
+            new EffectParam("amount", ParamType.Float, "Amount", 0.5f),
             new EffectParam("offset", ParamType.Vec2, "Offset", new ParamValue(0.1f, 0.2f), -1f, 1f, 0.01f),
             new EffectParam("tint", ParamType.Color, "Tint", new ParamValue(1f, 1f, 1f, 1f)));
 
         NodeViewModel node = new(0, new SceneNode("n_vec", NodeKind.Effect, effect.Id, true, SceneNode.EmptyParams),
             "Vec", true, _ => { }, _ => { });
-        NodeParamsViewModel popover = new(node, effect, _ => { }, () => { }, modulation);
+        ControlEdge[] edges =
+        [
+            new("c_sin", "value", "n_vec", "amount", TargetComponent: 0, Amount: 0.4f),
+            new("c_aud", "envelope", "n_vec", "offset", TargetComponent: 1, Amount: 0.6f),
+            new("c_sin", "value", "n_vec", "tint", TargetComponent: 2, Amount: 0.3f),
+        ];
+        List<ControlEdge> updated = new();
+        List<ControlEdge> deleted = new();
 
-        ParamViewModel offset = popover.Params[0];
-        Assert.False(offset.HasMod);
-        Assert.Equal(2, offset.Components.Count);
-        Assert.True(offset.Components[0].HasMod);
-        Assert.True(offset.Components[1].HasMod);
+        NodeParamsViewModel popover = new(
+            node, effect, _ => { }, () => { },
+            incomingControlEdges: edges,
+            resolveNodeTitle: id => id == "c_sin" ? "Синус" : "Аудио",
+            onControlEdgeChanged: updated.Add,
+            onControlEdgeDeleted: deleted.Add);
 
-        offset.Components[1].Mod!.ToggleCommand.Execute(null);
-        Assert.NotNull(modulation.RouteOf("n_vec/offset", component: 1));
-        Assert.Null(modulation.RouteOf("n_vec/offset", component: 0));
+        ParamViewModel amount = popover.Params[0];
+        Assert.True(amount.HasIncomingRoutes);
+        ControlEdgeRouteViewModel amountRoute = Assert.Single(amount.IncomingRoutes);
+        amountRoute.Amount = 0.85;
+        Assert.Equal(0.85f, updated[^1].Amount, 3);
 
-        ParamViewModel tint = popover.Params[1];
-        Assert.Equal(4, tint.Components.Count);
-        tint.Components[2].Mod!.ToggleCommand.Execute(null);
-        Assert.NotNull(modulation.RouteOf("n_vec/tint", component: 2));
+        ParamViewModel offset = popover.Params[1];
+        Assert.False(offset.HasIncomingRoutes);
+        Assert.False(offset.Components[0].HasIncomingRoutes);
+        Assert.True(offset.Components[1].HasIncomingRoutes);
+
+        ParamViewModel tint = popover.Params[2];
+        ControlEdgeRouteViewModel tintBlue = Assert.Single(tint.Components[2].IncomingRoutes);
+        tintBlue.DeleteCommand.Execute(null);
+        Assert.Single(deleted);
+        Assert.False(tint.Components[2].HasIncomingRoutes);
     }
 
     [Fact]
-    public void ModToggle_CreatesSingleSourceCleanlyAndRevertsWithoutRecursion()
+    public void ControlNode_InspectsCatalogParamsWithNamedEnums()
     {
-        ModulationViewModel modulation = new();
-        int sinkCount = 0;
-        modulation.Sink = (_, _) => sinkCount++;
-        InlineEffect effect = new(new EffectParam("amount", ParamType.Float, "Amount", 0.5f));
-        NodeViewModel node = new(0, new SceneNode("n_eff", NodeKind.Effect, effect.Id, true, SceneNode.EmptyParams),
-            "Eff", true, _ => { }, _ => { });
-        NodeParamsViewModel popover = new(node, effect, _ => { }, () => { }, modulation);
+        SceneNode sine = new("c_sin", NodeKind.ControlSource, ControlNodeCatalog.SineId, true,
+            ControlNodeCatalog.DefaultParamsFor(ControlNodeCatalog.SineId));
+        NodeViewModel vm = new(0, sine, "Синус / LFO", true, _ => { }, _ => { });
 
-        ParamModViewModel lane = Assert.IsType<ParamModViewModel>(popover.Params[0].Mod);
-        lane.ToggleCommand.Execute(null);
+        NodeParamsViewModel popover = new(vm, null, _ => { }, () => { });
 
-        Assert.Single(modulation.Sources);
-        Assert.True(lane.IsModulated);
-        Assert.Equal("Синус 1", lane.ChipText);
-        Assert.NotNull(modulation.RouteOf("n_eff/amount", 0));
-
-        lane.ToggleCommand.Execute(null);
-        Assert.False(lane.IsModulated);
-        Assert.Equal("МОД", lane.ChipText);
-        Assert.Null(modulation.RouteOf("n_eff/amount", 0));
+        Assert.True(popover.HasParams);
+        ParamViewModel shape = popover.Params[0];
+        Assert.True(shape.ShowEnum);
+        Assert.Contains("Sine", shape.Options);
+        Assert.Contains("Triangle", shape.Options);
     }
 
     [Fact]

@@ -36,18 +36,14 @@ public sealed class ShellViewModel : ObservableObject
     {
         Effects = new EffectBrowserViewModel();
         Transport = new TransportViewModel(command => SendCommand(command));
-        Nodes = new NodeCanvasViewModel(command => SendCommand(command), Modulation);
+        Nodes = new NodeCanvasViewModel(command => SendCommand(command));
         Status = new StatusViewModel();
 
-        // A bank holds its own graph, sources and routes, so switching slots reloads both the canvas and the
-        // modulation table without re-sending an edit back into the engine.
+        // A bank holds its own graph of video + control nodes, so switching slots reloads the canvas directly.
         Transport.BankSelected += index =>
         {
             if (index >= 0 && index < _banks.Count)
-            {
                 Nodes.Load(_banks[index].Graph);
-                Modulation.Load(_banks[index].Sources, _banks[index].Routes, notifySink: false);
-            }
         };
 
         PauseCommand = new RelayCommand(() => IsPaused = !IsPaused);
@@ -76,9 +72,6 @@ public sealed class ShellViewModel : ObservableObject
     public TransportViewModel Transport { get; }
 
     public StatusViewModel Status { get; }
-
-    /// <summary>Modulation table of the edited deck: shared sources plus the routes that read them.</summary>
-    public ModulationViewModel Modulation { get; } = new();
 
     /// <summary>
     /// Producer end of the control queue. The window sets this once the GPU session exists; until then edits are
@@ -359,7 +352,6 @@ public sealed class ShellViewModel : ObservableObject
 
         _banks = banks;
         Transport.LoadBanks(banks, editDeck);
-        Modulation.Load(banks[0].Sources, banks[0].Routes, notifySink: false);
     }
 
     /// <summary>[Command] Repaints the transport readout from the clock; the window calls it from the metrics tick.</summary>

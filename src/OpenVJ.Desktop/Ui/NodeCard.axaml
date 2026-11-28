@@ -42,15 +42,29 @@
     <Style Selector="Border.bypass.on > TextBlock">
       <Setter Property="IsVisible" Value="True" />
     </Style>
+    <Style Selector="Border.body.ctrl">
+      <Setter Property="BorderBrush" Value="#2D6D68" />
+      <Setter Property="Background" Value="#0C1313" />
+    </Style>
+    <Style Selector="Border.body.ctrlAudio">
+      <Setter Property="BorderBrush" Value="#7A6228" />
+      <Setter Property="Background" Value="#14110B" />
+    </Style>
     <Style Selector="Border.body:pointerover">
       <Setter Property="BorderBrush" Value="#686868" />
+    </Style>
+    <Style Selector="Border.body.ctrl:pointerover">
+      <Setter Property="BorderBrush" Value="#4FD1C5" />
+    </Style>
+    <Style Selector="Border.body.ctrlAudio:pointerover">
+      <Setter Property="BorderBrush" Value="#E2B74F" />
     </Style>
     <Style Selector="Border.body.selected">
       <Setter Property="BorderBrush" Value="#E8E8E8" />
       <Setter Property="Background" Value="#161616" />
     </Style>
 
-    <!-- Port pins: inputs sit on the top edge, output sits on the bottom edge. -->
+    <!-- Port pins: video pins sit top/bottom; signal pins sit left/right. -->
     <Style Selector="Ellipse.port">
       <Setter Property="Width" Value="9" />
       <Setter Property="Height" Value="9" />
@@ -63,6 +77,31 @@
       <Setter Property="Stroke" Value="#F0F0F0" />
       <Setter Property="Fill" Value="#E8E8E8" />
     </Style>
+    <Style Selector="Ellipse.ctrlPort">
+      <Setter Property="Width" Value="9" />
+      <Setter Property="Height" Value="9" />
+      <Setter Property="Stroke" Value="#4FD1C5" />
+      <Setter Property="StrokeThickness" Value="1.2" />
+      <Setter Property="Fill" Value="#0A1414" />
+      <Setter Property="Cursor" Value="Cross" />
+    </Style>
+    <Style Selector="Ellipse.ctrlPort.spectrum">
+      <Setter Property="Stroke" Value="#E2B74F" />
+      <Setter Property="Fill" Value="#171309" />
+    </Style>
+    <Style Selector="Ellipse.ctrlPort:pointerover">
+      <Setter Property="Stroke" Value="#FFFFFF" />
+      <Setter Property="Fill" Value="#4FD1C5" />
+    </Style>
+    <Style Selector="Ellipse.ctrlPort.spectrum:pointerover">
+      <Setter Property="Fill" Value="#E2B74F" />
+    </Style>
+    <Style Selector="Border.meterFill">
+      <Setter Property="Background" Value="#4FD1C5" />
+    </Style>
+    <Style Selector="Border.meterFill.audio">
+      <Setter Property="Background" Value="#E2B74F" />
+    </Style>
   </UserControl.Styles>
 
   <Panel Width="{Binding Width}" Height="{Binding Height}">
@@ -72,13 +111,15 @@
             BorderBrush="#3A3A3A"
             BorderThickness="1"
             CornerRadius="2"
+            Classes.ctrl="{Binding IsControlNode}"
+            Classes.ctrlAudio="{Binding IsAudioControl}"
             Classes.selected="{Binding IsSelected}"
             Cursor="SizeAll"
             PointerPressed="OnBodyPressed"
             PointerMoved="OnBodyMoved"
             PointerReleased="OnBodyReleased"
             PointerCaptureLost="OnBodyCaptureLost">
-      <Grid RowDefinitions="*,Auto" Margin="6,3">
+      <Grid RowDefinitions="*,Auto,Auto" Margin="6,3">
         <Grid ColumnDefinitions="Auto,*" HorizontalAlignment="Center" VerticalAlignment="Center">
           <TextBlock Text="{Binding Glyph}"
                      IsVisible="{Binding HasGlyph}"
@@ -109,10 +150,24 @@
             <TextBlock Text="&#x2713;" />
           </Border>
         </Grid>
+
+        <!-- Compact live level indicator bar for control nodes (LFO / audio envelope / math). -->
+        <Border Grid.Row="2"
+                Height="2"
+                Background="#1A2626"
+                Margin="0,2,0,0"
+                IsVisible="{Binding IsControlNode}"
+                HorizontalAlignment="Stretch">
+          <Border Classes="meterFill"
+                  Classes.audio="{Binding IsAudioControl}"
+                  HorizontalAlignment="Left"
+                  Height="2"
+                  Width="{Binding LiveMeterWidth}" />
+        </Border>
       </Grid>
     </Border>
 
-    <!-- Single input pin (centered at top edge). -->
+    <!-- Single video input pin (centered at top edge). -->
     <Ellipse Classes="port"
              Tag="0"
              IsVisible="{Binding HasSingleInputPort}"
@@ -121,7 +176,7 @@
              Margin="0,-5,0,0"
              ToolTip.Tip="Вход 1" />
 
-    <!-- Multi-input merge pins (4 spaced along the top edge matching 20/40/60/80% of 132 px). -->
+    <!-- Multi-input merge video pins (4 spaced along the top edge matching 20/40/60/80% of 132 px). -->
     <Canvas IsVisible="{Binding HasMergeInputPorts}" ClipToBounds="False">
       <Ellipse Classes="port" Tag="0" Canvas.Left="21.9" Canvas.Top="-5" ToolTip.Tip="Вход 1" />
       <Ellipse Classes="port" Tag="1" Canvas.Left="48.3" Canvas.Top="-5" ToolTip.Tip="Вход 2" />
@@ -129,7 +184,7 @@
       <Ellipse Classes="port" Tag="3" Canvas.Left="101.1" Canvas.Top="-5" ToolTip.Tip="Вход 4" />
     </Canvas>
 
-    <!-- Output dot sits half outside the bottom card edge; hidden on Output sink cards. -->
+    <!-- Video output dot sits half outside the bottom card edge. -->
     <Ellipse Classes="port"
              IsVisible="{Binding HasOutputPort}"
              HorizontalAlignment="Center"
@@ -137,5 +192,52 @@
              Margin="0,0,0,-5"
              ToolTip.Tip="Потяните от точки, чтобы соединить с входом другой ноды"
              PointerPressed="OnOutputDotPressed" />
+
+    <!-- Left-edge control input pins (aggregated Control port on video nodes, typed signal pins on control nodes). -->
+    <ItemsControl ItemsSource="{Binding ControlInputs}" ClipToBounds="False">
+      <ItemsControl.ItemsPanel>
+        <ItemsPanelTemplate>
+          <Canvas ClipToBounds="False" />
+        </ItemsPanelTemplate>
+      </ItemsControl.ItemsPanel>
+      <ItemsControl.Styles>
+        <Style Selector="ItemsControl > ContentPresenter" x:DataType="ui:ControlPortPin">
+          <Setter Property="Canvas.Left" Value="-5" />
+          <Setter Property="Canvas.Top" Value="{Binding CanvasTop}" />
+        </Style>
+      </ItemsControl.Styles>
+      <ItemsControl.ItemTemplate>
+        <DataTemplate x:DataType="ui:ControlPortPin">
+          <Ellipse Classes="ctrlPort"
+                   Classes.spectrum="{Binding IsSpectrum}"
+                   Tag="{Binding}"
+                   ToolTip.Tip="{Binding ToolTip}" />
+        </DataTemplate>
+      </ItemsControl.ItemTemplate>
+    </ItemsControl>
+
+    <!-- Right-edge control output pins (only on control nodes). -->
+    <ItemsControl ItemsSource="{Binding ControlOutputs}" ClipToBounds="False">
+      <ItemsControl.ItemsPanel>
+        <ItemsPanelTemplate>
+          <Canvas ClipToBounds="False" />
+        </ItemsPanelTemplate>
+      </ItemsControl.ItemsPanel>
+      <ItemsControl.Styles>
+        <Style Selector="ItemsControl > ContentPresenter" x:DataType="ui:ControlPortPin">
+          <Setter Property="Canvas.Left" Value="127" />
+          <Setter Property="Canvas.Top" Value="{Binding CanvasTop}" />
+        </Style>
+      </ItemsControl.Styles>
+      <ItemsControl.ItemTemplate>
+        <DataTemplate x:DataType="ui:ControlPortPin">
+          <Ellipse Classes="ctrlPort"
+                   Classes.spectrum="{Binding IsSpectrum}"
+                   Tag="{Binding}"
+                   ToolTip.Tip="{Binding ToolTip}"
+                   PointerPressed="OnControlOutputDotPressed" />
+        </DataTemplate>
+      </ItemsControl.ItemTemplate>
+    </ItemsControl>
   </Panel>
 </UserControl>

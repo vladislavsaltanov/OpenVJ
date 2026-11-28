@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.VisualTree;
+using OpenVJ.Core.Scene;
 using OpenVJ.Plugin.Contract;
 
 namespace OpenVJ.Desktop.Ui;
@@ -144,7 +145,10 @@ public sealed partial class NodeCanvas : UserControl
             (double x, double y) = model.ScreenToScene(screen.X, screen.Y);
             if (model.HitTestEdge(x, y, Math.Max(8.0, 10.0 / model.Zoom)) is { } edge)
             {
-                model.DisconnectEdge(edge);
+                if (edge.IsControl)
+                    OpenControlEdgeContextMenu(model, edge);
+                else
+                    model.DisconnectEdge(edge);
                 e.Handled = true;
                 return;
             }
@@ -152,6 +156,19 @@ public sealed partial class NodeCanvas : UserControl
             OpenAddNodeMenu(Viewport, x, y, showAtPointer: true);
             e.Handled = true;
             return;
+        }
+
+        if (props.IsLeftButtonPressed && e.ClickCount == 2 && CardOf(e.Source) is null && !IsHudButton(e.Source)
+            && Model is { } dblModel)
+        {
+            Point screen = e.GetPosition(Viewport);
+            (double x, double y) = dblModel.ScreenToScene(screen.X, screen.Y);
+            if (dblModel.HitTestEdge(x, y, Math.Max(8.0, 10.0 / dblModel.Zoom)) is { IsControl: true } controlEdge)
+            {
+                dblModel.OpenControlEdgeParams(controlEdge);
+                e.Handled = true;
+                return;
+            }
         }
 
         bool middle = props.IsMiddleButtonPressed;
@@ -211,7 +228,7 @@ public sealed partial class NodeCanvas : UserControl
                 return;
             }
 
-            model.DragCable(x, y, CardOf(e.Source)?.DataContext as NodeViewModel);
+            model.DragCable(x, y, CardOf(e.Source)?.DataContext as NodeViewModel, NodeCard.ControlInputPinOf(e.Source));
             return;
         }
 
@@ -238,6 +255,24 @@ public sealed partial class NodeCanvas : UserControl
 
         NodeCard? card = CardOf(e.Source);
         NodeViewModel? consumer = card?.DataContext as NodeViewModel;
+        if (model.PendingEdge.IsControl)
+        {
+            if (consumer is null)
+            {
+                model.CancelCable();
+                return;
+            }
+
+            ControlPortPin? explicitControlPin = NodeCard.ControlInputPinOf(e.Source);
+            if (!model.TryCompleteControlCable(consumer, explicitControlPin,
+                    out EdgeViewModel? pending, out IReadOnlyList<ControlTargetCandidate> candidates)
+                && pending is not null && candidates.Count > 0 && card is not null)
+            {
+                OpenControlTargetPicker(model, pending, consumer, card, candidates);
+            }
+            return;
+        }
+
         int explicitPort = NodeCard.InputPortOf(e.Source) ?? -1;
         int port = consumer is null
             ? -1
@@ -249,6 +284,37 @@ public sealed partial class NodeCanvas : UserControl
         }
 
         model.CompleteCable(consumer, port);
+    }
+
+    private static void OpenControlTargetPicker(
+        NodeCanvasViewModel model,
+        EdgeViewModel pending,
+        NodeViewModel target,
+        NodeCard anchor,
+        IReadOnlyList<ControlTargetCandidate> candidates)
+    {
+        MenuFlyout flyout = new();
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            ControlTargetCandidate choice = candidates[i];
+            MenuItem item = new() { Header = choice.Label };
+            item.Click += (_, _) => model.CompleteControlCableToTarget(pending, target, choice);
+            flyout.Items.Add(item);
+        }
+
+        flyout.ShowAt(anchor, showAtPointer: true);
+    }
+
+    private void OpenControlEdgeContextMenu(NodeCanvasViewModel model, EdgeViewModel edge)
+    {
+        MenuItem edit = new() { Header = "Параметры связи..." };
+        edit.Click += (_, _) => model.OpenControlEdgeParams(edge);
+
+        MenuItem delete = new() { Header = "Удалить связь (Del)" };
+        delete.Click += (_, _) => model.DisconnectEdge(edge);
+
+        MenuFlyout flyout = new() { Items = { edit, delete } };
+        flyout.ShowAt(Viewport, showAtPointer: true);
     }
 
     private void OnViewportCaptureLost(object? sender, PointerCaptureLostEventArgs e)
@@ -326,8 +392,18 @@ public sealed partial class NodeCanvas : UserControl
                 new Separator(),
                 merge,
                 output,
+                new Separator(),
             },
         };
+
+        for (int i = 0; i < ControlNodeCatalog.All.Count; i++)
+        {
+            ControlNodeDescriptor descriptor = ControlNodeCatalog.All[i];
+            MenuItem ctrlItem = new() { Header = $"Сигнал: {descriptor.Title}" };
+            ctrlItem.Click += (_, _) => model.AddControlNode(descriptor.Id, sceneX, sceneY);
+            flyout.Items.Add(ctrlItem);
+        }
+
         flyout.ShowAt(target, showAtPointer);
     }
 

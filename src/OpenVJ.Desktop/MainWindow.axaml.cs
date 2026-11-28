@@ -68,8 +68,7 @@ public sealed partial class MainWindow : Window
         // The palette lists what the engine actually registered: titles, params and categories come from there.
         _shell.LoadCatalog(_session.Effects);
 
-        // The drawer mirrors the session's clock and bank grid; the LFO editor publishes routes back into it.
-        _shell.Modulation.Sink = (sources, routes) => _session?.SetModulation(sources, routes);
+        // The drawer mirrors the session's clock and bank grid.
         _shell.AttachTransport(_session.Transport);
         _shell.LoadBanks(_session.Banks, _session.EditDeck);
         _shell.RecordToggle = () =>
@@ -180,7 +179,7 @@ public sealed partial class MainWindow : Window
         });
     }
 
-    private static readonly FilePickerFileType PresetFileType = new("OpenVJ Preset (scene/2)")
+    private static readonly FilePickerFileType PresetFileType = new("OpenVJ Preset (scene/3)")
     {
         Patterns = ["*.openvj.json", "*.json"],
     };
@@ -349,7 +348,6 @@ public sealed partial class MainWindow : Window
         else
         {
             _shell.LoadScene(preset.Graph);
-            _shell.Modulation.Load(preset.Sources, preset.Routes);
         }
 
         _shell.Status.ProjectText = string.IsNullOrWhiteSpace(preset.Title) ? Path.GetFileNameWithoutExtension(path) : preset.Title;
@@ -511,6 +509,7 @@ public sealed partial class MainWindow : Window
             _shell.RefreshTransport();
             _shell.UpdateVideoTimeline(metrics.HasVideo, metrics.VideoPaused, metrics.VideoPositionSeconds,
                 metrics.VideoDurationSeconds);
+            _shell.Nodes.UpdateControlLevels(metrics.ControlLevels);
         });
     }
 

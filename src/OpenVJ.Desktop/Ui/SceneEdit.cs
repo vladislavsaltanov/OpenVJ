@@ -43,7 +43,7 @@ public static class SceneEdit
             edges.Add(new SceneEdge(producerId, node.InstanceId, 0));
 
         edges.Add(new SceneEdge(node.InstanceId, outputId, 0));
-        return SceneGraph.Create(nodes, edges);
+        return SceneGraph.Create(nodes, edges, graph.ControlEdges);
     }
 
     /// <summary>[Query] Index of the presented output node, -1 when the scene has none.</summary>
@@ -88,7 +88,7 @@ public static class SceneEdit
         else
             edges[graph.Edges.Count] = cable;
 
-        return SceneGraph.Create(graph.Nodes, edges);
+        return SceneGraph.Create(graph.Nodes, edges, graph.ControlEdges);
     }
 
     /// <summary>
@@ -111,7 +111,7 @@ public static class SceneEdit
         for (int i = cut + 1; i < graph.Edges.Count; i++)
             edges[i - 1] = graph.Edges[i];
 
-        return SceneGraph.Create(graph.Nodes, edges);
+        return SceneGraph.Create(graph.Nodes, edges, graph.ControlEdges);
     }
 
     /// <summary>
@@ -143,11 +143,11 @@ public static class SceneEdit
         edges.Insert(cut < 0 ? edges.Count : cut, new SceneEdge(fromId, node.InstanceId, 0));
         edges.Add(new SceneEdge(node.InstanceId, toId, toPort));
 
-        return SceneGraph.Create(nodes, edges);
+        return SceneGraph.Create(nodes, edges, graph.ControlEdges);
     }
 
     /// <summary>
-    /// [Command] Drops one card and every cable that touched it. Removing the only output node is allowed here:
+    /// [Command] Drops one card and every video/control cable that touched it. Removing the only output node is allowed here:
     /// the editor edits, and the compiler is what refuses a scene with nothing left to present.
     /// </summary>
     public static SceneGraph RemoveNode(SceneGraph graph, string instanceId)
@@ -178,7 +178,19 @@ public static class SceneEdit
             edges.Add(edge);
         }
 
-        return SceneGraph.Create(nodes, edges);
+        List<ControlEdge> controlEdges = new(graph.ControlEdges.Count);
+        for (int i = 0; i < graph.ControlEdges.Count; i++)
+        {
+            ControlEdge edge = graph.ControlEdges[i];
+            if (string.Equals(edge.FromInstanceId, instanceId, StringComparison.Ordinal)
+                || string.Equals(edge.ToInstanceId, instanceId, StringComparison.Ordinal))
+            {
+                continue;
+            }
+            controlEdges.Add(edge);
+        }
+
+        return SceneGraph.Create(nodes, edges, controlEdges);
     }
 
     /// <summary>
@@ -205,7 +217,146 @@ public static class SceneEdit
             nodes[i] = graph.Nodes[i];
         nodes[moved] = node with { Position = pinned };
 
-        return SceneGraph.Create(nodes, graph.Edges);
+        return SceneGraph.Create(nodes, graph.Edges, graph.ControlEdges);
+    }
+
+    /// <summary>
+    /// [Command] Wires a control edge. If targeting a control node's signal input port, any existing edge on that
+    /// input port is replaced; if targeting a parameter, exact-matching source/target/component replaces in place.
+    /// </summary>
+    public static SceneGraph ConnectControl(SceneGraph graph, ControlEdge edge)
+    {
+        ArgumentNullException.ThrowIfNull(graph);
+        ArgumentNullException.ThrowIfNull(edge);
+
+        bool targetIsSignalInput = false;
+        for (int i = 0; i < graph.Nodes.Count; i++)
+        {
+            SceneNode node = graph.Nodes[i];
+            if (string.Equals(node.InstanceId, edge.ToInstanceId, StringComparison.Ordinal)
+                && node.Kind.IsControl()
+                && ControlNodeCatalog.TryGet(node.EffectId, out ControlNodeDescriptor? desc)
+                && desc.FindInput(edge.ToTargetId) is not null)
+            {
+                targetIsSignalInput = true;
+                break;
+            }
+        }
+
+        List<ControlEdge> next = new(graph.ControlEdges.Count + 1);
+        bool replaced = false;
+        for (int i = 0; i < graph.ControlEdges.Count; i++)
+        {
+            ControlEdge existing = graph.ControlEdges[i];
+            bool matchPort = targetIsSignalInput
+                && string.Equals(existing.ToInstanceId, edge.ToInstanceId, StringComparison.Ordinal)
+                && string.Equals(existing.ToTargetId, edge.ToTargetId, StringComparison.Ordinal);
+            bool matchExact = !targetIsSignalInput
+                && string.Equals(existing.FromInstanceId, edge.FromInstanceId, StringComparison.Ordinal)
+                && string.Equals(existing.FromPortId, edge.FromPortId, StringComparison.Ordinal)
+                && string.Equals(existing.ToInstanceId, edge.ToInstanceId, StringComparison.Ordinal)
+                && string.Equals(existing.ToTargetId, edge.ToTargetId, StringComparison.Ordinal)
+                && existing.TargetComponent == edge.TargetComponent;
+
+            if (matchPort || matchExact)
+            {
+                if (!replaced)
+                {
+                    next.Add(edge);
+                    replaced = true;
+                }
+                continue;
+            }
+
+            next.Add(existing);
+        }
+
+        if (!replaced)
+            next.Add(edge);
+
+        return SceneGraph.Create(graph.Nodes, graph.Edges, next);
+    }
+
+    /// <summary>[Command] Removes one matching control edge from <paramref name="graph"/>.</summary>
+    public static SceneGraph DisconnectControl(SceneGraph graph, string fromId, string fromPortId,
+        string toId, string toTargetId, int component)
+    {
+        ArgumentNullException.ThrowIfNull(graph);
+
+        int cut = -1;
+        for (int i = 0; i < graph.ControlEdges.Count; i++)
+        {
+            ControlEdge e = graph.ControlEdges[i];
+            if (e.TargetComponent == component
+                && string.Equals(e.FromInstanceId, fromId, StringComparison.Ordinal)
+                && string.Equals(e.FromPortId, fromPortId, StringComparison.Ordinal)
+                && string.Equals(e.ToInstanceId, toId, StringComparison.Ordinal)
+                && string.Equals(e.ToTargetId, toTargetId, StringComparison.Ordinal))
+            {
+                cut = i;
+                break;
+            }
+        }
+
+        if (cut < 0)
+            return graph;
+
+        ControlEdge[] next = new ControlEdge[graph.ControlEdges.Count - 1];
+        for (int i = 0; i < cut; i++)
+            next[i] = graph.ControlEdges[i];
+        for (int i = cut + 1; i < graph.ControlEdges.Count; i++)
+            next[i - 1] = graph.ControlEdges[i];
+
+        return SceneGraph.Create(graph.Nodes, graph.Edges, next);
+    }
+
+    /// <summary>[Query] True when a control edge from <paramref name="fromId"/> into <paramref name="toId"/> would close a loop.</summary>
+    public static bool WouldControlCycle(SceneGraph graph, string fromId, string toId)
+    {
+        ArgumentNullException.ThrowIfNull(graph);
+        if (string.IsNullOrEmpty(fromId) || string.IsNullOrEmpty(toId))
+            return false;
+
+        Dictionary<string, int> indexById = new(graph.Nodes.Count, StringComparer.Ordinal);
+        for (int i = 0; i < graph.Nodes.Count; i++)
+            indexById[graph.Nodes[i].InstanceId] = i;
+
+        if (!indexById.TryGetValue(fromId, out int from) || !indexById.TryGetValue(toId, out int to))
+            return false;
+        if (from == to)
+            return true;
+
+        List<int>?[] outgoing = new List<int>?[graph.Nodes.Count];
+        for (int i = 0; i < graph.ControlEdges.Count; i++)
+        {
+            int producer = indexById[graph.ControlEdges[i].FromInstanceId];
+            (outgoing[producer] ??= new List<int>(1)).Add(indexById[graph.ControlEdges[i].ToInstanceId]);
+        }
+
+        bool[] seen = new bool[graph.Nodes.Count];
+        Stack<int> pending = new();
+        seen[to] = true;
+        pending.Push(to);
+        while (pending.Count > 0)
+        {
+            List<int>? consumers = outgoing[pending.Pop()];
+            if (consumers is null)
+                continue;
+
+            for (int i = 0; i < consumers.Count; i++)
+            {
+                int next = consumers[i];
+                if (next == from)
+                    return true;
+                if (!seen[next])
+                {
+                    seen[next] = true;
+                    pending.Push(next);
+                }
+            }
+        }
+
+        return false;
     }
 
     /// <summary>

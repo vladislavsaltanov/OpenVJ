@@ -144,10 +144,19 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
         ArgumentNullException.ThrowIfNull(graph);
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        if (_decks.TryUpdatePositions(_decks.EditDeck, graph))
+        SceneGraph current = _decks.GraphOf(_decks.EditDeck);
+        if (ControlEdgesEqual(current.ControlEdges, graph.ControlEdges)
+            && _decks.TryUpdatePositions(_decks.EditDeck, graph))
         {
             SceneBank positionedBank = CurrentBank() with { Graph = _decks.GraphOf(_decks.EditDeck) };
             Volatile.Write(ref _banks[IndexOf(positionedBank)], positionedBank);
+            return;
+        }
+
+        if (_decks.TryUpdateControlEdges(_decks.EditDeck, graph))
+        {
+            SceneBank controlBank = CurrentBank() with { Graph = _decks.GraphOf(_decks.EditDeck) };
+            Volatile.Write(ref _banks[IndexOf(controlBank)], controlBank);
             return;
         }
 
@@ -155,6 +164,18 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
         Volatile.Write(ref _banks[IndexOf(bank)], bank);
         _decks.Load(_decks.EditDeck, bank);
         _host.Log($"scene applied: {_decks.GraphOf(_decks.EditDeck).Nodes.Count} nodes on deck {_decks.EditDeck}");
+    }
+
+    private static bool ControlEdgesEqual(IReadOnlyList<ControlEdge> left, IReadOnlyList<ControlEdge> right)
+    {
+        if (left.Count != right.Count)
+            return false;
+        for (int i = 0; i < left.Count; i++)
+        {
+            if (left[i] != right[i])
+                return false;
+        }
+        return true;
     }
 
     /// <summary>
@@ -308,6 +329,10 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
         ArgumentNullException.ThrowIfNull(render);
         return _decks.Render(in ctx, render, this, target);
     }
+
+    /// <summary>[Query] Populates <paramref name="destination"/> with live primary output levels of control nodes on the edit deck.</summary>
+    public void SnapshotControlOutputs(Dictionary<string, float> destination)
+        => _decks.SnapshotControlOutputs(_decks.EditDeck, destination);
 
     /// <summary>[Query] Table scan; false for an unknown or non-producing source, which the engine reads as "keep the last frame".</summary>
     bool ISourceFrameProvider.TryGetSource(string sourceId, out GpuTextureRef texture)

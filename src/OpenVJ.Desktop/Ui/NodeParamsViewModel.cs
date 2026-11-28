@@ -3,34 +3,37 @@ using System.Globalization;
 using System.Windows.Input;
 using OpenVJ.Control.Commands;
 using OpenVJ.Core.Midi;
+using OpenVJ.Core.Modulation;
 using OpenVJ.Core.Scene;
 using OpenVJ.Plugin.Contract;
 
 namespace OpenVJ.Desktop.Ui;
 
 /// <summary>
-/// The <c>⚙</c> popover for one node: shows declared effect parameters plus modulation lanes, or media source
-/// switcher controls when inspecting a <see cref="NodeKind.Source"/> node, as well as MIDI Learn / Unbind.
+/// Inspector popover for one node (video effect, merge, media source, or modular control node) or one
+/// selected <see cref="ControlEdge"/> cable: edits parameters, incoming signal routes, and MIDI Learn.
 /// </summary>
 public sealed class NodeParamsViewModel : ObservableObject
 {
-    private readonly ModulationViewModel? _modulation;
     private readonly Action<ControlTarget>? _beginLearn;
     private readonly Action? _cancelLearn;
     private readonly Func<ControlTarget, ControlBinding?>? _queryBinding;
     private readonly Func<ControlTarget, bool>? _unbind;
     private readonly ControlTarget _bypassTarget;
-    private Action? _onModRoutesChanged;
     private bool _isBypassLearning;
     private bool _hasBypassBinding;
     private string _bypassLearnText = "MIDI";
 
     public NodeParamsViewModel(NodeViewModel node, IEffect? effect, Action<FrameCommand> send, Action close,
-        ModulationViewModel? modulation = null, Action<ControlTarget>? beginLearn = null,
+        Action<ControlTarget>? beginLearn = null,
         Action? cancelLearn = null, Func<ControlTarget, ControlBinding?>? queryBinding = null,
         Func<ControlTarget, bool>? unbind = null, Func<ControlTarget?>? getPendingLearn = null,
         Action<string>? changeSource = null, Func<Task<string?>>? pickVideo = null, Action? deleteNode = null,
-        Action<string, ParamValue>? onParamChanged = null)
+        Action<string, ParamValue>? onParamChanged = null,
+        IReadOnlyList<ControlEdge>? incomingControlEdges = null,
+        Func<string, string>? resolveNodeTitle = null,
+        Action<ControlEdge>? onControlEdgeChanged = null,
+        Action<ControlEdge>? onControlEdgeDeleted = null)
     {
         ArgumentNullException.ThrowIfNull(node);
         ArgumentNullException.ThrowIfNull(send);
@@ -38,19 +41,11 @@ public sealed class NodeParamsViewModel : ObservableObject
         Node = node;
         Title = node.Title;
         CloseCommand = new RelayCommand(close);
-        Modulation = modulation;
-        _modulation = modulation;
         _beginLearn = beginLearn;
         _cancelLearn = cancelLearn;
         _queryBinding = queryBinding;
         _unbind = unbind;
         _bypassTarget = new ControlTarget(ControlTargetKind.NodeBypass, node.InstanceId);
-
-        if (modulation is not null)
-        {
-            _onModRoutesChanged = () => OnPropertyChanged(nameof(HasSources));
-            modulation.RoutesChanged += _onModRoutesChanged;
-        }
 
         HasLearn = beginLearn is not null;
         LearnBypassCommand = new RelayCommand(ToggleBypassLearn);
@@ -90,26 +85,35 @@ public sealed class NodeParamsViewModel : ObservableObject
             }
         });
 
+        IReadOnlyList<EffectParam>? declaredParams = effect?.Params;
+        IReadOnlyDictionary<string, string[]>? enumLabels = null;
+        if (declaredParams is null && node.Kind.IsControl()
+            && ControlNodeCatalog.TryGet(node.EffectId, out ControlNodeDescriptor? control))
+        {
+            declaredParams = control.Params;
+            enumLabels = control.EnumLabels;
+        }
+
         List<ParamViewModel> parameters = new();
-        if (effect is not null)
+        if (declaredParams is not null)
         {
             int slot = 0;
-            for (int i = 0; i < effect.Params.Count; i++)
+            for (int i = 0; i < declaredParams.Count; i++)
             {
-                EffectParam declaration = effect.Params[i];
+                EffectParam declaration = declaredParams[i];
                 int width = ParamValue.SlotCountOf(declaration.Type);
                 if (width > 0 && !declaration.AutoDriven)
                 {
-                    string address = node.InstanceId + "/" + declaration.Id;
-                    ParamModViewModel? mod = modulation is not null && declaration.Type == ParamType.Float
-                        ? modulation.ForParam(address, declaration.Title)
-                        : null;
                     ControlTarget? target = beginLearn is null || declaration.Type is ParamType.Vec2 or ParamType.Vec3 or ParamType.Color
                         ? null
                         : new ControlTarget(ControlTargetKind.NodeParam, node.InstanceId, declaration.Id, 0);
+                    string[]? labels = enumLabels is not null && enumLabels.TryGetValue(declaration.Id, out string[]? found)
+                        ? found
+                        : null;
                     parameters.Add(ParamViewModel.Create(
-                        node.Slot, slot, declaration, node.Params, send, mod, modulation, address,
-                        target, beginLearn, cancelLearn, unbind, onParamChanged));
+                        node.Slot, slot, declaration, node.Params, send,
+                        target, beginLearn, cancelLearn, unbind, onParamChanged,
+                        labels, incomingControlEdges, resolveNodeTitle, onControlEdgeChanged, onControlEdgeDeleted));
                 }
 
                 slot += width; // auto-driven slots stay addressable even though they have no control
@@ -118,20 +122,49 @@ public sealed class NodeParamsViewModel : ObservableObject
 
         Params = parameters;
         HasParams = parameters.Count > 0;
+        DirectEdges = Array.Empty<ControlEdgeRouteViewModel>();
         Hint = IsSourceNode || HasParams
             ? string.Empty
-            : (effect is null ? "У этого узла нет параметров" : "Нет редактируемых параметров");
+            : (declaredParams is null ? "У этого узла нет параметров" : "Нет редактируемых параметров");
 
         RefreshLearnState(getPendingLearn?.Invoke(), queryBinding);
     }
 
-    public ModulationViewModel? Modulation { get; }
+    private NodeParamsViewModel(ControlEdge edge, string title, Action close,
+        Action<ControlEdge> onChanged, Action<ControlEdge> onDeleted)
+    {
+        Node = null!;
+        Title = title;
+        CloseCommand = new RelayCommand(close);
+        LearnBypassCommand = new RelayCommand(() => { });
+        UnbindBypassCommand = new RelayCommand(() => { });
+        SelectCamera1Command = new RelayCommand(() => { });
+        SelectCamera2Command = new RelayCommand(() => { });
+        SelectVideoFileCommand = new RelayCommand(() => { });
+        DeleteNodeCommand = new RelayCommand(() => { });
+        Params = Array.Empty<ParamViewModel>();
+        DirectEdges = [new ControlEdgeRouteViewModel(edge, title, onChanged, e =>
+        {
+            onDeleted(e);
+            close();
+        })];
+        Hint = string.Empty;
+        SourceDetailsText = string.Empty;
+    }
 
-    public ObservableCollection<ModSourceViewModel> Sources => Modulation?.Sources ?? EmptySources;
-
-    public bool HasSources => Sources.Count > 0;
-
-    private static readonly ObservableCollection<ModSourceViewModel> EmptySources = new();
+    /// <summary>[Query] Opens a focused parameter sheet for one control cable.</summary>
+    public static NodeParamsViewModel ForControlEdge(
+        ControlEdge edge,
+        string sourceTitle,
+        string targetTitle,
+        Action close,
+        Action<ControlEdge> onChanged,
+        Action<ControlEdge> onDeleted)
+    {
+        ArgumentNullException.ThrowIfNull(edge);
+        string title = $"{sourceTitle} ({edge.FromPortId}) → {targetTitle}.{edge.ToTargetId}";
+        return new NodeParamsViewModel(edge, title, close, onChanged, onDeleted);
+    }
 
     public NodeViewModel Node { get; }
 
@@ -140,6 +173,11 @@ public sealed class NodeParamsViewModel : ObservableObject
     public IReadOnlyList<ParamViewModel> Params { get; }
 
     public bool HasParams { get; }
+
+    /// <summary>Populated only when inspecting a single <see cref="ControlEdge"/> cable directly.</summary>
+    public IReadOnlyList<ControlEdgeRouteViewModel> DirectEdges { get; }
+
+    public bool HasDirectEdges => DirectEdges.Count > 0;
 
     public bool IsSourceNode { get; }
 
@@ -188,6 +226,9 @@ public sealed class NodeParamsViewModel : ObservableObject
     /// <summary>[Command] Refreshes Learn/bound indicators for bypass and all parameter controls.</summary>
     public void RefreshLearnState(ControlTarget? pending, Func<ControlTarget, ControlBinding?>? queryBinding = null)
     {
+        if (Node is null)
+            return;
+
         Func<ControlTarget, ControlBinding?>? query = queryBinding ?? _queryBinding;
         bool waitingBypass = pending is { } active && active == _bypassTarget;
         ControlBinding? boundBypass = query?.Invoke(_bypassTarget);
@@ -245,27 +286,142 @@ public sealed class NodeParamsViewModel : ObservableObject
             _ => effectId,
         };
     }
+}
 
-    internal void Detach()
+/// <summary>Editable view model for one incoming <see cref="ControlEdge"/> modulation cable.</summary>
+public sealed class ControlEdgeRouteViewModel : ObservableObject
+{
+    private static readonly IReadOnlyList<string> CurveNames =
+    [
+        "Линия",
+        "Экспонента",
+        "Логарифм",
+        "Ступень",
+        "S-кривая",
+    ];
+
+    private readonly Action<ControlEdge> _onChanged;
+    private readonly Action<ControlEdge> _onDeleted;
+    private ControlEdge _edge;
+
+    public ControlEdgeRouteViewModel(
+        ControlEdge edge,
+        string sourceLabel,
+        Action<ControlEdge> onChanged,
+        Action<ControlEdge> onDeleted)
     {
-        if (_modulation is not null && _onModRoutesChanged is not null)
-        {
-            _modulation.RoutesChanged -= _onModRoutesChanged;
-            _onModRoutesChanged = null;
-        }
+        _edge = edge ?? throw new ArgumentNullException(nameof(edge));
+        SourceLabel = sourceLabel;
+        _onChanged = onChanged ?? throw new ArgumentNullException(nameof(onChanged));
+        _onDeleted = onDeleted ?? throw new ArgumentNullException(nameof(onDeleted));
+        DeleteCommand = new RelayCommand(() => _onDeleted(_edge));
+    }
 
-        for (int i = 0; i < Params.Count; i++)
+    public string SourceLabel { get; }
+
+    public IReadOnlyList<string> Curves => CurveNames;
+
+    public ICommand DeleteCommand { get; }
+
+    public double Amount
+    {
+        get => _edge.Amount;
+        set
         {
-            Params[i].Mod?.Detach();
-            for (int c = 0; c < Params[i].Components.Count; c++)
-                Params[i].Components[c].Mod?.Detach();
+            float next = Math.Clamp((float)value, -2f, 2f);
+            if (MathF.Abs(next - _edge.Amount) < 1e-4f)
+                return;
+            Update(_edge with { Amount = next });
+            OnPropertyChanged(nameof(AmountText));
         }
+    }
+
+    public string AmountText => _edge.Amount.ToString("0.00", CultureInfo.InvariantCulture);
+
+    public double Offset
+    {
+        get => _edge.Offset;
+        set
+        {
+            float next = Math.Clamp((float)value, -1f, 1f);
+            if (MathF.Abs(next - _edge.Offset) < 1e-4f)
+                return;
+            Update(_edge with { Offset = next });
+            OnPropertyChanged(nameof(OffsetText));
+        }
+    }
+
+    public string OffsetText => _edge.Offset.ToString("0.00", CultureInfo.InvariantCulture);
+
+    public double RangeMin
+    {
+        get => _edge.RangeMin;
+        set
+        {
+            float next = Math.Clamp((float)value, 0f, 1f);
+            if (MathF.Abs(next - _edge.RangeMin) < 1e-4f)
+                return;
+            Update(_edge with { RangeMin = next });
+        }
+    }
+
+    public double RangeMax
+    {
+        get => _edge.RangeMax;
+        set
+        {
+            float next = Math.Clamp((float)value, 0f, 1f);
+            if (MathF.Abs(next - _edge.RangeMax) < 1e-4f)
+                return;
+            Update(_edge with { RangeMax = next });
+        }
+    }
+
+    public int CurveIndex
+    {
+        get => Math.Clamp((int)_edge.Curve, 0, CurveNames.Count - 1);
+        set
+        {
+            ModCurve next = (ModCurve)Math.Clamp(value, 0, CurveNames.Count - 1);
+            if (next == _edge.Curve)
+                return;
+            Update(_edge with { Curve = next });
+        }
+    }
+
+    public bool Bipolar
+    {
+        get => _edge.Bipolar;
+        set
+        {
+            if (value == _edge.Bipolar)
+                return;
+            Update(_edge with { Bipolar = value });
+        }
+    }
+
+    public bool Bypass
+    {
+        get => _edge.Bypass;
+        set
+        {
+            if (value == _edge.Bypass)
+                return;
+            Update(_edge with { Bypass = value });
+        }
+    }
+
+    private void Update(ControlEdge updated)
+    {
+        _edge = updated;
+        OnPropertyChanged(string.Empty);
+        _onChanged(updated);
     }
 }
 
 /// <summary>
 /// One declared parameter as a control: slider for Float, ComboBox for Enum, CheckBox for Toggle and labelled numeric
-/// fields for Vec2/Vec3/Color.
+/// fields for Vec2/Vec3/Color, plus incoming <see cref="ControlEdge"/> lanes.
 /// </summary>
 public sealed class ParamViewModel : ObservableObject
 {
@@ -289,16 +445,17 @@ public sealed class ParamViewModel : ObservableObject
     private string _learnText = "MIDI";
 
     private ParamViewModel(int nodeSlot, int slot, EffectParam declaration, ParamValue current,
-        Action<FrameCommand> send, ParamModViewModel? mod, ModulationViewModel? modulation, string? address,
+        Action<FrameCommand> send,
         ControlTarget? learnTarget, Action<ControlTarget>? beginLearn, Action? cancelLearn, Func<ControlTarget, bool>? unbind,
-        Action<string, ParamValue>? onParamChanged)
+        Action<string, ParamValue>? onParamChanged, string[]? customEnumLabels,
+        IReadOnlyList<ControlEdge>? incomingControlEdges, Func<string, string>? resolveNodeTitle,
+        Action<ControlEdge>? onControlEdgeChanged, Action<ControlEdge>? onControlEdgeDeleted)
     {
         _send = send;
         _nodeSlot = nodeSlot;
         _slot = slot;
         _paramId = declaration.Id;
         _currentValue = current;
-        Mod = mod;
         _learnTarget = learnTarget;
         _beginLearn = beginLearn;
         _cancelLearn = cancelLearn;
@@ -318,8 +475,13 @@ public sealed class ParamViewModel : ObservableObject
         _value = Math.Clamp(current.X, _min, _max);
         _selectedIndex = Math.Clamp((int)MathF.Round(current.X - _min), 0, Math.Max(0, EnumCount(declaration) - 1));
         _isChecked = current.X >= 0.5f;
-        Options = declaration.Type == ParamType.Enum ? EnumOptions(declaration) : Array.Empty<string>();
-        Components = CreateComponents(nodeSlot, slot, declaration, current, send, modulation, address, UpdateComponent);
+        Options = declaration.Type == ParamType.Enum
+            ? (customEnumLabels is { Length: > 0 } ? customEnumLabels : EnumOptions(declaration))
+            : Array.Empty<string>();
+
+        IncomingRoutes = BuildRoutes(declaration.Id, 0, incomingControlEdges, resolveNodeTitle, onControlEdgeChanged, onControlEdgeDeleted);
+        Components = CreateComponents(nodeSlot, slot, declaration, current, send, UpdateComponent,
+            incomingControlEdges, resolveNodeTitle, onControlEdgeChanged, onControlEdgeDeleted);
     }
 
     public string Title { get; }
@@ -344,9 +506,9 @@ public sealed class ParamViewModel : ObservableObject
 
     public IReadOnlyList<ParamComponentViewModel> Components { get; }
 
-    public ParamModViewModel? Mod { get; }
+    public ObservableCollection<ControlEdgeRouteViewModel> IncomingRoutes { get; }
 
-    public bool HasMod => Mod is not null;
+    public bool HasIncomingRoutes => IncomingRoutes.Count > 0;
 
     public bool HasLearn { get; }
 
@@ -470,10 +632,14 @@ public sealed class ParamViewModel : ObservableObject
 
     public static ParamViewModel Create(int nodeSlot, int slot, EffectParam declaration,
         IReadOnlyDictionary<string, ParamValue> overrides, Action<FrameCommand> send,
-        ParamModViewModel? mod = null, ModulationViewModel? modulation = null, string? address = null,
         ControlTarget? learnTarget = null, Action<ControlTarget>? beginLearn = null,
         Action? cancelLearn = null, Func<ControlTarget, bool>? unbind = null,
-        Action<string, ParamValue>? onParamChanged = null)
+        Action<string, ParamValue>? onParamChanged = null,
+        string[]? customEnumLabels = null,
+        IReadOnlyList<ControlEdge>? incomingControlEdges = null,
+        Func<string, string>? resolveNodeTitle = null,
+        Action<ControlEdge>? onControlEdgeChanged = null,
+        Action<ControlEdge>? onControlEdgeDeleted = null)
     {
         ArgumentNullException.ThrowIfNull(declaration);
         ArgumentNullException.ThrowIfNull(send);
@@ -481,16 +647,10 @@ public sealed class ParamViewModel : ObservableObject
         ParamValue current = overrides is not null && overrides.TryGetValue(declaration.Id, out ParamValue stored)
             ? stored
             : ParamLayout.ToParamValue(declaration.Default);
-        return new ParamViewModel(nodeSlot, slot, declaration, current, send, mod, modulation, address,
-            learnTarget, beginLearn, cancelLearn, unbind, onParamChanged);
+        return new ParamViewModel(nodeSlot, slot, declaration, current, send,
+            learnTarget, beginLearn, cancelLearn, unbind, onParamChanged, customEnumLabels,
+            incomingControlEdges, resolveNodeTitle, onControlEdgeChanged, onControlEdgeDeleted);
     }
-
-    public static ParamViewModel Create(int nodeSlot, int slot, EffectParam declaration,
-        IReadOnlyDictionary<string, ParamValue> overrides, Action<FrameCommand> send,
-        ParamModViewModel? mod, ModulationViewModel? modulation, string? address, Action? learn)
-        => Create(nodeSlot, slot, declaration, overrides, send, mod, modulation, address,
-            learn is null ? null : new ControlTarget(ControlTargetKind.NodeParam, string.Empty, declaration.Id, 0),
-            learn is null ? null : _ => learn(), null, null);
 
     public static IReadOnlyList<string> EnumOptions(EffectParam declaration)
     {
@@ -513,9 +673,39 @@ public sealed class ParamViewModel : ObservableObject
     private static int EnumCount(EffectParam declaration)
         => Math.Clamp((int)MathF.Round(MathF.Abs(declaration.Max - declaration.Min)) + 1, 1, 16);
 
+    private static ObservableCollection<ControlEdgeRouteViewModel> BuildRoutes(
+        string paramId, int component, IReadOnlyList<ControlEdge>? edges,
+        Func<string, string>? resolveTitle, Action<ControlEdge>? onChanged, Action<ControlEdge>? onDeleted)
+    {
+        ObservableCollection<ControlEdgeRouteViewModel> list = new();
+        if (edges is null || onChanged is null || onDeleted is null)
+            return list;
+
+        for (int i = 0; i < edges.Count; i++)
+        {
+            ControlEdge edge = edges[i];
+            if (!string.Equals(edge.ToTargetId, paramId, StringComparison.Ordinal) || edge.TargetComponent != component)
+                continue;
+
+            string src = resolveTitle?.Invoke(edge.FromInstanceId) ?? edge.FromInstanceId;
+            string label = $"{src} · {edge.FromPortId}";
+            ControlEdgeRouteViewModel? vm = null;
+            vm = new ControlEdgeRouteViewModel(edge, label, onChanged, deleted =>
+            {
+                if (vm is not null)
+                    list.Remove(vm);
+                onDeleted(deleted);
+            });
+            list.Add(vm);
+        }
+
+        return list;
+    }
+
     private static IReadOnlyList<ParamComponentViewModel> CreateComponents(int nodeSlot, int slot,
-        EffectParam declaration, ParamValue current, Action<FrameCommand> send,
-        ModulationViewModel? modulation, string? address, Action<int, float> onComponentChanged)
+        EffectParam declaration, ParamValue current, Action<FrameCommand> send, Action<int, float> onComponentChanged,
+        IReadOnlyList<ControlEdge>? incomingControlEdges, Func<string, string>? resolveNodeTitle,
+        Action<ControlEdge>? onControlEdgeChanged, Action<ControlEdge>? onControlEdgeDeleted)
     {
         int width = ParamValue.SlotCountOf(declaration.Type);
         if (width <= 1)
@@ -530,11 +720,10 @@ public sealed class ParamViewModel : ObservableObject
         for (int i = 0; i < width; i++)
         {
             int componentIndex = i;
-            ParamModViewModel? mod = modulation is not null && !string.IsNullOrEmpty(address)
-                ? modulation.ForParam(address, $"{declaration.Title} · {labels[i]}", i)
-                : null;
+            ObservableCollection<ControlEdgeRouteViewModel> routes = BuildRoutes(
+                declaration.Id, i, incomingControlEdges, resolveNodeTitle, onControlEdgeChanged, onControlEdgeDeleted);
             components[i] = new ParamComponentViewModel(labels[i], nodeSlot, slot + i, values[i], declaration.Step, send,
-                mod, val => onComponentChanged(componentIndex, val));
+                val => onComponentChanged(componentIndex, val), routes);
         }
 
         return components;
@@ -551,22 +740,23 @@ public sealed class ParamComponentViewModel : ObservableObject
     private string _text;
 
     public ParamComponentViewModel(string label, int nodeSlot, int slot, float value, double step,
-        Action<FrameCommand> send, ParamModViewModel? mod = null, Action<float>? onChanged = null)
+        Action<FrameCommand> send, Action<float>? onChanged = null,
+        ObservableCollection<ControlEdgeRouteViewModel>? incomingRoutes = null)
     {
         Label = label;
         _nodeSlot = nodeSlot;
         _slot = slot;
         _send = send;
-        Mod = mod;
         _onChanged = onChanged;
+        IncomingRoutes = incomingRoutes ?? new ObservableCollection<ControlEdgeRouteViewModel>();
         _text = ParamFormat.Scalar(value, step);
     }
 
     public string Label { get; }
 
-    public ParamModViewModel? Mod { get; }
+    public ObservableCollection<ControlEdgeRouteViewModel> IncomingRoutes { get; }
 
-    public bool HasMod => Mod is not null;
+    public bool HasIncomingRoutes => IncomingRoutes.Count > 0;
 
     public string Text
     {

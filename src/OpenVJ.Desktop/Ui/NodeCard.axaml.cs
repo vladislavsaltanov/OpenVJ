@@ -187,7 +187,8 @@ public sealed partial class NodeCard : UserControl
                 return true;
             if (visual is Border border && border.Classes.Contains("bypass"))
                 return true;
-            if (visual is Avalonia.Controls.Shapes.Ellipse ellipse && ellipse.Classes.Contains("port"))
+            if (visual is Avalonia.Controls.Shapes.Ellipse ellipse
+                && (ellipse.Classes.Contains("port") || ellipse.Classes.Contains("ctrlPort")))
                 return true;
             if (visual is NodeCard)
                 return false;
@@ -209,6 +210,27 @@ public sealed partial class NodeCard : UserControl
                 && int.TryParse(tag, out int port))
             {
                 return port;
+            }
+
+            if (visual is NodeCard)
+                return null;
+            visual = visual.GetVisualParent();
+        }
+
+        return null;
+    }
+
+    /// <summary>[Query] Returns the control input pin descriptor when a pointer sits on a left-edge control pin.</summary>
+    internal static ControlPortPin? ControlInputPinOf(object? source)
+    {
+        Visual? visual = source as Visual;
+        while (visual is not null)
+        {
+            if (visual is Avalonia.Controls.Shapes.Ellipse ellipse
+                && ellipse.Classes.Contains("ctrlPort")
+                && ellipse.Tag is ControlPortPin pin)
+            {
+                return pin;
             }
 
             if (visual is NodeCard)
@@ -253,6 +275,21 @@ public sealed partial class NodeCard : UserControl
 
         canvas.BeginCable(node);
         e.Pointer.Capture(null); // the canvas tracks the drag, so the release lands on the consumer card
+        e.Handled = true;
+    }
+
+    /// <summary>[Command] Press on a right-edge control output dot starts a control cable.</summary>
+    private void OnControlOutputDotPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+            return;
+        if (Node is not { } node || Canvas is not { } canvas)
+            return;
+        if (sender is not Avalonia.Controls.Shapes.Ellipse ellipse || ellipse.Tag is not ControlPortPin pin)
+            return;
+
+        canvas.BeginControlCable(node, pin.PortId, pin.Kind);
+        e.Pointer.Capture(null);
         e.Handled = true;
     }
 }

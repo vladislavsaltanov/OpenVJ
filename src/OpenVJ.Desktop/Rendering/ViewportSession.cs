@@ -617,11 +617,11 @@ internal sealed class ViewportSession : IDisposable
     /// <summary>[Command] Hands a new scene to the render thread (a palette insertion), applied between frames.</summary>
     public void SetScene(SceneGraph graph) => _loop.RequestScene(graph);
 
-    /// <summary>[Query] Snapshots the current show (banks, modulation, transport) into a <c>scene/2</c> preset.</summary>
+    /// <summary>[Query] Snapshots the current show (banks, modular control graph, transport) into a <c>scene/3</c> preset.</summary>
     public OpenVJ.Core.Presets.ScenePreset ExportPreset(string id, string title, string? mappingProfile = null)
         => _scene.ExportPreset(id, title, mappingProfile);
 
-    /// <summary>[Command] Queues a loaded <c>scene/2</c> preset for the render thread between frames.</summary>
+    /// <summary>[Command] Queues a loaded <c>scene/3</c> (or migrated <c>scene/2</c>) preset for the render thread between frames.</summary>
     public void LoadPreset(OpenVJ.Core.Presets.ScenePreset preset) => _loop.RequestPreset(preset);
 
     /// <summary>[Command] F9: toggles the DoD stress chain (ten passes + merge + cutout).</summary>

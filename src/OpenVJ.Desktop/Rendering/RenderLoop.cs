@@ -17,7 +17,8 @@ namespace OpenVJ.Desktop.Rendering;
 internal readonly record struct FrameMetrics(double Fps, double MsAvg, double MsP95, long AllocBytesPerFrame,
     string SourceSuffix, double? MaskHertz, string MaskProvider, double? StressMs, double Bpm, string DeckText,
     double? AudioPeak, string DegradeLabel = "", bool HasVideo = false, bool VideoPaused = false,
-    double VideoPositionSeconds = 0, double VideoDurationSeconds = 0);
+    double VideoPositionSeconds = 0, double VideoDurationSeconds = 0,
+    IReadOnlyDictionary<string, float>? ControlLevels = null);
 
 /// <summary>
 /// Frame loop on its own MTA thread: BeginFrame -> scene DAG (or capture CONV) -> Present -> EndFrame.
@@ -66,6 +67,9 @@ internal sealed class RenderLoop : IDisposable
     private readonly double[] _frameTimesMs = new double[RingSize];
     private readonly double[] _workTimesMs = new double[RingSize];
     private readonly double[] _sortScratch = new double[RingSize];
+    private readonly Dictionary<string, float> _controlLevelsA = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, float> _controlLevelsB = new(StringComparer.Ordinal);
+    private bool _controlSwap;
 
     // RGB888 at the model input size: one buffer for the whole session, refilled by the downscale stage.
     private readonly byte[] _maskRgb = new byte[MaskSize * MaskSize * 3];
@@ -834,7 +838,10 @@ internal sealed class RenderLoop : IDisposable
         _framesInWindow++;
 
         double elapsed = clock.Elapsed.TotalSeconds - _windowStart;
-        double reportInterval = _fileSource is not null ? VideoReportIntervalSeconds : ReportIntervalSeconds;
+        bool hasControlTelemetry = _scene is not null && _scene.Graph.ControlEdges.Count + _scene.Graph.Nodes.Count > 0;
+        double reportInterval = _fileSource is not null || hasControlTelemetry
+            ? VideoReportIntervalSeconds
+            : ReportIntervalSeconds;
         if (elapsed >= reportInterval)
             Report(clock, elapsed);
     }
@@ -864,6 +871,16 @@ internal sealed class RenderLoop : IDisposable
         double workP95 = Percentile95(_workTimesMs);
         _degrade.Observe(workP95);
 
+        Dictionary<string, float>? controlLevels = null;
+        if (_scene is not null)
+        {
+            Dictionary<string, float> buffer = _controlSwap ? _controlLevelsA : _controlLevelsB;
+            _controlSwap = !_controlSwap;
+            _scene.SnapshotControlOutputs(buffer);
+            if (buffer.Count > 0)
+                controlLevels = buffer;
+        }
+
         MfVideoFileSource? video = _fileSource as MfVideoFileSource;
         FrameMetrics metrics = new(
             frames / elapsedSeconds,
@@ -881,12 +898,14 @@ internal sealed class RenderLoop : IDisposable
             video is not null,
             video?.IsPaused ?? false,
             video?.PositionSeconds ?? 0d,
-            video?.DurationSeconds ?? 0d);
+            video?.DurationSeconds ?? 0d,
+            controlLevels);
 
         _framesInWindow = 0;
         _allocBytesInWindow = 0;
         _windowStart = clock.Elapsed.TotalSeconds;
         _onMetrics(metrics);
+        _lastAllocBytes = GC.GetAllocatedBytesForCurrentThread();
     }
 
     // Provider label and throughput come from the mask service; both are fixed once StartAsync selected one.

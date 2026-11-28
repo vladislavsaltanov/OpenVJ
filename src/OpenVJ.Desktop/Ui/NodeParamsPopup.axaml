@@ -15,8 +15,6 @@
     <Style Selector="Slider.param">
       <Setter Property="Margin" Value="0,2,0,0" />
     </Style>
-    <!-- LFO chips are hairline Borders, not CheckBoxes: the themed box paints the accent colour in :checked and
-         ignores Background. The flat Button inside is only the click surface. -->
     <Style Selector="Border.lfo">
       <Setter Property="Background" Value="Transparent" />
       <Setter Property="BorderBrush" Value="#3A3A3A" />
@@ -91,6 +89,40 @@
                    Margin="12,0,12,12"
                    TextWrapping="Wrap" />
 
+        <!-- Direct ControlEdge inspector mode (when user opens a signal cable). -->
+        <ItemsControl ItemsSource="{Binding DirectEdges}" IsVisible="{Binding HasDirectEdges}" Margin="12,4,12,12">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="ui:ControlEdgeRouteViewModel">
+              <StackPanel Spacing="4">
+                <Grid ColumnDefinitions="Auto,*,Auto">
+                  <TextBlock Classes="lane" Text="Сила" Width="46" />
+                  <Slider Grid.Column="1" Classes="param" Minimum="-2" Maximum="2" Value="{Binding Amount, Mode=TwoWay}" TickFrequency="0.01" />
+                  <TextBlock Grid.Column="2" Classes="value" Text="{Binding AmountText}" Width="44" />
+                </Grid>
+                <Grid ColumnDefinitions="Auto,*,Auto">
+                  <TextBlock Classes="lane" Text="Сдвиг" Width="46" />
+                  <Slider Grid.Column="1" Classes="param" Minimum="-1" Maximum="1" Value="{Binding Offset, Mode=TwoWay}" TickFrequency="0.01" />
+                  <TextBlock Grid.Column="2" Classes="value" Text="{Binding OffsetText}" Width="44" />
+                </Grid>
+                <Grid ColumnDefinitions="Auto,*,Auto">
+                  <TextBlock Classes="lane" Text="Окно" Width="46" />
+                  <Slider Grid.Column="1" Classes="param" Minimum="0" Maximum="1" Value="{Binding RangeMin, Mode=TwoWay}" TickFrequency="0.01" />
+                  <Slider Grid.Column="2" Classes="param" Minimum="0" Maximum="1" Width="80" Margin="6,2,0,0" Value="{Binding RangeMax, Mode=TwoWay}" TickFrequency="0.01" />
+                </Grid>
+                <Grid ColumnDefinitions="Auto,*,Auto,Auto">
+                  <TextBlock Classes="lane" Text="Ремап" Width="46" />
+                  <ComboBox Grid.Column="1" ItemsSource="{Binding Curves}" SelectedIndex="{Binding CurveIndex, Mode=TwoWay}" FontSize="11" Padding="6,2" MinHeight="22" HorizontalAlignment="Stretch" />
+                  <CheckBox Grid.Column="2" Content="±" IsChecked="{Binding Bipolar, Mode=TwoWay}" Margin="6,0,0,0" ToolTip.Tip="Биполярно вокруг значения" />
+                  <CheckBox Grid.Column="3" Content="Mute" IsChecked="{Binding Bypass, Mode=TwoWay}" Margin="6,0,0,0" ToolTip.Tip="Временно отключить связь" />
+                </Grid>
+                <Border Margin="0,6,0,0" BorderBrush="#3A2222" BorderThickness="1">
+                  <Button Background="Transparent" BorderThickness="0" Foreground="#D08080" FontSize="11" Padding="8,4" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Content="Удалить связь" Command="{Binding DeleteCommand}" />
+                </Border>
+              </StackPanel>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+
         <!-- Media source selector & quick file open for Source nodes. -->
         <StackPanel IsVisible="{Binding IsSourceNode}" Margin="12,4,12,10" Spacing="6">
           <TextBlock Text="ИСТОЧНИК МЕДИА"
@@ -120,90 +152,6 @@
                     HorizontalContentAlignment="Center"
                     Command="{Binding SelectVideoFileCommand}" />
           </Border>
-        </StackPanel>
-
-        <!-- Shared sources of the deck: edited once, read by every route that names them (the fan-out). -->
-        <StackPanel IsVisible="{Binding HasSources}" Margin="12,0,12,10">
-          <TextBlock Text="ИСТОЧНИКИ"
-                     Foreground="#6E6E6E"
-                     FontSize="10"
-                     Margin="0,0,0,4" />
-          <ItemsControl ItemsSource="{Binding Sources}">
-            <ItemsControl.ItemTemplate>
-              <DataTemplate x:DataType="ui:ModSourceViewModel">
-                <Border BorderBrush="#242424" BorderThickness="0,0,0,1" Padding="0,6">
-                  <StackPanel>
-                    <Grid ColumnDefinitions="*,Auto,Auto">
-                      <TextBlock Text="{Binding Title}" Foreground="#D2D2D2" FontSize="12" />
-                      <TextBlock Grid.Column="1"
-                                 Text="{Binding FanOutText}"
-                                 Classes="value"
-                                 Margin="6,0"
-                                 ToolTip.Tip="Сколько параметров читают этот источник" />
-                      <Button Grid.Column="2"
-                              Classes="close"
-                              Content="&#x2715;"
-                              Command="{Binding RemoveCommand}"
-                              ToolTip.Tip="Удалить источник и все его маршруты" />
-                    </Grid>
-
-                    <Grid ColumnDefinitions="Auto,*,Auto" IsVisible="{Binding IsLfo}" Margin="0,4,0,0">
-                      <TextBlock Classes="lane" Text="Форма" Width="52" />
-                      <ComboBox Grid.Column="1"
-                                ItemsSource="{Binding Shapes}"
-                                SelectedIndex="{Binding ShapeIndex, Mode=TwoWay}"
-                                FontSize="11"
-                                Padding="6,2"
-                                MinHeight="22"
-                                HorizontalAlignment="Stretch" />
-                    </Grid>
-
-                    <Grid ColumnDefinitions="Auto,*,Auto" IsVisible="{Binding IsAudio}" Margin="0,4,0,0">
-                      <TextBlock Classes="lane" Text="Полоса" Width="52" />
-                      <ComboBox Grid.Column="1"
-                                ItemsSource="{Binding Bands}"
-                                SelectedIndex="{Binding BandIndex, Mode=TwoWay}"
-                                FontSize="11"
-                                Padding="6,2"
-                                MinHeight="22"
-                                HorizontalAlignment="Stretch" />
-                    </Grid>
-
-                    <Grid ColumnDefinitions="Auto,*,Auto,Auto" Margin="0,4,0,0">
-                      <TextBlock Classes="lane" Text="Частота" Width="52" />
-                      <Slider Grid.Column="1"
-                              Classes="param"
-                              Minimum="0.01"
-                              Maximum="20"
-                              Value="{Binding Rate, Mode=TwoWay}"
-                              TickFrequency="0.01" />
-                      <TextBlock Grid.Column="2" Classes="lane" Text="темп" Margin="6,0,0,0" />
-                      <CheckBox Grid.Column="3"
-                                IsChecked="{Binding TempoSynced, Mode=TwoWay}"
-                                IsVisible="{Binding IsLfo}"
-                                ToolTip.Tip="Частота в долях такта" />
-                    </Grid>
-
-                    <Grid ColumnDefinitions="Auto,*,Auto" IsVisible="{Binding IsAudio}" Margin="0,2,0,0">
-                      <TextBlock Classes="lane" Text="Порог" Width="52" />
-                      <Slider Grid.Column="1"
-                              Classes="param"
-                              Minimum="0"
-                              Maximum="1"
-                              Value="{Binding Threshold, Mode=TwoWay}"
-                              TickFrequency="0.01"
-                              ToolTip.Tip="Тише порога — параметр не двигается" />
-                    </Grid>
-
-                    <Grid ColumnDefinitions="Auto,Auto" IsVisible="{Binding IsMidi}" Margin="0,4,0,0">
-                      <TextBlock Classes="lane" Text="CC" Width="52" />
-                      <TextBlock Grid.Column="1" Classes="value" Text="{Binding MidiController}" />
-                    </Grid>
-                  </StackPanel>
-                </Border>
-              </DataTemplate>
-            </ItemsControl.ItemTemplate>
-          </ItemsControl>
         </StackPanel>
 
         <ItemsControl ItemsSource="{Binding Params}">
@@ -258,6 +206,38 @@
                             FontSize="12"
                             Margin="0,4,0,0" />
 
+                  <!-- Incoming modular control cables bound to this parameter. -->
+                  <ItemsControl ItemsSource="{Binding IncomingRoutes}" IsVisible="{Binding HasIncomingRoutes}" Margin="0,6,0,0">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="ui:ControlEdgeRouteViewModel">
+                        <Border BorderBrush="#223534" BorderThickness="1" Background="#0C1414" Padding="6,4" Margin="0,2,0,0">
+                          <StackPanel Spacing="2">
+                            <Grid ColumnDefinitions="*,Auto,Auto">
+                              <TextBlock Text="{Binding SourceLabel}" Foreground="#7DE8DC" FontSize="11" VerticalAlignment="Center" />
+                              <CheckBox Grid.Column="1" Content="±" IsChecked="{Binding Bipolar, Mode=TwoWay}" Margin="4,0" FontSize="10" ToolTip.Tip="Биполярно" />
+                              <Button Grid.Column="2" Classes="close" Content="&#x2715;" Command="{Binding DeleteCommand}" ToolTip.Tip="Отключить кабель" />
+                            </Grid>
+                            <Grid ColumnDefinitions="Auto,*,Auto">
+                              <TextBlock Classes="lane" Text="Сила" Width="38" />
+                              <Slider Grid.Column="1" Classes="param" Minimum="-2" Maximum="2" Value="{Binding Amount, Mode=TwoWay}" TickFrequency="0.01" />
+                              <TextBlock Grid.Column="2" Classes="value" Text="{Binding AmountText}" Width="38" />
+                            </Grid>
+                            <Grid ColumnDefinitions="Auto,*,Auto">
+                              <TextBlock Classes="lane" Text="Окно" Width="38" />
+                              <Slider Grid.Column="1" Classes="param" Minimum="0" Maximum="1" Value="{Binding RangeMin, Mode=TwoWay}" TickFrequency="0.01" />
+                              <Slider Grid.Column="2" Classes="param" Minimum="0" Maximum="1" Width="70" Margin="4,2,0,0" Value="{Binding RangeMax, Mode=TwoWay}" TickFrequency="0.01" />
+                            </Grid>
+                            <Grid ColumnDefinitions="Auto,*,Auto">
+                              <TextBlock Classes="lane" Text="Ремап" Width="38" />
+                              <ComboBox Grid.Column="1" ItemsSource="{Binding Curves}" SelectedIndex="{Binding CurveIndex, Mode=TwoWay}" FontSize="10" Padding="4,1" MinHeight="20" HorizontalAlignment="Stretch" />
+                              <CheckBox Grid.Column="2" Content="Mute" IsChecked="{Binding Bypass, Mode=TwoWay}" Margin="4,0,0,0" FontSize="10" />
+                            </Grid>
+                          </StackPanel>
+                        </Border>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+
                   <ItemsControl ItemsSource="{Binding Components}"
                                 IsVisible="{Binding ShowVector}"
                                 Margin="0,4,0,0">
@@ -269,7 +249,7 @@
                     <ItemsControl.ItemTemplate>
                       <DataTemplate x:DataType="ui:ParamComponentViewModel">
                         <StackPanel Margin="0,0,0,4">
-                          <Grid ColumnDefinitions="Auto,Auto,*">
+                          <Grid ColumnDefinitions="Auto,Auto">
                             <TextBlock Text="{Binding Label}"
                                        Foreground="#8A8A8A"
                                        FontSize="12"
@@ -285,155 +265,37 @@
                                      Background="Transparent"
                                      BorderBrush="#3A3A3A"
                                      BorderThickness="1" />
-                            <Grid Grid.Column="2" ColumnDefinitions="Auto,*" IsVisible="{Binding HasMod}" Margin="6,0,0,0">
-                              <Border Classes="lfo" Classes.on="{Binding Mod.IsModulated}">
-                                <Button Content="{Binding Mod.ChipText}"
-                                        Command="{Binding Mod.ToggleCommand}"
-                                        ToolTip.Tip="Модуляция компонента" />
-                              </Border>
-                              <ComboBox Grid.Column="1"
-                                        ItemsSource="{Binding Mod.Options}"
-                                        SelectedIndex="{Binding Mod.SourceIndex, Mode=TwoWay}"
-                                        IsVisible="{Binding Mod.IsModulated}"
-                                        Margin="4,0,0,0"
-                                        FontSize="11"
-                                        Padding="4,2"
-                                        MinHeight="22"
-                                        HorizontalAlignment="Stretch" />
-                            </Grid>
                           </Grid>
-
-                          <StackPanel IsVisible="{Binding Mod.ShowSettings}" Margin="20,4,0,0">
-                            <Grid ColumnDefinitions="Auto,*,Auto,Auto" Margin="0,2,0,0">
-                              <TextBlock Classes="lane" Text="Окно" Width="46" />
-                              <Slider Grid.Column="1"
-                                      Classes="param"
-                                      Minimum="0"
-                                      Maximum="1"
-                                      Value="{Binding Mod.RangeMin, Mode=TwoWay}"
-                                      TickFrequency="0.01" />
-                              <Slider Grid.Column="2"
-                                      Classes="param"
-                                      Minimum="0"
-                                      Maximum="1"
-                                      Width="72"
-                                      Margin="6,2,0,0"
-                                      Value="{Binding Mod.RangeMax, Mode=TwoWay}"
-                                      TickFrequency="0.01" />
-                            </Grid>
-                            <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,2,0,0">
-                              <TextBlock Classes="lane" Text="Сила" Width="46" />
-                              <Slider Grid.Column="1"
-                                      Classes="param"
-                                      Minimum="0"
-                                      Maximum="1"
-                                      Value="{Binding Mod.Depth, Mode=TwoWay}"
-                                      TickFrequency="0.01" />
-                              <TextBlock Grid.Column="2" Classes="value" Text="{Binding Mod.DepthText}" Width="44" />
-                            </Grid>
-                            <Grid ColumnDefinitions="Auto,*,Auto,Auto" Margin="0,2,0,0">
-                              <TextBlock Classes="lane" Text="Ремап" Width="46" />
-                              <ComboBox Grid.Column="1"
-                                        ItemsSource="{Binding Mod.Curves}"
-                                        SelectedIndex="{Binding Mod.CurveIndex, Mode=TwoWay}"
-                                        FontSize="11"
-                                        Padding="6,2"
-                                        MinHeight="22"
-                                        HorizontalAlignment="Stretch" />
-                              <CheckBox Grid.Column="2"
-                                        Content="±"
-                                        IsChecked="{Binding Mod.Bipolar, Mode=TwoWay}"
-                                        Margin="6,0,0,0" />
-                              <Button Grid.Column="3"
-                                      Classes="close"
-                                      Content="&#x2715;"
-                                      Command="{Binding Mod.ClearCommand}" />
-                            </Grid>
-                          </StackPanel>
+                          <ItemsControl ItemsSource="{Binding IncomingRoutes}" IsVisible="{Binding HasIncomingRoutes}" Margin="16,4,0,0">
+                            <ItemsControl.ItemTemplate>
+                              <DataTemplate x:DataType="ui:ControlEdgeRouteViewModel">
+                                <Border BorderBrush="#223534" BorderThickness="1" Background="#0C1414" Padding="6,4" Margin="0,2,0,0">
+                                  <StackPanel Spacing="2">
+                                    <Grid ColumnDefinitions="*,Auto,Auto">
+                                      <TextBlock Text="{Binding SourceLabel}" Foreground="#7DE8DC" FontSize="10" VerticalAlignment="Center" />
+                                      <CheckBox Grid.Column="1" Content="±" IsChecked="{Binding Bipolar, Mode=TwoWay}" Margin="4,0" FontSize="10" />
+                                      <Button Grid.Column="2" Classes="close" Content="&#x2715;" Command="{Binding DeleteCommand}" />
+                                    </Grid>
+                                    <Grid ColumnDefinitions="Auto,*,Auto">
+                                      <TextBlock Classes="lane" Text="Сила" Width="38" />
+                                      <Slider Grid.Column="1" Classes="param" Minimum="-2" Maximum="2" Value="{Binding Amount, Mode=TwoWay}" TickFrequency="0.01" />
+                                      <TextBlock Grid.Column="2" Classes="value" Text="{Binding AmountText}" Width="38" />
+                                    </Grid>
+                                  </StackPanel>
+                                </Border>
+                              </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                          </ItemsControl>
                         </StackPanel>
                       </DataTemplate>
                     </ItemsControl.ItemTemplate>
                   </ItemsControl>
-
-                  <!-- Modulation lane: the chip routes this parameter at a shared source; the panel below is that
-                       route's window, strength and remap. -->
-                  <Grid ColumnDefinitions="Auto,*" IsVisible="{Binding HasMod}" Margin="0,6,0,0">
-                    <Border Classes="lfo" Classes.on="{Binding Mod.IsModulated}">
-                      <Button Content="{Binding Mod.ChipText}"
-                              Command="{Binding Mod.ToggleCommand}"
-                              ToolTip.Tip="Модуляция параметра: LFO, случайный, аудио или MIDI" />
-                    </Border>
-                    <ComboBox Grid.Column="1"
-                              ItemsSource="{Binding Mod.Options}"
-                              SelectedIndex="{Binding Mod.SourceIndex, Mode=TwoWay}"
-                              IsVisible="{Binding Mod.IsModulated}"
-                              Margin="6,0,0,0"
-                              FontSize="11"
-                              Padding="6,2"
-                              MinHeight="22"
-                              HorizontalAlignment="Stretch" />
-                  </Grid>
-
-                  <StackPanel IsVisible="{Binding HasMod}">
-                    <StackPanel IsVisible="{Binding Mod.ShowSettings}" Margin="0,4,0,0">
-                    <Grid ColumnDefinitions="Auto,*,Auto,Auto" Margin="0,2,0,0">
-                      <TextBlock Classes="lane" Text="Окно" Width="46" />
-                      <Slider Grid.Column="1"
-                              Classes="param"
-                              Minimum="0"
-                              Maximum="1"
-                              Value="{Binding Mod.RangeMin, Mode=TwoWay}"
-                              TickFrequency="0.01"
-                              ToolTip.Tip="Нижняя граница диапазона источника" />
-                      <Slider Grid.Column="2"
-                              Classes="param"
-                              Minimum="0"
-                              Maximum="1"
-                              Width="80"
-                              Margin="6,2,0,0"
-                              Value="{Binding Mod.RangeMax, Mode=TwoWay}"
-                              TickFrequency="0.01"
-                              ToolTip.Tip="Верхняя граница диапазона источника" />
-                    </Grid>
-
-                    <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,2,0,0">
-                      <TextBlock Classes="lane" Text="Сила" Width="46" />
-                      <Slider Grid.Column="1"
-                              Classes="param"
-                              Minimum="0"
-                              Maximum="1"
-                              Value="{Binding Mod.Depth, Mode=TwoWay}"
-                              TickFrequency="0.01" />
-                      <TextBlock Grid.Column="2" Classes="value" Text="{Binding Mod.DepthText}" Width="44" />
-                    </Grid>
-
-                    <Grid ColumnDefinitions="Auto,*,Auto,Auto" Margin="0,2,0,0">
-                      <TextBlock Classes="lane" Text="Ремап" Width="46" />
-                      <ComboBox Grid.Column="1"
-                                ItemsSource="{Binding Mod.Curves}"
-                                SelectedIndex="{Binding Mod.CurveIndex, Mode=TwoWay}"
-                                FontSize="11"
-                                Padding="6,2"
-                                MinHeight="22"
-                                HorizontalAlignment="Stretch" />
-                      <CheckBox Grid.Column="2"
-                                Content="±"
-                                IsChecked="{Binding Mod.Bipolar, Mode=TwoWay}"
-                                Margin="6,0,0,0"
-                                ToolTip.Tip="Симметрично вокруг базового значения" />
-                      <Button Grid.Column="3"
-                              Classes="close"
-                              Content="&#x2715;"
-                              Command="{Binding Mod.ClearCommand}"
-                              ToolTip.Tip="Убрать модуляцию" />
-                    </Grid>
-                    </StackPanel>
-                  </StackPanel>
                 </StackPanel>
               </Border>
             </DataTemplate>
           </ItemsControl.ItemTemplate>
         </ItemsControl>
+
         <Border IsVisible="{Binding CanDeleteNode}" Margin="12,8,12,12" BorderBrush="#3A2222" BorderThickness="1">
           <Button Background="Transparent"
                   BorderThickness="0"

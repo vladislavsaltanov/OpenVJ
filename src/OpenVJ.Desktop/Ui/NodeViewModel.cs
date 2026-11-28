@@ -5,9 +5,37 @@ using OpenVJ.Plugin.Contract;
 
 namespace OpenVJ.Desktop.Ui;
 
+/// <summary>Visual pin descriptor rendered on the left or right edge of a node card.</summary>
+public sealed class ControlPortPin
+{
+    public ControlPortPin(string portId, string title, PortKind kind, double centerY)
+    {
+        PortId = portId;
+        Title = title;
+        Kind = kind;
+        CenterY = centerY;
+        CanvasTop = centerY - 4.5;
+        ToolTip = $"{title} ({kind})";
+    }
+
+    public string PortId { get; }
+
+    public string Title { get; }
+
+    public PortKind Kind { get; }
+
+    public double CenterY { get; }
+
+    public double CanvasTop { get; }
+
+    public string ToolTip { get; }
+
+    public bool IsSpectrum => Kind == PortKind.Spectrum;
+}
+
 /// <summary>
-/// One card on the DAG canvas. The card owns its geometry (written by the layout pass) and exactly one command
-/// contract of its own: the bypass checkbox enqueues <see cref="CommandKind.SetBypass"/> for this node's index.
+/// One card on the DAG canvas. Video nodes flow top-to-bottom; control nodes flow left-to-right with side
+/// signal pins and a live output level bar.
 /// </summary>
 public sealed class NodeViewModel : ObservableObject
 {
@@ -17,6 +45,7 @@ public sealed class NodeViewModel : ObservableObject
     private bool _isSelected;
     private double _x;
     private double _y;
+    private double _liveSignal;
 
     /// <param name="slot">Index of the node in the scene graph the engine holds; the command address.</param>
     /// <param name="hasParams">True when the catalog declares editable params for this node kind.</param>
@@ -38,6 +67,8 @@ public sealed class NodeViewModel : ObservableObject
         _send = send;
         _onBypassChanged = onBypassChanged;
         EditParamsCommand = new RelayCommand(() => openParams(this));
+
+        (ControlInputs, ControlOutputs) = BuildControlPins(node);
     }
 
     public int Slot { get; }
@@ -57,29 +88,40 @@ public sealed class NodeViewModel : ObservableObject
     internal void UpdateParams(IReadOnlyDictionary<string, ParamValue> parameters)
         => Params = parameters ?? throw new ArgumentNullException(nameof(parameters));
 
+    public bool IsControlNode => Kind.IsControl();
+
+    public bool IsAudioControl => IsControlNode && EffectId.StartsWith("ctrl.audio", StringComparison.Ordinal);
+
     public string Glyph => Kind switch
     {
         NodeKind.Source => "\u2192",
         NodeKind.Output => "\u2190",
+        NodeKind.ControlSource or NodeKind.ControlProcessor => "~",
         _ => string.Empty,
     };
 
     public bool HasGlyph => Glyph.Length > 0;
 
-    /// <summary>True for nodes that feed downstream stages; Output nodes terminate the graph.</summary>
-    public bool HasOutputPort => Kind != NodeKind.Output;
+    /// <summary>True for video nodes that feed downstream video stages.</summary>
+    public bool HasOutputPort => Kind is NodeKind.Source or NodeKind.Effect or NodeKind.Merge;
 
-    /// <summary>True for single-input nodes (effects and output).</summary>
+    /// <summary>True for single-input video nodes (effects and output).</summary>
     public bool HasSingleInputPort => Kind is NodeKind.Effect or NodeKind.Output;
 
     /// <summary>True for multi-input merge nodes showing four top input pins.</summary>
     public bool HasMergeInputPorts => Kind == NodeKind.Merge;
 
-    /// <summary>True when <c>⚙</c> has catalog effect parameters.</summary>
+    /// <summary>Left-edge control input pins (aggregated pin on video Effect/Merge, typed pins on control nodes).</summary>
+    public IReadOnlyList<ControlPortPin> ControlInputs { get; }
+
+    /// <summary>Right-edge control output pins (only on control-domain nodes).</summary>
+    public IReadOnlyList<ControlPortPin> ControlOutputs { get; }
+
+    /// <summary>True when <c>⚙</c> has catalog effect or control node parameters.</summary>
     public bool HasParams { get; }
 
-    /// <summary>True when <c>⚙</c> or double-click can open an inspector (effects or media sources).</summary>
-    public bool CanInspect => HasParams || Kind == NodeKind.Source;
+    /// <summary>True when <c>⚙</c> or double-click can open an inspector (effects, media sources, or control nodes).</summary>
+    public bool CanInspect => HasParams || Kind == NodeKind.Source || IsControlNode;
 
     public ICommand EditParamsCommand { get; }
 
@@ -106,6 +148,43 @@ public sealed class NodeViewModel : ObservableObject
 
     public double Height { get; set; } = NodeCanvasViewModel.NodeHeight;
 
+    /// <summary>Normalized live primary output level (0..1) reported by the engine for control-node mini-meters.</summary>
+    public double LiveSignal
+    {
+        get => _liveSignal;
+        set
+        {
+            double clamped = double.IsFinite(value) ? Math.Clamp(value, 0d, 1d) : 0d;
+            if (SetProperty(ref _liveSignal, clamped))
+                OnPropertyChanged(nameof(LiveMeterWidth));
+        }
+    }
+
+    /// <summary>Pixel width (0..118) of the live signal bar rendered inside control cards.</summary>
+    public double LiveMeterWidth => _liveSignal * (Width - 14.0);
+
+    /// <summary>[Query] Scene Y-coordinate of a right-edge control output pin.</summary>
+    public double ControlOutputSceneY(string portId)
+    {
+        for (int i = 0; i < ControlOutputs.Count; i++)
+        {
+            if (string.Equals(ControlOutputs[i].PortId, portId, StringComparison.Ordinal))
+                return Y + ControlOutputs[i].CenterY;
+        }
+        return Y + Height / 2d;
+    }
+
+    /// <summary>[Query] Scene Y-coordinate of a left-edge control input pin.</summary>
+    public double ControlInputSceneY(string targetId)
+    {
+        for (int i = 0; i < ControlInputs.Count; i++)
+        {
+            if (string.Equals(ControlInputs[i].PortId, targetId, StringComparison.Ordinal))
+                return Y + ControlInputs[i].CenterY;
+        }
+        return Y + Height / 2d;
+    }
+
     /// <summary>
     /// Bypass switch: checked means the node runs. The setter is a command producer, so the value only reaches the
     /// engine through the queue at the next frame boundary.
@@ -121,5 +200,36 @@ public sealed class NodeViewModel : ObservableObject
             _onBypassChanged?.Invoke(InstanceId, value);
             _send(new FrameCommand(CommandKind.SetBypass, Slot, 0, value ? 1f : 0f, float.NaN));
         }
+    }
+
+    private static (IReadOnlyList<ControlPortPin> Inputs, IReadOnlyList<ControlPortPin> Outputs) BuildControlPins(SceneNode node)
+    {
+        if (node.Kind is NodeKind.Effect or NodeKind.Merge)
+        {
+            return (
+                [new ControlPortPin("__param__", "Модуляция параметров", PortKind.Scalar, NodeCanvasViewModel.NodeHeight / 2d)],
+                Array.Empty<ControlPortPin>());
+        }
+
+        if (!node.Kind.IsControl() || !ControlNodeCatalog.TryGet(node.EffectId, out ControlNodeDescriptor? desc))
+            return (Array.Empty<ControlPortPin>(), Array.Empty<ControlPortPin>());
+
+        ControlPortPin[] inputs = DistributePins(desc.Inputs, NodeCanvasViewModel.NodeHeight);
+        ControlPortPin[] outputs = DistributePins(desc.Outputs, NodeCanvasViewModel.NodeHeight);
+        return (inputs, outputs);
+    }
+
+    private static ControlPortPin[] DistributePins(IReadOnlyList<ControlPortDescriptor> ports, double cardHeight)
+    {
+        if (ports.Count == 0)
+            return Array.Empty<ControlPortPin>();
+
+        ControlPortPin[] result = new ControlPortPin[ports.Count];
+        for (int i = 0; i < ports.Count; i++)
+        {
+            double y = (i + 1.0) / (ports.Count + 1.0) * cardHeight;
+            result[i] = new ControlPortPin(ports[i].Id, ports[i].Title, ports[i].Kind, y);
+        }
+        return result;
     }
 }

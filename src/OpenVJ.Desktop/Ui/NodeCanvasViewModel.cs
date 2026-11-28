@@ -2,17 +2,19 @@ using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Windows.Input;
 using OpenVJ.Control.Commands;
-using OpenVJ.Control.Modulation;
 using OpenVJ.Core.Midi;
+using OpenVJ.Core.Modulation;
 using OpenVJ.Core.Scene;
 using OpenVJ.Plugin.Contract;
 
 namespace OpenVJ.Desktop.Ui;
 
+/// <summary>One selectable parameter or input port presented when dropping a control cable onto a card.</summary>
+public sealed record ControlTargetCandidate(string TargetId, int Component, string Label, bool IsSignalPort);
+
 /// <summary>
-/// The DAG panel: lays a scene out by topological rank (sources on the top row, each rank one row below), draws the
-/// cables and opens the parameter popover for a node. The graph it holds is the model the engine renders, so every
-/// structural edit is raised as <see cref="SceneChanged"/> for the shell to hand to the render loop.
+/// The DAG panel: lays a scene out by topological rank (sources on the top row, each rank one row below; control
+/// nodes on the left when unpinned), draws video and control cables, and opens parameter/cable popovers.
 /// </summary>
 public sealed class NodeCanvasViewModel : ObservableObject
 {
@@ -36,7 +38,6 @@ public sealed class NodeCanvasViewModel : ObservableObject
     public const double MaxZoom = 2.5;
 
     private readonly Action<FrameCommand> _send;
-    private readonly ModulationViewModel? _modulation;
     private readonly List<IEffect> _catalog = new();
     private SceneGraph _graph = SceneGraph.Empty;
     private NodeParamsViewModel? _params;
@@ -56,10 +57,9 @@ public sealed class NodeCanvasViewModel : ObservableObject
     private EdgeViewModel? _pendingEdge;
     private bool _pendingEdgeInvalid;
 
-    public NodeCanvasViewModel(Action<FrameCommand> send, ModulationViewModel? modulation = null)
+    public NodeCanvasViewModel(Action<FrameCommand> send)
     {
         _send = send ?? throw new ArgumentNullException(nameof(send));
-        _modulation = modulation;
         Nodes = new ObservableCollection<NodeViewModel>();
         Edges = Array.Empty<EdgeViewModel>();
         CloseParamsCommand = new RelayCommand(CloseParams);
@@ -177,44 +177,69 @@ public sealed class NodeCanvasViewModel : ObservableObject
 
         int[] ranks = ComputeRanks(graph);
         int rows = 0;
+        int unpinnedControlCount = 0;
         for (int i = 0; i < ranks.Length; i++)
+        {
+            if (graph.Nodes[i].Kind.IsControl())
+            {
+                if (graph.Nodes[i].Position is null)
+                    unpinnedControlCount++;
+                continue;
+            }
             rows = Math.Max(rows, ranks[i] + 1);
+        }
 
         int[] perRow = new int[rows];
         for (int i = 0; i < ranks.Length; i++)
-            perRow[ranks[i]]++;
+        {
+            if (!graph.Nodes[i].Kind.IsControl())
+                perRow[ranks[i]]++;
+        }
 
         double widest = 0;
         for (int row = 0; row < rows; row++)
             widest = Math.Max(widest, RowWidth(perRow[row]));
 
+        double controlColumnOffset = unpinnedControlCount > 0 ? NodeWidth + ColumnGap : 0d;
         double inner = Math.Max(MinimumWidth - 2 * Padding, widest);
-        double width = inner + 2 * Padding;
-        double height = 2 * Padding + rows * NodeHeight + (rows - 1) * RowGap;
+        double width = inner + 2 * Padding + controlColumnOffset;
+        double height = rows > 0 ? 2 * Padding + rows * NodeHeight + (rows - 1) * RowGap : 2 * Padding;
 
         int[] placed = new int[rows];
+        int controlPlaced = 0;
         for (int i = 0; i < graph.Nodes.Count; i++)
         {
             SceneNode node = graph.Nodes[i];
-            int rank = ranks[i];
-            double rowWidth = RowWidth(perRow[rank]);
-            double left = Padding + (inner - rowWidth) / 2d;
-            double x = left + placed[rank] * (NodeWidth + ColumnGap);
-            double y = Padding + rank * (NodeHeight + RowGap);
-            placed[rank]++;
-
-            // A pinned position wins over the rank layout; preserve 0..N exact coordinates without snapping to Padding.
+            double x;
+            double y;
             if (node.Position is { } pinned)
             {
                 x = Math.Max(0d, pinned.X);
                 y = Math.Max(0d, pinned.Y);
-                widest = Math.Max(widest, x + NodeWidth + Padding);
-                width = Math.Max(width, x + NodeWidth + Padding);
-                height = Math.Max(height, y + NodeHeight + Padding);
+            }
+            else if (node.Kind.IsControl())
+            {
+                x = Padding;
+                y = Padding + controlPlaced * (NodeHeight + RowGap * 0.6);
+                controlPlaced++;
+            }
+            else
+            {
+                int rank = ranks[i];
+                double rowWidth = RowWidth(perRow[rank]);
+                double left = Padding + controlColumnOffset + (inner - rowWidth) / 2d;
+                x = left + placed[rank] * (NodeWidth + ColumnGap);
+                y = Padding + rank * (NodeHeight + RowGap);
+                placed[rank]++;
             }
 
+            width = Math.Max(width, x + NodeWidth + Padding);
+            height = Math.Max(height, y + NodeHeight + Padding);
+
             IEffect? effect = Find(node.EffectId);
-            Nodes.Add(new NodeViewModel(i, node, NodeLabels.For(node, TitleOf), effect is not null, _send, OpenParams, SyncNodeBypass)
+            bool hasParams = effect is not null
+                || (node.Kind.IsControl() && ControlNodeCatalog.TryGet(node.EffectId, out _));
+            Nodes.Add(new NodeViewModel(i, node, NodeLabels.For(node, TitleOf), hasParams, _send, OpenParams, SyncNodeBypass)
             {
                 X = x,
                 Y = y,
@@ -267,12 +292,18 @@ public sealed class NodeCanvasViewModel : ObservableObject
     {
         ArgumentNullException.ThrowIfNull(node);
 
+        List<ControlEdge> incoming = new();
+        for (int i = 0; i < _graph.ControlEdges.Count; i++)
+        {
+            if (string.Equals(_graph.ControlEdges[i].ToInstanceId, node.InstanceId, StringComparison.Ordinal))
+                incoming.Add(_graph.ControlEdges[i]);
+        }
+
         Params = new NodeParamsViewModel(
             node,
             Find(node.EffectId),
             _send,
             CloseParams,
-            _modulation,
             BeginLearnRequested,
             CancelLearnRequested,
             QueryLearnBinding,
@@ -281,14 +312,71 @@ public sealed class NodeCanvasViewModel : ObservableObject
             newId => ChangeSourceNode(node.InstanceId, newId),
             PickVideoSourceRequested,
             () => RemoveNodeById(node.InstanceId),
-            (paramId, value) => SyncNodeParam(node.InstanceId, paramId, value));
+            (paramId, value) => SyncNodeParam(node.InstanceId, paramId, value),
+            incoming,
+            ResolveNodeTitle,
+            UpdateControlEdge,
+            DeleteControlEdge);
+    }
+
+    /// <summary>[Command] Opens the parameter popover for one control cable.</summary>
+    public void OpenControlEdgeParams(EdgeViewModel edge)
+    {
+        ArgumentNullException.ThrowIfNull(edge);
+        if (!edge.IsControl)
+            return;
+
+        for (int i = 0; i < _graph.ControlEdges.Count; i++)
+        {
+            ControlEdge candidate = _graph.ControlEdges[i];
+            if (candidate.TargetComponent == edge.TargetComponent
+                && string.Equals(candidate.FromInstanceId, edge.FromId, StringComparison.Ordinal)
+                && string.Equals(candidate.FromPortId, edge.FromPortId, StringComparison.Ordinal)
+                && string.Equals(candidate.ToInstanceId, edge.ToId, StringComparison.Ordinal)
+                && string.Equals(candidate.ToTargetId, edge.ToTargetId, StringComparison.Ordinal))
+            {
+                Params = NodeParamsViewModel.ForControlEdge(
+                    candidate,
+                    ResolveNodeTitle(candidate.FromInstanceId),
+                    ResolveNodeTitle(candidate.ToInstanceId),
+                    CloseParams,
+                    UpdateControlEdge,
+                    DeleteControlEdge);
+                return;
+            }
+        }
     }
 
     public void CloseParams()
     {
         CancelLearnRequested?.Invoke();
-        _params?.Detach();
         Params = null;
+    }
+
+    /// <summary>[Command] Creates a new modular control node (<c>ctrl.sine</c>, <c>ctrl.audio_in</c>, etc.) at <paramref name="x"/>,<paramref name="y"/>.</summary>
+    public SceneGraph AddControlNode(string controlEffectId, double x = double.NaN, double y = double.NaN)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(controlEffectId);
+        if (!ControlNodeCatalog.TryGet(controlEffectId, out ControlNodeDescriptor? desc))
+            return _graph;
+
+        return AddStandaloneNode(desc.Kind, desc.Id, ControlNodeCatalog.DefaultParamsFor(desc.Id), x, y);
+    }
+
+    /// <summary>[Command] Updates live meter levels on control node cards from a metrics snapshot.</summary>
+    public void UpdateControlLevels(IReadOnlyDictionary<string, float>? levels)
+    {
+        if (levels is null || levels.Count == 0)
+            return;
+
+        for (int i = 0; i < Nodes.Count; i++)
+        {
+            NodeViewModel node = Nodes[i];
+            if (!node.IsControlNode)
+                continue;
+            if (levels.TryGetValue(node.InstanceId, out float value))
+                node.LiveSignal = value;
+        }
     }
 
     /// <summary>[Command] Creates a new media source node at <paramref name="x"/>,<paramref name="y"/>.</summary>
@@ -342,7 +430,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
         if (!changed)
             return false;
 
-        SceneGraph updated = SceneGraph.Create(copy, pinnedBase.Edges);
+        SceneGraph updated = SceneGraph.Create(copy, pinnedBase.Edges, pinnedBase.ControlEdges);
         LoadPreservingViewport(updated);
         SceneChanged?.Invoke(updated);
         return true;
@@ -378,7 +466,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
             nextNodes[i] = baseGraph.Nodes[i];
         nextNodes[^1] = added;
 
-        SceneGraph updated = SceneGraph.Create(nextNodes, baseGraph.Edges);
+        SceneGraph updated = SceneGraph.Create(nextNodes, baseGraph.Edges, baseGraph.ControlEdges);
         LoadPreservingViewport(updated);
         SceneChanged?.Invoke(updated);
         return updated;
@@ -448,21 +536,12 @@ public sealed class NodeCanvasViewModel : ObservableObject
     // labels exist only where the contract numbers the inputs, i.e. on a merge.
     private IReadOnlyList<EdgeViewModel> BuildEdges(SceneGraph graph)
     {
-        List<EdgeViewModel> edges = new(graph.Edges.Count);
+        List<EdgeViewModel> edges = new(graph.Edges.Count + graph.ControlEdges.Count);
         for (int i = 0; i < graph.Edges.Count; i++)
         {
             SceneEdge edge = graph.Edges[i];
-            NodeViewModel? from = null;
-            NodeViewModel? to = null;
-            for (int n = 0; n < Nodes.Count; n++)
-            {
-                NodeViewModel candidate = Nodes[n];
-                if (string.Equals(candidate.InstanceId, edge.FromInstanceId, StringComparison.Ordinal))
-                    from = candidate;
-                if (string.Equals(candidate.InstanceId, edge.ToInstanceId, StringComparison.Ordinal))
-                    to = candidate;
-            }
-
+            NodeViewModel? from = FindNodeView(edge.FromInstanceId);
+            NodeViewModel? to = FindNodeView(edge.ToInstanceId);
             if (from is null || to is null)
                 continue;
 
@@ -476,7 +555,57 @@ public sealed class NodeCanvasViewModel : ObservableObject
                 label, edge.FromInstanceId, edge.ToInstanceId, edge.ToPort));
         }
 
+        for (int i = 0; i < graph.ControlEdges.Count; i++)
+        {
+            ControlEdge cEdge = graph.ControlEdges[i];
+            NodeViewModel? from = FindNodeView(cEdge.FromInstanceId);
+            NodeViewModel? to = FindNodeView(cEdge.ToInstanceId);
+            if (from is null || to is null)
+                continue;
+
+            double x1 = from.X + from.Width;
+            double y1 = from.ControlOutputSceneY(cEdge.FromPortId);
+            double x2 = to.X;
+            bool isSignalPort = to.IsControlNode
+                && ControlNodeCatalog.TryGet(to.EffectId, out ControlNodeDescriptor? toDesc)
+                && toDesc.FindInput(cEdge.ToTargetId) is not null;
+            double y2 = isSignalPort
+                ? to.ControlInputSceneY(cEdge.ToTargetId)
+                : to.ControlInputSceneY("__param__");
+
+            PortKind kind = ResolveControlOutputKind(from.EffectId, cEdge.FromPortId);
+            string label = isSignalPort
+                ? cEdge.ToTargetId
+                : $"{cEdge.ToTargetId} ×{cEdge.Amount.ToString("0.##", CultureInfo.InvariantCulture)}";
+
+            edges.Add(new EdgeViewModel(
+                x1, y1, x2, y2, label,
+                cEdge.FromInstanceId, cEdge.ToInstanceId, toPort: 0,
+                isControl: true, fromPortId: cEdge.FromPortId, toTargetId: cEdge.ToTargetId,
+                targetComponent: cEdge.TargetComponent, signalKind: kind, bypass: cEdge.Bypass));
+        }
+
         return edges;
+    }
+
+    private NodeViewModel? FindNodeView(string instanceId)
+    {
+        for (int n = 0; n < Nodes.Count; n++)
+        {
+            if (string.Equals(Nodes[n].InstanceId, instanceId, StringComparison.Ordinal))
+                return Nodes[n];
+        }
+        return null;
+    }
+
+    private static PortKind ResolveControlOutputKind(string effectId, string portId)
+    {
+        if (ControlNodeCatalog.TryGet(effectId, out ControlNodeDescriptor? desc)
+            && desc.FindOutput(portId) is { } outPort)
+        {
+            return outPort.Kind;
+        }
+        return PortKind.Scalar;
     }
 
     /// <summary>[Query] Canvas zoom; the view applies it via <c>ScaleTransform</c> + <c>TranslateTransform</c>.</summary>
@@ -634,7 +763,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
             return;
         }
 
-        SceneGraph updated = SceneGraph.Create(unpinned, _graph.Edges);
+        SceneGraph updated = SceneGraph.Create(unpinned, _graph.Edges, _graph.ControlEdges);
         Load(updated);
         SceneChanged?.Invoke(updated);
     }
@@ -701,14 +830,16 @@ public sealed class NodeCanvasViewModel : ObservableObject
         return nearest;
     }
 
-    /// <summary>[Command] Cuts an existing cable and emits the updated graph.</summary>
+    /// <summary>[Command] Cuts an existing video or control cable and emits the updated graph.</summary>
     public bool DisconnectEdge(EdgeViewModel edge)
     {
         ArgumentNullException.ThrowIfNull(edge);
         if (edge.FromId.Length == 0)
             return false;
 
-        SceneGraph updated = SceneEdit.Disconnect(_graph, edge.FromId, edge.ToId, edge.ToPort);
+        SceneGraph updated = edge.IsControl
+            ? SceneEdit.DisconnectControl(_graph, edge.FromId, edge.FromPortId, edge.ToId, edge.ToTargetId, edge.TargetComponent)
+            : SceneEdit.Disconnect(_graph, edge.FromId, edge.ToId, edge.ToPort);
         if (ReferenceEquals(updated, _graph))
             return false;
 
@@ -877,7 +1008,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
         LoadPreservingViewport(_graph);
     }
 
-    /// <summary>[Command] Starts a cable drag from a card's output dot.</summary>
+    /// <summary>[Command] Starts a video cable drag from a card's bottom output dot.</summary>
     public void BeginCable(NodeViewModel from)
     {
         ArgumentNullException.ThrowIfNull(from);
@@ -887,24 +1018,52 @@ public sealed class NodeCanvasViewModel : ObservableObject
         PendingEdgeInvalid = false;
     }
 
+    /// <summary>[Command] Starts a control cable drag from a control node's right-edge output dot.</summary>
+    public void BeginControlCable(NodeViewModel from, string fromPortId, PortKind signalKind)
+    {
+        ArgumentNullException.ThrowIfNull(from);
+        ArgumentException.ThrowIfNullOrEmpty(fromPortId);
+
+        double startX = from.X + from.Width;
+        double startY = from.ControlOutputSceneY(fromPortId);
+        PendingEdge = new EdgeViewModel(startX, startY, startX + 1, startY,
+            fromId: from.InstanceId, isControl: true, fromPortId: fromPortId, signalKind: signalKind);
+        PendingEdgeInvalid = false;
+    }
+
     /// <summary>
-    /// [Command] Moves the cable head and paints it red while it hovers a consumer it could not legally feed — the
-    /// DAG guard the user sees before letting go.
+    /// [Command] Moves the cable head and paints it red while it hovers a consumer it could not legally feed —
+    /// enforcing DAG acyclicity and Video-vs-Signal domain separation before drop.
     /// </summary>
-    public void DragCable(double x, double y, NodeViewModel? hover)
+    public void DragCable(double x, double y, NodeViewModel? hover, ControlPortPin? hoverControlPin = null)
     {
         EdgeViewModel? pending = PendingEdge;
         if (pending is null)
             return;
 
-        PendingEdge = new EdgeViewModel(pending.X1, pending.Y1, x, y, fromId: pending.FromId);
-        PendingEdgeInvalid = hover is not null
-            && SceneEdit.WouldCycle(_graph, pending.FromId, hover.InstanceId);
+        PendingEdge = new EdgeViewModel(pending.X1, pending.Y1, x, y,
+            fromId: pending.FromId, isControl: pending.IsControl,
+            fromPortId: pending.FromPortId, signalKind: pending.SignalKind);
+
+        if (hover is null)
+        {
+            PendingEdgeInvalid = false;
+            return;
+        }
+
+        if (!pending.IsControl)
+        {
+            PendingEdgeInvalid = hover.IsControlNode
+                || hover.Kind == NodeKind.Source
+                || SceneEdit.WouldCycle(_graph, pending.FromId, hover.InstanceId);
+            return;
+        }
+
+        PendingEdgeInvalid = !CanControlConnect(pending, hover, hoverControlPin);
     }
 
     /// <summary>
-    /// [Command] Wires the dragged cable into a consumer port. A rejected connection (cycle, dead port) leaves the
-    /// scene untouched and is reported through the red state, never as an exception on the UI thread.
+    /// [Command] Wires a video cable into a consumer port. A rejected connection leaves the scene untouched.
     /// </summary>
     public bool CompleteCable(NodeViewModel to, int port)
     {
@@ -913,7 +1072,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
         EdgeViewModel? pending = PendingEdge;
         PendingEdge = null;
         PendingEdgeInvalid = false;
-        if (pending is null)
+        if (pending is null || pending.IsControl)
             return false;
 
         SceneGraph updated;
@@ -933,6 +1092,182 @@ public sealed class NodeCanvasViewModel : ObservableObject
         SceneChanged?.Invoke(updated);
         return true;
     }
+
+    /// <summary>
+    /// [Command] Attempts to complete a dragged control cable onto <paramref name="to"/>. Returns true when wired
+    /// directly (onto an explicit control input port or Spectrum auto-port), or populates <paramref name="candidates"/>
+    /// so the UI can show a compact target-parameter picker menu.
+    /// </summary>
+    public bool TryCompleteControlCable(
+        NodeViewModel to,
+        ControlPortPin? explicitControlPin,
+        out EdgeViewModel? capturedPending,
+        out IReadOnlyList<ControlTargetCandidate> candidates)
+    {
+        ArgumentNullException.ThrowIfNull(to);
+
+        EdgeViewModel? pending = PendingEdge;
+        PendingEdge = null;
+        PendingEdgeInvalid = false;
+        capturedPending = pending;
+        candidates = Array.Empty<ControlTargetCandidate>();
+        if (pending is null || !pending.IsControl)
+            return false;
+
+        if (!CanControlConnect(pending, to, explicitControlPin))
+            return false;
+
+        if (explicitControlPin is not null && !string.Equals(explicitControlPin.PortId, "__param__", StringComparison.Ordinal))
+            return CommitControlEdge(new ControlEdge(
+                pending.FromId, pending.FromPortId, to.InstanceId, explicitControlPin.PortId,
+                TargetComponent: 0, Amount: 1f, Offset: 0f, RangeMin: 0f, RangeMax: 1f,
+                Curve: ModCurve.Linear, Bipolar: false, Bypass: false));
+
+        if (pending.SignalKind == PortKind.Spectrum && string.Equals(to.EffectId, ControlNodeCatalog.AudioReactId, StringComparison.Ordinal))
+            return CommitControlEdge(new ControlEdge(
+                pending.FromId, pending.FromPortId, to.InstanceId, "spectrum",
+                TargetComponent: 0, Amount: 1f, Offset: 0f, RangeMin: 0f, RangeMax: 1f,
+                Curve: ModCurve.Linear, Bipolar: false, Bypass: false));
+
+        candidates = BuildControlTargetCandidates(to, pending.SignalKind);
+        return false;
+    }
+
+    /// <summary>[Command] Finishes a control cable drop after the user selects a target parameter/port from the picker.</summary>
+    public bool CompleteControlCableToTarget(EdgeViewModel pending, NodeViewModel to, ControlTargetCandidate choice)
+    {
+        ArgumentNullException.ThrowIfNull(pending);
+        ArgumentNullException.ThrowIfNull(to);
+        ArgumentNullException.ThrowIfNull(choice);
+
+        ControlEdge edge = choice.IsSignalPort
+            ? new ControlEdge(pending.FromId, pending.FromPortId, to.InstanceId, choice.TargetId,
+                TargetComponent: 0, Amount: 1f, Offset: 0f, RangeMin: 0f, RangeMax: 1f,
+                Curve: ModCurve.Linear, Bipolar: false, Bypass: false)
+            : new ControlEdge(pending.FromId, pending.FromPortId, to.InstanceId, choice.TargetId,
+                TargetComponent: choice.Component, Amount: 0.5f, Offset: 0f, RangeMin: 0f, RangeMax: 1f,
+                Curve: ModCurve.Linear, Bipolar: true, Bypass: false);
+
+        return CommitControlEdge(edge);
+    }
+
+    private bool CanControlConnect(EdgeViewModel pending, NodeViewModel hover, ControlPortPin? hoverPin)
+    {
+        if (hover.Kind is NodeKind.Source or NodeKind.Output)
+            return false;
+        if (SceneEdit.WouldControlCycle(_graph, pending.FromId, hover.InstanceId))
+            return false;
+
+        if (hoverPin is not null && !string.Equals(hoverPin.PortId, "__param__", StringComparison.Ordinal))
+            return ControlNodeCatalog.ArePortsCompatible(pending.SignalKind, hoverPin.Kind);
+
+        if (pending.SignalKind == PortKind.Spectrum)
+        {
+            return hover.IsControlNode
+                && ControlNodeCatalog.TryGet(hover.EffectId, out ControlNodeDescriptor? desc)
+                && desc.FindInput("spectrum") is not null;
+        }
+
+        return BuildControlTargetCandidates(hover, pending.SignalKind).Count > 0;
+    }
+
+    private IReadOnlyList<ControlTargetCandidate> BuildControlTargetCandidates(NodeViewModel target, PortKind signalKind)
+    {
+        if (signalKind == PortKind.Spectrum)
+            return Array.Empty<ControlTargetCandidate>();
+
+        List<ControlTargetCandidate> result = new();
+        IReadOnlyList<EffectParam>? declared = Find(target.EffectId)?.Params;
+
+        if (target.IsControlNode && ControlNodeCatalog.TryGet(target.EffectId, out ControlNodeDescriptor? ctrlDesc))
+        {
+            for (int i = 0; i < ctrlDesc.Inputs.Count; i++)
+            {
+                ControlPortDescriptor port = ctrlDesc.Inputs[i];
+                if (ControlNodeCatalog.ArePortsCompatible(signalKind, port.Kind))
+                    result.Add(new ControlTargetCandidate(port.Id, 0, $"Вход: {port.Title}", IsSignalPort: true));
+            }
+            declared = ctrlDesc.Params;
+        }
+
+        if (declared is not null)
+        {
+            for (int i = 0; i < declared.Count; i++)
+            {
+                EffectParam p = declared[i];
+                int width = ParamValue.SlotCountOf(p.Type);
+                if (width <= 0 || p.AutoDriven)
+                    continue;
+                if (width == 1)
+                {
+                    result.Add(new ControlTargetCandidate(p.Id, 0, p.Title, IsSignalPort: false));
+                }
+                else
+                {
+                    string[] labels = p.Type == ParamType.Color ? ["R", "G", "B", "A"] : ["X", "Y", "Z", "W"];
+                    for (int c = 0; c < width; c++)
+                        result.Add(new ControlTargetCandidate(p.Id, c, $"{p.Title} · {labels[c]}", IsSignalPort: false));
+                }
+            }
+        }
+
+        return result;
+    }
+
+    private bool CommitControlEdge(ControlEdge edge)
+    {
+        SceneGraph updated;
+        try
+        {
+            updated = SceneEdit.ConnectControl(PinMissingPositions(_graph), edge);
+        }
+        catch (SceneValidationException)
+        {
+            return false;
+        }
+
+        if (ReferenceEquals(updated, _graph))
+            return false;
+
+        LoadPreservingViewport(updated);
+        SceneChanged?.Invoke(updated);
+        return true;
+    }
+
+    private void UpdateControlEdge(ControlEdge updatedEdge)
+    {
+        SceneGraph updated;
+        try
+        {
+            updated = SceneEdit.ConnectControl(_graph, updatedEdge);
+        }
+        catch (SceneValidationException)
+        {
+            return;
+        }
+
+        if (ReferenceEquals(updated, _graph))
+            return;
+
+        _graph = updated;
+        Edges = BuildEdges(_graph);
+        OnPropertyChanged(nameof(Edges));
+        SceneChanged?.Invoke(updated);
+    }
+
+    private void DeleteControlEdge(ControlEdge edge)
+    {
+        SceneGraph updated = SceneEdit.DisconnectControl(
+            _graph, edge.FromInstanceId, edge.FromPortId, edge.ToInstanceId, edge.ToTargetId, edge.TargetComponent);
+        if (ReferenceEquals(updated, _graph))
+            return;
+
+        LoadPreservingViewport(PinMissingPositions(updated));
+        SceneChanged?.Invoke(updated);
+    }
+
+    private string ResolveNodeTitle(string instanceId)
+        => FindNodeView(instanceId)?.Title ?? instanceId;
 
     /// <summary>[Command] Drops the cable in flight without wiring anything.</summary>
     public void CancelCable()
@@ -1083,7 +1418,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
             }
         }
 
-        return changed ? SceneGraph.Create(updated, graph.Edges) : graph;
+        return changed ? SceneGraph.Create(updated, graph.Edges, graph.ControlEdges) : graph;
     }
 
     /// <summary>[Command] Mirrors a UI parameter change into the local graph and node card without triggering a full scene reload.</summary>
@@ -1104,7 +1439,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
             for (int n = 0; n < nodes.Length; n++)
                 nodes[n] = n == i ? current with { Params = updatedParams } : _graph.Nodes[n];
 
-            _graph = SceneGraph.Create(nodes, _graph.Edges);
+            _graph = SceneGraph.Create(nodes, _graph.Edges, _graph.ControlEdges);
             for (int v = 0; v < Nodes.Count; v++)
             {
                 if (string.Equals(Nodes[v].InstanceId, instanceId, StringComparison.Ordinal))
@@ -1132,7 +1467,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
             for (int n = 0; n < nodes.Length; n++)
                 nodes[n] = n == i ? current with { Enabled = enabled } : _graph.Nodes[n];
 
-            _graph = SceneGraph.Create(nodes, _graph.Edges);
+            _graph = SceneGraph.Create(nodes, _graph.Edges, _graph.ControlEdges);
             return;
         }
     }
