@@ -107,7 +107,7 @@ public sealed class ScenePresetTests
         Assert.Equal(ScenePreset.SchemaId, document.RootElement.GetProperty("schema").GetString());
 
         // Indented two-space output with the title left as real UTF-8: a saved preset has to diff by line.
-        Assert.StartsWith("{\n  \"schema\": \"scene/2\",\n  \"schemaVersion\": 2,\n", json);
+        Assert.StartsWith("{\n  \"schema\": \"scene/3\",\n  \"schemaVersion\": 3,\n", json);
         Assert.Contains("\"title\": \"VHS сингер\"", json);
 
         JsonElement merge = NodeElement(json, "n_merge");
@@ -198,7 +198,7 @@ public sealed class ScenePresetTests
 
         Assert.Contains("schemaVersion 3", error.Message);
         Assert.Contains("schemaVersion 2", error.Message);
-        Assert.Contains(ScenePreset.SchemaId, error.Message);
+        Assert.Contains(ScenePreset.LegacySchemaId, error.Message);
     }
 
     [Fact]
@@ -361,7 +361,7 @@ public sealed class ScenePresetTests
     }
 
     [Fact]
-    public void RoundTrip_PreservesBanksTransportAndAllModulationKinds()
+    public void RoundTrip_PreservesBanksTransportAndLegacyV2ModulationMigratesToV3()
     {
         ModSource[] sources =
         [
@@ -376,18 +376,18 @@ public sealed class ScenePresetTests
             new("aud_1", "n_merge/tint", Component: 2, Depth: 0.4f, RangeMin: 0f, RangeMax: 1f, Curve: ModCurve.Exponential, Bipolar: true),
         ];
 
+        // Simulate a legacy scene/2 document on disk and verify automatic migration to scene/3 modular nodes.
+        SceneGraph migrated = ScenePresetMigration.MigrateV2ToV3(Sample().Graph, sources, routes);
         ScenePreset preset = new()
         {
             Id = "show-1",
             Title = "Live Show",
-            Graph = Sample().Graph,
+            Graph = migrated,
             Transport = new PresetTransport(Bpm: 128.5, BeatsPerBar: 4),
             MappingProfile = "APC40_Default",
-            Sources = sources,
-            Routes = routes,
             Banks =
             [
-                new PresetBank("bank_01", "Основной", Sample().Graph, sources, routes),
+                new PresetBank("bank_01", "Основной", migrated),
                 new PresetBank("bank_02", "Пустой", SceneGraph.Empty),
             ],
         };
@@ -395,17 +395,55 @@ public sealed class ScenePresetTests
         string json = ScenePresetSerializer.Serialize(preset);
         ScenePreset loaded = ScenePresetSerializer.Deserialize(json);
 
+        Assert.Equal(3, loaded.SchemaVersion);
         Assert.Equal("APC40_Default", loaded.MappingProfile);
         Assert.Equal(new PresetTransport(128.5, 4), loaded.Transport);
-        Assert.Equal(sources, loaded.Sources);
-        Assert.Equal(routes, loaded.Routes);
         Assert.Equal(2, loaded.Banks.Count);
         Assert.Equal("bank_01", loaded.Banks[0].Id);
         Assert.Equal("Основной", loaded.Banks[0].Title);
-        AssertGraphEqual(Sample().Graph, loaded.Banks[0].Graph);
-        Assert.Equal(sources, loaded.Banks[0].Sources);
-        Assert.Equal(routes, loaded.Banks[0].Routes);
+        AssertGraphEqual(migrated, loaded.Graph);
+        AssertGraphEqual(migrated, loaded.Banks[0].Graph);
+        Assert.Equal(2, loaded.Graph.ControlEdges.Count);
+        Assert.Equal("ctrl_sin_1", loaded.Graph.ControlEdges[0].FromInstanceId);
+        Assert.Equal("amount", loaded.Graph.ControlEdges[0].ToTargetId);
+        Assert.Equal("trigger", loaded.Graph.ControlEdges[1].FromPortId);
         Assert.Empty(loaded.Banks[1].Graph.Nodes);
+
+        // Also verify direct scene/2 JSON migration through Deserialize.
+        const string legacyV2 = """
+            {
+              "schema": "scene/2",
+              "schemaVersion": 2,
+              "id": "legacy",
+              "title": "Legacy",
+              "nodes": [
+                { "instanceId": "n_cam", "kind": "source", "effectId": "src.camera.1", "enabled": true },
+                { "instanceId": "n_fx", "kind": "effect", "effectId": "fx.rgb_shift", "enabled": true },
+                { "instanceId": "n_out", "kind": "output", "effectId": "core.output", "enabled": true }
+              ],
+              "edges": [
+                { "from": "n_cam", "to": "n_fx", "toPort": 0 },
+                { "from": "n_fx", "to": "n_out", "toPort": 0 }
+              ],
+              "sources": [
+                { "id": "s1", "kind": "Lfo", "title": "Sin", "shape": "Sine", "rateHz": 2, "tempoSynced": true }
+              ],
+              "routes": [
+                { "sourceId": "s1", "target": "n_fx/amount", "component": 0, "depth": 0.6, "bipolar": false }
+              ]
+            }
+            """;
+        ScenePreset migratedFromDisk = ScenePresetSerializer.Deserialize(legacyV2);
+        Assert.Equal(3, migratedFromDisk.SchemaVersion);
+        Assert.Empty(migratedFromDisk.Sources);
+        Assert.Empty(migratedFromDisk.Routes);
+        SceneNode sineNode = Assert.Single(migratedFromDisk.Graph.Nodes, n => n.Kind == NodeKind.ControlSource);
+        Assert.Equal(ControlNodeCatalog.SineId, sineNode.EffectId);
+        ControlEdge migratedEdge = Assert.Single(migratedFromDisk.Graph.ControlEdges);
+        Assert.Equal(sineNode.InstanceId, migratedEdge.FromInstanceId);
+        Assert.Equal("n_fx", migratedEdge.ToInstanceId);
+        Assert.Equal("amount", migratedEdge.ToTargetId);
+        Assert.Equal(0.6f, migratedEdge.Amount);
     }
 
     [Fact]
@@ -543,6 +581,10 @@ public sealed class ScenePresetTests
         Assert.Equal(expected.Edges.Count, actual.Edges.Count);
         for (int i = 0; i < expected.Edges.Count; i++)
             Assert.Equal(expected.Edges[i], actual.Edges[i]);
+
+        Assert.Equal(expected.ControlEdges.Count, actual.ControlEdges.Count);
+        for (int i = 0; i < expected.ControlEdges.Count; i++)
+            Assert.Equal(expected.ControlEdges[i], actual.ControlEdges[i]);
     }
 
     private static JsonElement NodeElement(string json, string instanceId)

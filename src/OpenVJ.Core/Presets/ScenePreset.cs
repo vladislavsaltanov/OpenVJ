@@ -10,10 +10,16 @@ namespace OpenVJ.Core.Presets;
 public sealed class ScenePreset
 {
     /// <summary>Wire schema of this build; the numeric part is <see cref="CurrentSchemaVersion"/>.</summary>
-    public const string SchemaId = "scene/2";
+    public const string SchemaId = "scene/3";
 
-    /// <summary>Only <c>schemaVersion</c> this build reads and writes.</summary>
-    public const int CurrentSchemaVersion = 2;
+    /// <summary>Only <c>schemaVersion</c> this build writes.</summary>
+    public const int CurrentSchemaVersion = 3;
+
+    /// <summary>Legacy wire schema automatically migrated to <see cref="SchemaId"/> on load.</summary>
+    public const string LegacySchemaId = "scene/2";
+
+    /// <summary>Supported legacy <c>schemaVersion</c>.</summary>
+    public const int LegacySchemaVersion = 2;
 
     /// <summary>Stable bank id; also the file stem the UI saves under.</summary>
     public string Id { get; init; } = string.Empty;

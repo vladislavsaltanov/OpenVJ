@@ -187,4 +187,57 @@ public sealed class SceneGraphTests
         Assert.DoesNotContain("dead", error.CyclePath);
         Assert.True(error.CyclePath.Count >= 2);
     }
+
+    [Fact]
+    public void ControlNodesAndEdges_ValidateDomainsPortsAndCycles()
+    {
+        SceneGraph valid = SceneGraph.Create(
+            [
+                new SceneNode("c_in", NodeKind.ControlSource, ControlNodeCatalog.AudioInId, true, SceneNode.EmptyParams),
+                new SceneNode("c_react", NodeKind.ControlProcessor, ControlNodeCatalog.AudioReactId, true, SceneNode.EmptyParams),
+                new SceneNode("c_lfo", NodeKind.ControlSource, ControlNodeCatalog.SineId, true, SceneNode.EmptyParams),
+                SceneFixtures.Source("s", "src.camera.1"),
+                SceneFixtures.Effect("e", "fx.glitch"),
+                SceneFixtures.Output("out"),
+            ],
+            [SceneFixtures.Edge("s", "e"), SceneFixtures.Edge("e", "out")],
+            [
+                new ControlEdge("c_in", "spectrum", "c_react", "spectrum", Amount: 1f, Bipolar: false),
+                new ControlEdge("c_react", "envelope", "e", "amount", Amount: 0.4f),
+                new ControlEdge("c_lfo", "value", "e", "amount", Amount: 0.2f), // multi-route fan-in on same param is valid
+            ]);
+        Assert.Equal(3, valid.ControlEdges.Count);
+
+        // Incompatible port domains: Scalar cannot feed Spectrum; Spectrum cannot feed an effect parameter.
+        Assert.Throws<SceneValidationException>(() => SceneGraph.Create(
+            valid.Nodes,
+            valid.Edges,
+            [new ControlEdge("c_lfo", "value", "c_react", "spectrum")]));
+
+        Assert.Throws<SceneValidationException>(() => SceneGraph.Create(
+            valid.Nodes,
+            valid.Edges,
+            [new ControlEdge("c_in", "spectrum", "e", "amount")]));
+
+        // Control cycle must fail with CyclePath.
+        SceneValidationException cycleErr = Assert.Throws<SceneValidationException>(() => SceneGraph.Create(
+            [
+                new SceneNode("m1", NodeKind.ControlProcessor, ControlNodeCatalog.MathId, true, SceneNode.EmptyParams),
+                new SceneNode("m2", NodeKind.ControlProcessor, ControlNodeCatalog.MathId, true, SceneNode.EmptyParams),
+            ],
+            Array.Empty<SceneEdge>(),
+            [
+                new ControlEdge("m1", "out", "m2", "a"),
+                new ControlEdge("m2", "out", "m1", "a"),
+            ]));
+        Assert.Equal(2, cycleErr.CyclePath.Count);
+
+        // Video edge into/from a control node is rejected.
+        Assert.Throws<SceneValidationException>(() => SceneGraph.Create(
+            [
+                new SceneNode("c_lfo", NodeKind.ControlSource, ControlNodeCatalog.SineId, true, SceneNode.EmptyParams),
+                SceneFixtures.Output("out"),
+            ],
+            [SceneFixtures.Edge("c_lfo", "out")]));
+    }
 }

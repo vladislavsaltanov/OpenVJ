@@ -9,34 +9,48 @@ public sealed class SceneGraph
     /// <summary><c>core.merge</c> accepts four input ports (spec §7.1: "2..4 входных потока").</summary>
     internal const int MergePortCount = 4;
 
-    private SceneGraph(SceneNode[] nodes, SceneEdge[] edges)
+    private SceneGraph(SceneNode[] nodes, SceneEdge[] edges, ControlEdge[] controlEdges)
     {
         Nodes = nodes;
         Edges = edges;
+        ControlEdges = controlEdges;
     }
 
     /// <summary>Legal empty scene: a bank slot with nothing wired yet.</summary>
-    public static SceneGraph Empty { get; } = new(Array.Empty<SceneNode>(), Array.Empty<SceneEdge>());
+    public static SceneGraph Empty { get; } = new(
+        Array.Empty<SceneNode>(), Array.Empty<SceneEdge>(), Array.Empty<ControlEdge>());
 
     public IReadOnlyList<SceneNode> Nodes { get; }
 
     public IReadOnlyList<SceneEdge> Edges { get; }
 
+    /// <summary>Control-domain cables routing signals/spectrum into control inputs or node parameters.</summary>
+    public IReadOnlyList<ControlEdge> ControlEdges { get; }
+
     /// <summary>[Query] Number of input ports a node kind accepts; graph port indices are <c>0 .. count - 1</c>.</summary>
     internal static int PortCountOf(NodeKind kind) => kind == NodeKind.Merge ? MergePortCount : 1;
 
     /// <summary>
-    /// [Query] Builds a graph or throws <see cref="SceneValidationException"/>: unique instance ids, existing
-    /// edge endpoints, ports in range, one edge per port, no cycle. A scene without an output node is legal
-    /// here — the compiler rejects it, because only the compiler knows what "presentable" means.
+    /// [Query] Builds a graph with video edges only; control edges default to empty.
     /// </summary>
     public static SceneGraph Create(IEnumerable<SceneNode> nodes, IEnumerable<SceneEdge> edges)
+        => Create(nodes, edges, Array.Empty<ControlEdge>());
+
+    /// <summary>
+    /// [Query] Builds a validated video + control graph or throws <see cref="SceneValidationException"/>: unique
+    /// instance ids, existing endpoints, domain-compatible ports, one cable per input port, and no cycles.
+    /// </summary>
+    public static SceneGraph Create(
+        IEnumerable<SceneNode> nodes,
+        IEnumerable<SceneEdge> edges,
+        IEnumerable<ControlEdge>? controlEdges)
     {
         ArgumentNullException.ThrowIfNull(nodes);
         ArgumentNullException.ThrowIfNull(edges);
 
         SceneNode[] nodeArray = nodes.ToArray();
         SceneEdge[] edgeArray = edges.ToArray();
+        ControlEdge[] controlArray = controlEdges is null ? Array.Empty<ControlEdge>() : controlEdges.ToArray();
 
         Dictionary<string, int> indexById = new(nodeArray.Length, StringComparer.Ordinal);
         for (int i = 0; i < nodeArray.Length; i++)
@@ -112,13 +126,124 @@ public sealed class SceneGraph
         {
             int from = indexById[edgeArray[e].FromInstanceId];
             int to = indexById[edgeArray[e].ToInstanceId];
-            if (nodeArray[from].Kind == NodeKind.Output)
-                throw new SceneValidationException($"output node '{edgeArray[e].FromInstanceId}' cannot produce edges");
-            if (nodeArray[to].Kind == NodeKind.Source)
-                throw new SceneValidationException($"source node '{edgeArray[e].ToInstanceId}' cannot accept input edges");
+            if (nodeArray[from].Kind == NodeKind.Output || nodeArray[from].Kind.IsControl())
+                throw new SceneValidationException($"node '{edgeArray[e].FromInstanceId}' cannot produce video edges");
+            if (nodeArray[to].Kind == NodeKind.Source || nodeArray[to].Kind.IsControl())
+                throw new SceneValidationException($"node '{edgeArray[e].ToInstanceId}' cannot accept video edges");
         }
 
-        return new SceneGraph(nodeArray, edgeArray);
+        ValidateControlEdges(nodeArray, indexById, controlArray);
+
+        return new SceneGraph(nodeArray, edgeArray, controlArray);
+    }
+
+    private static void ValidateControlEdges(
+        SceneNode[] nodeArray,
+        Dictionary<string, int> indexById,
+        ControlEdge[] controlArray)
+    {
+        if (controlArray.Length == 0)
+            return;
+
+        List<int>[] outgoing = new List<int>[nodeArray.Length];
+        int[] inDegree = new int[nodeArray.Length];
+        for (int i = 0; i < outgoing.Length; i++)
+            outgoing[i] = new List<int>();
+
+        HashSet<(int Node, string Port)> wiredSignalPorts = new(controlArray.Length);
+        for (int e = 0; e < controlArray.Length; e++)
+        {
+            ControlEdge edge = controlArray[e];
+            if (edge is null)
+                throw new SceneValidationException($"control edge {e} is null");
+            if (!indexById.TryGetValue(edge.FromInstanceId, out int from))
+                throw new SceneValidationException($"control edge {e} starts at unknown node '{edge.FromInstanceId}'");
+            if (!indexById.TryGetValue(edge.ToInstanceId, out int to))
+                throw new SceneValidationException($"control edge {e} ends at unknown node '{edge.ToInstanceId}'");
+            if (string.IsNullOrEmpty(edge.FromPortId))
+                throw new SceneValidationException($"control edge {e} has an empty FromPortId");
+            if (string.IsNullOrEmpty(edge.ToTargetId))
+                throw new SceneValidationException($"control edge {e} has an empty ToTargetId");
+            if (edge.TargetComponent is < 0 or > 3)
+                throw new SceneValidationException($"control edge {e} TargetComponent {edge.TargetComponent} must be 0..3");
+            if (!float.IsFinite(edge.Amount) || !float.IsFinite(edge.Offset)
+                || !float.IsFinite(edge.RangeMin) || !float.IsFinite(edge.RangeMax))
+                throw new SceneValidationException($"control edge {e} carries a non-finite scaling value");
+
+            SceneNode fromNode = nodeArray[from];
+            SceneNode toNode = nodeArray[to];
+            if (!fromNode.Kind.IsControl())
+                throw new SceneValidationException($"video node '{edge.FromInstanceId}' cannot produce control edges");
+            if (toNode.Kind is NodeKind.Source or NodeKind.Output)
+                throw new SceneValidationException($"node '{edge.ToInstanceId}' cannot accept control edges");
+
+            PortKind fromPortKind = PortKind.Scalar;
+            if (ControlNodeCatalog.TryGet(fromNode.EffectId, out ControlNodeDescriptor? fromDesc))
+            {
+                ControlPortDescriptor? outPort = fromDesc.FindOutput(edge.FromPortId);
+                if (outPort is null)
+                {
+                    throw new SceneValidationException(
+                        $"node '{edge.FromInstanceId}' ({fromNode.EffectId}) has no output port '{edge.FromPortId}'");
+                }
+                fromPortKind = outPort.Kind;
+            }
+
+            bool targetedSignalPort = false;
+            if (toNode.Kind.IsControl() && ControlNodeCatalog.TryGet(toNode.EffectId, out ControlNodeDescriptor? toDesc))
+            {
+                if (toDesc.FindInput(edge.ToTargetId) is { } inPort)
+                {
+                    targetedSignalPort = true;
+                    if (!ControlNodeCatalog.ArePortsCompatible(fromPortKind, inPort.Kind))
+                    {
+                        throw new SceneValidationException(
+                            $"incompatible port domains: '{edge.FromInstanceId}.{edge.FromPortId}' ({fromPortKind}) -> '{edge.ToInstanceId}.{edge.ToTargetId}' ({inPort.Kind})");
+                    }
+                    if (!wiredSignalPorts.Add((to, edge.ToTargetId)))
+                    {
+                        throw new SceneValidationException(
+                            $"control input '{edge.ToTargetId}' of node '{edge.ToInstanceId}' is already wired");
+                    }
+                }
+            }
+
+            if (!targetedSignalPort && fromPortKind == PortKind.Spectrum)
+            {
+                throw new SceneValidationException(
+                    $"spectrum output '{edge.FromInstanceId}.{edge.FromPortId}' cannot modulate parameter '{edge.ToInstanceId}.{edge.ToTargetId}'");
+            }
+
+            outgoing[from].Add(to);
+            inDegree[to]++;
+        }
+
+        int[] remaining = (int[])inDegree.Clone();
+        Queue<int> ready = new();
+        for (int i = 0; i < remaining.Length; i++)
+        {
+            if (remaining[i] == 0)
+                ready.Enqueue(i);
+        }
+
+        int visited = 0;
+        while (ready.Count > 0)
+        {
+            int node = ready.Dequeue();
+            visited++;
+            foreach (int next in outgoing[node])
+            {
+                if (--remaining[next] == 0)
+                    ready.Enqueue(next);
+            }
+        }
+
+        if (visited != nodeArray.Length)
+        {
+            IReadOnlyList<string> cycle = FindCycle(nodeArray, outgoing, remaining);
+            string path = cycle.Count > 0 ? string.Join(" -> ", cycle) + " -> " + cycle[0] : "unresolved";
+            throw new SceneValidationException($"the control graph has a cycle: {path}", cycle);
+        }
     }
 
     /// <summary>

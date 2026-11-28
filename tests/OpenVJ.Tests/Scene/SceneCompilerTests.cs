@@ -216,4 +216,29 @@ public sealed class SceneCompilerTests
 
         Assert.NotEqual(plan.Steps[0].OutputSlot, plan.Steps[1].OutputSlot);
     }
+
+    [Fact]
+    public void ControlNodes_OccupyNoTextureSlots()
+    {
+        SceneCompiler compiler = SceneFixtures.Compiler(new FakeEffect("fx.glitch"));
+        SceneGraph graph = SceneGraph.Create(
+            [
+                new SceneNode("c_lfo", NodeKind.ControlSource, ControlNodeCatalog.SineId, true, SceneNode.EmptyParams),
+                new SceneNode("c_math", NodeKind.ControlProcessor, ControlNodeCatalog.MathId, true, SceneNode.EmptyParams),
+                SceneFixtures.Source("s", "src.camera.1"),
+                SceneFixtures.Effect("e", "fx.glitch"),
+                SceneFixtures.Output("out"),
+            ],
+            [SceneFixtures.Edge("s", "e"), SceneFixtures.Edge("e", "out")],
+            [
+                new ControlEdge("c_lfo", "value", "c_math", "a"),
+                new ControlEdge("c_math", "out", "e", "amount"),
+            ]);
+
+        ExecutionPlan plan = compiler.Compile(graph);
+
+        Assert.Equal(-1, plan.Steps.Single(s => s.InstanceId == "c_lfo").OutputSlot);
+        Assert.Equal(-1, plan.Steps.Single(s => s.InstanceId == "c_math").OutputSlot);
+        Assert.Equal(2, plan.SlotCount);
+    }
 }

@@ -46,13 +46,15 @@ public sealed class SceneCompiler
         for (int i = 0; i < count; i++)
             indexById[nodes[i].InstanceId] = i;
 
-        // An unknown effect id is a scene error, reported here (between frames) instead of silently bypassing
-        // a node the user believes is running.
+        // An unknown effect/control id is a scene error, reported here (between frames) instead of silently
+        // bypassing a node the user believes is running.
         for (int i = 0; i < count; i++)
         {
             SceneNode node = nodes[i];
             if (node.Kind == NodeKind.Effect && !Registry.TryGet(node.EffectId, out _))
                 throw new SceneValidationException($"node '{node.InstanceId}' uses unknown effect '{node.EffectId}'");
+            if (node.Kind.IsControl() && !ControlNodeCatalog.TryGet(node.EffectId, out _))
+                throw new SceneValidationException($"node '{node.InstanceId}' uses unknown control type '{node.EffectId}'");
         }
 
         int[] order = TopologicalOrder(graph, indexById);
@@ -183,8 +185,8 @@ public sealed class SceneCompiler
         for (int step = 0; step < count; step++)
         {
             NodeKind kind = nodes[order[step]].Kind;
-            if (kind == NodeKind.Output)
-                continue; // the terminal node produces no texture: its input slot is the graph output
+            if (kind == NodeKind.Output || kind.IsControl())
+                continue; // output and control nodes produce no GPU texture slot
 
             if (kind == NodeKind.Source)
             {

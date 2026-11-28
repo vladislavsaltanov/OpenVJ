@@ -98,16 +98,21 @@ public static class ScenePresetSerializer
         if (root.ValueKind != JsonValueKind.Object)
             throw new ScenePresetException("the preset root must be a JSON object");
 
-        RequireSchema(root);
-        int schemaVersion = RequireSchemaVersion(root);
+        RequireSchema(root, out string schema);
+        int schemaVersion = RequireSchemaVersion(root, schema);
+        bool isLegacyV2 = string.Equals(schema, ScenePreset.LegacySchemaId, StringComparison.Ordinal);
         string? mappingProfile = OptionalString(root, "mappingProfile");
         PresetTransport? transport = ReadTransport(root);
-        PresetBank[] banks = ReadBanks(root);
+        PresetBank[] banks = ReadBanks(root, isLegacyV2);
 
         SceneGraph graph;
+        ModSource[] sources = ReadSources(root, "the preset");
+        ModRoute[] routes = ReadRoutes(root, "the preset");
         if (root.TryGetProperty("nodes", out _) || root.TryGetProperty("edges", out _) || banks.Length == 0)
         {
             graph = ReadValidatedGraph(root, "the preset");
+            if (isLegacyV2)
+                graph = ScenePresetMigration.MigrateV2ToV3(graph, sources, routes);
         }
         else
         {
@@ -115,18 +120,15 @@ public static class ScenePresetSerializer
             graph = banks[0].Graph;
         }
 
-        ModSource[] sources = ReadSources(root, "the preset");
-        ModRoute[] routes = ReadRoutes(root, "the preset");
-
         return new ScenePreset
         {
             Id = OptionalString(root, "id") ?? string.Empty,
             Title = OptionalString(root, "title") ?? string.Empty,
-            SchemaVersion = schemaVersion,
+            SchemaVersion = ScenePreset.CurrentSchemaVersion,
             Graph = graph,
             Banks = banks,
-            Sources = sources,
-            Routes = routes,
+            Sources = isLegacyV2 ? Array.Empty<ModSource>() : sources,
+            Routes = isLegacyV2 ? Array.Empty<ModRoute>() : routes,
             Transport = transport,
             MappingProfile = mappingProfile,
         };
@@ -164,35 +166,41 @@ public static class ScenePresetSerializer
         }
     }
 
-    private static void RequireSchema(JsonElement root)
+    private static void RequireSchema(JsonElement root, out string actual)
     {
         if (!root.TryGetProperty("schema", out JsonElement schema) || schema.ValueKind != JsonValueKind.String)
         {
             throw new ScenePresetException(
-                $"the preset has no 'schema' string; this build reads '{ScenePreset.SchemaId}'");
+                $"the preset has no 'schema' string; this build reads '{ScenePreset.SchemaId}' or '{ScenePreset.LegacySchemaId}'");
         }
 
-        string actual = schema.GetString() ?? string.Empty;
-        if (!string.Equals(actual, ScenePreset.SchemaId, StringComparison.Ordinal))
-            throw new ScenePresetException($"unsupported schema '{actual}'; only '{ScenePreset.SchemaId}' is supported");
+        actual = schema.GetString() ?? string.Empty;
+        if (!string.Equals(actual, ScenePreset.SchemaId, StringComparison.Ordinal)
+            && !string.Equals(actual, ScenePreset.LegacySchemaId, StringComparison.Ordinal))
+        {
+            throw new ScenePresetException(
+                $"unsupported schema '{actual}'; only '{ScenePreset.SchemaId}' (or legacy '{ScenePreset.LegacySchemaId}') is supported");
+        }
     }
 
-    private static int RequireSchemaVersion(JsonElement root)
+    private static int RequireSchemaVersion(JsonElement root, string schema)
     {
+        int expected = string.Equals(schema, ScenePreset.LegacySchemaId, StringComparison.Ordinal)
+            ? ScenePreset.LegacySchemaVersion
+            : ScenePreset.CurrentSchemaVersion;
+
         if (!root.TryGetProperty("schemaVersion", out JsonElement version)
             || version.ValueKind != JsonValueKind.Number
             || !version.TryGetInt32(out int value))
         {
             throw new ScenePresetException(
-                $"the preset has no integer 'schemaVersion'; this build reads schemaVersion " +
-                $"{ScenePreset.CurrentSchemaVersion} ('{ScenePreset.SchemaId}')");
+                $"the preset has no integer 'schemaVersion'; '{schema}' expects schemaVersion {expected}");
         }
 
-        if (value != ScenePreset.CurrentSchemaVersion)
+        if (value != expected)
         {
             throw new ScenePresetException(
-                $"unsupported schemaVersion {value}; this build reads schemaVersion " +
-                $"{ScenePreset.CurrentSchemaVersion} ('{ScenePreset.SchemaId}')");
+                $"unsupported schemaVersion {value} for '{schema}'; expected schemaVersion {expected}");
         }
 
         return value;
@@ -202,10 +210,11 @@ public static class ScenePresetSerializer
     {
         SceneNode[] nodes = ReadNodes(container, owner);
         SceneEdge[] edges = ReadEdges(container, owner);
+        ControlEdge[] controlEdges = ReadControlEdges(container, owner);
 
         try
         {
-            return SceneGraph.Create(nodes, edges);
+            return SceneGraph.Create(nodes, edges, controlEdges);
         }
         catch (SceneValidationException ex)
         {
@@ -388,7 +397,46 @@ public static class ScenePresetSerializer
         return new PresetTransport(bpm, beatsPerBar);
     }
 
-    private static PresetBank[] ReadBanks(JsonElement root)
+    private static ControlEdge[] ReadControlEdges(JsonElement container, string owner)
+    {
+        if (!container.TryGetProperty("controlEdges", out JsonElement edges))
+            return Array.Empty<ControlEdge>();
+        if (edges.ValueKind != JsonValueKind.Array)
+            throw new ScenePresetException($"{owner} 'controlEdges' must be an array");
+
+        ControlEdge[] result = new ControlEdge[edges.GetArrayLength()];
+        int index = 0;
+        foreach (JsonElement element in edges.EnumerateArray())
+        {
+            if (element.ValueKind != JsonValueKind.Object)
+                throw new ScenePresetException($"{owner} controlEdge {index} is not a JSON object");
+
+            string edgeOwner = $"{owner} controlEdge {index}";
+            string from = RequiredString(element, "from", edgeOwner);
+            string fromPort = RequiredString(element, "fromPort", edgeOwner);
+            string to = RequiredString(element, "to", edgeOwner);
+            string toTarget = RequiredString(element, "toTarget", edgeOwner);
+            int component = OptionalInt(element, "component", edgeOwner) ?? 0;
+            if (component is < 0 or > 3)
+                throw new ScenePresetException($"{edgeOwner} 'component' must be 0..3");
+
+            float amount = OptionalFloat(element, "amount", edgeOwner) ?? 0.5f;
+            float offset = OptionalFloat(element, "offset", edgeOwner) ?? 0f;
+            float rangeMin = OptionalFloat(element, "rangeMin", edgeOwner) ?? 0f;
+            float rangeMax = OptionalFloat(element, "rangeMax", edgeOwner) ?? 1f;
+            ModCurve curve = OptionalEnum(element, "curve", ModCurve.Linear, edgeOwner);
+            bool bipolar = OptionalBool(element, "bipolar", true, edgeOwner);
+            bool bypass = OptionalBool(element, "bypass", false, edgeOwner);
+
+            result[index] = new ControlEdge(
+                from, fromPort, to, toTarget, component, amount, offset, rangeMin, rangeMax, curve, bipolar, bypass);
+            index++;
+        }
+
+        return result;
+    }
+
+    private static PresetBank[] ReadBanks(JsonElement root, bool isLegacyV2)
     {
         if (!root.TryGetProperty("banks", out JsonElement banks))
             return Array.Empty<PresetBank>();
@@ -408,6 +456,12 @@ public static class ScenePresetSerializer
             SceneGraph graph = ReadValidatedGraph(element, owner);
             ModSource[] sources = ReadSources(element, owner);
             ModRoute[] routes = ReadRoutes(element, owner);
+            if (isLegacyV2)
+            {
+                graph = ScenePresetMigration.MigrateV2ToV3(graph, sources, routes);
+                sources = Array.Empty<ModSource>();
+                routes = Array.Empty<ModRoute>();
+            }
             result[index] = new PresetBank(id, title, graph, sources, routes);
             index++;
         }
@@ -581,6 +635,32 @@ public static class ScenePresetSerializer
         foreach (SceneEdge edge in graph.Edges)
             WriteEdge(writer, edge);
         writer.WriteEndArray();
+
+        if (graph.ControlEdges.Count > 0)
+        {
+            writer.WriteStartArray("controlEdges");
+            foreach (ControlEdge edge in graph.ControlEdges)
+                WriteControlEdge(writer, edge);
+            writer.WriteEndArray();
+        }
+    }
+
+    private static void WriteControlEdge(Utf8JsonWriter writer, ControlEdge edge)
+    {
+        writer.WriteStartObject();
+        writer.WriteString("from", edge.FromInstanceId);
+        writer.WriteString("fromPort", edge.FromPortId);
+        writer.WriteString("to", edge.ToInstanceId);
+        writer.WriteString("toTarget", edge.ToTargetId);
+        writer.WriteNumber("component", edge.TargetComponent);
+        writer.WriteNumber("amount", edge.Amount);
+        writer.WriteNumber("offset", edge.Offset);
+        writer.WriteNumber("rangeMin", edge.RangeMin);
+        writer.WriteNumber("rangeMax", edge.RangeMax);
+        writer.WriteString("curve", edge.Curve.ToString());
+        writer.WriteBoolean("bipolar", edge.Bipolar);
+        writer.WriteBoolean("bypass", edge.Bypass);
+        writer.WriteEndObject();
     }
 
     private static void WriteTransport(Utf8JsonWriter writer, PresetTransport transport)
@@ -742,6 +822,8 @@ public static class ScenePresetSerializer
         NodeKind.Effect => "effect",
         NodeKind.Merge => "merge",
         NodeKind.Output => "output",
+        NodeKind.ControlSource => "control_source",
+        NodeKind.ControlProcessor => "control_processor",
         _ => throw new ScenePresetException($"unknown node kind '{kind}'"),
     };
 
@@ -769,6 +851,18 @@ public static class ScenePresetSerializer
         if (Matches(text, "output"))
         {
             kind = NodeKind.Output;
+            return true;
+        }
+
+        if (Matches(text, "control_source") || Matches(text, "controlsource"))
+        {
+            kind = NodeKind.ControlSource;
+            return true;
+        }
+
+        if (Matches(text, "control_processor") || Matches(text, "controlprocessor"))
+        {
+            kind = NodeKind.ControlProcessor;
             return true;
         }
 

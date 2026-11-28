@@ -1,0 +1,310 @@
+using OpenVJ.Plugin.Contract;
+
+namespace OpenVJ.Core.Scene;
+
+/// <summary>Port declaration on a control-domain node.</summary>
+public sealed record ControlPortDescriptor(string Id, string Title, PortKind Kind);
+
+/// <summary>Authoritative metadata descriptor for one modular control node type (TZ §4).</summary>
+public sealed class ControlNodeDescriptor
+{
+    internal ControlNodeDescriptor(
+        string id,
+        string title,
+        NodeKind kind,
+        ControlPortDescriptor[] inputs,
+        ControlPortDescriptor[] outputs,
+        EffectParam[] parameters,
+        IReadOnlyDictionary<string, string[]> enumLabels)
+    {
+        Id = id;
+        Title = title;
+        Kind = kind;
+        Inputs = inputs;
+        Outputs = outputs;
+        Params = parameters;
+        EnumLabels = enumLabels;
+    }
+
+    public string Id { get; }
+
+    public string Title { get; }
+
+    public NodeKind Kind { get; }
+
+    public IReadOnlyList<ControlPortDescriptor> Inputs { get; }
+
+    public IReadOnlyList<ControlPortDescriptor> Outputs { get; }
+
+    public IReadOnlyList<EffectParam> Params { get; }
+
+    public IReadOnlyDictionary<string, string[]> EnumLabels { get; }
+
+    /// <summary>[Query] Input port matching <paramref name="portId"/>, or null when the id names a parameter or nothing.</summary>
+    public ControlPortDescriptor? FindInput(string portId)
+    {
+        for (int i = 0; i < Inputs.Count; i++)
+        {
+            if (string.Equals(Inputs[i].Id, portId, StringComparison.Ordinal))
+                return Inputs[i];
+        }
+
+        return null;
+    }
+
+    /// <summary>[Query] Output port matching <paramref name="portId"/>, or null when unknown.</summary>
+    public ControlPortDescriptor? FindOutput(string portId)
+    {
+        for (int i = 0; i < Outputs.Count; i++)
+        {
+            if (string.Equals(Outputs[i].Id, portId, StringComparison.Ordinal))
+                return Outputs[i];
+        }
+
+        return null;
+    }
+}
+
+/// <summary>
+/// Single source of truth for the built-in modular control nodes (TZ §4). Shared by <see cref="SceneGraph"/>
+/// validation, the zero-alloc evaluator in <c>OpenVJ.Control</c>, preset migration, and the UI inspector.
+/// </summary>
+public static class ControlNodeCatalog
+{
+    public const string AudioInId = "ctrl.audio_in";
+    public const string AudioReactId = "ctrl.audio_react";
+    public const string SineId = "ctrl.sine";
+    public const string RandomId = "ctrl.random";
+    public const string MidiInId = "ctrl.midi_in";
+    public const string MathId = "ctrl.math";
+    public const string MixId = "ctrl.mix";
+
+    private static readonly ControlNodeDescriptor[] AllDescriptors = BuildCatalog();
+    private static readonly Dictionary<string, ControlNodeDescriptor> ById = BuildLookup(AllDescriptors);
+
+    /// <summary>[Query] All built-in modular control nodes in menu order.</summary>
+    public static IReadOnlyList<ControlNodeDescriptor> All => AllDescriptors;
+
+    /// <summary>[Query] Resolves a control node descriptor by <c>EffectId</c>.</summary>
+    public static bool TryGet(string effectId, out ControlNodeDescriptor descriptor)
+    {
+        if (string.IsNullOrEmpty(effectId))
+        {
+            descriptor = null!;
+            return false;
+        }
+
+        return ById.TryGetValue(effectId, out descriptor!);
+    }
+
+    /// <summary>[Query] Default parameter overrides map for a newly created control node.</summary>
+    public static IReadOnlyDictionary<string, ParamValue> DefaultParamsFor(string effectId)
+    {
+        if (!TryGet(effectId, out ControlNodeDescriptor descriptor) || descriptor.Params.Count == 0)
+            return SceneNode.EmptyParams;
+
+        Dictionary<string, ParamValue> defaults = new(descriptor.Params.Count, StringComparer.Ordinal);
+        for (int i = 0; i < descriptor.Params.Count; i++)
+        {
+            EffectParam param = descriptor.Params[i];
+            defaults[param.Id] = ParamLayout.ToParamValue(param.Default);
+        }
+
+        return defaults;
+    }
+
+    /// <summary>[Query] True when <paramref name="fromKind"/> can legally feed <paramref name="toKind"/>.</summary>
+    public static bool ArePortsCompatible(PortKind fromKind, PortKind toKind)
+    {
+        if (fromKind == PortKind.Video || toKind == PortKind.Video)
+            return fromKind == PortKind.Video && toKind == PortKind.Video;
+        if (fromKind == PortKind.Spectrum || toKind == PortKind.Spectrum)
+            return fromKind == PortKind.Spectrum && toKind == PortKind.Spectrum;
+
+        // Scalar and Trigger share the numeric signal bus (Trigger is 0/1; Scalar thresholds cleanly).
+        return true;
+    }
+
+    private static Dictionary<string, ControlNodeDescriptor> BuildLookup(ControlNodeDescriptor[] items)
+    {
+        Dictionary<string, ControlNodeDescriptor> map = new(items.Length, StringComparer.Ordinal);
+        for (int i = 0; i < items.Length; i++)
+            map[items[i].Id] = items[i];
+        return map;
+    }
+
+    private static ControlNodeDescriptor[] BuildCatalog()
+    {
+        return
+        [
+            new ControlNodeDescriptor(
+                AudioInId,
+                "Аудио вход",
+                NodeKind.ControlSource,
+                inputs: [],
+                outputs:
+                [
+                    new ControlPortDescriptor("spectrum", "Спектр", PortKind.Spectrum),
+                    new ControlPortDescriptor("level", "Уровень", PortKind.Scalar),
+                ],
+                parameters:
+                [
+                    new EffectParam("gain", ParamType.Float, "Усиление", 1f, 0f, 4f, 0.05f),
+                    new EffectParam("smooth", ParamType.Float, "Сглаживание", 0.25f, 0f, 0.95f, 0.01f),
+                ],
+                enumLabels: new Dictionary<string, string[]>(0)),
+
+            new ControlNodeDescriptor(
+                AudioReactId,
+                "Аудио реакция",
+                NodeKind.ControlProcessor,
+                inputs:
+                [
+                    new ControlPortDescriptor("spectrum", "Спектр", PortKind.Spectrum),
+                ],
+                outputs:
+                [
+                    new ControlPortDescriptor("envelope", "Огибающая", PortKind.Scalar),
+                    new ControlPortDescriptor("trigger", "Бит", PortKind.Trigger),
+                ],
+                parameters:
+                [
+                    new EffectParam("band", ParamType.Enum, "Полоса", 2, 0f, 4f, 1f),
+                    new EffectParam("threshold", ParamType.Float, "Порог", 0.15f, 0f, 0.95f, 0.01f),
+                    new EffectParam("attackMs", ParamType.Float, "Атака (мс)", 10f, 1f, 100f, 1f),
+                    new EffectParam("releaseMs", ParamType.Float, "Спад (мс)", 180f, 20f, 1000f, 5f),
+                ],
+                enumLabels: new Dictionary<string, string[]>(StringComparer.Ordinal)
+                {
+                    ["band"] = ["All", "Sub", "Bass", "Mid", "High"],
+                }),
+
+            new ControlNodeDescriptor(
+                SineId,
+                "Синус / LFO",
+                NodeKind.ControlSource,
+                inputs:
+                [
+                    new ControlPortDescriptor("rateMod", "Частота", PortKind.Scalar),
+                    new ControlPortDescriptor("reset", "Сброс", PortKind.Trigger),
+                ],
+                outputs:
+                [
+                    new ControlPortDescriptor("value", "Значение", PortKind.Scalar),
+                ],
+                parameters:
+                [
+                    new EffectParam("shape", ParamType.Enum, "Форма", 0, 0f, 4f, 1f),
+                    new EffectParam("rateHz", ParamType.Float, "Частота", 0.5f, 0.05f, 16f, 0.05f),
+                    new EffectParam("tempoSynced", ParamType.Toggle, "Sync BPM", true),
+                    new EffectParam("phase", ParamType.Float, "Фаза", 0f, 0f, 1f, 0.01f),
+                    new EffectParam("bipolar", ParamType.Toggle, "Bipolar (-1..1)", false),
+                ],
+                enumLabels: new Dictionary<string, string[]>(StringComparer.Ordinal)
+                {
+                    ["shape"] = ["Sine", "Triangle", "Saw", "Square", "Noise"],
+                }),
+
+            new ControlNodeDescriptor(
+                RandomId,
+                "Шум / Random",
+                NodeKind.ControlSource,
+                inputs:
+                [
+                    new ControlPortDescriptor("clock", "Клок", PortKind.Trigger),
+                ],
+                outputs:
+                [
+                    new ControlPortDescriptor("value", "Значение", PortKind.Scalar),
+                ],
+                parameters:
+                [
+                    new EffectParam("mode", ParamType.Enum, "Режим", 0, 0f, 2f, 1f),
+                    new EffectParam("rateHz", ParamType.Float, "Частота", 1f, 0.05f, 16f, 0.05f),
+                    new EffectParam("tempoSynced", ParamType.Toggle, "Sync BPM", false),
+                    new EffectParam("seed", ParamType.Float, "Seed", 1f, 0f, 999f, 1f),
+                ],
+                enumLabels: new Dictionary<string, string[]>(StringComparer.Ordinal)
+                {
+                    ["mode"] = ["Hold", "Smooth", "Trigger"],
+                }),
+
+            new ControlNodeDescriptor(
+                MidiInId,
+                "MIDI вход",
+                NodeKind.ControlSource,
+                inputs: [],
+                outputs:
+                [
+                    new ControlPortDescriptor("value", "Значение", PortKind.Scalar),
+                    new ControlPortDescriptor("gate", "Gate", PortKind.Trigger),
+                ],
+                parameters:
+                [
+                    new EffectParam("channel", ParamType.Float, "Канал (0=Все)", 0f, 0f, 16f, 1f),
+                    new EffectParam("controller", ParamType.Float, "CC / Нота", 74f, 0f, 127f, 1f),
+                    new EffectParam("mode", ParamType.Enum, "Режим", 0, 0f, 4f, 1f),
+                    new EffectParam("softTakeover", ParamType.Toggle, "Soft-Takeover", true),
+                ],
+                enumLabels: new Dictionary<string, string[]>(StringComparer.Ordinal)
+                {
+                    ["mode"] = ["Continuous", "NoteGate", "NoteVelocity", "Toggle", "Trigger"],
+                }),
+
+            new ControlNodeDescriptor(
+                MathId,
+                "Математика",
+                NodeKind.ControlProcessor,
+                inputs:
+                [
+                    new ControlPortDescriptor("a", "A", PortKind.Scalar),
+                    new ControlPortDescriptor("b", "B", PortKind.Scalar),
+                ],
+                outputs:
+                [
+                    new ControlPortDescriptor("out", "Выход", PortKind.Scalar),
+                ],
+                parameters:
+                [
+                    new EffectParam("op", ParamType.Enum, "Операция", 0, 0f, 7f, 1f),
+                    new EffectParam("inMin", ParamType.Float, "In Min", 0f, -4f, 4f, 0.05f),
+                    new EffectParam("inMax", ParamType.Float, "In Max", 1f, -4f, 4f, 0.05f),
+                    new EffectParam("outMin", ParamType.Float, "Out Min", 0f, -4f, 4f, 0.05f),
+                    new EffectParam("outMax", ParamType.Float, "Out Max", 1f, -4f, 4f, 0.05f),
+                    new EffectParam("constB", ParamType.Float, "B (фикс.)", 1f, -4f, 4f, 0.05f),
+                ],
+                enumLabels: new Dictionary<string, string[]>(StringComparer.Ordinal)
+                {
+                    ["op"] = ["Multiply", "Add", "Subtract", "Min", "Max", "Remap", "Invert", "Clamp"],
+                }),
+
+            new ControlNodeDescriptor(
+                MixId,
+                "Смеситель сигналов",
+                NodeKind.ControlProcessor,
+                inputs:
+                [
+                    new ControlPortDescriptor("in0", "In 1", PortKind.Scalar),
+                    new ControlPortDescriptor("in1", "In 2", PortKind.Scalar),
+                    new ControlPortDescriptor("in2", "In 3", PortKind.Scalar),
+                    new ControlPortDescriptor("in3", "In 4", PortKind.Scalar),
+                ],
+                outputs:
+                [
+                    new ControlPortDescriptor("out", "Выход", PortKind.Scalar),
+                ],
+                parameters:
+                [
+                    new EffectParam("mode", ParamType.Enum, "Режим", 0, 0f, 3f, 1f),
+                    new EffectParam("weight0", ParamType.Float, "Вес 1", 1f, -2f, 2f, 0.05f),
+                    new EffectParam("weight1", ParamType.Float, "Вес 2", 1f, -2f, 2f, 0.05f),
+                    new EffectParam("weight2", ParamType.Float, "Вес 3", 1f, -2f, 2f, 0.05f),
+                    new EffectParam("weight3", ParamType.Float, "Вес 4", 1f, -2f, 2f, 0.05f),
+                ],
+                enumLabels: new Dictionary<string, string[]>(StringComparer.Ordinal)
+                {
+                    ["mode"] = ["Sum", "Average", "Multiply", "Select"],
+                }),
+        ];
+    }
+}

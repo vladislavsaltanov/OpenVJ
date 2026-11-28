@@ -144,10 +144,12 @@ public sealed class GraphScheduler : IDisposable
                     ExecuteEffect(plan, current, step, ctx, render);
                     break;
                 case NodeKind.Merge:
-                    ExecuteMerge(plan, current, step, render, mergeInputs);
+                    ExecuteMerge(plan, current, step, ctx, render, mergeInputs);
                     break;
                 case NodeKind.Output:
-                    break; // nothing to draw: its input slot already is ExecutionPlan.TerminalSlot
+                case NodeKind.ControlSource:
+                case NodeKind.ControlProcessor:
+                    break; // output reads terminal slot; control nodes evaluate on the control plan before video passes
             }
         }
 
@@ -207,8 +209,8 @@ public sealed class GraphScheduler : IDisposable
         else
             render.Clear(output);
     }
-    private void ExecuteMerge(ExecutionPlan plan, in PlanStep step, int stepIndex, IRenderContext render,
-        Span<GpuTextureRef> inputs)
+    private void ExecuteMerge(ExecutionPlan plan, in PlanStep step, int stepIndex, in FrameContext ctx,
+        IRenderContext render, Span<GpuTextureRef> inputs)
     {
         int count = 0;
         for (int port = 0; port < step.InputSteps.Length && count < inputs.Length; port++)
@@ -233,7 +235,21 @@ public sealed class GraphScheduler : IDisposable
             return;
         }
 
-        ReadMergeParams(_runtimes[stepIndex].Params, out BlendMode blend, out float opacity, out bool swap);
+        BlendMode blend;
+        float opacity;
+        bool swap;
+        NodeRuntime runtime = _runtimes[stepIndex];
+        if (runtime.Layout is { } layout)
+        {
+            layout.Resolve(runtime.Params, in ctx, runtime.Buffer);
+            Modulator?.Modulate(step.NodeIndex, layout, runtime.Buffer, in ctx);
+            ReadMergeBuffer(layout, runtime.Buffer, out blend, out opacity, out swap);
+        }
+        else
+        {
+            ReadMergeParams(runtime.Params, out blend, out opacity, out swap);
+        }
+
         if (count == 0)
         {
             // A half-built cable in the UI must not stall the frame, and a rented slot still holds the last
@@ -243,6 +259,26 @@ public sealed class GraphScheduler : IDisposable
         }
 
         render.Merge(output, inputs[..count], blend, opacity, swap);
+    }
+
+    private static void ReadMergeBuffer(ParamLayout layout, ParamValue[] buffer,
+        out BlendMode blend, out float opacity, out bool swap)
+    {
+        blend = BlendMode.Normal;
+        opacity = 1f;
+        swap = false;
+
+        int blendIdx = layout.IndexOf("blendMode");
+        if ((uint)blendIdx < (uint)buffer.Length)
+            blend = (BlendMode)Math.Clamp((int)MathF.Round(buffer[blendIdx].X), 0, (int)BlendMode.AlphaOver);
+
+        int opacityIdx = layout.IndexOf("opacity");
+        if ((uint)opacityIdx < (uint)buffer.Length)
+            opacity = Math.Clamp(buffer[opacityIdx].X, 0f, 1f);
+
+        int swapIdx = layout.IndexOf("swapInputs");
+        if ((uint)swapIdx < (uint)buffer.Length)
+            swap = buffer[swapIdx].X >= 0.5f;
     }
 
     private static void ReadMergeParams(IReadOnlyDictionary<string, ParamValue>? overrides,
@@ -357,6 +393,11 @@ public sealed class GraphScheduler : IDisposable
             {
                 runtime.Instance = effect.Create(_compiler.Host);
                 runtime.Layout = new ParamLayout(effect.Params);
+                runtime.Buffer = runtime.Layout.CreateBuffer();
+            }
+            else if (current.Kind == NodeKind.Merge && _compiler.Registry.TryGet(current.EffectId, out IEffect mergeEffect))
+            {
+                runtime.Layout = new ParamLayout(mergeEffect.Params);
                 runtime.Buffer = runtime.Layout.CreateBuffer();
             }
 
