@@ -317,4 +317,6 @@ dotnet test OpenVJ.sln -c Release --no-build --nologo
 control graph требуют отдельного решения о том, как описывать engine-раздел).
 
 Проверка после исправлений: `dotnet build OpenVJ.sln` — 0 ошибок, 0 `NU1903`;
-`dotnet test OpenVJ.sln` — 496 passed, 0 failed.
+`dotnet test OpenVJ.sln` — 496 passed, 0 failed. Живой smoke-запуск (20 s,
+`OPENVJ_METRICS_STDOUT=1`, без камеры): асинхронная инициализация доходит до
+рендера, 144,0 fps, DirectML-маска 1481 Hz, SYN 720p fallback.
