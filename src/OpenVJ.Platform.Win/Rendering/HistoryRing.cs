@@ -1,4 +1,4 @@
-namespace OpenVJ.Desktop.Rendering;
+namespace OpenVJ.Platform.Win.Rendering;
 
 /// <summary>
 /// Pure index bookkeeping for the history ring (spec §6.2.4: sixteen frames, each one frame older). It owns no

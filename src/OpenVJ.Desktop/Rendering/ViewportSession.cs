@@ -17,8 +17,8 @@ using OpenVJ.Platform.Win.Decode;
 using OpenVJ.Platform.Win.Encode;
 using OpenVJ.Platform.Win.Audio;
 using OpenVJ.Platform.Win.Midi;
+using OpenVJ.Platform.Win.Rendering;
 using OpenVJ.Plugin.Contract;
-using Vortice.Direct3D11;
 
 namespace OpenVJ.Desktop.Rendering;
 
@@ -411,7 +411,7 @@ internal sealed class ViewportSession : IDisposable
 
                 if (_hardwareEncoder is { } hardwareEncoder)
                 {
-                    if (!hardwareEncoder.TryAcquireTarget(out int slot, out ID3D11Texture2D sharedTarget))
+                    if (!hardwareEncoder.TryAcquireTarget(out int slot, out var sharedTarget))
                         return; // the encoder is behind; newest wins
                     try
                     {

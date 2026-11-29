@@ -9,17 +9,13 @@
   </PropertyGroup>
 
   <!--
-    Imperative shell package set (step 2 §1). Vortice.DXGI arrives transitively via Vortice.Direct3D12.
-    SkiaSharp is pinned to the 4.157.x line: that is the current shipping line and the only one with a
-    Direct3D-12 GRContext backend (SkiaSharp.Direct3D.Vortice).
+    Imperative shell UI only: the D3D12/Skia renderer and its packages live in OpenVJ.Platform.Win
+    (platform-seams Task 2). ViewportSession still constructs the concrete types until Task 6 injects IPlatformRig.
   -->
   <ItemGroup>
     <PackageReference Include="Avalonia" Version="12.0.5" />
     <PackageReference Include="Avalonia.Desktop" Version="12.0.5" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="12.0.5" />
-    <PackageReference Include="SkiaSharp" Version="4.157.0" />
-    <PackageReference Include="SkiaSharp.Direct3D.Vortice" Version="4.157.0" />
-    <PackageReference Include="Vortice.Direct3D12" Version="3.8.3" />
   </ItemGroup>
 
   <ItemGroup>

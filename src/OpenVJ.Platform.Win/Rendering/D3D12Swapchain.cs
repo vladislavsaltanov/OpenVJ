@@ -6,7 +6,7 @@ using Vortice.Direct3D;
 using Vortice.Direct3D12;
 using Vortice.DXGI;
 
-namespace OpenVJ.Desktop.Rendering;
+namespace OpenVJ.Platform.Win.Rendering;
 
 /*
  * Verified API surface (SkiaSharp 4.157.0 + SkiaSharp.Direct3D.Vortice 4.157.0, net10.0; reflection probe
@@ -31,7 +31,7 @@ namespace OpenVJ.Desktop.Rendering;
 /// Flip-model DXGI swapchain over a child HWND plus the D3D12 device/queue pair Skia renders with.
 /// Owns the per-buffer frame fence that stops the CPU from reusing a back buffer the GPU still reads.
 /// </summary>
-internal sealed class D3D12Swapchain : IDisposable, IRenderHost
+public sealed class D3D12Swapchain : IDisposable, IRenderHost
 {
     /// <summary>DXGI_FORMAT_R8G8B8A8_UNORM: matches TexturePixelFormat.Rgba8 and SKColorType.Rgba8888.</summary>
     public const uint BackBufferFormat = (uint)Format.R8G8B8A8_UNorm;

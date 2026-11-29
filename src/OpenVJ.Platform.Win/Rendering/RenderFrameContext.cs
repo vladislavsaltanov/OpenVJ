@@ -2,7 +2,7 @@ using OpenVJ.Control.Banks;
 using OpenVJ.Platform.Contract;
 using OpenVJ.Plugin.Contract;
 
-namespace OpenVJ.Desktop.Rendering;
+namespace OpenVJ.Platform.Win.Rendering;
 
 /// <summary>
 /// Engine-side render context for one frame. It is a thin adapter: the backend owns the slot table,

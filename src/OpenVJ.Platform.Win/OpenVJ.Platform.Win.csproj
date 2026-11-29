@@ -13,6 +13,8 @@
   -->
   <ItemGroup>
     <PackageReference Include="Microsoft.Windows.CsWin32" Version="0.3.333" PrivateAssets="all" />
+    <PackageReference Include="SkiaSharp" Version="4.157.0" />
+    <PackageReference Include="SkiaSharp.Direct3D.Vortice" Version="4.157.0" />
     <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" />
     <PackageReference Include="Vortice.Direct3D12" Version="3.8.3" />
   </ItemGroup>
@@ -23,6 +25,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\OpenVJ.Audio\OpenVJ.Audio.csproj" />
+    <!-- RenderFrameContext implements IDeckHistoryPort and maps DeckSlot -> Deck for the backend. -->
+    <ProjectReference Include="..\OpenVJ.Control\OpenVJ.Control.csproj" />
     <ProjectReference Include="..\OpenVJ.Core\OpenVJ.Core.csproj" />
     <ProjectReference Include="..\OpenVJ.Platform.Contract\OpenVJ.Platform.Contract.csproj" />
     <ProjectReference Include="..\OpenVJ.Plugin.Contract\OpenVJ.Plugin.Contract.csproj" />

@@ -4,14 +4,14 @@ using OpenVJ.Platform.Contract;
 using OpenVJ.Plugin.Contract;
 using SkiaSharp;
 
-namespace OpenVJ.Desktop.Rendering;
+namespace OpenVJ.Platform.Win.Rendering;
 
 /// <summary>
 /// Skia render backend over the D3D12 device/queue owned by <see cref="D3D12Swapchain"/>.
 /// Public surface is the plugin contract only: textures are opaque slot indices, nothing Skia-typed
 /// crosses it. Every frame wraps the current back buffer once, then drops the wrapper in EndFrame.
 /// </summary>
-internal sealed class SkiaRenderBackend : IEngineRenderBackend
+public sealed class SkiaRenderBackend : IEngineRenderBackend
 {
     /// <summary>D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE: the state the 12-side hands a sampled plane back in.</summary>
     private const uint PlaneResourceState = 0x80;

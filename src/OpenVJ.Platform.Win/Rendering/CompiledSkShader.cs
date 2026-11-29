@@ -2,7 +2,7 @@
 using OpenVJ.Plugin.Contract;
 using SkiaSharp;
 
-namespace OpenVJ.Desktop.Rendering;
+namespace OpenVJ.Platform.Win.Rendering;
 
 /// <summary>
 /// Uniform-blob cache for one compiled SkSL shader. Field bytes live in a single byte[]; a frame only

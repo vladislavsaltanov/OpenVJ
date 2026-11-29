@@ -1,6 +1,6 @@
 ﻿using System;
 using System.Linq;
-using OpenVJ.Desktop.Rendering;
+using OpenVJ.Platform.Win.Rendering;
 using OpenVJ.Effects;
 using OpenVJ.Plugin.Contract;
 using SkiaSharp;

@@ -56,6 +56,27 @@ public sealed class ArchitectureTests
     }
 
     /// <summary>
+    /// Platform seams (plan Task 2): the desktop shell reaches the renderer only through
+    /// <see cref="IEngineRenderBackend"/>; the D3D12/Skia implementation lives in OpenVJ.Platform.Win, so the shell
+    /// must not link Skia or any Vortice package except the Direct3D11 encoder bridge. That one stays until Task 4
+    /// moves the record path behind IVideoEncoder: today ViewportSession calls encoder members whose signatures name
+    /// ID3D11Texture2D, which emits an assembly reference even through <c>out var</c>. Task 4 tightens this to all
+    /// Vortice packages.
+    /// </summary>
+    [Fact]
+    public void Desktop_ReferencesNoRendererPackages()
+    {
+        string[] forbidden = Assembly.Load(new AssemblyName("OpenVJ.Desktop")).GetReferencedAssemblies()
+            .Select(reference => reference.Name ?? string.Empty)
+            .Where(name => name.StartsWith("SkiaSharp", StringComparison.Ordinal)
+                || (name.StartsWith("Vortice", StringComparison.Ordinal)
+                    && !string.Equals(name, "Vortice.Direct3D11", StringComparison.Ordinal)))
+            .ToArray();
+
+        Assert.Empty(forbidden);
+    }
+
+    /// <summary>
     /// Spec §5.3: plugin-facing refs are opaque. A raw pointer in the contract would let a plugin bypass the
     /// backend's slot table (and crash a Metal/D3D port), so no public member may carry one.
     /// </summary>

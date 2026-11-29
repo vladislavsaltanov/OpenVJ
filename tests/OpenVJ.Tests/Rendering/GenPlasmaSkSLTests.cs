@@ -1,5 +1,5 @@
 using System;
-using OpenVJ.Desktop.Rendering;
+using OpenVJ.Platform.Win.Rendering;
 using OpenVJ.Effects;
 using SkiaSharp;
 using Xunit;

@@ -1,4 +1,4 @@
-using OpenVJ.Desktop.Rendering;
+using OpenVJ.Platform.Win.Rendering;
 using Xunit;
 
 namespace OpenVJ.Tests.Rendering;
