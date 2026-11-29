@@ -12,6 +12,7 @@ using OpenVJ.Core.Scene;
 using OpenVJ.Effects;
 using OpenVJ.Inference;
 using OpenVJ.Audio;
+using OpenVJ.Platform.Contract;
 using OpenVJ.Platform.Win.Capture;
 using OpenVJ.Platform.Win.Decode;
 using OpenVJ.Platform.Win.Encode;
@@ -33,8 +34,9 @@ internal sealed class ViewportSession : IDisposable
 
     private readonly D3D12Swapchain _swapchain;
     private readonly SkiaRenderBackend _backend;
+    private readonly ICaptureRig _capture;
+    // Temporary until Task 4 moves the record path behind IVideoEncoder: only the encoder touches this bridge.
     private readonly D3D11On12Bridge _bridge;
-    private readonly IVideoSource _source;
     // Mask bus: started here, consumed by the render loop; null when ORT or the model is unavailable.
     private readonly IMaskSource? _mask;
     private readonly SceneRenderer _scene;
@@ -49,7 +51,6 @@ internal sealed class ViewportSession : IDisposable
     private D3D11On12Bridge.EncoderSurface _encoderSurface;
     private GpuTextureRef _encoderTexture;
     private byte[]? _cpuFrame;
-    private readonly Dictionary<(int Width, int Height), D3D11On12Bridge> _fileBridges = new();
     private MfVideoFileSource? _fileSource;
     private string? _filePath;
     private GCHandle _cpuFrameHandle;
@@ -70,10 +71,11 @@ internal sealed class ViewportSession : IDisposable
         _swapchain = new D3D12Swapchain(childHwnd, width, height);
         _backend = new SkiaRenderBackend(_swapchain);
 
-        // One device universe (spec §1): Media Foundation writes the NV12 pool through the 11On12 bridge over
-        // the same D3D12 adapter/device/queue Skia renders with, so a captured frame never crosses the CPU.
-        _bridge = new D3D11On12Bridge(_swapchain.AdapterPointer, _swapchain.DevicePointer, _swapchain.QueuePointer);
-        _source = StartSource(_bridge);
+        // One device universe (spec §1): the capture rig owns the 11On12 bridge over the same D3D12
+        // adapter/device/queue Skia renders with, so a captured frame never crosses the CPU.
+        WindowsCaptureRig capture = new(_swapchain.AdapterPointer, _swapchain.DevicePointer, _swapchain.QueuePointer);
+        _capture = capture;
+        _bridge = capture.Bridge; // encoder handoff until Task 4
         _mask = StartMaskSource();
 
         IEffectHost host = new EffectHost(_backend);
@@ -125,7 +127,7 @@ internal sealed class ViewportSession : IDisposable
             _audio = null;
         }
 
-        _loop = new RenderLoop(_swapchain, _backend, onMetrics, _source, _mask,
+        _loop = new RenderLoop(_swapchain, _backend, onMetrics, _capture.Source, _mask,
             _scene, Commands, _analyzer, _midi, _midiInput, _controlRouter,
             kind => MidiShellAction?.Invoke(kind));
 
@@ -297,7 +299,7 @@ internal sealed class ViewportSession : IDisposable
     /// <summary>[Query] Non-blocking snapshot of subsystem status for the Settings panel.</summary>
     public SessionDiagnostics GetDiagnostics()
     {
-        SourceInfo src = _source.Info;
+        SourceInfo src = _capture.Source.Info;
         string capture = $"{src.Label} {src.Width}x{src.Height} @ {src.Fps:0} fps";
         string mask = _mask is null
             ? "Недоступна (stand-in не загружен)"
@@ -345,7 +347,7 @@ internal sealed class ViewportSession : IDisposable
 
         // Prefer the zero-copy hardware MFT; the pinned-readback writer is the documented fallback.
         H264HardwareEncoder? hardware = H264HardwareEncoder.TryCreate(
-            _swapchain.AdapterPointer, _bridge.Device11Pointer, target, width, height, nominalFps, 12_000_000,
+            _swapchain.AdapterPointer, _capture.VideoDevicePointer, target, width, height, nominalFps, 12_000_000,
             out string? reason);
         if (hardware is null)
             Trace.WriteLine($"[record] zero-copy hardware encode unavailable, recording via CPU readback: {reason}");
@@ -524,22 +526,10 @@ internal sealed class ViewportSession : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
-        D3D11On12Bridge decodeBridge = offline
-            ? _bridge
-            : GetOrCreateFileBridge(path);
-
         // Interactive imports open paused on frame 0 so the user explicitly starts playback from the timeline.
-        MfVideoFileSource source = new(decodeBridge, path, offline: offline, startPaused: !offline);
-        try
-        {
-            RunDetached(() => source.StartAsync(SourceSettings.Default720p, CancellationToken.None));
-        }
-        catch
-        {
-            RunDetached(() => source.DisposeAsync().AsTask());
-            throw;
-        }
-
+        // The rig returns the platform decoder; the file controls below need its pause/seek surface.
+        MfVideoFileSource source =
+            (MfVideoFileSource)_capture.CreateFileSource(path, offline, startPaused: !offline);
         if (offline)
             source.SetOffline(true);
 
@@ -569,16 +559,7 @@ internal sealed class ViewportSession : IDisposable
 
         // A render reads the file once from its first frame, so it gets its own reader in the deterministic pull.
         // SetCurrentPosition fails on an advanced-processing reader (measured E_INVALIDARG): a new reader is the rewind.
-        MfVideoFileSource fresh = new(_bridge, path, offline: true);
-        try
-        {
-            RunDetached(() => fresh.StartAsync(SourceSettings.Default720p, CancellationToken.None));
-        }
-        catch
-        {
-            RunDetached(() => fresh.DisposeAsync().AsTask());
-            throw;
-        }
+        MfVideoFileSource fresh = (MfVideoFileSource)_capture.CreateFileSource(path, offline: true, startPaused: false);
         int fps = (int)Math.Round(fresh.Info.Fps > 0 ? fresh.Info.Fps : 30);
         string target = outputPath ?? DefaultRenderPath(path);
 
@@ -594,7 +575,7 @@ internal sealed class ViewportSession : IDisposable
         catch
         {
             StopRecording();
-            RunDetached(() => fresh.DisposeAsync().AsTask());
+            _capture.ReleaseFileSource(fresh);
             throw;
         }
 
@@ -635,24 +616,6 @@ internal sealed class ViewportSession : IDisposable
 
         string name = source is null ? "OpenVJ-render" : Path.GetFileNameWithoutExtension(source) + "-render";
         return Path.Combine(folder, name + "-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + ".mp4");
-    }
-
-    private D3D11On12Bridge GetOrCreateFileBridge(string path)
-    {
-        int width = SourceSettings.Default720p.Width;
-        int height = SourceSettings.Default720p.Height;
-        if (MfVideoFileSource.TryProbeFrameSize(path, out int nativeW, out int nativeH))
-        {
-            width = nativeW;
-            height = nativeH;
-        }
-
-        if (_fileBridges.TryGetValue((width, height), out D3D11On12Bridge? existing))
-            return existing;
-
-        D3D11On12Bridge created = new(_swapchain.AdapterPointer, _swapchain.DevicePointer, _swapchain.QueuePointer, width, height);
-        _fileBridges.Add((width, height), created);
-        return created;
     }
 
     /// <summary>[Command] Stops the decoder; the camera (or the generator) takes the viewport back.</summary>
@@ -704,8 +667,8 @@ internal sealed class ViewportSession : IDisposable
     public void ToggleStress() => _loop.ToggleStress();
 
     /// <summary>
-    /// Teardown order (spec §3): stop the render thread and release its plane wraps, stop the capture side,
-    /// drop the Skia objects, unwrap the 11On12 resources, then release the swapchain.
+    /// Teardown order (spec §3): stop the render thread and release its plane wraps, stop the capture side (the rig
+    /// stops the source and unwraps the 11On12 bridges), drop the Skia objects, then release the swapchain.
     /// </summary>
     public void Dispose()
     {
@@ -728,39 +691,14 @@ internal sealed class ViewportSession : IDisposable
         _audio = null;
         // Instances only reference shaders the backend owns: drop them before the backend tears its cache down.
         _scene.Dispose();
-        DisposeDetached(_source.DisposeAsync(), "capture");
+        // The rig stops the source and unwraps every 11on12 resource; the loop already released its plane wraps,
+        // so no Skia object points at a bridge texture when they go.
+        DisposeDetached(_capture.DisposeAsync(), "capture");
         if (_mask is not null)
             DisposeDetached(_mask.DisposeAsync(), "mask");
 
         _backend.Dispose();
-        foreach (D3D11On12Bridge fileBridge in _fileBridges.Values)
-            fileBridge.Dispose();
-        _fileBridges.Clear();
-        _bridge.Dispose();
         _swapchain.Dispose();
-    }
-
-    /// <summary>
-    /// [Command] Opens the camera path and degrades to the synthetic NV12 pattern when no device exists
-    /// (spec §4). Both sources write the identical pool, so the render path is blind to which one won.
-    /// </summary>
-    private static IVideoSource StartSource(D3D11On12Bridge bridge)
-    {
-        MfCameraSource camera = new(bridge);
-        try
-        {
-            RunDetached(() => camera.StartAsync(SourceSettings.Default720p, CancellationToken.None));
-            return camera;
-        }
-        catch (NoCameraException)
-        {
-            Trace.WriteLine("[capture] no camera device; using the synthetic NV12 source.");
-            RunDetached(() => camera.DisposeAsync().AsTask());
-        }
-
-        SyntheticNv12Source synthetic = new(bridge);
-        RunDetached(() => synthetic.StartAsync(SourceSettings.Default720p, CancellationToken.None));
-        return synthetic;
     }
 
     // Source lifecycle runs on the pool: Media Foundation blocks and may await inside StartAsync/DisposeAsync,
