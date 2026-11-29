@@ -682,14 +682,14 @@ git commit -m "test(platform): split core and Windows test projects"
 | 7 | `98a3c4c` | Release build 0 errors; 558/558 (243 Windows + 315 core); core-only 315/315 on net10.0 | core tests net10.0; Windows tests moved by grep + helper dependency; Ubuntu core-test job (unverified until CI) |
 | 4b | `2ce6c54` | record 144 fps / 6.9 ms during a 5 s take (was 71–80 fps / 13 ms); offline 239/240 unchanged; HW test 1/1 | `ProcessOutput` blocks ~5.6 ms/frame; an ordered MTA submit worker owns the wait, the render thread only publishes the slot |
 
-Live-smoke commands used on this machine (RTX 3060 Ti):
+Live-smoke commands used on this machine (RTX 3060 Ti), current host (`2ce6c54`):
 
 ```powershell
 $env:OPENVJ_METRICS_STDOUT = "1"; $env:OPENVJ_NO_MIDI = "1"
-dotnet run --project src/OpenVJ.Desktop            # default synthetic source, ~10 s
+dotnet run --project src/OpenVJ.Host.Win            # default synthetic source, ~10 s
 
-$env:OPENVJ_OPEN_FILE = ".pi\media\testclip.mp4"   # file import
-$env:OPENVJ_RENDER_FILE = ".pi\media\testclip.mp4" # offline render (hardware encoder, ~20 s)
+$env:OPENVJ_OPEN_FILE = ".pi\media\testclip.mp4"    # file import
+$env:OPENVJ_RENDER_FILE = ".pi\media\testclip.mp4"  # offline render (hardware encoder, ~20 s)
 ```
 
 ---
@@ -701,8 +701,90 @@ $env:OPENVJ_RENDER_FILE = ".pi\media\testclip.mp4" # offline render (hardware en
 - **macOS host** (`OpenVJ.Platform.Mac`, `OpenVJ.Host.Mac`), Android companion, `OpenVJ.VCam.Win` COM proxy.
 - **Monitor output + audio recording** (output-settings plan part 2): product semantics and a detailed plan are still missing.
 
+The ordered Phase-1 remainder recorded on 2026-11-30 is in the section below; it keeps the four items above
+in that order and adds the proof/quality gaps the seams plan did not cover.
+
 ## Self-review notes
 
 - Spec coverage: §4.1 (Windows composition root) → Tasks 1–6; §4.2 (missing seams) → Tasks 1, 3, 4, 5, 6; §4.5 (tests) → Task 7. §4.3 and §4.4 are explicitly deferred.
 - Every task leaves a buildable/testable tree; the live smokes are named where behavior can change.
 - Naming is consistent: `IEngineRenderBackend`/`IRenderHost`/`ICaptureRig`/`IVideoEncoder`/`IAudioCapture`/`IMidiAdapter`/`IPlatformRig`; `DeckSlot` replaces `Deck` only in the contract.
+
+---
+
+## Phase 1 remainder (recorded 2026-11-30)
+
+**Owner decision (2026-11-30):** AI cutout / segmentation quality is parked — revisit later. Priority is
+closing the core functionality and its Phase-1 DoD first.
+
+Source: a four-source sweep (spec, audit, code, docs) of `docs/spec-v2.2.md` §17's Phase 1 row against the final
+tree, with adversarial verification of the gap claims. The Windows MVP feature set is present; what remains is
+proof, two quality gates and one platform half. Work the groups in order.
+
+### A. Close the Phase-1 DoD on Windows (next)
+
+1. **Golden reference-image tests.** `EffectGoldenTests` checks determinism, non-blank output and a synthetic-mask
+   heuristic — not screenshot-vs-reference. Spec §7.4/§17 wants a tolerance-based reference comparison as the CI
+   gate; baseline PNGs do not exist and `core.merge` blend coverage is 4/7. Add baseline frames per effect on the
+   CPU Skia harness, a small pixel-diff with tolerance, and the missing blend cases.
+   Evidence: `tests/OpenVJ.Tests.Windows/Effects/EffectGoldenTests.cs:32-97`; no `*.png` baselines under `tests/`.
+2. **Target-hardware budget runs.** §3 budgets (M5 1080p60 ≈ 8–12 ms; UHD 620 720p30 ≈ 20–28 ms) and the stress
+   chain are measured only on the RTX 3060 Ti dev box. Run `OPENVJ_STRESS=1` + `OPENVJ_METRICS_STDOUT` on the
+   minimum Windows GPU and record the numbers here/audit. M5 waits for the macOS host (group C).
+3. **1080p60 recording without preview drop.** Verified at 1166×758 / 144 fps here (after the `2ce6c54` worker
+   fix); 1080p60 and the minimum GPU are unverified. Same run as item 2 plus `OPENVJ_RECORD_SECONDS`.
+4. **MIDI event→pixel ≤ 33 ms.** No controller on the dev box, so the DoD is unmeasured. With a pad: fire a bank
+   change, timestamp the MIDI event and the first frame with the new bank (the control path already applies
+   commands at the frame boundary); log the delta (HUD or harness).
+5. **HUD spec fields (§15.1; not a §17 phase gate, but a spec deviation).** The HUD shows fps/avg/p95/
+   B-per-frame/mask Hz/aud; it lacks mask age (ms and frames), dropped frames per source, and event→pixel.
+   `FrameMetrics` already carries most raw data; add the fields and the HUD columns.
+6. **Split time model (§4.3).** The render/offline timeline still uses `Stopwatch`/`Thread.Sleep`
+   (`RenderLoop`, `ViewportSession`); invariant 9 wants `TimeProvider` and deterministic offline tests.
+   Behavior-sensitive: its own plan with determinism tests.
+7. **Spec actualization.** `docs/spec-v2.2.md` still says `scene/2`, SkiaSharp 3.x/`GRContext` and 25 effects;
+   the code ships `scene/3` (with `scene/2` migration), SkiaSharp 4.157 on D3D12/11on12, 26 effect ids (+
+   `core.merge`) and a HUD the spec describes only partially. AGENTS.md is current. Also fix
+   `ScenePresetSerializer`'s doc comment (says `scene/2`, writes `scene/3`).
+8. **CI hygiene.** The `ubuntu-latest` core-tests job has never run (added in `98a3c4c`); that run is the only
+   proof the core suite is platform-neutral. Drop the ILCompiler/runtime-pack pin in
+   `OpenVJ.VCam.Win.csproj` once the build machine runs SDK 10.0.403+.
+
+### B. Before the macOS host (prerequisites)
+
+9. **Inference EP portability (§4.4).** `OpenVJ.Inference` ships `Microsoft.ML.OnnxRuntime.DirectML` only; EP
+   selection is DML vs CPU. CoreML/XNNPACK packages, the per-platform EP choice and the Windows apartment
+   assumptions are still open, and the spec §4.1 FP16-divergence test on reference frames does not exist.
+   Needed before `OpenVJ.Platform.Mac`.
+10. **macOS host plan** (`OpenVJ.Platform.Mac`, `OpenVJ.Host.Mac`): Metal/Skia backend, AVFoundation capture,
+    VideoToolbox encode, CoreMIDI, Core Audio taps, then the M5 budget and 1080p60 DoD runs. `IPlatformRigFactory`
+    from this plan isolates the host; the rest is a separate plan.
+
+### C. Parked by the owner (revisit later)
+
+11. **AI cutout / segmentation quality.** Real MediaPipe Selfie Segmentation and RVM weights (spec §4.1/§8.2),
+    mask-quality golden frames, and the XNNPACK-vs-DirectML first-run race. Today `models/` holds only the 74K
+    untrained stand-in (`models/README.md`), `fx.cutout` is validated against a synthetic mask, and
+    `EpBenchmark` never races XNNPACK (probed by name only). Note: desktop ORT may not ship an XNNPACK package —
+    if confirmed, the spec's §17 phase-0 checklist needs a correction, not code.
+
+### D. Backlog and post-Phase-1 (not Phase-1 DoD)
+
+12. **Canvas:** a palette drop on empty canvas must create a standalone node; only a cable drop splices it
+    (`NodeCanvas.OnDrop` currently falls back to `InsertBeforeOutput`). Add a cable drop preview and a regression
+    test for both paths.
+13. **Math nodes:** four dedicated `ctrl.math.add/.sub/.mul/.div` nodes (A/B inputs, constant when B is unwired,
+    zero-division policy, defaults, preset migration), replacing or complementing the multi-op `ctrl.math`.
+14. **Monitor output + audio track** (output-settings plan part 2; spec phase 2): monitor swapchain sharing the
+    device, borderless output window, per-bank monitor setting; audio playback and an AAC track in
+    record/offline render. Product semantics still need a plan.
+15. **Post-Phase-1 by the spec's table:** `OpenVJ.VCam.Win` NativeAOT COM proxy (only a `.csproj` today),
+    Android companion (`android/` absent), MIDI Clock slave/autopilot/LED feedback/UMP (WinMM is the shipped
+    path), multiview/screen source, plugin loader + `abiVersion: 1` + out-of-process isolation.
+
+### Already closed (for the next reader)
+
+Windows MVP features: DAG + history ring, 26 effects, palette search/favorites, canvas, A/B decks, `scene/3`
+presets + migration, zero-copy H.264 record (plus the `2ce6c54` worker fix), MIDI Learn/banks, auto-degradation,
+TransportClock, audio modulation. Audit P0–P2 fixes are in the tree; this plan closed the platform seams (Tasks
+1–7), the test split and the record performance fix; `dotnet test -c Release` is 558/558.
