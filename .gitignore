@@ -63,3 +63,6 @@ nunit-*.xml
 .pi/media/
 
 TASK_STATE.md
+
+# Visual brainstorming mockups (local, transient)
+.superpowers/
