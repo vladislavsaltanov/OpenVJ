@@ -525,6 +525,13 @@ git commit -m "refactor(platform): inject the platform rig and split the Windows
 
 `grep -rl "OpenVJ.Platform.Win\|OpenVJ.Inference\|OpenVJ.VCam.Win\|Windows.Win32\|Vortice" tests/OpenVJ.Tests --include="*.cs"`. Move each file with `git mv`; keep `H264SequenceHeaderTests` (Platform.Win type) and `HardwareEncodeIntegrationTests`/`SinkWriterTimestampsTests` in Windows. Move `MachineProfileTests`/`MaskTransformsTests` (Inference) and any `Ui` test that references Avalonia platform types. Move the `Inference_ReferencesNeitherSkiaSharpNorAvalonia` test from `ArchitectureTests.cs` into the Windows project, because the core project no longer references Inference.
 
+**Note from Task 2:** `CompiledSkShader`, `HistoryRing` and `SkiaRenderBackend` now live in `OpenVJ.Platform.Win`, so
+their tests are Windows-bound even when they only use CPU Skia: `EffectGoldenTests`, `SkSlEffectTests`,
+`PassEffectsTests`, `GenPlasmaSkSLTests`, `HistoryRingTests`, `PresentFitTests`, `MaskScaleTests`, plus
+`CaptureRigProbeTests` (Task 3). The grep catches them; do not leave them in the core project — Linux will not
+compile `OpenVJ.Platform.Win`. Keeping golden-frame coverage cross-platform later (e.g. a cross-platform Skia
+shader assembly) is a separate plan.
+
 - [ ] **Step 2: Create the Windows test project**
 
 `net10.0-windows`; references `OpenVJ.Tests`? No — copy only the shared test packages (xunit, test SDK, FakeTimeProvider, SkiaSharp) and reference Desktop/Platform.Win/Inference/VCam. Add it to the solution.
