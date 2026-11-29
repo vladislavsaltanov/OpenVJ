@@ -1,6 +1,5 @@
 ﻿using System.Diagnostics;
 using System.Globalization;
-using System.Runtime.InteropServices;
 using OpenVJ.Control.Banks;
 using OpenVJ.Control.Commands;
 using OpenVJ.Control.Midi;
@@ -15,7 +14,6 @@ using OpenVJ.Audio;
 using OpenVJ.Platform.Contract;
 using OpenVJ.Platform.Win.Capture;
 using OpenVJ.Platform.Win.Decode;
-using OpenVJ.Platform.Win.Encode;
 using OpenVJ.Platform.Win.Audio;
 using OpenVJ.Platform.Win.Midi;
 using OpenVJ.Platform.Win.Rendering;
@@ -35,8 +33,6 @@ internal sealed class ViewportSession : IDisposable
     private readonly D3D12Swapchain _swapchain;
     private readonly SkiaRenderBackend _backend;
     private readonly ICaptureRig _capture;
-    // Temporary until Task 4 moves the record path behind IVideoEncoder: only the encoder touches this bridge.
-    private readonly D3D11On12Bridge _bridge;
     // Mask bus: started here, consumed by the render loop; null when ORT or the model is unavailable.
     private readonly IMaskSource? _mask;
     private readonly SceneRenderer _scene;
@@ -46,16 +42,9 @@ internal sealed class ViewportSession : IDisposable
     private readonly WinMmMidiSource? _midi;
     private readonly object _recordGate = new();
     private WasapiLoopbackSource? _audio;
-    private MfH264SinkWriter? _writer;
-    private H264HardwareEncoder? _hardwareEncoder;
-    private D3D11On12Bridge.EncoderSurface _encoderSurface;
-    private GpuTextureRef _encoderTexture;
-    private byte[]? _cpuFrame;
+    private IVideoEncoder? _encoder;
     private MfVideoFileSource? _fileSource;
     private string? _filePath;
-    private GCHandle _cpuFrameHandle;
-    private int _cpuFrameStride;
-    private int _cpuFrameLength;
     private long _sinkCalls;
     private volatile bool _offlineArmed;
     private readonly EffectRegistry _registry;
@@ -75,7 +64,6 @@ internal sealed class ViewportSession : IDisposable
         // adapter/device/queue Skia renders with, so a captured frame never crosses the CPU.
         WindowsCaptureRig capture = new(_swapchain.AdapterPointer, _swapchain.DevicePointer, _swapchain.QueuePointer);
         _capture = capture;
-        _bridge = capture.Bridge; // encoder handoff until Task 4
         _mask = StartMaskSource();
 
         IEffectHost host = new EffectHost(_backend);
@@ -154,10 +142,10 @@ internal sealed class ViewportSession : IDisposable
 
                     string path = StartRecording();
                     (int recordWidth, int recordHeight) = _loop.OutputSize;
-                    string? hardwareCodec = _hardwareEncoder?.CodecConfiguration;
+                    IVideoEncoder? recorder = _encoder;
                     Console.WriteLine($"[record] started {path} ({recordWidth}x{recordHeight})"
-                        + $" via {_hardwareEncoder?.EncoderName ?? "CPU readback"}"
-                        + $" codec={(hardwareCodec ?? "n/a")}");
+                        + $" via {recorder?.EncoderName ?? "CPU readback"}"
+                        + $" codec={recorder?.CodecConfiguration ?? "n/a"}");
 
                     // Per-second counters locate a dead encoder: a crash before the first write is a Start
                     // problem, a flat FramesWritten is a rejected input type, a late crash is a lifetime bug.
@@ -165,19 +153,18 @@ internal sealed class ViewportSession : IDisposable
                     for (int second = 1; second <= recordSeconds; second++)
                     {
                         await Task.Delay(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
-                        MfH264SinkWriter? active = _writer;
-                        H264HardwareEncoder? hardware = _hardwareEncoder;
+                        IVideoEncoder? active = _encoder;
                         Console.WriteLine($"[record] t={clock.Elapsed.TotalSeconds:F1}s pulled={_loop.RecordedFrames}"
-                            + $" written={(active?.FramesWritten ?? hardware?.FramesWritten)}"
-                            + $" failed={(active?.WriteFailures ?? hardware?.WriteFailures)}"
+                            + $" written={active?.FramesWritten ?? 0}"
+                            + $" failed={active?.WriteFailures ?? 0}"
                             + $" isRecording={IsRecording}"
-                            + $" first={(active?.FirstFailure ?? hardware?.FirstFailure ?? "none")}");
+                            + $" first={active?.FirstFailure ?? "none"}");
                     }
 
                     int frames = _loop.RecordedFrames;
-                    long failed = _writer?.WriteFailures ?? _hardwareEncoder?.WriteFailures ?? 0;
-                    string? finalize = _writer?.FinalizeFailure ?? _hardwareEncoder?.FinalizeFailure;
-                    long written = _writer?.FramesWritten ?? _hardwareEncoder?.FramesWritten ?? 0;
+                    long failed = _encoder?.WriteFailures ?? 0;
+                    string? finalize = _encoder?.FinalizeFailure;
+                    long written = _encoder?.FramesWritten ?? 0;
                     Console.WriteLine("[record] finalizing...");
                     StopRecording();
                     Console.WriteLine($"[record] stopped after {frames} frames,"
@@ -283,8 +270,8 @@ internal sealed class ViewportSession : IDisposable
     /// <summary>[Command] Pauses non-recording rendering and UI telemetry while the host window or display is inactive.</summary>
     public void SetDisplaySuspended(bool suspended) => _loop.DisplaySuspended = suspended;
 
-    /// <summary>[Query] True while either encoder is open; the shell labels the record button from it.</summary>
-    public bool IsRecording => _writer is not null || _hardwareEncoder is not null;
+    /// <summary>[Query] True while the platform encoder holds an open take; the shell labels the record button from it.</summary>
+    public bool IsRecording => _encoder is { IsRecording: true };
 
     /// <summary>[Query] Frames the encoder accepted since the recording started.</summary>
     public int RecordedFrames => _loop.RecordedFrames;
@@ -312,16 +299,15 @@ internal sealed class ViewportSession : IDisposable
     }
 
     /// <summary>
-    /// [Command] Starts an H.264 recording of the presented frames (spec §10.2). The composite is drawn a second time
-    /// into an encoder-owned texture — a flip-model back buffer cannot be wrapped by 11on12 (that removed the device).
-    /// The zero-copy path hands that texture to a hardware H.264 MFT through a keyed-mutex shared surface; when this
-    /// machine has no usable hardware encoder the pinned-readback writer records instead (invariant 2 degrade).
-    /// Throws when the CPU fallback refuses to start, so the shell can report it.
+    /// [Command] Starts an H.264 recording of the presented frames (spec §10.2). The platform encoder draws the
+    /// composite a second time into an encoder-owned texture and records it through the zero-copy hardware MFT,
+    /// falling back to the pinned-readback writer when this machine has no usable hardware encoder (invariant 2
+    /// degrade). Throws when neither path starts, so the shell can report it.
     /// </summary>
     public string StartRecording(string? path = null, int fps = 0, bool offlineTimestamps = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (_writer is not null || _hardwareEncoder is not null)
+        if (_encoder is { IsRecording: true })
             return _target;
 
         string target = path ?? DefaultRecordingPath();
@@ -343,47 +329,19 @@ internal sealed class ViewportSession : IDisposable
         if (width < 16 || height < 16)
             throw new InvalidOperationException("Выход ещё не готов: запись можно начать после первого кадра.");
         int nominalFps = fps > 0 ? fps : _loop.OutputFps > 0 ? _loop.OutputFps : 60;
-        D3D11On12Bridge.EncoderSurface surface = _bridge.CreateEncoderSurface(width, height);
 
-        // Prefer the zero-copy hardware MFT; the pinned-readback writer is the documented fallback.
-        H264HardwareEncoder? hardware = H264HardwareEncoder.TryCreate(
-            _swapchain.AdapterPointer, _capture.VideoDevicePointer, target, width, height, nominalFps, 12_000_000,
-            out string? reason);
-        if (hardware is null)
-            Trace.WriteLine($"[record] zero-copy hardware encode unavailable, recording via CPU readback: {reason}");
-
-        MfH264SinkWriter? writer = null;
-        if (hardware is null)
+        IVideoEncoder encoder = _capture.CreateVideoEncoder(_backend);
+        try
         {
-            writer = new MfH264SinkWriter(target, width, height, nominalFps);
-            try
-            {
-                writer.Start();
-            }
-            catch
-            {
-                surface.Dispose();
-                writer.Dispose();
-                throw;
-            }
+            encoder.Start(target, width, height, nominalFps);
+        }
+        catch
+        {
+            encoder.Dispose();
+            throw;
         }
 
-        _encoderSurface = surface;
-        _encoderTexture = _backend.CreateDrawableTarget(surface.Resource12, width, height, TexturePixelFormat.Bgra8);
-
-        if (writer is not null)
-        {
-            // One pinned frame buffer per recording: the readback writes into it and the writer copies out of it, so the
-            // CPU fallback never allocates on the frame thread. It is released with the recording, not per frame.
-            int stride = width * 4;
-            _cpuFrame = GC.AllocateUninitializedArray<byte>(stride * height, pinned: true);
-            _cpuFrameHandle = GCHandle.Alloc(_cpuFrame, GCHandleType.Pinned);
-            _cpuFrameStride = stride;
-            _cpuFrameLength = stride * height;
-        }
-
-        _writer = writer;
-        _hardwareEncoder = hardware;
+        _encoder = encoder;
         _target = target;
         // Timestamps come from the wall clock, not the declared 60 fps: the loop runs faster than the encoder's
         // nominal rate, and stamping per presented frame would stretch a 5 s take into a longer movie.
@@ -406,34 +364,7 @@ internal sealed class ViewportSession : IDisposable
                     ? frame * 10_000_000 / fps
                     : (long)(recordClock.Elapsed.TotalSeconds * 10_000_000);
 
-                // Second pass into the encoder surface: the hardware MFT reads it through a shared texture, the
-                // fallback reads it back to the pinned buffer.
-                _backend.Blit(frameTexture, _encoderTexture, BlendMode.Normal);
-                _backend.Submit();
-
-                if (_hardwareEncoder is { } hardwareEncoder)
-                {
-                    if (!hardwareEncoder.TryAcquireTarget(out int slot, out var sharedTarget))
-                        return; // the encoder is behind; newest wins
-                    try
-                    {
-                        _bridge.CopyEncoderSurfaceToShared(_encoderSurface, sharedTarget);
-                    }
-                    catch (Exception failure)
-                    {
-                        hardwareEncoder.AbortTarget(slot);
-                        Trace.WriteLine($"[record] shared encoder copy failed: {failure.Message}");
-                        return;
-                    }
-                    hardwareEncoder.Submit(slot, timestampHns);
-                    return;
-                }
-
-                MfH264SinkWriter? active = _writer;
-                if (active is null)
-                    return;
-                _bridge.ReadbackEncoderSurface(_encoderSurface, _cpuFrameHandle.AddrOfPinnedObject(), _cpuFrameStride);
-                active.WriteFrame(_cpuFrame.AsSpan(0, _cpuFrameLength), _cpuFrameStride, timestampHns);
+                _encoder?.Encode(frameTexture, timestampHns);
             }
         });
 
@@ -443,57 +374,21 @@ internal sealed class ViewportSession : IDisposable
     /// <summary>[Query] Summary of the most recent finalized recording for the UI status bar.</summary>
     public string LastRecordingSummary => _lastRecordingSummary;
 
-    /// <summary>[Command] Finalizes the MP4 and releases the encoder surfaces; safe to call when idle.</summary>
+    /// <summary>[Command] Finalizes the MP4 and releases the take's resources; safe to call when idle.</summary>
     public void StopRecording()
     {
-        if (_writer is null && _hardwareEncoder is null)
+        if (_encoder is not { } encoder)
             return;
 
         _loop.StopRecording();
         lock (_recordGate)
         {
             string path = _target;
-            long written = 0;
-            string? failure = null;
-
-            if (_hardwareEncoder is { } hardware)
-            {
-                written = hardware.FramesWritten;
-                try
-                {
-                    hardware.Stop();
-                    failure = hardware.FinalizeFailure ?? hardware.FirstFailure;
-                }
-                catch (Exception stopFailure)
-                {
-                    failure = $"{stopFailure.GetType().Name}: {stopFailure.Message}";
-                    Trace.WriteLine($"[record] hardware stop failed: {failure}");
-                }
-                written = Math.Max(written, hardware.FramesWritten);
-                hardware.Dispose();
-                _hardwareEncoder = null;
-            }
-            else if (_writer is { } writer)
-            {
-                written = writer.FramesWritten;
-                failure = writer.FinalizeFailure ?? writer.FirstFailure;
-                writer.Stop();
-                failure ??= writer.FinalizeFailure ?? writer.FirstFailure;
-                written = Math.Max(written, writer.FramesWritten);
-                writer.Dispose();
-                _writer = null;
-            }
-
-            _backend.ReleaseTexture(_encoderTexture);
-            _encoderTexture = default;
-            _encoderSurface.Dispose();
-            _encoderSurface = default;
-
-            // The pinned frame buffer belongs to the recording, not to the session: a new one is allocated on the
-            // next Start and a pinned handle must never be leaked per take.
-            if (_cpuFrameHandle.IsAllocated)
-                _cpuFrameHandle.Free();
-            _cpuFrame = null;
+            encoder.Stop();
+            string? failure = encoder.FinalizeFailure ?? encoder.FirstFailure;
+            long written = encoder.FramesWritten;
+            encoder.Dispose();
+            _encoder = null;
 
             long size = File.Exists(path) ? new FileInfo(path).Length : 0;
             _lastRecordingSummary = failure is not null
@@ -587,9 +482,11 @@ internal sealed class ViewportSession : IDisposable
                 (long frame, bool done, string? error) = _loop.OfflineProgress;
                 if (done)
                 {
-                    long written = _writer?.FramesWritten ?? 0;
-                    long failed = _writer?.WriteFailures ?? 0;
-                    string? rejection = _writer?.FirstFailure ?? _writer?.FinalizeFailure;
+                    // The active encoder reports for both paths: a hardware take used to read written=0 here
+                    // because only the CPU writer was consulted.
+                    long written = _encoder?.FramesWritten ?? 0;
+                    long failed = _encoder?.WriteFailures ?? 0;
+                    string? rejection = _encoder?.FirstFailure ?? _encoder?.FinalizeFailure;
                     return (target, frame, written, failed, error ?? rejection);
                 }
 

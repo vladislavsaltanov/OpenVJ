@@ -1,0 +1,211 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using OpenVJ.Platform.Contract;
+using OpenVJ.Platform.Win.Capture;
+using OpenVJ.Plugin.Contract;
+
+namespace OpenVJ.Platform.Win.Encode;
+
+/// <summary>
+/// Windows record path for one take. The composite is drawn a second time into an encoder-owned texture (a flip-model
+/// back buffer cannot be wrapped by 11on12); the zero-copy path copies that texture into a keyed-mutex shared surface
+/// a hardware H.264 MFT reads, and when this machine has no usable hardware encoder the pinned-readback writer
+/// records instead (invariant 2 degrade). <see cref="Encode"/> runs on the render thread, <see cref="Start"/> on the UI
+/// thread (the MFT creation hops to MTA inside), and the caller's gate keeps <see cref="Stop"/> out of an encode in
+/// flight.
+/// </summary>
+public sealed class WindowsVideoEncoder : IVideoEncoder
+{
+    private const int Bitrate = 12_000_000;
+
+    private readonly D3D11On12Bridge _bridge;
+    private readonly IEngineRenderBackend _backend;
+    private readonly nint _adapter;
+    private MfH264SinkWriter? _writer;
+    private H264HardwareEncoder? _hardware;
+    private D3D11On12Bridge.EncoderSurface _surface;
+    private GpuTextureRef _target;
+    private byte[]? _cpuFrame;
+    private GCHandle _cpuFrameHandle;
+    private int _cpuFrameStride;
+    private int _cpuFrameLength;
+    private long _finalWritten;
+    private string? _finalFailure;
+    private bool _disposed;
+
+    /// <param name="bridge">The rig's 11on12 bridge; its device creates the encoder surface and the readback pair.</param>
+    /// <param name="backend">Draws the second pass into the encoder surface.</param>
+    /// <param name="adapter">Render adapter the hardware MFT is enumerated on.</param>
+    public WindowsVideoEncoder(D3D11On12Bridge bridge, IEngineRenderBackend backend, nint adapter)
+    {
+        ArgumentNullException.ThrowIfNull(bridge);
+        ArgumentNullException.ThrowIfNull(backend);
+        _bridge = bridge;
+        _backend = backend;
+        _adapter = adapter;
+    }
+
+    public bool IsRecording => _writer is not null || _hardware is not null;
+
+    public long FramesWritten => _hardware?.FramesWritten ?? _writer?.FramesWritten ?? _finalWritten;
+
+    public long FramesDropped => _hardware?.FramesDropped ?? 0;
+
+    public long WriteFailures => _hardware?.WriteFailures ?? _writer?.WriteFailures ?? 0;
+
+    // After Stop both encoder objects are gone; the finalized failure keeps the take's result readable.
+    public string? FirstFailure => _hardware?.FirstFailure ?? _writer?.FirstFailure ?? _finalFailure;
+
+    public string? FinalizeFailure => _hardware?.FinalizeFailure ?? _writer?.FinalizeFailure ?? _finalFailure;
+
+    public string? EncoderName => _hardware?.EncoderName ?? (_writer is null ? null : "CPU readback");
+
+    public string? CodecConfiguration => _hardware?.CodecConfiguration;
+
+    public void Start(string path, int width, int height, int fps)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        if (IsRecording)
+            throw new InvalidOperationException("A take is already open.");
+
+        // Second-pass destination: a D3D12 resource Skia draws into plus the 11on12 view the encoder reads.
+        D3D11On12Bridge.EncoderSurface surface = _bridge.CreateEncoderSurface(width, height);
+
+        // Prefer the zero-copy hardware MFT; the pinned-readback writer is the documented fallback.
+        H264HardwareEncoder? hardware = H264HardwareEncoder.TryCreate(
+            _adapter, _bridge.Device11Pointer, path, width, height, fps, Bitrate, out string? reason);
+        if (hardware is null)
+            Trace.WriteLine($"[record] zero-copy hardware encode unavailable, recording via CPU readback: {reason}");
+
+        MfH264SinkWriter? writer = null;
+        if (hardware is null)
+        {
+            writer = new MfH264SinkWriter(path, width, height, fps, Bitrate);
+            try
+            {
+                writer.Start();
+            }
+            catch
+            {
+                surface.Dispose();
+                writer.Dispose();
+                throw;
+            }
+        }
+
+        _surface = surface;
+        _target = _backend.CreateDrawableTarget(surface.Resource12, width, height, TexturePixelFormat.Bgra8);
+
+        if (writer is not null)
+        {
+            // One pinned frame buffer per take: the readback writes into it and the writer copies out of it, so the
+            // fallback never allocates on the frame thread. It is released with the take, not per frame.
+            int stride = width * 4;
+            _cpuFrame = GC.AllocateUninitializedArray<byte>(stride * height, pinned: true);
+            _cpuFrameHandle = GCHandle.Alloc(_cpuFrame, GCHandleType.Pinned);
+            _cpuFrameStride = stride;
+            _cpuFrameLength = stride * height;
+        }
+
+        _writer = writer;
+        _hardware = hardware;
+        _finalWritten = 0;
+        _finalFailure = null;
+    }
+
+    public void Encode(GpuTextureRef composite, long timestampHns)
+    {
+        // A sink call already in flight can reach here after Stop released the surface; nothing to draw into then.
+        if (!IsRecording)
+            return;
+
+        // Second pass into the encoder surface: the hardware MFT reads it through a shared texture, the fallback
+        // reads it back to the pinned buffer.
+        _backend.Blit(composite, _target, BlendMode.Normal);
+        _backend.Submit();
+
+        if (_hardware is { } hardware)
+        {
+            if (!hardware.TryAcquireTarget(out int slot, out var sharedTarget))
+                return; // the encoder is behind; newest wins
+            try
+            {
+                _bridge.CopyEncoderSurfaceToShared(_surface, sharedTarget);
+            }
+            catch (Exception failure)
+            {
+                hardware.AbortTarget(slot);
+                Trace.WriteLine($"[record] shared encoder copy failed: {failure.Message}");
+                return;
+            }
+            hardware.Submit(slot, timestampHns);
+            return;
+        }
+
+        MfH264SinkWriter? active = _writer;
+        if (active is null)
+            return;
+        _bridge.ReadbackEncoderSurface(_surface, _cpuFrameHandle.AddrOfPinnedObject(), _cpuFrameStride);
+        active.WriteFrame(_cpuFrame.AsSpan(0, _cpuFrameLength), _cpuFrameStride, timestampHns);
+    }
+
+    public void Stop()
+    {
+        if (!IsRecording)
+            return;
+
+        long written = 0;
+        string? failure = null;
+
+        if (_hardware is { } hardware)
+        {
+            written = hardware.FramesWritten;
+            try
+            {
+                hardware.Stop();
+                failure = hardware.FinalizeFailure ?? hardware.FirstFailure;
+            }
+            catch (Exception stopFailure)
+            {
+                failure = $"{stopFailure.GetType().Name}: {stopFailure.Message}";
+                Trace.WriteLine($"[record] hardware stop failed: {failure}");
+            }
+            written = Math.Max(written, hardware.FramesWritten);
+            hardware.Dispose();
+            _hardware = null;
+        }
+        else if (_writer is { } writer)
+        {
+            written = writer.FramesWritten;
+            failure = writer.FinalizeFailure ?? writer.FirstFailure;
+            writer.Stop();
+            failure ??= writer.FinalizeFailure ?? writer.FirstFailure;
+            written = Math.Max(written, writer.FramesWritten);
+            writer.Dispose();
+            _writer = null;
+        }
+
+        _backend.ReleaseTexture(_target);
+        _target = default;
+        _surface.Dispose();
+        _surface = default;
+
+        // The pinned buffer belongs to the take, not to the encoder: a new one is allocated on the next Start and a
+        // pinned handle must never be leaked per take.
+        if (_cpuFrameHandle.IsAllocated)
+            _cpuFrameHandle.Free();
+        _cpuFrame = null;
+
+        _finalWritten = written;
+        _finalFailure = failure;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+        Stop();
+        _disposed = true;
+    }
+}

@@ -56,12 +56,9 @@ public sealed class ArchitectureTests
     }
 
     /// <summary>
-    /// Platform seams (plan Task 2): the desktop shell reaches the renderer only through
-    /// <see cref="IEngineRenderBackend"/>; the D3D12/Skia implementation lives in OpenVJ.Platform.Win, so the shell
-    /// must not link Skia or any Vortice package except the Direct3D11 encoder bridge. That one stays until Task 4
-    /// moves the record path behind IVideoEncoder: today ViewportSession calls encoder members whose signatures name
-    /// ID3D11Texture2D, which emits an assembly reference even through <c>out var</c>. Task 4 tightens this to all
-    /// Vortice packages.
+    /// Platform seams (plan Tasks 2 and 4): the desktop shell reaches the renderer and the recorder only through
+    /// <see cref="IEngineRenderBackend"/> and <see cref="IVideoEncoder"/>; the D3D12/Skia and Media Foundation
+    /// implementations live in OpenVJ.Platform.Win, so the shell must not link Skia or any Vortice package.
     /// </summary>
     [Fact]
     public void Desktop_ReferencesNoRendererPackages()
@@ -69,8 +66,7 @@ public sealed class ArchitectureTests
         string[] forbidden = Assembly.Load(new AssemblyName("OpenVJ.Desktop")).GetReferencedAssemblies()
             .Select(reference => reference.Name ?? string.Empty)
             .Where(name => name.StartsWith("SkiaSharp", StringComparison.Ordinal)
-                || (name.StartsWith("Vortice", StringComparison.Ordinal)
-                    && !string.Equals(name, "Vortice.Direct3D11", StringComparison.Ordinal)))
+                || name.StartsWith("Vortice", StringComparison.Ordinal))
             .ToArray();
 
         Assert.Empty(forbidden);

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using OpenVJ.Core.Capture;
 using OpenVJ.Platform.Contract;
 using OpenVJ.Platform.Win.Decode;
+using OpenVJ.Platform.Win.Encode;
 
 namespace OpenVJ.Platform.Win.Capture;
 
@@ -31,17 +32,13 @@ public sealed class WindowsCaptureRig : ICaptureRig
         _source = StartSource(_bridge);
     }
 
-    /// <summary>
-    /// [Query] The default bridge. The record path still needs it until plan Task 4 moves the encoder behind
-    /// IVideoEncoder; nothing outside that handoff should take this property.
-    /// </summary>
-    public D3D11On12Bridge Bridge => _bridge;
-
     public IVideoSource Source => _source;
 
-    public nint VideoDevicePointer => _bridge.Device11Pointer;
-
-    public nint VideoContextPointer => _bridge.Context11Pointer;
+    public IVideoEncoder CreateVideoEncoder(IEngineRenderBackend backend)
+    {
+        ArgumentNullException.ThrowIfNull(backend);
+        return new WindowsVideoEncoder(_bridge, backend, _adapter);
+    }
 
     public IVideoSource CreateFileSource(string path, bool offline, bool startPaused)
     {
