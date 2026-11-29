@@ -1,15 +1,15 @@
 # OpenVJ handoff — audit + plan continuation (2026-11-29)
 
-> **Status update (2026-11-30, platform seams Tasks 1–6):** last code commit `dac4e15` (+ this docs update),
-> tree clean, not pushed. **P1-04 is done** in `90cdb06` (+ docs `65967aa`): zero-copy hardware H.264 via a
-> shared D3D11 texture with `IDXGIKeyedMutex` and an MF hardware MFT, CPU readback kept as the explicit
-> fallback; implementation details and driver facts are in `.pi/handoff-2026-11-29.md`. **Platform seams:**
-> Tasks 1–6 are done and verified (`b541472`, `788121a`, `3ee33b5`, `6eb67e3`, `6470ee7`, `dac4e15`) —
-> 557/557 tests, desktop is a `net10.0` library and `OpenVJ.Host.Win` is the only executable. **Next: Task 7
-> (split core/Windows test projects + Ubuntu core-test job).** The plan
+> **Status update (2026-11-30, platform seams plan COMPLETE):** last code commit `98a3c4c` (+ this docs
+> update), tree clean, **not pushed** (push waits for the owner's explicit confirmation). **P1-04 is done** in
+> `90cdb06`: zero-copy hardware H.264 via a shared D3D11 texture with `IDXGIKeyedMutex` and an MF hardware MFT,
+> CPU readback kept as the explicit fallback. **Platform seams:** all seven tasks are done and verified
+> (`b541472`, `788121a`, `3ee33b5`, `6eb67e3`, `6470ee7`, `dac4e15`, `98a3c4c`) — 558 tests, `OpenVJ.Desktop`
+> is a `net10.0` library, `OpenVJ.Host.Win` is the only executable, core tests run on `net10.0`. The plan
 > `docs/superpowers/plans/2026-11-29-platform-seams.md` carries per-task results, deviations and the Execution
-> log; read it plus the section at the bottom of this file. Items 3–5 remain unchanged. Subagents work again
-> after the model switch to DeepSeek V4.1 Flash; probe with one cheap agent before a large fan-out.
+> log. **Next** (separate plans, not started): the remaining audit part 2 items (spec actualization §5/§9.8,
+> split time model §4.3, inference EP portability §4.4), then the macOS host. Items 3–5 above remain unchanged.
+> Subagents work again after the model switch to DeepSeek V4.1 Flash.
 
 Repo: `E:\OtherProjects\OpenVJ`, branch `feat/phase1-mvp`, HEAD `ffd4ad5` at the time this plan was written
 (superseded — see the status block above for the current state). Working tree clean. Not pushed
@@ -209,11 +209,11 @@ plan is authoritative for interfaces and steps.
 **Read order:** `AGENTS.md` → `docs/project-audit-2026-11-29.md` §4, §9, §12 → this file →
 `docs/superpowers/plans/2026-11-29-platform-seams.md` → `.pi/handoff-2026-11-29.md` (P1-04 facts).
 
-**State:** branch `feat/phase1-mvp`; last code commit `dac4e15` (this docs update sits on top), tree clean,
-not pushed. Debug build green; **557/557 tests**. Tasks 1–6 live-verified: host launch 144 fps, resize keeps
-144 fps, clean close exit 0; import `copied=3 failure=none`; offline render A/B `frames=239 written=239
-sinks=240 error=none` on `.pi/media/testclip.mp4`; 5 s hardware record 419 pulled / 418 written /
-`finalize=ok`; 3 s host record `finalize=ok`.
+**State:** branch `feat/phase1-mvp`; last code commit `98a3c4c` (this docs update sits on top), tree clean,
+not pushed. Release build green; **558/558 tests** (315 core on `net10.0` + 243 Windows). All seven tasks
+live-verified through `OpenVJ.Host.Win`: launch 144 fps, resize keeps 144 fps, clean close exit 0; import
+`copied=3 failure=none`; offline render `frames=239 written=239 sinks=240 error=none`; 5 s hardware record
+419 pulled / 418 written / `finalize=ok`.
 
 **Plan tasks, in order (each ends with build + tests + a commit):**
 
@@ -232,24 +232,16 @@ sinks=240 error=none` on `.pi/media/testclip.mp4`; 5 s hardware record 419 pulle
 6. [x] `dac4e15` — `IPlatformRig`/`IPlatformRigFactory`/`IDisplayStateMonitor`/`IMediaPlayback`;
    `WindowsPlatformRig`; Desktop is a `net10.0` library; `OpenVJ.Host.Win` owns `Program`/manifest/Win32
    display hooks; the MF file type is gone from the shared shell.
-7. [ ] **Next — test split + CI:** `tests/OpenVJ.Tests` becomes `net10.0` (Core/Contract/Effects/Audio/
-   Control/Desktop), Windows-bound tests move to `tests/OpenVJ.Tests.Windows` (`net10.0-windows`, references
-   Platform.Win/Inference/VCam), add `CoreTests_DoNotReferenceWindowsPlatforms` and the `ubuntu-latest`
-   core-test job.
+7. [x] `98a3c4c` — test split: core tests `net10.0` (315), Windows tests in `OpenVJ.Tests.Windows` (243);
+   `CoreTests_DoNotReferenceWindowsPlatforms`; `ubuntu-latest` core-test job (unverified until CI runs).
 
-**Execution method:** subagents work again after the 2026-11-29 model switch to DeepSeek V4.1 Flash (a
-`general-purpose` probe returned `OK`; a second agent reviewed the Task 2 diff and found two real guard
-issues). Probe with one cheap agent before a large fan-out, and fall back to native work if a provider
-outage returns. Do not start Task 7 before Task 6 is committed and green; the tasks deliberately keep the
-tree shippable.
+**Execution method:** subagents worked through the 2026-11-29/30 sessions with DeepSeek V4.1 Flash; each task
+got an adversarial multi-lens review workflow before its commit. Probe with one cheap agent before a large
+fan-out and fall back to native work if a provider outage returns.
 
-**First move (Task 7):** create `tests/OpenVJ.Tests.Windows` (`net10.0-windows`) and `git mv` every test the
-grep list from the plan names (MF/Vortice/Windows.Win32/Platform.Win/Inference references, including the Task 2
-note's golden/shader/history/present/mask/rig tests); make `tests/OpenVJ.Tests` `net10.0` without Inference/
-Platform.Win/VCam; move the `Inference_ReferencesNeitherSkiaSharpNorAvalonia` guard into the Windows project;
-add `CoreTests_DoNotReferenceWindowsPlatforms` and the Ubuntu core-test job. Verify with
-`dotnet build OpenVJ.sln -c Release` + `dotnet test -c Release`, then a core-only run; the Ubuntu job stays
-unverified until CI runs. Commit `test(platform): split core and Windows test projects`.
+**Next session:** the plan is complete; do not re-run its tasks. Remaining work is the deferred list in the
+plan: §4.3 split time model, §4.4 inference EP portability (both need their own plans), the macOS host, and
+spec actualization (`docs/spec-v2.2.md` still describes scene/2 and Skia 3.x). Push awaits the owner.
 
 **Verification commands:**
 

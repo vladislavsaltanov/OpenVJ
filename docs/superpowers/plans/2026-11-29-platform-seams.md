@@ -10,12 +10,12 @@
 
 **Spec:** `docs/project-audit-2026-11-29.md` §4.1–§4.5; `.pi/handoff-2026-11-29-audit-plan.md` item 2.
 
-**Progress (2026-11-30):** Tasks 1–6 are implemented, verified and committed — `b541472` (contract + render
+**Progress (2026-11-30):** all seven tasks are implemented, verified and committed — `b541472` (contract + render
 seams), `788121a` (renderer → Platform.Win), `3ee33b5` (capture rig), `6eb67e3` (video encoder seam),
-`6470ee7` (audio + MIDI seams), `dac4e15` (platform rig + host split). Task 7 is next. Deviations from the
-original text and the verification evidence are recorded per task and in the **Execution log** at the end;
-trust this file plus `.pi/handoff-2026-11-29-audit-plan.md` over any older snapshot. Each unfinished step below
-is still the authoritative instruction; each finished task keeps its text for the record.
+`6470ee7` (audio + MIDI seams), `dac4e15` (platform rig + host split), `98a3c4c` (test split + CI). Deviations
+from the original text and the verification evidence are recorded per task and in the **Execution log** at the
+end; trust this file plus `.pi/handoff-2026-11-29-audit-plan.md` over any older snapshot. Each finished task keeps
+its text for the record.
 
 ## Global Constraints
 
@@ -589,7 +589,28 @@ git commit -m "refactor(platform): inject the platform rig and split the Windows
 
 ---
 
-### Task 7: Split the test projects and CI
+### Task 7: Split the test projects and CI — DONE (`98a3c4c`)
+
+**Result, with deviations from the text below:**
+- `tests/OpenVJ.Tests` is `net10.0` and references Core/Plugin.Contract/Platform.Contract/Effects/Audio/Control/
+  Desktop; the SkiaSharp package is gone because every direct SkiaSharp user moved. `tests/OpenVJ.Tests.Windows` is
+  `net10.0-windows` and references Desktop/Platform.Win/Inference/VCam.Win with the shared test packages.
+- Moved by `git mv` (the grep list plus the Task 2 note): `CaptureRigProbeTests`; `EffectGoldenTests`,
+  `SkSlEffectTests` and the four catalog tests (`EffectCatalog`, `FeedbackCatalog`, `GeneratorMaskCatalog`,
+  `GlitchStylizeCatalog` — they depend on the compile-host helper that lives with the SkSL tests and uses
+  `CompiledSkShader`); the three `Encode` tests; `MachineProfileTests`, `MaskTransformsTests`; `GenPlasmaSkSLTests`,
+  `HistoryRingTests`, `MaskScaleTests`, `PassEffectsTests`, `PresentFitTests`. No test was deleted: the suite is
+  558 tests before and after.
+- `ArchitectureTests` keeps the core guards and gains `CoreTests_DoNotReferenceWindowsPlatforms`; the
+  `Inference_ReferencesNeitherSkiaSharpNorAvalonia` guard moved to `ArchitectureWindowsTests`. Platform.Win's
+  `InternalsVisibleTo` gained `OpenVJ.Tests.Windows` (the moved shader/history/present/mask/rig tests use internals).
+- CI gains a `core-tests` job on `ubuntu-latest` running
+  `dotnet test tests/OpenVJ.Tests/OpenVJ.Tests.csproj -c Release`; the Windows job is unchanged. The Ubuntu job is
+  unverified until the next PR run.
+
+Gates: `dotnet build OpenVJ.sln -c Release` → 0 errors; `dotnet test -c Release --no-build` → 243 Windows + 315
+core = 558/558; `dotnet test tests/OpenVJ.Tests/OpenVJ.Tests.csproj -c Release --no-build` → 315/315 on `net10.0`.
+Review pass (three lenses): zero findings.
 
 **Files:**
 - Create: `tests/OpenVJ.Tests.Windows/OpenVJ.Tests.Windows.csproj`
@@ -652,6 +673,7 @@ git commit -m "test(platform): split core and Windows test projects"
 | 4 | `6eb67e3` | build 0 errors; 556/556; HW test 1/1; record 419 pulled / 418 written / `finalize=ok`; offline 239/240; smoke 144 fps | `IVideoEncoder` + `WindowsVideoEncoder`; bridge/pointer handoff deleted; guard covers all Vortice; `Stop` failure priority kept |
 | 5 | `6470ee7` | build 0 errors; 556/556; default + `OPENVJ_NO_MIDI` smokes 144 fps; 3 s record `finalize=ok` | `IAudioCapture`/`IMidiAdapter` + Windows wrappers; diagnostics read `IsRunning` |
 | 6 | `dac4e15` | build 13 projects / 0 errors; 557/557; host launch/resize/clean-close; record/import/render harnesses | `IPlatformRig` + `WindowsPlatformRig`; Desktop → net10.0 library; `OpenVJ.Host.Win` executable; `IMediaPlayback` removed the MF type from the shell |
+| 7 | `98a3c4c` | Release build 0 errors; 558/558 (243 Windows + 315 core); core-only 315/315 on net10.0 | core tests net10.0; Windows tests moved by grep + helper dependency; Ubuntu core-test job (unverified until CI) |
 
 Live-smoke commands used on this machine (RTX 3060 Ti):
 
