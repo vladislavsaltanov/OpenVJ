@@ -31,12 +31,28 @@ public sealed class ArchitectureTests
         => AssertQuarantined(Assembly.Load(new AssemblyName("OpenVJ.Audio")));
 
     [Fact]
-    public void Inference_ReferencesNeitherSkiaSharpNorAvalonia()
-        => AssertQuarantined(Assembly.Load(new AssemblyName("OpenVJ.Inference")));
-
-    [Fact]
     public void PlatformContract_ReferencesNeitherSkiaSharpNorAvalonia()
         => AssertQuarantined(typeof(IRenderHost).Assembly);
+
+    /// <summary>
+    /// Platform seams (plan Task 7): this assembly must restore and run without the Windows stack — that is what the
+    /// Ubuntu CI job proves. A reference here would make every core test Windows-only again. The Inference guard
+    /// moved to OpenVJ.Tests.Windows with the assembly it checks.
+    /// </summary>
+    [Fact]
+    public void CoreTests_DoNotReferenceWindowsPlatforms()
+    {
+        string[] forbidden = typeof(ArchitectureTests).Assembly.GetReferencedAssemblies()
+            .Select(reference => reference.Name ?? string.Empty)
+            .Where(name => name.StartsWith("OpenVJ.Platform.Win", StringComparison.Ordinal)
+                || name.StartsWith("OpenVJ.Inference", StringComparison.Ordinal)
+                || name.StartsWith("OpenVJ.VCam.Win", StringComparison.Ordinal)
+                || name.StartsWith("Vortice", StringComparison.Ordinal)
+                || name.StartsWith("Windows.Win32", StringComparison.Ordinal))
+            .ToArray();
+
+        Assert.Empty(forbidden);
+    }
 
     /// <summary>
     /// The platform contract must stay implementable off Windows: no Vortice or Windows SDK reference may leak in,

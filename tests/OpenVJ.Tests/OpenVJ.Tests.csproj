@@ -1,26 +1,19 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <!-- net10.0-windows: a net10.0 test host cannot reference the platform hosts (NU1201); CI is windows-latest. -->
-    <TargetFramework>net10.0-windows</TargetFramework>
+    <!-- Platform seams Task 7: core tests restore and run on Linux/macOS; Windows-bound tests live in OpenVJ.Tests.Windows. -->
+    <TargetFramework>net10.0</TargetFramework>
     <RootNamespace>OpenVJ.Tests</RootNamespace>
   </PropertyGroup>
-
-  <ItemGroup>
-    <!-- MAIN: dotnet add package xunit, xunit.runner.visualstudio, Microsoft.NET.Test.Sdk -->
-  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\OpenVJ.Core\OpenVJ.Core.csproj" />
     <ProjectReference Include="..\..\src\OpenVJ.Plugin.Contract\OpenVJ.Plugin.Contract.csproj" />
     <ProjectReference Include="..\..\src\OpenVJ.Platform.Contract\OpenVJ.Platform.Contract.csproj" />
     <ProjectReference Include="..\..\src\OpenVJ.Effects\OpenVJ.Effects.csproj" />
-    <ProjectReference Include="..\..\src\OpenVJ.Inference\OpenVJ.Inference.csproj" />
     <ProjectReference Include="..\..\src\OpenVJ.Audio\OpenVJ.Audio.csproj" />
     <ProjectReference Include="..\..\src\OpenVJ.Control\OpenVJ.Control.csproj" />
     <ProjectReference Include="..\..\src\OpenVJ.Desktop\OpenVJ.Desktop.csproj" />
-    <ProjectReference Include="..\..\src\OpenVJ.Platform.Win\OpenVJ.Platform.Win.csproj" />
-    <ProjectReference Include="..\..\src\OpenVJ.VCam.Win\OpenVJ.VCam.Win.csproj" />
   </ItemGroup>
 
   <ItemGroup>
@@ -30,8 +23,6 @@
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
       <PrivateAssets>all</PrivateAssets>
     </PackageReference>
-    <!-- Tests are not under ABI quarantine: the headless SkSL compile test needs SkiaSharp directly. -->
-    <PackageReference Include="SkiaSharp" Version="4.157.0" />
     <!-- Transport and modulation are pinned to System.TimeProvider; FakeTimeProvider drives them in tests. -->
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" Version="9.10.0" />
   </ItemGroup>
