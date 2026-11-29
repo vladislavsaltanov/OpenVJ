@@ -30,6 +30,12 @@ public sealed class NodeCanvasViewModel : ObservableObject
 
     public const double Padding = 8;
 
+    /// <summary>
+    /// Blank canvas the automatic layout keeps above and left of every card. Node positions are clamped at the
+    /// origin, so without this headroom the first row cannot be dragged up or left at all.
+    /// </summary>
+    public const double LayoutOrigin = 320;
+
     /// <summary>Narrowest canvas; wider ranks stretch it instead of clipping the cards.</summary>
     public const double MinimumWidth = 310;
 
@@ -202,8 +208,9 @@ public sealed class NodeCanvasViewModel : ObservableObject
 
         double controlColumnOffset = unpinnedControlCount > 0 ? NodeWidth + ColumnGap : 0d;
         double inner = Math.Max(MinimumWidth - 2 * Padding, widest);
-        double width = inner + 2 * Padding + controlColumnOffset;
-        double height = rows > 0 ? 2 * Padding + rows * NodeHeight + (rows - 1) * RowGap : 2 * Padding;
+        double width = LayoutOrigin + inner + 2 * Padding + controlColumnOffset;
+        double height = LayoutOrigin
+            + (rows > 0 ? 2 * Padding + rows * NodeHeight + (rows - 1) * RowGap : 2 * Padding);
 
         int[] placed = new int[rows];
         int controlPlaced = 0;
@@ -219,8 +226,8 @@ public sealed class NodeCanvasViewModel : ObservableObject
             }
             else if (node.Kind.IsControl())
             {
-                x = Padding;
-                y = Padding + controlPlaced * (NodeHeight + RowGap * 0.6);
+                x = LayoutOrigin + Padding;
+                y = LayoutOrigin + Padding + controlPlaced * (NodeHeight + RowGap * 0.6);
                 controlPlaced++;
             }
             else
@@ -228,8 +235,8 @@ public sealed class NodeCanvasViewModel : ObservableObject
                 int rank = ranks[i];
                 double rowWidth = RowWidth(perRow[rank]);
                 double left = Padding + controlColumnOffset + (inner - rowWidth) / 2d;
-                x = left + placed[rank] * (NodeWidth + ColumnGap);
-                y = Padding + rank * (NodeHeight + RowGap);
+                x = LayoutOrigin + left + placed[rank] * (NodeWidth + ColumnGap);
+                y = LayoutOrigin + Padding + rank * (NodeHeight + RowGap);
                 placed[rank]++;
             }
 
@@ -457,8 +464,8 @@ public sealed class NodeCanvasViewModel : ObservableObject
         double x, double y)
     {
         SceneGraph baseGraph = PinMissingPositions(_graph);
-        double px = double.IsFinite(x) ? Math.Max(0d, x - NodeWidth / 2d) : Padding;
-        double py = double.IsFinite(y) ? Math.Max(0d, y - NodeHeight / 2d) : Padding;
+        double px = double.IsFinite(x) ? Math.Max(0d, x - NodeWidth / 2d) : LayoutOrigin + Padding;
+        double py = double.IsFinite(y) ? Math.Max(0d, y - NodeHeight / 2d) : LayoutOrigin + Padding;
         SceneNode added = new(NextInstanceId(), kind, effectId, Enabled: true, parameters, new CanvasPosition((float)px, (float)py));
 
         SceneNode[] nextNodes = new SceneNode[baseGraph.Nodes.Count + 1];
