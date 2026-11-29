@@ -170,6 +170,32 @@ public sealed class ControlGraphEvaluator
             destination[plan.Steps[i].InstanceId] = Volatile.Read(ref outputs[i]);
     }
 
+    /// <summary>
+    /// [Query] Copies every output port of every control node into <paramref name="destination"/> keyed
+    /// <c>instanceId/portId</c>. The inspector routes read the port they were wired to (for example
+    /// <c>audio_react/envelope</c>), so a primary-output snapshot is not enough. Runs off the hot loop.
+    /// </summary>
+    public void SnapshotPortOutputs(Dictionary<string, float> destination)
+    {
+        ArgumentNullException.ThrowIfNull(destination);
+        destination.Clear();
+
+        CompiledControlPlan plan = Volatile.Read(ref _plan);
+        for (int s = 0; s < plan.Steps.Length; s++)
+        {
+            ref StepState step = ref plan.Steps[s];
+            int count = Math.Min(step.OutputCount, step.OutputPortIds.Length);
+            for (int port = 0; port < count; port++)
+            {
+                int slot = step.OutputStart + port;
+                if ((uint)slot >= (uint)plan.SlotValues.Length || !plan.SlotValid[slot])
+                    continue;
+
+                destination[step.InstanceId + "/" + step.OutputPortIds[port]] = Volatile.Read(ref plan.SlotValues[slot]);
+            }
+        }
+    }
+
     private void EvaluatePlan(CompiledControlPlan plan, in FrameContext ctx)
     {
         if (ctx.FrameIndex == _lastFrameIndex)
@@ -684,6 +710,7 @@ public sealed class ControlGraphEvaluator
         public ParamValue[] EvalParamBuffer;
         public int[] InputSlots;
         public ControlInputScale[] InputScales;
+        public string[] OutputPortIds;
         public int OutputStart;
         public int OutputCount;
         public int ParamModStart;
@@ -813,6 +840,9 @@ public sealed class ControlGraphEvaluator
                 Array.Fill(inputSlots, -1);
                 ControlInputScale[] inputScales = new ControlInputScale[desc.Inputs.Count];
                 Array.Fill(inputScales, new ControlInputScale(true, 1f, 0f, 0f, 1f, ModCurve.Linear, false));
+                string[] outputPortIds = new string[desc.Outputs.Count];
+                for (int p = 0; p < outputPortIds.Length; p++)
+                    outputPortIds[p] = desc.Outputs[p].Id;
 
                 steps[s] = new StepState
                 {
@@ -826,6 +856,7 @@ public sealed class ControlGraphEvaluator
                     EvalParamBuffer = paramLayout.CreateBuffer(),
                     InputSlots = inputSlots,
                     InputScales = inputScales,
+                    OutputPortIds = outputPortIds,
                     OutputStart = totalSlots,
                     OutputCount = desc.Outputs.Count,
                 };

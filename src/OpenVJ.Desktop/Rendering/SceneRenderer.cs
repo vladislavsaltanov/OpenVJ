@@ -375,6 +375,10 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
     public void SnapshotControlOutputs(Dictionary<string, float> destination)
         => _decks.SnapshotControlOutputs(_decks.EditDeck, destination);
 
+    /// <summary>[Query] Every control output port of the edited deck, keyed <c>instanceId/portId</c>.</summary>
+    public void SnapshotControlPortOutputs(Dictionary<string, float> destination)
+        => _decks.SnapshotControlPortOutputs(_decks.EditDeck, destination);
+
     /// <summary>[Query] Table scan; false for an unknown or non-producing source, which the engine reads as "keep the last frame".</summary>
     bool ISourceFrameProvider.TryGetSource(string sourceId, out GpuTextureRef texture)
     {

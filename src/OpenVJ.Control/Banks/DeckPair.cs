@@ -342,6 +342,10 @@ public sealed class DeckPair : IDisposable
     public void SnapshotControlOutputs(Deck deck, Dictionary<string, float> destination)
         => SlotOf(deck).Matrix.ControlGraph.SnapshotPrimaryOutputs(destination);
 
+    /// <summary>[Query] Every control output port of the deck, keyed <c>instanceId/portId</c> (inspector routes).</summary>
+    public void SnapshotControlPortOutputs(Deck deck, Dictionary<string, float> destination)
+        => SlotOf(deck).Matrix.ControlGraph.SnapshotPortOutputs(destination);
+
     public void Dispose()
     {
         if (_disposed)

@@ -173,29 +173,4 @@ public sealed class ControlGraphEvaluatorTests
         Assert.Equal(1f, merge.Opacity, 3);
     }
 
-    private sealed class FakeProbe : IModulationInput
-    {
-        public float[] Bands { get; set; } = [];
-        public float Controller { get; set; }
-        public float Gate { get; set; }
-
-        public bool TryGetBands(out ReadOnlySpan<float> bands)
-        {
-            bands = Bands;
-            return Bands.Length > 0;
-        }
-
-        public bool TryGetController(int channel, int controller, out float value)
-        {
-            value = Controller;
-            return true;
-        }
-
-        public bool TryGetTrigger(int channel, out float gate, out float velocity)
-        {
-            gate = Gate;
-            velocity = Gate;
-            return true;
-        }
-    }
 }

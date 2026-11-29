@@ -563,6 +563,7 @@ public sealed partial class MainWindow : Window
             _shell.UpdateVideoTimeline(metrics.HasVideo, metrics.VideoPaused, metrics.VideoPositionSeconds,
                 metrics.VideoDurationSeconds);
             _shell.Nodes.UpdateControlLevels(metrics.ControlLevels);
+            _shell.Nodes.UpdateControlPortLevels(metrics.ControlPortLevels);
         });
     }
 

@@ -17,7 +17,8 @@ internal readonly record struct FrameMetrics(double Fps, double MsAvg, double Ms
     string SourceSuffix, double? MaskHertz, string MaskProvider, double? StressMs, double Bpm, string DeckText,
     double? AudioPeak, string DegradeLabel = "", bool HasVideo = false, bool VideoPaused = false,
     double VideoPositionSeconds = 0, double VideoDurationSeconds = 0,
-    IReadOnlyDictionary<string, float>? ControlLevels = null);
+    IReadOnlyDictionary<string, float>? ControlLevels = null,
+    IReadOnlyDictionary<string, float>? ControlPortLevels = null);
 
 /// <summary>
 /// Frame loop on its own MTA thread: BeginFrame -> scene DAG (or capture CONV) -> Present -> EndFrame.
@@ -72,7 +73,10 @@ internal sealed class RenderLoop : IDisposable
     private readonly double[] _sortScratch = new double[RingSize];
     private readonly Dictionary<string, float> _controlLevelsA = new(StringComparer.Ordinal);
     private readonly Dictionary<string, float> _controlLevelsB = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, float> _controlPortsA = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, float> _controlPortsB = new(StringComparer.Ordinal);
     private bool _controlSwap;
+    private bool _controlPortsSwap;
 
     // RGB888 at the model input size: one buffer for the whole session, refilled by the downscale stage.
     private readonly byte[] _maskRgb = new byte[MaskSize * MaskSize * 3];
@@ -1073,6 +1077,16 @@ internal sealed class RenderLoop : IDisposable
                 controlLevels = buffer;
         }
 
+        Dictionary<string, float>? portLevels = null;
+        if (_scene is not null)
+        {
+            Dictionary<string, float> buffer = _controlPortsSwap ? _controlPortsA : _controlPortsB;
+            _controlPortsSwap = !_controlPortsSwap;
+            _scene.SnapshotControlPortOutputs(buffer);
+            if (buffer.Count > 0)
+                portLevels = buffer;
+        }
+
         MfVideoFileSource? video = _fileSource as MfVideoFileSource;
         FrameMetrics metrics = new(
             frames / elapsedSeconds,
@@ -1091,7 +1105,8 @@ internal sealed class RenderLoop : IDisposable
             video?.IsPaused ?? false,
             video?.PositionSeconds ?? 0d,
             video?.DurationSeconds ?? 0d,
-            controlLevels);
+            controlLevels,
+            portLevels);
 
         _framesInWindow = 0;
         _allocBytesInWindow = 0;

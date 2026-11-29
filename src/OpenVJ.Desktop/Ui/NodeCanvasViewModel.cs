@@ -380,6 +380,16 @@ public sealed class NodeCanvasViewModel : ObservableObject
         }
     }
 
+    /// <summary>
+    /// [Command] Latest per-port control telemetry (<c>instanceId/portId</c>). Stored until the inspector
+    /// wiring in the modulation-visuals slice reads it; the popup forwards it to its route view models.
+    /// </summary>
+    public IReadOnlyDictionary<string, float>? ControlPortLevels { get; private set; }
+
+    /// <summary>[Command] Updates the per-port telemetry snapshot; ignored while no inspector is open.</summary>
+    public void UpdateControlPortLevels(IReadOnlyDictionary<string, float>? levels)
+        => ControlPortLevels = levels;
+
     /// <summary>[Command] Creates a new media source node at <paramref name="x"/>,<paramref name="y"/>.</summary>
     public SceneGraph AddSourceNode(string sourceEffectId, double x = double.NaN, double y = double.NaN)
     {
