@@ -82,9 +82,30 @@ public sealed partial class MainWindow : Window
         return viewport;
     }
 
-    private void OnViewportReady(nint childHwnd, int width, int height)
+    private async void OnViewportReady(nint childHwnd, int width, int height)
     {
-        _session = new ViewportSession(childHwnd, width, height, OnMetrics);
+        if (_session is not null)
+            return; // the child window is created once per attach: never replace a live GPU rig
+
+        _shell.Status.Hint = "Инициализация GPU, камеры и инференса…";
+
+        ViewportSession session;
+        try
+        {
+            // Camera/MF startup, ONNX session creation and the MIDI/WASAPI opens can take seconds. The rig is
+            // built off the UI thread (spec §11.5: a frozen UI is a bug) and the render thread starts only once
+            // every platform piece it reads is ready.
+            session = await Task.Run(() => new ViewportSession(childHwnd, width, height, OnMetrics));
+        }
+        catch (Exception exception)
+        {
+            System.Diagnostics.Trace.WriteLine($"[session] initialization failed: {exception}");
+            _shell.Status.Hint = $"Инициализация не удалась: {exception.Message}";
+            return;
+        }
+
+        _session = session;
+        _shell.Status.Hint = "Готово";
         _session.SetDisplaySuspended(Volatile.Read(ref _displaySuspended));
         // The palette lists what the engine actually registered: titles, params and categories come from there.
         _shell.LoadCatalog(_session.Effects);
