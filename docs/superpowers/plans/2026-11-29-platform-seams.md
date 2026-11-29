@@ -10,11 +10,11 @@
 
 **Spec:** `docs/project-audit-2026-11-29.md` §4.1–§4.5; `.pi/handoff-2026-11-29-audit-plan.md` item 2.
 
-**Progress (2026-11-29):** Tasks 1–3 are implemented, verified and committed — `b541472` (contract + render
-seams), `788121a` (renderer → Platform.Win), `3ee33b5` (capture rig). Task 4 is next. Deviations from the
-original text and the verification evidence are recorded per task and in the **Execution log** at the end;
-trust this file plus `.pi/handoff-2026-11-29-audit-plan.md` over any older snapshot. Each unfinished step below
-is still the authoritative instruction; each finished task keeps its text for the record.
+**Progress (2026-11-29):** Tasks 1–4 are implemented, verified and committed — `b541472` (contract + render
+seams), `788121a` (renderer → Platform.Win), `3ee33b5` (capture rig), `6eb67e3` (video encoder seam). Task 5 is
+next. Deviations from the original text and the verification evidence are recorded per task and in the
+**Execution log** at the end; trust this file plus `.pi/handoff-2026-11-29-audit-plan.md` over any older snapshot.
+Each unfinished step below is still the authoritative instruction; each finished task keeps its text for the record.
 
 ## Global Constraints
 
@@ -282,7 +282,39 @@ git commit -m "refactor(platform): move capture sources behind a capture rig"
 
 ---
 
-### Task 4: Video encoder seam
+### Task 4: Video encoder seam — DONE (`6eb67e3`)
+
+**Result, with deviations from the text below:**
+- `IVideoEncoder` matches the plan's Produces block unchanged. `WindowsVideoEncoder` (Platform.Win/Encode) owns one
+  take: the encoder surface, the hardware MFT with the shared-texture copy, the pinned-readback CPU fallback, and a
+  counter snapshot taken across `Stop` so the summary stays readable afterwards.
+- `ICaptureRig.CreateVideoEncoder(IEngineRenderBackend)` is added; the temporary `Bridge` property and the two
+  pointer members (`VideoDevicePointer`, `VideoContextPointer`) are gone. The plan allowed dropping the pointers at
+  Task 6; they were dropped here because the encoder seam ends their only use and Platform.Contract should not carry
+  a dead Windows handoff into Task 6 (the rig keeps the bridge and adapter internally for this factory and the file
+  bridges).
+- `ViewportSession` keeps only the geometry/fps validation, the timestamp choice (wall clock live, frame index
+  offline), the offline arm gate, `_sinkCalls`, `_recordGate` and the summary; `_encoder` is the only record field.
+- `RenderFileAsync` reads the active encoder's counters for both paths, so a hardware take reports `written=N`
+  instead of 0 (the known reporting gap named in the preconditions).
+- `Encode` returns early when no take is open: a sink call already in flight when `Stop` releases the surface no
+  longer blits into a released target. The gate already made that race small; this closes it.
+- One review fix before the commit: `Stop` restores the pre-seam failure priority (`FinalizeFailure ?? FirstFailure`
+  read after `hardware.Stop()`), so a take with both a frame failure and a finalize failure reports the finalize
+  error in the status bar, as before the move.
+- `Desktop_ReferencesNoRendererPackages` now forbids every `Vortice*` package; the `Vortice.Direct3D11` exception is
+  gone. The tightened guard failed with `Collection: ["Vortice.Direct3D11"]` before the move (the RED step) and
+  passes after.
+
+Gates: build 12 projects / 0 errors; **556/556 tests**; `HardwareEncodeIntegrationTests` 1/1 with
+`OPENVJ_HW_ENCODE_TEST=1`; live 5 s record `via hardware H.264 MFT #1`, pulled=419 written=418 failed=0
+`finalize=ok`, MP4 5.004 s / 10.7 Mbps; offline render `.pi/media/testclip.mp4`
+`frames=239 written=239 failed=0 sinks=240 error=none` (frame and sink counts identical to the pre-change baseline;
+the old `written=0` was the fixed reporting bug); default smoke 144 fps / 6.93 ms / 576 B/frame.
+
+Note, not a seam change: the hardware offline path still drops coded frames under load — this run's MP4 holds 197
+packets for 239 rendered frames, and the two pre-change runs tonight produced 210/211. That is the open P1-04
+frame-budget follow-up, not behavior this task moved. All steps below are complete.
 
 **Files:**
 - Create: `src/OpenVJ.Platform.Contract/IVideoEncoder.cs`
@@ -568,6 +600,7 @@ git commit -m "test(platform): split core and Windows test projects"
 | 1 | `b541472` | build 12 projects / 0 errors; 554/554; smoke 144 fps / 6.9 ms / 576 B/frame | Contract project + three seams; two architecture guards |
 | 2 | `788121a` | build 0 errors; 555/555; smoke + resize | Five files moved (three helpers move with the backend); Platform.Win → Control; guard allows only `Vortice.Direct3D11` until Task 4 |
 | 3 | `3ee33b5` | build 0 errors; 556/556; import `copied=3`; render A/B 239/240 | `ICaptureRig` + `WindowsCaptureRig`; temporary `Bridge` property until Task 4 |
+| 4 | `6eb67e3` | build 0 errors; 556/556; HW test 1/1; record 419 pulled / 418 written / `finalize=ok`; offline 239/240; smoke 144 fps | `IVideoEncoder` + `WindowsVideoEncoder`; bridge/pointer handoff deleted; guard covers all Vortice; `Stop` failure priority kept |
 
 Live-smoke commands used on this machine (RTX 3060 Ti):
 
