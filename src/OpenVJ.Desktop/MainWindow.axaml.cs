@@ -636,6 +636,7 @@ public sealed partial class MainWindow : Window
     private void OnClosing(object? sender, WindowClosingEventArgs e)
     {
         _inspector?.AllowClose(); // the owned tool window must not cancel the app's shutdown
+        _inspector?.Close();      // a hidden tool window must not outlive the main window
         UnregisterDisplayHooks();
         Volatile.Write(ref _displaySuspended, true);
 
