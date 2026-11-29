@@ -106,6 +106,14 @@ public sealed partial class MainWindow : Window
 
         _session = session;
         _shell.Status.Hint = "Готово";
+
+        // The child window is created before the first layout pass, so Ready often carries 1x1; a resize that
+        // arrived while the session was starting had nowhere to go. Apply the laid-out size before the render
+        // thread presents its first frame, or the whole preview stays a stretched single pixel.
+        (int startupWidth, int startupHeight) = ResolveViewport().PixelSize;
+        if (startupWidth > 1 && startupHeight > 1)
+            _session.RequestResize(startupWidth, startupHeight);
+
         _session.SetDisplaySuspended(Volatile.Read(ref _displaySuspended));
         // The palette lists what the engine actually registered: titles, params and categories come from there.
         _shell.LoadCatalog(_session.Effects);

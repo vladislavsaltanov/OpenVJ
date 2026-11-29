@@ -26,6 +26,19 @@ public sealed class ViewportHost : NativeControlHost
     /// <summary>Raised on the UI thread when the host is resized; size is in physical pixels.</summary>
     public event Action<int, int>? Resized;
 
+    /// <summary>
+    /// [Query] Current host size in physical pixels. The child window exists before the first layout pass, so
+    /// <see cref="Ready"/> can carry a 1x1 size; the session reads this after it finishes starting.
+    /// </summary>
+    public (int Width, int Height) PixelSize
+    {
+        get
+        {
+            (_, _, int width, int height) = MeasureInPhysicalPixels();
+            return (Math.Max(width, 1), Math.Max(height, 1));
+        }
+    }
+
     protected override IPlatformHandle CreateNativeControlCore(IPlatformHandle parent)
     {
         ArgumentNullException.ThrowIfNull(parent);
