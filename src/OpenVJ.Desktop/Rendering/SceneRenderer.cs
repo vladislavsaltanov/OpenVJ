@@ -44,6 +44,7 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
     private IReadOnlyList<ModSource> _pendingSources = Array.Empty<ModSource>();
     private IReadOnlyList<ModRoute> _pendingRoutes = Array.Empty<ModRoute>();
     private bool _routesPending;
+    private bool _outputParamsPending;
     private int _sourceCount;
     private bool _disposed;
 
@@ -138,6 +139,9 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
 
     /// <summary>Ring depth the live scene reads; 0 means no node samples history this frame.</summary>
     public int HistoryFramesRequired => _decks.HistoryFramesRequired;
+
+    /// <summary>[Query] Output settings of the bank being edited (resolution/FPS live on its Output node).</summary>
+    public OutputSettings OutputSettings => OutputNodeCatalog.Read(_decks.GraphOf(_decks.EditDeck));
 
     /// <summary>[Query] The scene the panel edits: the graph of the deck being edited, in engine node order.</summary>
     public SceneGraph Graph => _decks.GraphOf(_decks.EditDeck);
@@ -277,7 +281,15 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
         if (command.Kind == CommandKind.SelectBank)
             return SelectBank(command.Slot);
 
-        return _decks.ApplyCommand(in command);
+        bool changed = _decks.ApplyCommand(in command);
+        if (changed && command.Kind is CommandKind.SetParam or CommandKind.SetBypass)
+        {
+            SceneGraph live = _decks.GraphOf(_decks.EditDeck);
+            if ((uint)command.Slot < (uint)live.Nodes.Count && live.Nodes[command.Slot].Kind == NodeKind.Output)
+                _outputParamsPending = true; // write the bank back once the staged edit survived FlushEdits
+        }
+
+        return changed;
     }
 
     /// <summary>
@@ -290,6 +302,17 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
             return;
 
         _decks.FlushEdits();
+
+        if (_outputParamsPending)
+        {
+            // Output settings are bank data too: the bank record must carry the value, otherwise switching banks
+            // or saving a preset would resurrect the previous resolution/FPS. Read after FlushEdits so a rejected
+            // edit stores the graph the deck actually runs.
+            _outputParamsPending = false;
+            SceneGraph live = _decks.GraphOf(_decks.EditDeck);
+            SceneBank outputBank = CurrentBank() with { Graph = live };
+            Volatile.Write(ref _banks[IndexOf(outputBank)], outputBank);
+        }
 
         if (!_routesPending)
             return;

@@ -449,6 +449,8 @@ public sealed class DeckPair : IDisposable
         IReadOnlyList<EffectParam>? declaredParams = null;
         if (_compiler.Registry.TryGet(node.EffectId, out IEffect effect))
             declaredParams = effect.Params;
+        else if (node.Kind == NodeKind.Output)
+            declaredParams = OutputNodeCatalog.Params; // output settings are graph data, not a scheduled effect
         else if (node.Kind.IsControl() && ControlNodeCatalog.TryGet(node.EffectId, out ControlNodeDescriptor? control))
             declaredParams = control.Params;
         else

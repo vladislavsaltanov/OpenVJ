@@ -301,6 +301,26 @@ public sealed class DeckPairTests
     }
 
     [Fact]
+    public void SetParam_OnTheOutputNode_UpdatesTheBankSettingsWithoutRebuildingEffects()
+    {
+        FakeEffect effect = new("fx.a");
+        using DeckPair pair = NewPair(effect);
+        pair.Load(Deck.A, Bank("a", effect));
+        pair.SetEditDeck(Deck.A);
+        int instancesBefore = effect.Instances.Count;
+
+        // Bank graph order is source, effect, output: node 2 owns the output settings, slots 0 and 1.
+        Assert.True(pair.ApplyCommand(new FrameCommand(CommandKind.SetParam, 2, 0, 2f, float.NaN))); // 1080p
+        Assert.True(pair.ApplyCommand(new FrameCommand(CommandKind.SetParam, 2, 1, 2f, float.NaN))); // 60 fps
+        pair.FlushEdits();
+
+        SceneNode output = pair.GraphOf(Deck.A).Nodes[2];
+        Assert.Equal(2f, output.Params[OutputNodeCatalog.ResolutionParamId].X);
+        Assert.Equal(2f, output.Params[OutputNodeCatalog.FpsParamId].X);
+        Assert.Equal(instancesBefore, effect.Instances.Count);
+    }
+
+    [Fact]
     public void TryUpdatePositions_PreservesLiveParamsAndInstancesWithoutRebuild()
     {
         FakeEffect effect = new("fx.a", parameters: [Gain()]);

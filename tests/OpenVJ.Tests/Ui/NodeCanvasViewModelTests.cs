@@ -109,6 +109,30 @@ public sealed class NodeCanvasViewModelTests
     }
 
     [Fact]
+    public void OutputNode_ExposesResolutionAndFpsWithTheirLabels()
+    {
+        List<FrameCommand> sent = new();
+        NodeCanvasViewModel canvas = Loaded(sent);
+        NodeViewModel output = Node(canvas, "n_out");
+
+        Assert.True(output.HasParams);
+        canvas.OpenParams(output);
+
+        ParamViewModel resolution = canvas.Params!.Params.Single(param => param.Title == "Resolution");
+        ParamViewModel fps = canvas.Params!.Params.Single(param => param.Title == "Frame Rate");
+        Assert.Equal(["Auto", "720p", "1080p", "1440p", "2160p"], resolution.Options);
+        Assert.Equal(["Auto", "30", "60", "120"], fps.Options);
+
+        resolution.SelectedIndex = 2;
+
+        FrameCommand command = Assert.Single(sent);
+        Assert.Equal(CommandKind.SetParam, command.Kind);
+        Assert.Equal(output.Slot, command.Slot);
+        Assert.Equal(0, command.ParamIndex);
+        Assert.Equal(2f, command.Value);
+    }
+
+    [Fact]
     public void SetCatalog_ExposesParamsOnlyWhereTheCatalogHasThem()
     {
         NodeCanvasViewModel canvas = Loaded();
@@ -116,7 +140,7 @@ public sealed class NodeCanvasViewModelTests
         Assert.True(Node(canvas, "n_glitch").HasParams);   // fx.rgb_shift
         Assert.True(Node(canvas, "n_merge").HasParams);    // core.merge
         Assert.False(Node(canvas, "n_cam1").HasParams);    // capture id, no catalog entry
-        Assert.False(Node(canvas, "n_out").HasParams);     // core.output is not an effect
+        Assert.True(Node(canvas, "n_out").HasParams);      // the Output node owns the output settings
     }
 
     [Fact]

@@ -1,0 +1,92 @@
+using OpenVJ.Plugin.Contract;
+
+namespace OpenVJ.Core.Scene;
+
+/// <summary>
+/// Declarations and parsing for the Output node's settings. The Output node is not an effect: the scheduler never
+/// instantiates it, so its params are read straight from the graph by the shell's output stage. Settings live on
+/// the node, therefore every bank carries its own output configuration and the preset serializer persists it with
+/// the rest of the node params.
+/// </summary>
+public static class OutputNodeCatalog
+{
+    public const string EffectId = "core.output";
+    public const string ResolutionParamId = "resolution";
+    public const string FpsParamId = "fps";
+
+    /// <summary>Resolution choices; index 0 follows the viewport.</summary>
+    public static readonly string[] ResolutionLabels = ["Auto", "720p", "1080p", "1440p", "2160p"];
+
+    /// <summary>Frame-rate choices; index 0 follows the display refresh.</summary>
+    public static readonly string[] FpsLabels = ["Auto", "30", "60", "120"];
+
+    private static readonly EffectParam[] DeclaredParams =
+    [
+        new(ResolutionParamId, ParamType.Enum, "Resolution", 0f, 0f, ResolutionLabels.Length - 1, 1f),
+        new(FpsParamId, ParamType.Enum, "Frame Rate", 0f, 0f, FpsLabels.Length - 1, 1f),
+    ];
+
+    private static readonly Dictionary<string, string[]> Labels = new(StringComparer.Ordinal)
+    {
+        [ResolutionParamId] = ResolutionLabels,
+        [FpsParamId] = FpsLabels,
+    };
+
+    /// <summary>[Query] Inspector declarations for the Output node's settings popover.</summary>
+    public static IReadOnlyList<EffectParam> Params => DeclaredParams;
+
+    /// <summary>[Query] Enum labels the inspector shows instead of the raw indices.</summary>
+    public static IReadOnlyDictionary<string, string[]> EnumLabels => Labels;
+
+    /// <summary>[Query] Reads the settings from the graph's Output node; defaults when it is absent or malformed.</summary>
+    public static OutputSettings Read(SceneGraph graph)
+    {
+        ArgumentNullException.ThrowIfNull(graph);
+
+        for (int i = 0; i < graph.Nodes.Count; i++)
+        {
+            SceneNode node = graph.Nodes[i];
+            if (node.Kind != NodeKind.Output)
+                continue;
+
+            return new OutputSettings(
+                ReadIndex(node.Params, ResolutionParamId, ResolutionLabels.Length),
+                ReadIndex(node.Params, FpsParamId, FpsLabels.Length));
+        }
+
+        return OutputSettings.Default;
+    }
+
+    private static int ReadIndex(IReadOnlyDictionary<string, ParamValue>? parameters, string id, int count)
+    {
+        if (parameters is null || !parameters.TryGetValue(id, out ParamValue stored) || !float.IsFinite(stored.X))
+            return 0;
+
+        return Math.Clamp((int)MathF.Round(stored.X), 0, count - 1);
+    }
+}
+
+/// <summary>Output-node choices as stored in a bank's graph: index 0 means "auto" for both axes.</summary>
+public readonly record struct OutputSettings(int ResolutionIndex, int FpsIndex)
+{
+    public static OutputSettings Default => new(0, 0);
+
+    /// <summary>Requested frame rate, or 0 for "follow the display".</summary>
+    public int FpsOrZero => FpsIndex switch
+    {
+        1 => 30,
+        2 => 60,
+        3 => 120,
+        _ => 0,
+    };
+
+    /// <summary>[Query] Pixel size the graph renders at; Auto adopts the viewport size.</summary>
+    public (int Width, int Height) Resolve(int viewportWidth, int viewportHeight) => ResolutionIndex switch
+    {
+        1 => (1280, 720),
+        2 => (1920, 1080),
+        3 => (2560, 1440),
+        4 => (3840, 2160),
+        _ => (Math.Max(1, viewportWidth), Math.Max(1, viewportHeight)),
+    };
+}

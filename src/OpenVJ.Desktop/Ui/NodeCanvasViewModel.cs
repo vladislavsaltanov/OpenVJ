@@ -238,6 +238,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
 
             IEffect? effect = Find(node.EffectId);
             bool hasParams = effect is not null
+                || node.Kind == NodeKind.Output // output settings (resolution/FPS) ride on the terminal node
                 || (node.Kind.IsControl() && ControlNodeCatalog.TryGet(node.EffectId, out _));
             Nodes.Add(new NodeViewModel(i, node, NodeLabels.For(node, TitleOf), hasParams, _send, OpenParams, SyncNodeBypass)
             {

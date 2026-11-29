@@ -87,7 +87,12 @@ public sealed class NodeParamsViewModel : ObservableObject
 
         IReadOnlyList<EffectParam>? declaredParams = effect?.Params;
         IReadOnlyDictionary<string, string[]>? enumLabels = null;
-        if (declaredParams is null && node.Kind.IsControl()
+        if (declaredParams is null && node.Kind == NodeKind.Output)
+        {
+            declaredParams = OutputNodeCatalog.Params;
+            enumLabels = OutputNodeCatalog.EnumLabels;
+        }
+        else if (declaredParams is null && node.Kind.IsControl()
             && ControlNodeCatalog.TryGet(node.EffectId, out ControlNodeDescriptor? control))
         {
             declaredParams = control.Params;
