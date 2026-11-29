@@ -1,3 +1,4 @@
+using OpenVJ.Control.Banks;
 using OpenVJ.Plugin.Contract;
 
 namespace OpenVJ.Desktop.Rendering;
@@ -6,16 +7,23 @@ namespace OpenVJ.Desktop.Rendering;
 /// Engine-side render context for one frame. It is a thin adapter: the backend owns the slot table,
 /// the temp pool and the surfaces, so no Skia type ever reaches an effect.
 /// </summary>
-internal sealed class RenderFrameContext : IRenderContext
+internal sealed class RenderFrameContext : IRenderContext, IDeckHistoryPort
 {
     private readonly SkiaRenderBackend _backend;
+    private Deck _activeDeck;
 
     public RenderFrameContext(SkiaRenderBackend backend)
         => _backend = backend ?? throw new ArgumentNullException(nameof(backend));
 
-    // History 0 is the raw input the shell published, 1..16 are the ring frames; an invalid ref means "no
-    // history yet" and effects must treat it that way (degrade, never fail).
-    public GpuTextureRef GetHistoryFrame(int framesAgo) => _backend.HistoryFrame(framesAgo);
+    public void BeginDeckHistory(Deck deck) => _activeDeck = deck;
+
+    public void CommitDeckHistory(Deck deck, GpuTextureRef frame) => _backend.CommitHistory(deck, frame);
+
+    public void ReleaseDeckHistory(Deck deck) => _backend.ReleaseHistory(deck);
+
+    // History 0 is the raw input the shell published, 1..16 are the active deck's ring frames; an invalid ref
+    // means "no history yet" and effects must treat it that way (degrade, never fail).
+    public GpuTextureRef GetHistoryFrame(int framesAgo) => _backend.HistoryFrame(_activeDeck, framesAgo);
 
     public GpuTextureRef GetMaskTexture() => _backend.MaskTexture;
 

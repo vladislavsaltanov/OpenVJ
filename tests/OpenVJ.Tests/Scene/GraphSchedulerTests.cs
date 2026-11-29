@@ -515,6 +515,9 @@ internal sealed class FakeEffectInstance : IEffectInstance
 
     public GpuTextureRef LastTarget { get; private set; }
 
+    /// <summary>Ring frame 1 as this instance saw it during <see cref="Process"/>; proves deck-scoped history.</summary>
+    public GpuTextureRef LastHistory { get; private set; }
+
     public ParamValue[] LastParams { get; private set; } = [];
 
     public int HistoryFramesRequired => _historyFrames;
@@ -538,6 +541,7 @@ internal sealed class FakeEffectInstance : IEffectInstance
         ProcessCount++;
         LastSource = src;
         LastTarget = dst;
+        LastHistory = render.GetHistoryFrame(1);
     }
 
     public void Dispose() => DisposeCount++;

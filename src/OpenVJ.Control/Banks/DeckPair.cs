@@ -279,14 +279,39 @@ public sealed class DeckPair : IDisposable
         float crossfader = Crossfader;
         bool awakeA = crossfader < 1f;
         bool awakeB = crossfader > 0f;
+        IDeckHistoryPort? history = render as IDeckHistoryPort;
 
         if (awakeA)
             _a.Matrix.EvaluateControlGraph(in ctx);
         if (awakeB)
             _b.Matrix.EvaluateControlGraph(in ctx);
 
-        GpuTextureRef a = awakeA ? _a.Scheduler.Execute(in ctx, render, sources, target.Width, target.Height) : default;
-        GpuTextureRef b = awakeB ? _b.Scheduler.Execute(in ctx, render, sources, target.Width, target.Height) : default;
+        // History is deck-scoped: each deck reads and commits its own ring, and a deck that sleeps frees it.
+        GpuTextureRef a = default;
+        if (awakeA)
+        {
+            history?.BeginDeckHistory(Deck.A);
+            a = _a.Scheduler.Execute(in ctx, render, sources, target.Width, target.Height);
+            if (a.IsValid)
+                history?.CommitDeckHistory(Deck.A, a);
+        }
+        else
+        {
+            history?.ReleaseDeckHistory(Deck.A);
+        }
+
+        GpuTextureRef b = default;
+        if (awakeB)
+        {
+            history?.BeginDeckHistory(Deck.B);
+            b = _b.Scheduler.Execute(in ctx, render, sources, target.Width, target.Height);
+            if (b.IsValid)
+                history?.CommitDeckHistory(Deck.B, b);
+        }
+        else
+        {
+            history?.ReleaseDeckHistory(Deck.B);
+        }
 
         if (awakeA && awakeB)
         {

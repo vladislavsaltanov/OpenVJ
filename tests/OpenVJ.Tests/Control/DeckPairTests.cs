@@ -260,6 +260,47 @@ public sealed class DeckPairTests
     }
 
     [Fact]
+    public void Render_ScopesHistoryPerDeckAndCommitsEachDecksOwnOutput()
+    {
+        FakeEffect effectA = new("fx.a");
+        FakeEffect effectB = new("fx.b");
+        using DeckPair pair = NewPair(effectA, effectB);
+        pair.Load(Deck.A, Bank("a", effectA));
+        pair.Load(Deck.B, Bank("b", effectB));
+        pair.SetCrossfader(0.5f);
+        DeckHistoryRecordingContext render = new();
+
+        Assert.True(pair.Render(in Frame, render, Camera(), Target()));
+
+        // Each deck executes against its own ring and commits its own output, not the crossfade mix.
+        Assert.Equal([Deck.A, Deck.B], render.Begun);
+        Assert.Equal([Deck.A, Deck.B], render.CommittedDecks);
+        Assert.NotEqual(render.Committed[0].Frame.SlotId, render.Committed[1].Frame.SlotId);
+        Assert.Equal(41, effectA.Instances[^1].LastHistory.SlotId);
+        Assert.Equal(42, effectB.Instances[^1].LastHistory.SlotId);
+        Assert.Empty(render.Released);
+    }
+
+    [Fact]
+    public void Render_ReleasesTheSleepingDecksHistory()
+    {
+        FakeEffect effectA = new("fx.a");
+        FakeEffect effectB = new("fx.b");
+        using DeckPair pair = NewPair(effectA, effectB);
+        pair.Load(Deck.A, Bank("a", effectA));
+        pair.Load(Deck.B, Bank("b", effectB));
+        pair.SetCrossfader(0f);
+        DeckHistoryRecordingContext render = new();
+
+        Assert.True(pair.Render(in Frame, render, Camera(), Target()));
+
+        Assert.Equal([Deck.B], render.Released);
+        Assert.Equal([Deck.A], render.Begun);
+        Assert.Equal([Deck.A], render.CommittedDecks);
+        Assert.Equal(0, effectB.Instances[^1].ProcessCount);
+    }
+
+    [Fact]
     public void TryUpdatePositions_PreservesLiveParamsAndInstancesWithoutRebuild()
     {
         FakeEffect effect = new("fx.a", parameters: [Gain()]);
@@ -313,4 +354,72 @@ public sealed class DeckPairTests
     }
 
     private static GpuTextureRef Target() => FakeRenderContext.Texture(50, 64, 64);
+
+    /// <summary>
+    /// Render context that also provides deck-scoped history: each deck's <c>GetHistoryFrame(1)</c> resolves to a
+    /// distinct slot, so a wrong scope shows up as A seeing B's frame, and every deck-scoped call is recorded.
+    /// </summary>
+    private sealed class DeckHistoryRecordingContext : IRenderContext, IDeckHistoryPort
+    {
+        private Deck _activeDeck;
+        private int _nextSlot = 1000;
+
+        public List<Deck> Begun { get; } = [];
+
+        public List<Deck> Released { get; } = [];
+
+        public List<(Deck Deck, GpuTextureRef Frame)> Committed { get; } = [];
+
+        public List<Deck> CommittedDecks { get; } = [];
+
+        public void BeginDeckHistory(Deck deck)
+        {
+            _activeDeck = deck;
+            Begun.Add(deck);
+        }
+
+        public void CommitDeckHistory(Deck deck, GpuTextureRef frame)
+        {
+            Committed.Add((deck, frame));
+            CommittedDecks.Add(deck);
+        }
+
+        public void ReleaseDeckHistory(Deck deck) => Released.Add(deck);
+
+        public GpuTextureRef GetHistoryFrame(int framesAgo)
+            => framesAgo == 1 ? FakeRenderContext.Texture(_activeDeck == Deck.A ? 41 : 42, 64, 64) : default;
+
+        public GpuTextureRef GetMaskTexture() => FakeRenderContext.Texture(900, 256, 256);
+
+        public GpuTextureRef RentTempTexture(int width, int height,
+            TexturePixelFormat format = TexturePixelFormat.Rgba8)
+            => FakeRenderContext.Texture(_nextSlot++, width, height);
+
+        public void DrawShader(ICompiledShader shader, GpuTextureRef target, ReadOnlySpan<byte> uniformBlock)
+        {
+        }
+
+        public void DrawPass(ICompiledShader shader, GpuTextureRef source, GpuTextureRef destination,
+            ReadOnlySpan<byte> uniformBlock)
+        {
+        }
+
+        public void DrawPass2(ICompiledShader shader, GpuTextureRef source, GpuTextureRef history,
+            GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock)
+        {
+        }
+
+        public void Blit(GpuTextureRef source, GpuTextureRef target, BlendMode blend = BlendMode.Normal)
+        {
+        }
+
+        public void Clear(GpuTextureRef target)
+        {
+        }
+
+        public void Merge(GpuTextureRef target, ReadOnlySpan<GpuTextureRef> inputs, BlendMode blend, float opacity,
+            bool swapInputs)
+        {
+        }
+    }
 }

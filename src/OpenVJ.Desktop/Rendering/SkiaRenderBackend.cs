@@ -1,4 +1,5 @@
 ﻿using System.Runtime.InteropServices;
+using OpenVJ.Control.Banks;
 using OpenVJ.Plugin.Contract;
 using SkiaSharp;
 
@@ -38,10 +39,11 @@ internal sealed class SkiaRenderBackend : IRenderBackend
     private readonly List<RentedTemp> _frameRented = new();
     private GpuTextureRef _maskTexture;
 
-    // History ring (spec §6.2.4): the index rules live in HistoryRing, the refs here. Ring textures are created
-    // on the first commit after a size change, never before, so a session that reads no history holds none.
-    private readonly HistoryRing _history = new();
-    private GpuTextureRef[] _historyTextures = Array.Empty<GpuTextureRef>();
+    // Deck-scoped history (spec §6.2.4, §12.3): each A/B deck owns its ring, so a crossfade never feeds deck A's
+    // feedback from deck B's picture, and a sleeping deck can free its ~60 MB. Textures are created on the first
+    // commit after a size change, never before, so a session that reads no history holds none.
+    private readonly DeckHistory _historyA = new();
+    private readonly DeckHistory _historyB = new();
 
     /// <summary>Frame the shell published as history 0 for this frame (the raw input, pre-scene).</summary>
     private GpuTextureRef _currentInput;
@@ -430,24 +432,26 @@ internal sealed class SkiaRenderBackend : IRenderBackend
     public void SetCurrentInput(GpuTextureRef frame) => _currentInput = frame;
 
     /// <summary>
-    /// [Command] Copies the finished frame into the ring and advances the write head. A size change drops the
-    /// old ring first: sampling a texture of the previous geometry is a wrong-image defect, not a visual glitch.
-    /// Runs after Present, so the op is flushed at the next frame's submit — still ahead of any ring read.
+    /// [Command] Copies one deck's finished output into that deck's ring and advances its write head. A size change
+    /// drops the old ring first: sampling a texture of the previous geometry is a wrong-image defect, not a visual
+    /// glitch. Runs right after the deck executes, before the crossfade merge, so a feedback pass only ever sees its
+    /// own deck, and the next deck's passes cannot overwrite the pooled output before this copy is ordered.
     /// </summary>
-    public void CommitHistory(GpuTextureRef frame)
+    public void CommitHistory(Deck deck, GpuTextureRef frame)
     {
         if (_disposed || !frame.IsValid)
             return;
 
-        if (_history.Remember(frame.Width, frame.Height))
-            ReleaseHistoryTextures(); // also frees the "nothing allocated yet" case, which is a no-op
+        DeckHistory history = HistoryOf(deck);
+        if (history.Ring.Remember(frame.Width, frame.Height))
+            ReleaseHistoryTextures(history); // also frees the "nothing allocated yet" case, which is a no-op
 
         if (!_slots.TryGetValue(frame.SlotId, out TextureSlot? source))
             return; // an external wrap or a released slot: nothing to copy, no throw on the frame path
 
-        EnsureHistoryTextures(frame.Width, frame.Height);
-        int index = _history.Advance();
-        GpuTextureRef target = _historyTextures[index];
+        EnsureHistoryTextures(history, frame.Width, frame.Height);
+        int index = history.Ring.Advance();
+        GpuTextureRef target = history.Textures[index];
         if (!_slots.TryGetValue(target.SlotId, out TextureSlot? targetSlot))
             return;
 
@@ -470,7 +474,7 @@ internal sealed class SkiaRenderBackend : IRenderBackend
     /// invalid ref. Never throws and never hands out a released slot: effects treat an invalid frame as "no
     /// history yet" (degrade, never fail).
     /// </summary>
-    public GpuTextureRef HistoryFrame(int framesAgo)
+    public GpuTextureRef HistoryFrame(Deck deck, int framesAgo)
     {
         if (_disposed)
             return default;
@@ -478,22 +482,33 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         if (framesAgo == 0)
             return IsAlive(_currentInput) ? _currentInput : default;
 
-        if (!_history.TrySlotFor(framesAgo, out int index) || index >= _historyTextures.Length)
+        DeckHistory history = HistoryOf(deck);
+        if (!history.Ring.TrySlotFor(framesAgo, out int index) || index >= history.Textures.Length)
             return default;
 
-        GpuTextureRef texture = _historyTextures[index];
+        GpuTextureRef texture = history.Textures[index];
         return IsAlive(texture) ? texture : default;
     }
 
     /// <summary>
-    /// [Command] Drops the ring contents and its textures; the next commit allocates at the new frame size. Called
-    /// on a viewport resize, before the ring is ever re-read at the new geometry.
+    /// [Command] Drops both rings and their textures; the next commit allocates at the new frame size. Called on a
+    /// viewport resize, before the rings are ever re-read at the new geometry.
     /// </summary>
     public void ResetHistory()
     {
-        ReleaseHistoryTextures();
-        _history.Reset();
+        ReleaseHistoryTextures(_historyA);
+        ReleaseHistoryTextures(_historyB);
+        _historyA.Ring.Reset();
+        _historyB.Ring.Reset();
         _currentInput = default;
+    }
+
+    /// <summary>[Command] Frees one deck's ring; the next commit allocates it again (spec §12.3: sleeping deck).</summary>
+    public void ReleaseHistory(Deck deck)
+    {
+        DeckHistory history = HistoryOf(deck);
+        ReleaseHistoryTextures(history);
+        history.Ring.Reset();
     }
 
     public void DrawShader(ICompiledShader shader, GpuTextureRef target, ReadOnlySpan<byte> uniformBlock)
@@ -920,15 +935,15 @@ internal sealed class SkiaRenderBackend : IRenderBackend
     private bool IsAlive(GpuTextureRef texture) => texture.IsValid && _slots.ContainsKey(texture.SlotId);
 
     /// <summary>
-    /// Allocates the ring for one geometry, lazily. Ring textures are session-owned (shared), not pooled per
+    /// Allocates one deck's ring for one geometry, lazily. Ring textures are session-owned (shared), not pooled per
     /// frame: a pooled slot would be handed to the next frame's graph and a history read would alias it.
     /// </summary>
-    private void EnsureHistoryTextures(int width, int height)
+    private void EnsureHistoryTextures(DeckHistory history, int width, int height)
     {
-        if (_historyTextures.Length == _history.Capacity)
+        if (history.Textures.Length == history.Ring.Capacity)
             return;
 
-        GpuTextureRef[] textures = new GpuTextureRef[_history.Capacity];
+        GpuTextureRef[] textures = new GpuTextureRef[history.Ring.Capacity];
         for (int i = 0; i < textures.Length; i++)
         {
             textures[i] = CreateSlot(width, height, TexturePixelFormat.Rgba8, shared: true, temp: false);
@@ -937,23 +952,25 @@ internal sealed class SkiaRenderBackend : IRenderBackend
             ClearSlot(_slots[textures[i].SlotId], SKColors.Transparent);
         }
 
-        _historyTextures = textures;
+        history.Textures = textures;
     }
 
-    /// <summary>Frees every ring texture back to the slot table; a second call is a no-op.</summary>
-    private void ReleaseHistoryTextures()
+    /// <summary>Frees every texture of one ring; a second call is a no-op.</summary>
+    private void ReleaseHistoryTextures(DeckHistory history)
     {
-        for (int i = 0; i < _historyTextures.Length; i++)
+        for (int i = 0; i < history.Textures.Length; i++)
         {
-            int slotId = _historyTextures[i].SlotId;
+            int slotId = history.Textures[i].SlotId;
             if (!_slots.Remove(slotId, out TextureSlot? slot))
                 continue;
 
             slot.Dispose();
         }
 
-        _historyTextures = Array.Empty<GpuTextureRef>();
+        history.Textures = Array.Empty<GpuTextureRef>();
     }
+
+    private DeckHistory HistoryOf(Deck deck) => deck == Deck.B ? _historyB : _historyA;
 
     /// <summary>
     /// [Command] Clears a slot to <paramref name="color"/> and drops its cached image: the ONLY clear seam.
@@ -1215,6 +1232,14 @@ internal sealed class SkiaRenderBackend : IRenderBackend
             _image.Dispose();
             _backendTexture.Dispose();
         }
+    }
+
+    /// <summary>One deck's ring index plus the textures it hands out (spec §6.2.4).</summary>
+    private sealed class DeckHistory
+    {
+        public HistoryRing Ring { get; } = new();
+
+        public GpuTextureRef[] Textures = Array.Empty<GpuTextureRef>();
     }
 
     private sealed class TextureSlot : IDisposable

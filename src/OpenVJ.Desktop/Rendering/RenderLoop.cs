@@ -396,9 +396,6 @@ internal sealed class RenderLoop : IDisposable
 
                     renderEndTimestamp = Stopwatch.GetTimestamp();
                     _backend.Present(_frameTexture, OutputTargets.Preview);
-                    // Commit what the audience just saw (skip on throttled HalfRate frames so feedback stays true).
-                    if (!skipRender)
-                        _backend.CommitHistory(_frameTexture);
                 }
                 finally
                 {
@@ -1061,7 +1058,6 @@ internal sealed class RenderLoop : IDisposable
             ApplyLatestMask();
 
             RecordFrameIfArmed(_frameTexture, frameNumber);
-            _backend.CommitHistory(_frameTexture);
             pass.Advance();
         }
         finally
