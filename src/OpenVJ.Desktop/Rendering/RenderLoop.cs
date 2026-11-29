@@ -787,36 +787,82 @@ internal sealed class RenderLoop : IDisposable
 
     private void CreateFrameTarget(int width, int height)
     {
-        // Three targets: the scene reads a source and writes its output into _frameTexture, so a frame without a new
-        // capture can never feed the previous composite back in as the camera. The file decoder gets its own slot so
-        // a camera frame and a file frame can never overwrite each other.
-        // The conversion targets follow the viewport; the graph frame follows the bank's Output settings.
-        _sourceTexture = _backend.CreateTexture(width, height, TexturePixelFormat.Rgba8);
-        _fileTexture = _backend.CreateTexture(width, height, TexturePixelFormat.Rgba8);
-        CreateOutputTargets(width, height);
+        // Every target shares the graph geometry: the scene reads a source and writes into _frameTexture, so a frame
+        // without a new capture can never feed the previous composite back in as the camera; the file decoder gets its
+        // own slot so a camera frame and a file frame can never overwrite each other. All four are created at the
+        // resolved output size because pass shaders sample srcTex in destination pixels: a viewport-sized source under
+        // an output-sized target renders a corner picture with clamped edge smear. Present scales the frame later.
+        (int outputWidth, int outputHeight) = CurrentOutputSettings.Resolve(width, height);
+        _outputWidth = outputWidth;
+        _outputHeight = outputHeight;
+        _frameTexture = _backend.CreateTexture(outputWidth, outputHeight, TexturePixelFormat.Rgba8);
+        _halfFrameTexture = _backend.CreateTexture(Math.Max(16, outputWidth / 2), Math.Max(16, outputHeight / 2), TexturePixelFormat.Rgba8);
+        _sourceTexture = _backend.CreateTexture(outputWidth, outputHeight, TexturePixelFormat.Rgba8);
+        _fileTexture = _backend.CreateTexture(outputWidth, outputHeight, TexturePixelFormat.Rgba8);
     }
 
     /// <summary>
-    /// [Command] Re-creates the two graph targets at the resolved output size. Preview scales the result to the
-    /// swapchain in Present, so the window size never dictates the rendered resolution.
+    /// [Command] Re-creates every frame/source target at the resolved output size, preserving the last capture and
+    /// file pixels and re-binding the scene to the new source slots. Called on a viewport resize and whenever the
+    /// Output node's resolution changes: both move the graph geometry.
     /// </summary>
-    private void CreateOutputTargets(int viewportWidth, int viewportHeight)
+    private void RebuildTargets()
     {
-        (int width, int height) = (_scene?.OutputSettings ?? OutputSettings.Default)
-            .Resolve(viewportWidth, viewportHeight);
-        _outputWidth = width;
-        _outputHeight = height;
-        _frameTexture = _backend.CreateTexture(width, height, TexturePixelFormat.Rgba8);
-        _halfFrameTexture = _backend.CreateTexture(Math.Max(16, width / 2), Math.Max(16, height / 2), TexturePixelFormat.Rgba8);
+        GpuTextureRef oldSource = _sourceTexture;
+        GpuTextureRef oldFile = _fileTexture;
+        bool hadInput = _hasInput;
+        bool hadFile = _fileSource is not null && !string.IsNullOrEmpty(_fileSourceId);
+
+        _backend.ReleaseTexture(_frameTexture);
+        _frameTexture = default;
+        _backend.ReleaseTexture(_halfFrameTexture);
+        _halfFrameTexture = default;
+        _sourceTexture = default;
+        _fileTexture = default;
+        // Ring frames hold the old geometry: a feedback node must never sample a stale-size texture.
+        _backend.ResetHistory();
+
+        CreateFrameTarget(_swapchain.Width, _swapchain.Height);
+
+        // Preserve live source/file pixels across the change and re-bind _scene before the next frame executes.
+        if (oldSource.IsValid)
+        {
+            _backend.Clear(_sourceTexture);
+            _backend.Blit(oldSource, _sourceTexture, BlendMode.Normal);
+            _backend.ReleaseTexture(oldSource);
+        }
+
+        if (oldFile.IsValid)
+        {
+            _backend.Clear(_fileTexture);
+            if (oldFile.Width >= 16 && oldFile.Height >= 16)
+                _backend.Blit(oldFile, _fileTexture, BlendMode.Normal);
+            _backend.ReleaseTexture(oldFile);
+        }
+
+        // Re-blit paused video frames cleanly at the new aspect ratio instead of holding a startup 1x1 or stretched frame.
+        if (_fileSource is OpenVJ.Platform.Win.Decode.MfVideoFileSource pausedFile && pausedFile.IsPaused)
+            pausedFile.SeekSeconds(pausedFile.PositionSeconds);
+
+        _hasInput = hadInput;
+        if (hadInput)
+        {
+            PublishSceneSources();
+            if (hadFile)
+                _scene?.SetSource(_fileSourceId, _fileTexture);
+        }
     }
+
+    /// <summary>[Query] The edited bank's Output settings (resolution and FPS live on its Output node).</summary>
+    private OutputSettings CurrentOutputSettings => _scene?.OutputSettings ?? OutputSettings.Default;
 
     /// <summary>
     /// [Command] Frame boundary: applies the edited bank's Output-node settings — the render size and the FPS cap.
-    /// A resolution change recreates the graph targets and drops the history ring (its frames hold the old geometry).
+    /// A resolution change re-creates every target (the source geometry follows the graph) and drops the history ring.
     /// </summary>
     private void ApplyOutputSettings()
     {
-        OutputSettings settings = _scene?.OutputSettings ?? OutputSettings.Default;
+        OutputSettings settings = CurrentOutputSettings;
 
         int fps = settings.FpsOrZero;
         if (fps != _outputFps)
@@ -829,12 +875,7 @@ internal sealed class RenderLoop : IDisposable
         if (width == _outputWidth && height == _outputHeight && _frameTexture.IsValid)
             return;
 
-        _backend.ReleaseTexture(_frameTexture);
-        _frameTexture = default;
-        _backend.ReleaseTexture(_halfFrameTexture);
-        _halfFrameTexture = default;
-        CreateOutputTargets(_swapchain.Width, _swapchain.Height);
-        _backend.ResetHistory();
+        RebuildTargets();
     }
 
     /// <summary>
@@ -969,50 +1010,9 @@ internal sealed class RenderLoop : IDisposable
         if (width == _swapchain.Width && height == _swapchain.Height)
             return;
 
-        GpuTextureRef oldSource = _sourceTexture;
-        GpuTextureRef oldFile = _fileTexture;
-        bool hadInput = _hasInput;
-        bool hadFile = _fileSource is not null && !string.IsNullOrEmpty(_fileSourceId);
-
-        _backend.ReleaseTexture(_frameTexture);
-        _frameTexture = default;
-        _backend.ReleaseTexture(_halfFrameTexture);
-        _halfFrameTexture = default;
-        _sourceTexture = default;
-        _fileTexture = default;
-        // Ring frames hold the old geometry: a feedback node must never sample a stale-size texture.
-        _backend.ResetHistory();
         _backend.InvalidateBackBuffers(); // wraps pin the current back-buffer COM objects; ResizeBuffers fails while alive
         _swapchain.Resize(width, height);
-        CreateFrameTarget(width, height);
-
-        // Preserve live source/file pixels across resize and re-bind _scene before the next frame executes.
-        if (oldSource.IsValid)
-        {
-            _backend.Clear(_sourceTexture);
-            _backend.Blit(oldSource, _sourceTexture, BlendMode.Normal);
-            _backend.ReleaseTexture(oldSource);
-        }
-
-        if (oldFile.IsValid)
-        {
-            _backend.Clear(_fileTexture);
-            if (oldFile.Width >= 16 && oldFile.Height >= 16)
-                _backend.Blit(oldFile, _fileTexture, BlendMode.Normal);
-            _backend.ReleaseTexture(oldFile);
-        }
-
-        // Re-blit paused video frames cleanly at the new aspect ratio instead of holding a startup 1x1 or stretched frame.
-        if (_fileSource is OpenVJ.Platform.Win.Decode.MfVideoFileSource pausedFile && pausedFile.IsPaused)
-            pausedFile.SeekSeconds(pausedFile.PositionSeconds);
-
-        _hasInput = hadInput;
-        if (hadInput)
-        {
-            PublishSceneSources();
-            if (hadFile)
-                _scene?.SetSource(_fileSourceId, _fileTexture);
-        }
+        RebuildTargets();
     }
 
     private void RecordFrame(Stopwatch clock, long frameStart, long renderEnd)

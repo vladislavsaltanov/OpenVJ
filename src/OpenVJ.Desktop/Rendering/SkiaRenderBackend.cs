@@ -318,8 +318,22 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         {
             // Read, not write: the back buffer is not a slot, so nothing cached is invalidated here.
             _blitPaint.BlendMode = SKBlendMode.SrcOver;
-            DrawScaled(slot.Surface, slot.Width, slot.Height, _backBufferSurface.Canvas, _blitPaint,
-                _swapchain.Width, _swapchain.Height);
+            SKCanvas canvas = _backBufferSurface.Canvas;
+            if (slot.Width == _swapchain.Width && slot.Height == _swapchain.Height)
+            {
+                slot.Surface.Draw(canvas, 0, 0, _blitPaint);
+            }
+            else
+            {
+                // Letterbox, never stretch: the preview shows the program frame's aspect, exactly as the file records it.
+                (float scale, float x, float y) = PresentFit(slot.Width, slot.Height, _swapchain.Width, _swapchain.Height);
+                canvas.Clear(SKColors.Black);
+                canvas.Save();
+                canvas.Translate(x, y);
+                canvas.Scale(scale, scale);
+                slot.Surface.Draw(canvas, 0, 0, _blitPaint);
+                canvas.Restore();
+            }
         }
 
         _gr.Flush(submit: true, synchronous: false);
@@ -1121,6 +1135,21 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         canvas.Scale((float)targetWidth / sourceWidth, (float)targetHeight / sourceHeight);
         source.Draw(canvas, 0, 0, paint);
         canvas.Restore();
+    }
+
+    /// <summary>
+    /// [Query] Uniform scale and centering for presenting a program frame in the viewport: the smaller axis ratio,
+    /// so a frame whose aspect differs from the window is letterboxed instead of stretched. Pure, so the preview
+    /// geometry is pinned by a headless test instead of by a screenshot.
+    /// </summary>
+    internal static (float Scale, float X, float Y) PresentFit(int sourceWidth, int sourceHeight,
+        int targetWidth, int targetHeight)
+    {
+        if (sourceWidth <= 0 || sourceHeight <= 0 || targetWidth <= 0 || targetHeight <= 0)
+            throw new ArgumentOutOfRangeException(nameof(sourceWidth), "Present sizes must be positive.");
+
+        float scale = MathF.Min((float)targetWidth / sourceWidth, (float)targetHeight / sourceHeight);
+        return (scale, (targetWidth - sourceWidth * scale) * 0.5f, (targetHeight - sourceHeight * scale) * 0.5f);
     }
 
     /// <summary>
