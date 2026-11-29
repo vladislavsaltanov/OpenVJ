@@ -1,0 +1,498 @@
+# Platform Seams Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Remove Windows concrete types from the shared engine and desktop shell behind platform seams, so a macOS host can implement the same interfaces without copying `ViewportSession`/`RenderLoop`.
+
+**Architecture:** A new `OpenVJ.Platform.Contract` (net10.0) defines the render-host, engine-backend, capture-rig, video-encoder, audio-capture, MIDI-adapter and platform-rig interfaces. The Windows implementations move into `OpenVJ.Platform.Win`; `OpenVJ.Desktop` becomes a net10.0 library that receives an `IPlatformRig`; a new `OpenVJ.Host.Win` executable owns the app manifest, `Program.Main` and the Win32 display-state hooks.
+
+**Tech Stack:** .NET 10, Avalonia 12.0.5, SkiaSharp 4.157 + SkiaSharp.Direct3D.Vortice, Vortice 3.8.3, Media Foundation/WASAPI/WinMM via `OpenVJ.Platform.Win`.
+
+**Spec:** `docs/project-audit-2026-11-29.md` §4.1–§4.5; `.pi/handoff-2026-11-29-audit-plan.md` item 2.
+
+## Global Constraints
+
+- ABI quarantine (spec §5.3, invariant 1): `OpenVJ.Core`, `OpenVJ.Plugin.Contract`, `OpenVJ.Platform.Contract`, `OpenVJ.Effects`, `OpenVJ.Control`, `OpenVJ.Audio`, `OpenVJ.Inference` must not reference SkiaSharp or Avalonia. `Platform.Contract` additionally must not reference Vortice or Windows SDK packages.
+- Zero-copy and single-GPU-owner invariants (spec §2.3.1, §5.2) must not change. Recording stays GPU-first with the CPU readback fallback intact.
+- UI never touches frames (spec §2.3.5): the only cross-thread path remains commands in, metrics out.
+- Degrade, never fail (spec §2.3.2): missing camera, mask, audio endpoint, MIDI device or hardware encoder must keep the app running.
+- No behavior change in tasks 1–7 except the file moves; every task must leave `dotnet build OpenVJ.sln` and `dotnet test` green.
+- Windows MVP stays `net10.0-windows`; the shared Desktop library becomes `net10.0`. macOS/Metal, Android, vcam and monitor/audio output are out of scope.
+- Commits are incremental, one per task; push only on explicit user confirmation.
+
+## Review Focus
+
+- **Recording regression:** the hardware/CPU encoder split must keep 5 s → 5 s, all frames written, ~12 Mbps, `finalize=ok`. Pinned by the P1-04 live smoke and `HardwareEncodeIntegrationTests`.
+- **Resize and occlusion:** after `RenderLoop` stops naming `D3D12Swapchain`, resize, minimized/locked/display-off suspension and occlusion probing still work. Pinned by `RenderSuspensionTests` and a live resize/close run.
+- **File import and offline render:** after capture moves behind `ICaptureRig`, `OPENVJ_OPEN_FILE` and `OPENVJ_RENDER_FILE` still produce the same frame counts. Pinned by the existing harness and the file-source tests.
+- **Degraded devices:** no camera, no MIDI controller, no audio endpoint must not throw during construction or teardown. Pinned by the no-device live smoke.
+- **App packaging:** the `app.manifest` (requiredOS) moves to `OpenVJ.Host.Win`; without it the Avalonia Win32 window fails to start. Pinned by launching the host.
+- **Test-split false confidence:** core tests must not silently reference `OpenVJ.Platform.Win`/`OpenVJ.Inference`; a core-test run on Linux/macOS is the check. Pinned by the architecture reference test and the CI core job.
+
+---
+
+### Task 1: Platform contract + render seams
+
+**Files:**
+- Create: `src/OpenVJ.Platform.Contract/OpenVJ.Platform.Contract.csproj`
+- Create: `src/OpenVJ.Platform.Contract/IRenderHost.cs`
+- Create: `src/OpenVJ.Platform.Contract/IEngineRenderBackend.cs`
+- Create: `src/OpenVJ.Platform.Contract/DeckSlot.cs`
+- Modify: `src/OpenVJ.Desktop/Rendering/D3D12Swapchain.cs` (implement `IRenderHost`)
+- Modify: `src/OpenVJ.Desktop/Rendering/SkiaRenderBackend.cs` (implement `IEngineRenderBackend`; map `Deck` → `DeckSlot`)
+- Modify: `src/OpenVJ.Desktop/Rendering/RenderLoop.cs:46,128-137` (fields/constructor to `IRenderHost`, `IEngineRenderBackend`; `_swapchain` → `_host`)
+- Modify: `src/OpenVJ.Desktop/Rendering/SceneRenderer.cs:52,61` and `StressChain.cs:19,27` (interface types)
+- Modify: `src/OpenVJ.Desktop/Rendering/ViewportSession.cs:70-71,128` (pass interfaces; keep concrete types for now)
+- Modify: `OpenVJ.sln`, `tests/OpenVJ.Tests/ArchitectureTests.cs`, `tests/OpenVJ.Tests/OpenVJ.Tests.csproj` (direct `Platform.Contract` reference for `typeof(IRenderHost).Assembly`)
+
+**Interfaces:**
+- Consumes: `OpenVJ.Plugin.Contract` (`GpuTextureRef`, `TexturePixelFormat`, `BlendMode`, `ICompiledShader`, `IRenderBackend`, `IRenderContext`, `OutputTargets`).
+- Produces:
+
+```csharp
+// IRenderHost.cs
+public interface IRenderHost
+{
+    int Width { get; }
+    int Height { get; }
+    bool IsOccluded { get; }
+    bool CheckOccluded();
+    void Resize(int width, int height);
+}
+
+// DeckSlot.cs — platform-neutral history slot; SkiaRenderBackend maps it to Control.Banks.Deck.
+public enum DeckSlot { A, B }
+
+// IEngineRenderBackend.cs
+public interface IEngineRenderBackend : IRenderBackend
+{
+    GpuTextureRef MaskTexture { get; }
+    GpuTextureRef CreateDrawableTarget(nint resource12, int width, int height, TexturePixelFormat format);
+    void Submit();
+    void PurgeUnlockedResources();
+    void InvalidateBackBuffers();
+    GpuTextureRef RentTempTexture(int width, int height, TexturePixelFormat format);
+    GpuTextureRef CreateExternalTexture(nint resource, int width, int height, TexturePixelFormat format);
+    void ReleaseExternalTexture(GpuTextureRef texture);
+    void SetCurrentInput(GpuTextureRef frame);
+    void CommitHistory(DeckSlot deck, GpuTextureRef frame);
+    GpuTextureRef HistoryFrame(DeckSlot deck, int framesAgo);
+    void ResetHistory();
+    void ReleaseHistory(DeckSlot deck);
+    void DrawShader(ICompiledShader shader, GpuTextureRef target, ReadOnlySpan<byte> uniformBlock);
+    void Blit(GpuTextureRef source, GpuTextureRef target, BlendMode blend);
+    void Clear(GpuTextureRef target);
+    void Merge(GpuTextureRef target, ReadOnlySpan<GpuTextureRef> inputs, BlendMode blend, float opacity, bool swapInputs);
+    void UploadMask(ReadOnlySpan<byte> r8, int size);
+    void ApplyMask(GpuTextureRef destination, GpuTextureRef mask);
+    void CaptureRgb256(GpuTextureRef source, Span<byte> rgb, int size);
+    void DebugCaptureRgba(GpuTextureRef source, Span<byte> rgba, int size);
+    void DrawPass(ICompiledShader shader, GpuTextureRef source, GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock);
+    void DrawPass2(ICompiledShader shader, GpuTextureRef source, GpuTextureRef history, GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock);
+    void BlitExternal(GpuTextureRef source, GpuTextureRef destination);
+}
+```
+
+- [ ] **Step 1: Create the contract project and reference it**
+
+Add `src/OpenVJ.Platform.Contract/OpenVJ.Platform.Contract.csproj` (`net10.0`, nullable/implicit usings from `Directory.Build.props`), with project references to `OpenVJ.Plugin.Contract`, `OpenVJ.Core` (`IVideoSource`, `IMaskSource`) and `OpenVJ.Audio` (`SpectrumAnalyzer`), and add it to `OpenVJ.sln` (`dotnet sln OpenVJ.sln add`). Add the reference to `OpenVJ.Desktop.csproj` and `Platform.Win.csproj`, and to the test project.
+
+- [ ] **Step 2: Add the three contract files**
+
+Use the exact interfaces in the **Produces** block. No implementations in this project.
+
+- [ ] **Step 3: Make `D3D12Swapchain` implement `IRenderHost`**
+
+Add `: IRenderHost` and `using OpenVJ.Platform.Contract;`. All required members already exist.
+
+- [ ] **Step 4: Make `SkiaRenderBackend` implement `IEngineRenderBackend`**
+
+Add `: IEngineRenderBackend`. Change `CommitHistory(Deck deck, …)`, `HistoryFrame(Deck deck, …)`, `ReleaseHistory(Deck deck)` to take `DeckSlot`; map with `deck == DeckSlot.A ? Deck.A : Deck.B` at the history lookup. Make `PurgeUnlockedResources` and `InvalidateBackBuffers` public. Keep every other signature unchanged.
+
+- [ ] **Step 5: Retype the engine consumers**
+
+`RenderLoop`: change field/constructor to `IRenderHost _host` and `IEngineRenderBackend _backend`; replace `_swapchain.Width/Height/IsOccluded/CheckOccluded/Resize` with `_host.*`. `SceneRenderer` and `StressChain`: constructor parameters become `IEngineRenderBackend`. At every `CommitHistory`/`HistoryFrame`/`ReleaseHistory` call site map the control-layer `Deck` with `deck == Deck.A ? DeckSlot.A : DeckSlot.B`. `ViewportSession` keeps constructing `D3D12Swapchain`/`SkiaRenderBackend` and passes them (they satisfy the interfaces).
+
+- [ ] **Step 6: Add the architecture guard**
+
+In `ArchitectureTests.cs` add `PlatformContract_ReferencesNeitherSkiaSharpNorAvalonia` using `AssertQuarantined(typeof(IRenderHost).Assembly)`. Add `PlatformContract_ReferencesNoPlatformPackages` asserting no referenced assembly starts with `Vortice`, `Microsoft.Windows.CsWin32`, or `Windows.Win32`.
+
+- [ ] **Step 7: Verify**
+
+Run: `dotnet build OpenVJ.sln --nologo`
+Expected: 0 errors.
+
+Run: `dotnet test tests/OpenVJ.Tests --no-build --nologo`
+Expected: all pass (currently 552).
+
+Run: `OPENVJ_METRICS_STDOUT=1` app smoke for 10 s; expect the HUD/metrics line and no exception.
+
+- [ ] **Step 8: Commit**
+
+```bash
+git add src/OpenVJ.Platform.Contract OpenVJ.sln src/OpenVJ.Desktop tests/OpenVJ.Tests/ArchitectureTests.cs
+git commit -m "refactor(platform): add render host/backend seams"
+```
+
+---
+
+### Task 2: Move the renderer into Platform.Win
+
+**Files:**
+- Move: `src/OpenVJ.Desktop/Rendering/D3D12Swapchain.cs` → `src/OpenVJ.Platform.Win/Rendering/D3D12Swapchain.cs`
+- Move: `src/OpenVJ.Desktop/Rendering/SkiaRenderBackend.cs` → `src/OpenVJ.Platform.Win/Rendering/SkiaRenderBackend.cs`
+- Modify: `src/OpenVJ.Platform.Win/OpenVJ.Platform.Win.csproj` (add SkiaSharp 4.157.0, SkiaSharp.Direct3D.Vortice 4.157.0)
+- Modify: `src/OpenVJ.Desktop/OpenVJ.Desktop.csproj` (remove SkiaSharp, SkiaSharp.Direct3D.Vortice, Vortice.Direct3D12)
+- Modify: `src/OpenVJ.Desktop/Rendering/ViewportSession.cs` (`using OpenVJ.Platform.Win.Rendering;`)
+- Modify: any `using OpenVJ.Desktop.Rendering` in tests for the moved types
+
+**Interfaces:**
+- Consumes: Task 1's `IRenderHost`/`IEngineRenderBackend`.
+- Produces: public `OpenVJ.Platform.Win.Rendering.D3D12Swapchain`, `SkiaRenderBackend`; `OpenVJ.Desktop` no longer references Vortice or the Skia Direct3D package.
+
+- [ ] **Step 1: Move the two files with `git mv`**
+
+Change their namespace to `OpenVJ.Platform.Win.Rendering`; change `internal sealed class` to `public sealed class` on both (ViewportSession is in another assembly now).
+
+- [ ] **Step 2: Move package references**
+
+`Platform.Win.csproj` gets the two SkiaSharp packages; `Desktop.csproj` drops them and `Vortice.Direct3D12` (verify no other Desktop file uses Vortice: `grep -rn "using Vortice" src/OpenVJ.Desktop` must be empty).
+
+- [ ] **Step 3: Fix call sites**
+
+`ViewportSession` adds the new namespace; engine types already use the interfaces. `SkiaRenderBackend`'s `D3D12Swapchain.BufferCount`/`BackBufferFormat` remain in the same assembly. Add `[assembly: InternalsVisibleTo("OpenVJ.Tests")]` stays (Platform.Win already has it); the moved backend's internal members used by `PresentFitTests`/`MaskScaleTests` are now `internal` in Platform.Win, which is already visible to `OpenVJ.Tests`.
+
+- [ ] **Step 4: Architecture guard for the shell**
+
+Add `Desktop_ReferencesNeitherVorticeNorSkiaDirect3D` to `ArchitectureTests.cs`: load `OpenVJ.Desktop`, assert no referenced assembly name starts with `Vortice` or equals `SkiaSharp.Direct3D.Vortice`.
+
+- [ ] **Step 5: Verify**
+
+`dotnet build OpenVJ.sln`; `dotnet test tests/OpenVJ.Tests`; live metrics smoke. Then start the app and resize the window; the preview must keep rendering (no 1×1/stretch regression).
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add src/OpenVJ.Desktop src/OpenVJ.Platform.Win tests/OpenVJ.Tests/ArchitectureTests.cs
+git commit -m "refactor(platform): move the D3D12/Skia renderer behind the Windows platform"
+```
+
+---
+
+### Task 3: Capture rig seam
+
+**Files:**
+- Create: `src/OpenVJ.Platform.Contract/ICaptureRig.cs`
+- Create: `src/OpenVJ.Platform.Win/Capture/WindowsCaptureRig.cs`
+- Modify: `src/OpenVJ.Desktop/Rendering/ViewportSession.cs:34-36,52,70-77,522-660,736-763` (bridge/source/file-bridge ownership)
+- Modify: `src/OpenVJ.Platform.Win/Capture/MfCameraSource.cs`, `SyntheticNv12Source.cs`, `Decode/MfVideoFileSource.cs` only if a constructor visibility changes.
+
+**Interfaces:**
+- Consumes: `IVideoSource`, `SourceSettings`, `VideoFrame`, `D3D11On12Bridge`, `MfCameraSource`, `SyntheticNv12Source`, `MfVideoFileSource`.
+- Produces:
+
+```csharp
+public interface ICaptureRig : IAsyncDisposable
+{
+    IVideoSource Source { get; }
+    nint VideoDevicePointer { get; }   // 11on12 device; used by the encoder until Task 4
+    nint VideoContextPointer { get; }  // 11on12 immediate context
+    IVideoSource CreateFileSource(string path, bool offline, bool startPaused);
+    void ReleaseFileSource(IVideoSource source);
+    bool TryProbeFileSize(string path, out int width, out int height);
+}
+```
+
+- [ ] **Step 1: Define the interface and the Windows implementation**
+
+`WindowsCaptureRig` owns the default `D3D11On12Bridge`, the live source (camera → synthetic degrade, with the same `RunDetached` MTA behavior), a `Dictionary<(int,int), D3D11On12Bridge>` for file sources, and `MfVideoFileSource` creation/decode-bridge selection. `CreateFileSource` picks the bridge by `TryProbeFileSize` (falling back to the default bridge size), exactly like `ViewportSession.EnsureFileBridge`.
+
+- [ ] **Step 2: Retype `ViewportSession`**
+
+Replace `_bridge`, `_source`, `_fileBridges`, `StartSource`, `EnsureFileBridge`, and the direct `MfVideoFileSource` construction with `ICaptureRig`. `OpenFile`/`CloseFile`/`RenderFileAsync` call the rig. The mask source stays in Desktop until Task 6.
+
+- [ ] **Step 3: Add a headless test**
+
+`tests/OpenVJ.Tests/Capture/CaptureRigProbeTests.cs`: `TryProbeFileSize("does-not-exist.mp4", out _, out _)` returns false without throwing. (Hardware-free; the full media path stays in the live harness.)
+
+- [ ] **Step 4: Verify**
+
+Build/test; then live smokes:
+- default synthetic source: `OPENVJ_METRICS_STDOUT=1` for 10 s;
+- file import: `OPENVJ_OPEN_FILE=<clip> OPENVJ_NO_MIDI=1`;
+- offline render: `OPENVJ_RENDER_FILE=<clip>`; compare printed frame count/duration with the pre-refactor run.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add src/OpenVJ.Platform.Contract src/OpenVJ.Platform.Win src/OpenVJ.Desktop tests/OpenVJ.Tests
+git commit -m "refactor(platform): move capture sources behind a capture rig"
+```
+
+---
+
+### Task 4: Video encoder seam
+
+**Files:**
+- Create: `src/OpenVJ.Platform.Contract/IVideoEncoder.cs`
+- Create: `src/OpenVJ.Platform.Win/Encode/WindowsVideoEncoder.cs`
+- Modify: `src/OpenVJ.Desktop/Rendering/ViewportSession.cs:44-56,308-500` (remove writer/encoder fields and record internals)
+- Modify: `src/OpenVJ.Desktop/Rendering/H264SequenceHeaderTests` only if visibility changes (none expected)
+
+**Interfaces:**
+- Consumes: `D3D11On12Bridge`, `IEngineRenderBackend`, `MfH264SinkWriter`, `H264HardwareEncoder`, `GpuTextureRef`.
+- Produces:
+
+```csharp
+public interface IVideoEncoder : IDisposable
+{
+    bool IsRecording { get; }
+    long FramesWritten { get; }
+    long FramesDropped { get; }
+    long WriteFailures { get; }
+    string? FirstFailure { get; }
+    string? FinalizeFailure { get; }
+    string? EncoderName { get; }
+    string? CodecConfiguration { get; }
+    void Start(string path, int width, int height, int fps);
+    void Encode(GpuTextureRef composite, long timestampHns);
+    void Stop();
+}
+
+// ICaptureRig gains this member in Task 4 and loses it in Task 6:
+// IVideoEncoder CreateVideoEncoder(IEngineRenderBackend backend);
+```
+
+- [ ] **Step 1: Move the record path into `WindowsVideoEncoder`**
+
+Its constructor takes the concrete `D3D11On12Bridge` and `IEngineRenderBackend` plus the adapter pointer. `Start` creates the bridge encoder surface, the backend drawable target, then tries `H264HardwareEncoder.TryCreate` and falls back to `MfH264SinkWriter` + the pinned CPU buffer. `Encode` runs the second backend blit/submit, then the hardware shared-texture path or the readback+`WriteFrame` path. `Stop` finalizes and summarizes. Keep the `_recordGate` discipline at the caller.
+
+- [ ] **Step 2: Retype `ViewportSession`**
+
+Add `IVideoEncoder? _encoder` via `ICaptureRig.CreateVideoEncoder(IEngineRenderBackend backend)` (add that method to `ICaptureRig` in this task; Task 6 moves it to `IPlatformRig`). `StartRecording` keeps only path/geometry/validation and `_loop.StartRecording((frame, index) => { … timestamp …; _encoder.Encode(frame, timestamp); })`. `StopRecording` calls `_encoder.Stop()` and builds the summary. Remove `_writer`, `_hardwareEncoder`, `_encoderSurface`, `_encoderTexture`, `_cpuFrame*`, `_sinkCalls` if unused.
+
+- [ ] **Step 3: Verify**
+
+Build/test; then:
+```powershell
+$env:OPENVJ_HW_ENCODE_TEST = "1"
+dotnet test tests/OpenVJ.Tests --filter "FullyQualifiedName~HardwareEncodeIntegrationTests"
+$env:OPENVJ_RECORD_SECONDS = "5"; $env:OPENVJ_NO_MIDI = "1"
+dotnet run --project src/OpenVJ.Desktop
+```
+Expect `[record] started … via hardware H.264 MFT #N`, written ≈ pulled, `finalize=ok`, ~5 s MP4, ~11–13 Mbps. Then run an offline render (`OPENVJ_RENDER_FILE`) and confirm the same frame count as before.
+
+- [ ] **Step 4: Commit**
+
+```bash
+git add src/OpenVJ.Platform.Contract src/OpenVJ.Platform.Win src/OpenVJ.Desktop tests/OpenVJ.Tests
+git commit -m "refactor(platform): move the record path behind a video encoder seam"
+```
+
+---
+
+### Task 5: Audio capture and MIDI adapter seams
+
+**Files:**
+- Create: `src/OpenVJ.Platform.Contract/IAudioCapture.cs`
+- Create: `src/OpenVJ.Platform.Contract/IMidiAdapter.cs`
+- Create: `src/OpenVJ.Platform.Win/Audio/WindowsAudioCapture.cs`
+- Create: `src/OpenVJ.Platform.Win/Midi/WinMmMidiAdapter.cs`
+- Modify: `src/OpenVJ.Desktop/Rendering/ViewportSession.cs:45,93-126,288-299` (diagnostics)
+- Modify: `src/OpenVJ.Desktop/Rendering/SessionDiagnostics` call site
+
+**Interfaces:**
+- Produces:
+
+```csharp
+public interface IAudioCapture : IDisposable
+{
+    bool IsRunning { get; }
+    void Start();
+}
+
+public interface IMidiAdapter : IDisposable
+{
+    IMidiIn? Input { get; }
+    bool IsRunning { get; }
+    string Describe();
+}
+
+// ICaptureRig gains these members in Task 5 and loses them in Task 6:
+// IAudioCapture CreateAudioCapture(SpectrumAnalyzer analyzer);
+// IMidiAdapter CreateMidiAdapter();
+```
+
+- [ ] **Step 1: Wrap the Windows implementations**
+
+`WindowsAudioCapture` owns a `WasapiLoopbackSource` over the `SpectrumAnalyzer` passed to its constructor; `Start` catches and traces, leaving `IsRunning` false. `WinMmMidiAdapter` creates/starts a `WinMmMidiSource`, catches no-device, and exposes it as `Input`; `Describe` returns the same Russian status text the diagnostics use today (or a stable English equivalent; keep the string test-free).
+
+- [ ] **Step 2: Retype `ViewportSession`**
+
+Replace `WasapiLoopbackSource`/`WinMmMidiSource` with `IAudioCapture`/`IMidiAdapter` created by `ICaptureRig` (add `CreateAudioCapture(SpectrumAnalyzer)` and `CreateMidiAdapter()` there in this task; Task 6 moves them to `IPlatformRig`). Modulation composition and diagnostics use `midi.Input`/`midi.Describe()`.
+
+- [ ] **Step 3: Verify**
+
+Build/test. Live: default run (MIDI/audio may be absent) and `OPENVJ_NO_MIDI=1`; no exception, diagnostics show the fallback text, recording still works.
+
+- [ ] **Step 4: Commit**
+
+```bash
+git add src/OpenVJ.Platform.Contract src/OpenVJ.Platform.Win src/OpenVJ.Desktop tests/OpenVJ.Tests
+git commit -m "refactor(platform): add audio capture and MIDI adapter seams"
+```
+
+---
+
+### Task 6: Platform rig + host split
+
+**Files:**
+- Create: `src/OpenVJ.Platform.Contract/IPlatformRig.cs`
+- Create: `src/OpenVJ.Platform.Contract/IPlatformRigFactory.cs`
+- Create: `src/OpenVJ.Platform.Contract/IDisplayStateMonitor.cs`
+- Create: `src/OpenVJ.Platform.Win/WindowsPlatformRig.cs`
+- Create: `src/OpenVJ.Host.Win/OpenVJ.Host.Win.csproj`
+- Create: `src/OpenVJ.Host.Win/Program.cs`
+- Create: `src/OpenVJ.Host.Win/WindowsDisplayStateMonitor.cs`
+- Move: `src/OpenVJ.Desktop/app.manifest` → `src/OpenVJ.Host.Win/app.manifest`
+- Modify: `src/OpenVJ.Desktop/OpenVJ.Desktop.csproj` (`OutputType=Library`, `TargetFramework=net10.0`, remove `ApplicationManifest`, remove `Platform.Win`/`Inference` references, add the direct `OpenVJ.Audio` reference, move the model `Content` item to Host.Win)
+- Modify: `src/OpenVJ.Desktop/Program.cs` → `OpenVJDesktop.Run(string[] args, AppBuilder builder, IPlatformRigFactory factory, Action<MainWindow>? windowCreated)`
+- Modify: `src/OpenVJ.Desktop/App.axaml.cs` (create `new MainWindow(App.PlatformFactory)` and invoke `WindowCreated`)
+- Modify: `src/OpenVJ.Desktop/MainWindow.axaml.cs` (remove Win32 DllImports/hooks; constructor takes the factory; `AttachDisplayMonitor(IDisplayStateMonitor)`)
+- Modify: `src/OpenVJ.Desktop/Rendering/ViewportSession.cs` (constructor takes `IPlatformRig`; mask source from the rig)
+- Modify: `OpenVJ.sln`, `AGENTS.md` run command, `.github/workflows/ci.yml` if it names the Desktop project
+
+**Interfaces:**
+- Consumes: all earlier seams.
+- Produces:
+
+```csharp
+public interface IPlatformRig : IDisposable
+{
+    IRenderHost Host { get; }
+    IEngineRenderBackend Backend { get; }
+    ICaptureRig Capture { get; }
+    IVideoEncoder CreateVideoEncoder();
+    IAudioCapture CreateAudioCapture(SpectrumAnalyzer analyzer);
+    IMidiAdapter CreateMidiAdapter();
+    IMaskSource? CreateMaskSource();
+}
+
+public interface IPlatformRigFactory
+{
+    IPlatformRig Create(nint childHandle, int width, int height);
+}
+
+public interface IDisplayStateMonitor : IDisposable
+{
+    bool IsSuspended { get; }
+    event Action? Changed;
+    void Attach(nint hwnd);
+    void Detach();
+}
+```
+
+- [ ] **Step 1: Implement `WindowsPlatformRig`**
+
+It constructs the swapchain/backend/bridge, owns `WindowsCaptureRig`, and implements the factory methods by constructing `WindowsVideoEncoder`, `WindowsAudioCapture`, `WinMmMidiAdapter`, and `OrtMaskSource` (the mask model path stays `models/segmentation_standin.onnx`). `Dispose` tears down in reverse order (capture → backend → host).
+
+- [ ] **Step 2: Retype `ViewportSession`**
+
+Constructor: `ViewportSession(IPlatformRig rig, Action<FrameMetrics> onMetrics)`. It uses `rig.Host`, `rig.Backend`, `rig.Capture.Source`, `rig.CreateMaskSource()`, `rig.CreateAudioCapture(_analyzer)`, `rig.CreateMidiAdapter()`, `rig.CreateVideoEncoder()`. No `OpenVJ.Platform.Win`, Vortice, SkiaSharp, MF or Inference types remain.
+
+- [ ] **Step 3: Make Desktop a net10.0 library and inject the rig**
+
+`OpenVJ.Desktop` targets `net10.0`, drops `OpenVJ.Platform.Win`/`OpenVJ.Inference`, adds `OpenVJ.Audio`, and keeps Avalonia. `MainWindow(IPlatformRigFactory factory)`; `ViewportHost` creates the session with `factory.Create(childHwnd, width, height)` after the first layout (preserve the 1×1 fix: resize after session assignment). `MainWindow.AttachDisplayMonitor(IDisplayStateMonitor monitor)` subscribes to `Changed` and combines it with `WindowState.Minimized`; the Win32 `WTSRegisterSessionNotification`/`RegisterPowerSettingNotification`/`Win32Properties` code moves to `WindowsDisplayStateMonitor` in Host.Win. Move the `models/segmentation_standin.onnx` `Content` item from Desktop.csproj to Host.Win so the mask source still finds it next to the executable.
+
+- [ ] **Step 4: Add the Windows host executable**
+
+`OpenVJ.Host.Win` (`net10.0-windows`, `WinExe`, `ApplicationManifest=app.manifest`, references Desktop + Platform.Win + Avalonia.Desktop). Its `Program` owns the `AppBuilder` (the `Win32PlatformOptions` block from the old Desktop `Program.cs`) and calls:
+```csharp
+OpenVJDesktop.Run(args, BuildAvaloniaApp(), new WindowsPlatformRigFactory(),
+    window => window.AttachDisplayMonitor(new WindowsDisplayStateMonitor(window)));
+```
+`OpenVJDesktop.Run` sets `App.PlatformFactory`/`App.WindowCreated`, then `builder.StartWithClassicDesktopLifetime(args)`. Keep the `requiredOS` manifest content verbatim.
+
+- [ ] **Step 5: Architecture guards**
+
+Add to `ArchitectureTests.cs`:
+- `Desktop_ReferencesNoPlatformWinOrInference` (referenced assembly names must not start with `OpenVJ.Platform.Win`, `OpenVJ.Inference`, `Vortice`, `SkiaSharp`).
+- `PlatformContract_ReferencesNoWindowsPackages` (already from Task 1; keep).
+- `OpenVJ.Host.Win` is the only project with `OutputType=WinExe` (assert via the csproj text or skip if overkill).
+
+- [ ] **Step 6: Verify**
+
+`dotnet build OpenVJ.sln`; `dotnet test`; launch `dotnet run --project src/OpenVJ.Host.Win` and check:
+- window opens and preview renders (no DumbWindow/manifest crash);
+- resize keeps the preview correct;
+- `OPENVJ_RECORD_SECONDS=5` still records;
+- `OPENVJ_OPEN_FILE` + `OPENVJ_RENDER_FILE` still work;
+- closing the main window exits with code 0, including with the inspector opened then hidden.
+
+- [ ] **Step 7: Commit**
+
+```bash
+git add src/OpenVJ.Platform.Contract src/OpenVJ.Platform.Win src/OpenVJ.Desktop src/OpenVJ.Host.Win OpenVJ.sln AGENTS.md tests/OpenVJ.Tests/ArchitectureTests.cs
+git commit -m "refactor(platform): inject the platform rig and split the Windows host"
+```
+
+---
+
+### Task 7: Split the test projects and CI
+
+**Files:**
+- Create: `tests/OpenVJ.Tests.Windows/OpenVJ.Tests.Windows.csproj`
+- Move: Windows-bound tests (those referencing `OpenVJ.Platform.Win`, `OpenVJ.Inference`, `OpenVJ.VCam.Win` or `Windows.Win32`) into `tests/OpenVJ.Tests.Windows/`; keep core tests in `tests/OpenVJ.Tests/`
+- Modify: `tests/OpenVJ.Tests/OpenVJ.Tests.csproj` (`net10.0`, keep Core/Contract/Effects/Audio/Control/Desktop; drop Inference/Platform.Win/VCam)
+- Modify: `OpenVJ.sln`, `.github/workflows/ci.yml` (add an `ubuntu-latest` core-test job)
+- Modify: `tests/OpenVJ.Tests/ArchitectureTests.cs` (core-test reference guard)
+
+**Interfaces:**
+- Consumes: the net10.0 Desktop library and Platform.Contract from Task 6.
+- Produces: a core test assembly that restores/runs on Linux/macOS; a Windows test assembly for MF/Vortice/Avalonia-platform tests.
+
+- [ ] **Step 1: List the Windows-bound tests**
+
+`grep -rl "OpenVJ.Platform.Win\|OpenVJ.Inference\|OpenVJ.VCam.Win\|Windows.Win32\|Vortice" tests/OpenVJ.Tests --include="*.cs"`. Move each file with `git mv`; keep `H264SequenceHeaderTests` (Platform.Win type) and `HardwareEncodeIntegrationTests`/`SinkWriterTimestampsTests` in Windows. Move `MachineProfileTests`/`MaskTransformsTests` (Inference) and any `Ui` test that references Avalonia platform types. Move the `Inference_ReferencesNeitherSkiaSharpNorAvalonia` test from `ArchitectureTests.cs` into the Windows project, because the core project no longer references Inference.
+
+- [ ] **Step 2: Create the Windows test project**
+
+`net10.0-windows`; references `OpenVJ.Tests`? No — copy only the shared test packages (xunit, test SDK, FakeTimeProvider, SkiaSharp) and reference Desktop/Platform.Win/Inference/VCam. Add it to the solution.
+
+- [ ] **Step 3: Make the core test project cross-platform**
+
+`net10.0`; references Core, Contract, Effects, Audio, Control, Desktop (net10.0). Remove Windows packages/projects. Verify `dotnet test tests/OpenVJ.Tests --nologo` on Windows (and in CI on Ubuntu).
+
+- [ ] **Step 4: Update CI**
+
+Add `core-tests` on `ubuntu-latest`: checkout, setup-dotnet 10, `dotnet test tests/OpenVJ.Tests/OpenVJ.Tests.csproj -c Release`. Keep the existing Windows job running the full solution.
+
+- [ ] **Step 5: Add the core reference guard**
+
+`CoreTests_DoNotReferenceWindowsPlatforms`: load the test assembly and assert no referenced assembly starts with `OpenVJ.Platform.Win`, `OpenVJ.Inference`, `OpenVJ.VCam.Win`, `Vortice`, or `Windows.Win32`.
+
+- [ ] **Step 6: Verify**
+
+`dotnet build OpenVJ.sln -c Release`; `dotnet test -c Release`; then `dotnet test tests/OpenVJ.Tests/OpenVJ.Tests.csproj -c Release` (core only). CI change is verified by the next PR run; note the Ubuntu job as unverified until it runs.
+
+- [ ] **Step 7: Commit**
+
+```bash
+git add tests OpenVJ.sln .github/workflows/ci.yml
+git commit -m "test(platform): split core and Windows test projects"
+```
+
+---
+
+## Deferred to separate plans (not in this one)
+
+- **§4.3 split time model** (`TimeProvider` for the render/offline timeline, `RenderLoop`/`ViewportSession` `Stopwatch`/`Thread.Sleep`): behavior-sensitive, needs its own determinism tests.
+- **§4.4 inference portability** (CoreML/CPU EP selection, conditional DirectML package, remove Windows apartment usage): needs a macOS runner and FP16 divergence tests.
+- **macOS host** (`OpenVJ.Platform.Mac`, `OpenVJ.Host.Mac`), Android companion, `OpenVJ.VCam.Win` COM proxy.
+- **Monitor output + audio recording** (output-settings plan part 2): product semantics and a detailed plan are still missing.
+
+## Self-review notes
+
+- Spec coverage: §4.1 (Windows composition root) → Tasks 1–6; §4.2 (missing seams) → Tasks 1, 3, 4, 5, 6; §4.5 (tests) → Task 7. §4.3 and §4.4 are explicitly deferred.
+- Every task leaves a buildable/testable tree; the live smokes are named where behavior can change.
+- Naming is consistent: `IEngineRenderBackend`/`IRenderHost`/`ICaptureRig`/`IVideoEncoder`/`IAudioCapture`/`IMidiAdapter`/`IPlatformRig`; `DeckSlot` replaces `Deck` only in the contract.
