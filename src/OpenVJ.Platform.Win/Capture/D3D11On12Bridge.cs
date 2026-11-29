@@ -346,7 +346,8 @@ public sealed class D3D11On12Bridge : IDisposable
         }
     }
 
-    /// <summary>[Command] Creates the encoder pair: a D3D12 resource Skia draws into and its 11on12 wrapped view.</summary>
+    /// <summary>[Command] Creates the encoder pair: a D3D12 resource Skia draws into and its 11on12 wrapped view. The
+    /// zero-copy path copies that view into a shared texture the hardware MFT reads; the fallback reads it back.</summary>
     public EncoderSurface CreateEncoderSurface(int width, int height)
     {
         ThrowIfDisposed();
@@ -364,12 +365,11 @@ public sealed class D3D11On12Bridge : IDisposable
     }
 
     /// <summary>
-    /// [Command] DEGRADATION, the one sanctioned CPU pixel copy on the record path (spec §2.3.2 "degrade, never
-    /// fail"; §10.2 documents the hardware upgrade). Media Foundation's SinkWriter rejects every texture sample on
-    /// this machine — RGB32 and NV12, an 11on12 view, a plain 11on12 texture, a shared one and a texture of a native
-    /// D3D11 device all return E_INVALIDARG from WriteSample, while system-memory samples encode correctly — so the
-    /// encoder is fed system memory and the frames come back through a staging texture. Presentation never takes
-    /// this path: the composite reaches the screen as a GPU texture, unchanged.
+    /// [Command] CPU FALLBACK, used only when no hardware encoder MFT is available (spec §2.3.2 "degrade, never
+    /// fail"). Media Foundation's SinkWriter rejects every texture sample on the tested hardware — RGB32 and NV12,
+    /// an 11on12 view, a plain 11on12 texture, a shared one and a texture of a native D3D11 device all return
+    /// E_INVALIDARG from WriteSample, while system-memory samples encode correctly — so the fallback records the
+    /// composite through a staging texture. Presentation never takes this path.
     /// </summary>
     public void ReadbackEncoderSurface(in EncoderSurface surface, nint destination, int destinationStride)
     {
@@ -415,6 +415,29 @@ public sealed class D3D11On12Bridge : IDisposable
         finally
         {
             _context11.Unmap(staging, 0);
+        }
+    }
+
+    /// <summary>
+    /// [Command] Copies the encoder surface into a shared texture opened on this bridge's 11on12 device. The producer
+    /// half of the zero-copy record path: the hardware MFT reads that texture through its own device, so the frame is
+    /// never mapped on the CPU. The caller holds the shared texture's keyed mutex; this copy is ordered before its
+    /// release on the same immediate context.
+    /// </summary>
+    public void CopyEncoderSurfaceToShared(in EncoderSurface surface, ID3D11Texture2D sharedTarget)
+    {
+        ThrowIfDisposed();
+        ArgumentNullException.ThrowIfNull(sharedTarget);
+
+        ID3D11Resource[] wrapped = [surface.View11];
+        _device11On12.AcquireWrappedResources(wrapped, 1);
+        try
+        {
+            _context11.CopyResource(sharedTarget, surface.View11);
+        }
+        finally
+        {
+            _device11On12.ReleaseWrappedResources(wrapped, 1);
         }
     }
 

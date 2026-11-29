@@ -6,10 +6,10 @@ using Windows.Win32.Media.MediaFoundation;
 namespace OpenVJ.Platform.Win.Encode;
 
 /// <summary>
-/// H.264 MP4 sink writer (spec §10.2) that encodes the composite straight off the GPU: the SinkWriter's DXGI
-/// device manager is reset with the bridge's ID3D11Device, so it reads the D3D11 texture the renderer just drew
-/// and no pixel ever reaches the CPU (invariant 2). Each frame the shell blits the composite into a
-/// <c>D3D11On12Bridge.CreateEncoderSurface</c> pair and hands this writer the pair's ID3D11 view.
+/// CPU fallback for H.264 MP4 recording (spec §10.2, invariant 2 degrade): the shell reads the encoder surface back
+/// into a pinned buffer and this writer copies it into a system-memory Media Foundation sample. The SinkWriter rejects
+/// every DXGI texture sample on the tested hardware (measured matrix in the P1-04 audit entry), so the zero-copy path
+/// lives in <see cref="H264HardwareEncoder"/> and this writer is used when that path is unavailable.
 /// Threading: Start, WriteFrame, Stop and Dispose belong to one MTA thread (the render loop's); MFStartup and
 /// MFShutdown are balanced here, so recording works in a session that never opened a capture source.
 /// A failed Start throws COMException and the caller reports it while rendering continues; failures after the
