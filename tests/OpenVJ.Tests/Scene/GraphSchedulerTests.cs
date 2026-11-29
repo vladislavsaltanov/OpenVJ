@@ -625,5 +625,5 @@ internal sealed class FakeRenderContext : IRenderContext
     }
 
     public static GpuTextureRef Texture(int slotId, int width, int height)
-        => new(slotId, (nint)slotId, width, height, TexturePixelFormat.Rgba8);
+        => new(slotId, width, height, TexturePixelFormat.Rgba8);
 }

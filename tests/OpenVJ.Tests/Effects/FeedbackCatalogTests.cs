@@ -20,8 +20,8 @@ public sealed class FeedbackCatalogTests
 {
     private static readonly IEffectHost StubHost = new CompilingEffectHost();
     private static readonly FrameInfo Frame720 = new(1280, 720, 60, ColorMatrix.Bt709, ColorRange.Full);
-    private static readonly GpuTextureRef SourceTexture = new(2, 2, 1280, 720, TexturePixelFormat.Rgba8);
-    private static readonly GpuTextureRef DestinationTexture = new(3, 3, 1280, 720, TexturePixelFormat.Rgba8);
+    private static readonly GpuTextureRef SourceTexture = new(2, 1280, 720, TexturePixelFormat.Rgba8);
+    private static readonly GpuTextureRef DestinationTexture = new(3, 1280, 720, TexturePixelFormat.Rgba8);
 
     private static readonly string[] ExpectedIds =
     [

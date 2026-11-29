@@ -33,6 +33,45 @@ public sealed class ArchitectureTests
     public void Inference_ReferencesNeitherSkiaSharpNorAvalonia()
         => AssertQuarantined(Assembly.Load(new AssemblyName("OpenVJ.Inference")));
 
+    /// <summary>
+    /// Spec §5.3: plugin-facing refs are opaque. A raw pointer in the contract would let a plugin bypass the
+    /// backend's slot table (and crash a Metal/D3D port), so no public member may carry one.
+    /// </summary>
+    [Fact]
+    public void PluginContract_ExposesNoNativePointers()
+    {
+        List<string> offenders = [];
+
+        foreach (Type type in typeof(GpuTextureRef).Assembly.GetExportedTypes())
+        {
+            foreach (MemberInfo member in type.GetMembers(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static))
+            {
+                Type? memberType = member switch
+                {
+                    PropertyInfo property => property.PropertyType,
+                    FieldInfo field => field.FieldType,
+                    MethodInfo method => method.ReturnType,
+                    _ => null,
+                };
+                if (memberType is not null && IsPointer(memberType))
+                    offenders.Add($"{type.Name}.{member.Name}");
+
+                if (member is not MethodInfo call)
+                    continue;
+
+                foreach (ParameterInfo parameter in call.GetParameters())
+                {
+                    if (IsPointer(parameter.ParameterType))
+                        offenders.Add($"{type.Name}.{call.Name}({parameter.ParameterType.Name})");
+                }
+            }
+        }
+
+        Assert.Empty(offenders);
+    }
+
+    private static bool IsPointer(Type type) => type == typeof(IntPtr) || type == typeof(UIntPtr);
+
     private static void AssertQuarantined(Assembly assembly)
     {
         string[] forbidden = assembly.GetReferencedAssemblies()

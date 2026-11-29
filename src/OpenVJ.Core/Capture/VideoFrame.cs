@@ -8,6 +8,7 @@ namespace OpenVJ.Core.Capture;
 /// </summary>
 public readonly record struct VideoFrame(
     GpuTextureRef Texture,
+    nint NativeHandle,
     long FrameIndex,
     double TimestampSeconds,
     ColorMatrix Matrix,

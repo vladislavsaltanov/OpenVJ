@@ -385,7 +385,7 @@ internal sealed class RenderLoop : IDisposable
                     fileAcquired = fileSource is not null && fileSource.TryAcquireLatestFrame(out fileFrame);
                     if (fileAcquired && fileFrame.IsValid)
                     {
-                        _backend.BlitExternal(WrapPlane(fileFrame.Texture), _fileTexture);
+                        _backend.BlitExternal(WrapPlane(fileFrame), _fileTexture);
                         _hasInput = true;
                         _scene?.SetSource(_fileSourceId, _fileTexture);
                     }
@@ -604,7 +604,7 @@ internal sealed class RenderLoop : IDisposable
 
     /// <summary>Frame pass: the hardware-converted RGBA plane is blitted into the source texture.</summary>
     private void ConvertFrame(in VideoFrame frame)
-        => _backend.BlitExternal(WrapPlane(frame.Texture), _sourceTexture);
+        => _backend.BlitExternal(WrapPlane(frame), _sourceTexture);
 
     /// <summary>
     /// Spec §6.1 downscale stage: every <see cref="MaskSubmitInterval"/> frames the frame is read back at
@@ -697,13 +697,14 @@ internal sealed class RenderLoop : IDisposable
     }
 
     /// <summary>
-    /// [Command] Wraps one plane of the pool entry into the backend slot universe. The ref carries the native
-    /// ID3D12Resource* in NativeHandle (the pool entry id is diagnostic only), so repeated frames of the same
-    /// entry hit the backend's wrap cache; each distinct wrap is released on loop teardown.
+    /// [Command] Wraps the native ID3D12Resource* behind one captured frame into the backend slot universe. The
+    /// pointer lives on the engine-side frame, never on the plugin-facing <see cref="GpuTextureRef"/>; repeated
+    /// frames of the same pool entry hit the backend's wrap cache, and each distinct wrap is released on teardown.
     /// </summary>
-    private GpuTextureRef WrapPlane(in GpuTextureRef plane)
+    private GpuTextureRef WrapPlane(in VideoFrame frame)
     {
-        GpuTextureRef wrapped = _backend.CreateExternalTexture(plane.NativeHandle, plane.Width, plane.Height, plane.Format);
+        GpuTextureRef plane = frame.Texture;
+        GpuTextureRef wrapped = _backend.CreateExternalTexture(frame.NativeHandle, plane.Width, plane.Height, plane.Format);
         for (int i = 0; i < _planeWraps.Count; i++)
         {
             if (_planeWraps[i].SlotId == wrapped.SlotId)
@@ -1099,7 +1100,7 @@ internal sealed class RenderLoop : IDisposable
         IRenderContext render = _backend.BeginFrame();
         try
         {
-            _backend.BlitExternal(WrapPlane(offlineFrame.Texture), _fileTexture);
+            _backend.BlitExternal(WrapPlane(offlineFrame), _fileTexture);
             _scene?.SetSource(_fileSourceId, _fileTexture);
             _backend.SetCurrentInput(_fileTexture);
             _hasInput = true;

@@ -586,8 +586,8 @@ public sealed class D3D11On12Bridge : IDisposable
         ThrowIfDisposed();
         PoolEntry target = EntryAt(entry);
 
-        var texture = new GpuTextureRef(entry + RgbaSlotBase, target.Rgba.Resource12.NativePointer, _width, _height, TexturePixelFormat.Rgba8);
-        return new VideoFrame(texture, frameIndex, timestampSeconds, matrix, range, _width, _height);
+        var texture = new GpuTextureRef(entry + RgbaSlotBase, _width, _height, TexturePixelFormat.Rgba8);
+        return new VideoFrame(texture, target.Rgba.Resource12.NativePointer, frameIndex, timestampSeconds, matrix, range, _width, _height);
     }
 
     public void Dispose()

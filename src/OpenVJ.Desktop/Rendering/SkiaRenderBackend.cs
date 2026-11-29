@@ -180,7 +180,7 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         int slotId = _nextSlot++;
         _slots.Add(slotId, new TextureSlot(surface, width, height, shared: false, temp: false));
         _drawableTargets.Add(slotId, target);
-        return new GpuTextureRef(slotId, slotId, width, height, format);
+        return new GpuTextureRef(slotId, width, height, format);
     }
 
     /// <summary>[Command] Submits queued draw work; a consumer outside Skia (the encoder) needs it before it reads.</summary>
@@ -402,7 +402,7 @@ internal sealed class SkiaRenderBackend : IRenderBackend
 
         // Slot ids are monotonic across both tables, so an external id can never alias a persistent slot.
         int slotId = _nextSlot++;
-        GpuTextureRef reference = new(slotId, slotId, width, height, format);
+        GpuTextureRef reference = new(slotId, width, height, format);
         ExternalTexture external = new(reference, key, backendTexture, image,
             image.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp, LinearSampling, SKMatrix.Identity));
         _externalTextures.Add(key, external);
@@ -896,8 +896,8 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         int slotId = _nextSlot++;
         _slots.Add(slotId, new TextureSlot(surface, width, height, shared, temp));
 
-        // NativeHandle only echoes the slot id: no Skia handle ever enters the plugin contract.
-        return new GpuTextureRef(slotId, slotId, width, height, format);
+        // The ref is a slot id and metadata only: no Skia or native handle enters the plugin contract.
+        return new GpuTextureRef(slotId, width, height, format);
     }
 
     private void ReturnFrameTemps()

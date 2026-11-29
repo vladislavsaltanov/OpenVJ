@@ -261,7 +261,7 @@ public sealed class EffectGoldenTests
             int slot = _nextSlot++;
             SKSurface surface = SKSurface.Create(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Premul));
             _surfaces.Add(slot, surface);
-            return new GpuTextureRef(slot, slot, width, height, format);
+            return new GpuTextureRef(slot, width, height, format);
         }
 
         public GpuTextureRef CreateSolidSlot(byte r, byte g, byte b, byte a)

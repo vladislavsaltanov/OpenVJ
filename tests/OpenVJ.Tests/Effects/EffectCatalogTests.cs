@@ -17,8 +17,8 @@ public sealed class EffectCatalogTests
 {
     private static readonly IEffectHost StubHost = new CompilingEffectHost();
     private static readonly FrameInfo Frame720 = new(1280, 720, 60, ColorMatrix.Bt709, ColorRange.Full);
-    private static readonly GpuTextureRef SourceTexture = new(2, 2, 1280, 720, TexturePixelFormat.Rgba8);
-    private static readonly GpuTextureRef DestinationTexture = new(3, 3, 1280, 720, TexturePixelFormat.Rgba8);
+    private static readonly GpuTextureRef SourceTexture = new(2, 1280, 720, TexturePixelFormat.Rgba8);
+    private static readonly GpuTextureRef DestinationTexture = new(3, 1280, 720, TexturePixelFormat.Rgba8);
 
     /// <summary>The MVP catalog, spelled out: a silent drop or rename must fail here, not in a preset.</summary>
     private static readonly string[] ExpectedIds =
@@ -198,7 +198,7 @@ internal readonly record struct CatalogDrawCall(
 /// </summary>
 internal sealed class CatalogRenderContext : IRenderContext
 {
-    public static readonly GpuTextureRef HistoryTexture = new(7, 7, 1280, 720, TexturePixelFormat.Rgba8);
+    public static readonly GpuTextureRef HistoryTexture = new(7, 1280, 720, TexturePixelFormat.Rgba8);
 
     public List<CatalogDrawCall> Passes { get; } = [];
 

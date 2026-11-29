@@ -17,8 +17,8 @@ namespace OpenVJ.Tests.Effects;
 public sealed class SkSlEffectTests
 {
     private static readonly FrameInfo Frame720 = new(1280, 720, 60, ColorMatrix.Bt709, ColorRange.Full);
-    private static readonly GpuTextureRef SourceTexture = new(2, 2, 1280, 720, TexturePixelFormat.Rgba8);
-    private static readonly GpuTextureRef DestinationTexture = new(3, 3, 1280, 720, TexturePixelFormat.Rgba8);
+    private static readonly GpuTextureRef SourceTexture = new(2, 1280, 720, TexturePixelFormat.Rgba8);
+    private static readonly GpuTextureRef DestinationTexture = new(3, 1280, 720, TexturePixelFormat.Rgba8);
 
     /// <summary>Declares a Vec2 before a Float: both std140 and tight layouts agree on these offsets.</summary>
     private const string Vec2SkSl = """
@@ -268,7 +268,7 @@ internal sealed class RecordingRenderContext : IRenderContext
     {
         TempRentals++;
         LastTempSize = (width, height);
-        LastTemp = RentValidTemps ? new GpuTextureRef(9, 9, width, height, format) : default;
+        LastTemp = RentValidTemps ? new GpuTextureRef(9, width, height, format) : default;
         return LastTemp;
     }
 
