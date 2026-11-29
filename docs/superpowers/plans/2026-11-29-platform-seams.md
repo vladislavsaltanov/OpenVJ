@@ -701,8 +701,9 @@ $env:OPENVJ_RENDER_FILE = ".pi\media\testclip.mp4"  # offline render (hardware e
 - **macOS host** (`OpenVJ.Platform.Mac`, `OpenVJ.Host.Mac`), Android companion, `OpenVJ.VCam.Win` COM proxy.
 - **Monitor output + audio recording** (output-settings plan part 2): product semantics and a detailed plan are still missing.
 
-The ordered Phase-1 remainder recorded on 2026-11-30 is in the section below; it keeps the four items above
-in that order and adds the proof/quality gaps the seams plan did not cover.
+The Phase-1 remainder recorded on 2026-11-30 is in the section below. It starts with the lighter product
+backlog (canvas, math nodes, monitor+audio — re-prioritized by the owner), then the Windows DoD proof/quality
+gaps; §4.3/§4.4 and the macOS host stay separate plans.
 
 ## Self-review notes
 
@@ -712,75 +713,83 @@ in that order and adds the proof/quality gaps the seams plan did not cover.
 
 ---
 
-## Phase 1 remainder (recorded 2026-11-30)
+## Phase 1 remainder (recorded 2026-11-30, re-prioritized 2026-11-30)
 
-**Owner decision (2026-11-30):** AI cutout / segmentation quality is parked — revisit later. Priority is
-closing the core functionality and its Phase-1 DoD first.
+**Owner decisions:** (1) the lighter product backlog — canvas, math nodes, monitor+audio — is now the first
+priority; (2) AI cutout / segmentation quality is parked — revisit later; (3) vcam, Android, MIDI Clock/UMP and
+the plugin SDK stay post-Phase-1.
 
 Source: a four-source sweep (spec, audit, code, docs) of `docs/spec-v2.2.md` §17's Phase 1 row against the final
 tree, with adversarial verification of the gap claims. The Windows MVP feature set is present; what remains is
-proof, two quality gates and one platform half. Work the groups in order.
+product polish, proof, two quality gates and one platform half. Work the groups in order.
 
-### A. Close the Phase-1 DoD on Windows (next)
+### A. First priority: the lighter product backlog
 
-1. **Golden reference-image tests.** `EffectGoldenTests` checks determinism, non-blank output and a synthetic-mask
+1. **Canvas drop semantics.** A palette drop on empty canvas must create a standalone node; only a drop on a
+   cable splices it (`NodeCanvas.OnDrop` currently falls back to `NodeCanvasViewModel.AddEffect` →
+   `SceneEdit.InsertBeforeOutput`). The palette click (no coordinates) keeps the convenience insert-before-output
+   — decide it separately. Add a cable drop preview and a regression test for both paths.
+2. **Math nodes:** four dedicated `ctrl.math.add/.sub/.mul/.div` nodes (A/B inputs, constant when B is unwired,
+   zero-division policy, finite/clamp rules, port titles, defaults, palette grouping), replacing or complementing
+   the multi-op `ctrl.math`; include preset migration if ids change.
+3. **Monitor output + audio track** (output-settings plan part 2; spec phase 2): monitor swapchain sharing the
+   device/queue, borderless output window placed on the chosen display, per-bank `monitor` setting; audio
+   playback and an AAC track in record/offline render. Product semantics (playback vs recording track vs both)
+   still need a plan before coding.
+
+### B. Close the Phase-1 DoD on Windows
+
+4. **Golden reference-image tests.** `EffectGoldenTests` checks determinism, non-blank output and a synthetic-mask
    heuristic — not screenshot-vs-reference. Spec §7.4/§17 wants a tolerance-based reference comparison as the CI
    gate; baseline PNGs do not exist and `core.merge` blend coverage is 4/7. Add baseline frames per effect on the
    CPU Skia harness, a small pixel-diff with tolerance, and the missing blend cases.
    Evidence: `tests/OpenVJ.Tests.Windows/Effects/EffectGoldenTests.cs:32-97`; no `*.png` baselines under `tests/`.
-2. **Target-hardware budget runs.** §3 budgets (M5 1080p60 ≈ 8–12 ms; UHD 620 720p30 ≈ 20–28 ms) and the stress
+5. **Target-hardware budget runs.** §3 budgets (M5 1080p60 ≈ 8–12 ms; UHD 620 720p30 ≈ 20–28 ms) and the stress
    chain are measured only on the RTX 3060 Ti dev box. Run `OPENVJ_STRESS=1` + `OPENVJ_METRICS_STDOUT` on the
    minimum Windows GPU and record the numbers here/audit. M5 waits for the macOS host (group C).
-3. **1080p60 recording without preview drop.** Verified at 1166×758 / 144 fps here (after the `2ce6c54` worker
-   fix); 1080p60 and the minimum GPU are unverified. Same run as item 2 plus `OPENVJ_RECORD_SECONDS`.
-4. **MIDI event→pixel ≤ 33 ms.** No controller on the dev box, so the DoD is unmeasured. With a pad: fire a bank
+6. **1080p60 recording without preview drop.** Verified at 1166×758 / 144 fps here (after the `2ce6c54` worker
+   fix); 1080p60 and the minimum GPU are unverified. Same run as item 5 plus `OPENVJ_RECORD_SECONDS`.
+7. **MIDI event→pixel ≤ 33 ms.** No controller on the dev box, so the DoD is unmeasured. With a pad: fire a bank
    change, timestamp the MIDI event and the first frame with the new bank (the control path already applies
    commands at the frame boundary); log the delta (HUD or harness).
-5. **HUD spec fields (§15.1; not a §17 phase gate, but a spec deviation).** The HUD shows fps/avg/p95/
+8. **HUD spec fields (§15.1; not a §17 phase gate, but a spec deviation).** The HUD shows fps/avg/p95/
    B-per-frame/mask Hz/aud; it lacks mask age (ms and frames), dropped frames per source, and event→pixel.
    `FrameMetrics` already carries most raw data; add the fields and the HUD columns.
-6. **Split time model (§4.3).** The render/offline timeline still uses `Stopwatch`/`Thread.Sleep`
+9. **Split time model (§4.3).** The render/offline timeline still uses `Stopwatch`/`Thread.Sleep`
    (`RenderLoop`, `ViewportSession`); invariant 9 wants `TimeProvider` and deterministic offline tests.
    Behavior-sensitive: its own plan with determinism tests.
-7. **Spec actualization.** `docs/spec-v2.2.md` still says `scene/2`, SkiaSharp 3.x/`GRContext` and 25 effects;
-   the code ships `scene/3` (with `scene/2` migration), SkiaSharp 4.157 on D3D12/11on12, 26 effect ids (+
-   `core.merge`) and a HUD the spec describes only partially. AGENTS.md is current. Also fix
-   `ScenePresetSerializer`'s doc comment (says `scene/2`, writes `scene/3`).
-8. **CI hygiene.** The `ubuntu-latest` core-tests job has never run (added in `98a3c4c`); that run is the only
-   proof the core suite is platform-neutral. Drop the ILCompiler/runtime-pack pin in
-   `OpenVJ.VCam.Win.csproj` once the build machine runs SDK 10.0.403+.
+10. **Spec actualization.** `docs/spec-v2.2.md` still says `scene/2`, SkiaSharp 3.x/`GRContext` and 25 effects;
+    the code ships `scene/3` (with `scene/2` migration), SkiaSharp 4.157 on D3D12/11on12, 26 effect ids (+
+    `core.merge`) and a HUD the spec describes only partially. AGENTS.md is current. Also fix
+    `ScenePresetSerializer`'s doc comment (says `scene/2`, writes `scene/3`).
+11. **CI hygiene.** The `ubuntu-latest` core-tests job has never run (added in `98a3c4c`); that run is the only
+    proof the core suite is platform-neutral. Drop the ILCompiler/runtime-pack pin in
+    `OpenVJ.VCam.Win.csproj` once the build machine runs SDK 10.0.403+.
 
-### B. Before the macOS host (prerequisites)
+### C. Before the macOS host (prerequisites)
 
-9. **Inference EP portability (§4.4).** `OpenVJ.Inference` ships `Microsoft.ML.OnnxRuntime.DirectML` only; EP
-   selection is DML vs CPU. CoreML/XNNPACK packages, the per-platform EP choice and the Windows apartment
-   assumptions are still open, and the spec §4.1 FP16-divergence test on reference frames does not exist.
-   Needed before `OpenVJ.Platform.Mac`.
-10. **macOS host plan** (`OpenVJ.Platform.Mac`, `OpenVJ.Host.Mac`): Metal/Skia backend, AVFoundation capture,
+12. **Inference EP portability (§4.4).** `OpenVJ.Inference` ships `Microsoft.ML.OnnxRuntime.DirectML` only; EP
+    selection is DML vs CPU. CoreML/XNNPACK packages, the per-platform EP choice and the Windows apartment
+    assumptions are still open, and the spec §4.1 FP16-divergence test on reference frames does not exist.
+    Needed before `OpenVJ.Platform.Mac`.
+13. **macOS host plan** (`OpenVJ.Platform.Mac`, `OpenVJ.Host.Mac`): Metal/Skia backend, AVFoundation capture,
     VideoToolbox encode, CoreMIDI, Core Audio taps, then the M5 budget and 1080p60 DoD runs. `IPlatformRigFactory`
     from this plan isolates the host; the rest is a separate plan.
 
-### C. Parked by the owner (revisit later)
+### D. Parked by the owner (revisit later)
 
-11. **AI cutout / segmentation quality.** Real MediaPipe Selfie Segmentation and RVM weights (spec §4.1/§8.2),
+14. **AI cutout / segmentation quality.** Real MediaPipe Selfie Segmentation and RVM weights (spec §4.1/§8.2),
     mask-quality golden frames, and the XNNPACK-vs-DirectML first-run race. Today `models/` holds only the 74K
     untrained stand-in (`models/README.md`), `fx.cutout` is validated against a synthetic mask, and
     `EpBenchmark` never races XNNPACK (probed by name only). Note: desktop ORT may not ship an XNNPACK package —
     if confirmed, the spec's §17 phase-0 checklist needs a correction, not code.
 
-### D. Backlog and post-Phase-1 (not Phase-1 DoD)
+### E. Post-Phase-1 (excluded from the priority)
 
-12. **Canvas:** a palette drop on empty canvas must create a standalone node; only a cable drop splices it
-    (`NodeCanvas.OnDrop` currently falls back to `InsertBeforeOutput`). Add a cable drop preview and a regression
-    test for both paths.
-13. **Math nodes:** four dedicated `ctrl.math.add/.sub/.mul/.div` nodes (A/B inputs, constant when B is unwired,
-    zero-division policy, defaults, preset migration), replacing or complementing the multi-op `ctrl.math`.
-14. **Monitor output + audio track** (output-settings plan part 2; spec phase 2): monitor swapchain sharing the
-    device, borderless output window, per-bank monitor setting; audio playback and an AAC track in
-    record/offline render. Product semantics still need a plan.
-15. **Post-Phase-1 by the spec's table:** `OpenVJ.VCam.Win` NativeAOT COM proxy (only a `.csproj` today),
-    Android companion (`android/` absent), MIDI Clock slave/autopilot/LED feedback/UMP (WinMM is the shipped
-    path), multiview/screen source, plugin loader + `abiVersion: 1` + out-of-process isolation.
+15. **vcam / Android / MIDI Clock / UMP / plugin SDK** plus the remaining spec phases 2–3: `OpenVJ.VCam.Win`
+    NativeAOT COM proxy (only a `.csproj` today), Android companion (`android/` absent), MIDI Clock
+    slave/autopilot/LED feedback/UMP (WinMM is the shipped path), multiview/screen source, plugin loader +
+    `abiVersion: 1` + out-of-process isolation.
 
 ### Already closed (for the next reader)
 

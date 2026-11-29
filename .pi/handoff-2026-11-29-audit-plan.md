@@ -8,15 +8,13 @@
 > `OpenVJ.Desktop` is a `net10.0` library, `OpenVJ.Host.Win` is the only executable, core tests run on `net10.0`.
 > **Follow-up (`2ce6c54`):** recording held ~75–105 fps because the hardware MFT's `ProcessOutput` blocked ~5.6 ms
 > on the render thread; an ordered MTA submit worker now owns that wait and recording holds 144 fps / 6.9 ms.
-> **Phase-1 remainder (recorded in the plan, `2026-11-30`):** the four-source gap sweep is written up in
-> `docs/superpowers/plans/2026-11-29-platform-seams.md` under "Phase 1 remainder": A) DoD proof/quality on
-> Windows (reference-image golden tests, target-hardware budgets, 1080p60 record, MIDI event→pixel, HUD fields,
-> §4.3, spec actualization, CI hygiene); B) before macOS (§4.4 portability, macOS host); C) **AI cutout parked
-> by the owner** (real SS/RVM weights, mask quality, XNNPACK race); D) backlog/post-phase-1. Work group A next.
-> The plan also carries per-task results, deviations and the Execution log. **Next** (separate plans, not
-> started): the remaining audit part 2 items (spec actualization §5/§9.8, split time model §4.3, inference EP
-> portability §4.4), then the macOS host. Items 3–5 above remain unchanged. Subagents work again after the model
-> switch to DeepSeek V4.1 Flash.
+> **Phase-1 remainder (recorded in the plan, re-prioritized 2026-11-30):** the four-source gap sweep is written
+> up in `docs/superpowers/plans/2026-11-29-platform-seams.md` under "Phase 1 remainder". Owner order:
+> A) lighter product backlog — canvas drop semantics, four math nodes, monitor output + audio track; B) Windows
+> DoD proof/quality (reference-image golden tests, target-hardware budgets, 1080p60 record, MIDI event→pixel,
+> HUD fields, §4.3, spec actualization, CI hygiene); C) before macOS (§4.4 portability, macOS host); D) **AI
+> cutout parked by the owner**; E) vcam/Android/MIDI Clock/UMP/plugin SDK excluded (post-Phase-1). Work group A
+> next. The plan also carries per-task results, deviations and the Execution log.
 
 Repo: `E:\OtherProjects\OpenVJ`, branch `feat/phase1-mvp`, HEAD `ffd4ad5` at the time this plan was written
 (superseded — see the status block above for the current state). Working tree clean. Not pushed
