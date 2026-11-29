@@ -61,7 +61,8 @@ internal static class ModulationMath
 
     /// <summary>
     /// [Query] Analytic preview of a periodic control source in engine convention. False for sources whose
-    /// signal can only come from telemetry (audio, MIDI, math, mixer).
+    /// signal can only come from telemetry (audio, MIDI, math, mixer). Rate-modulation and clock inputs are
+    /// not previewed: the engine remains authoritative, the scope shows the free-running shape.
     /// </summary>
     internal static bool TryPeriodicValue(ControlSourceInfo source, double timeSeconds, double bpm,
         out double value, out double raw01)

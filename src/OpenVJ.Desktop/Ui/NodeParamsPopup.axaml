@@ -94,11 +94,15 @@
           <ItemsControl.ItemTemplate>
             <DataTemplate x:DataType="ui:ControlEdgeRouteViewModel">
               <StackPanel Spacing="4">
-                <ui:RouteScope Samples="{Binding RoutedSamples}"
-                               RawSamples="{Binding RawSamples}"
-                               Accent="{Binding Accent}"
-                               Muted="{Binding Bypass}"
-                               Margin="0,2,0,2" />
+                <Border Background="#0A0B09"
+                        BorderBrush="#242219"
+                        BorderThickness="1"
+                        Margin="0,2,0,2">
+                  <ui:RouteScope Samples="{Binding RoutedSamples}"
+                                 RawSamples="{Binding RawSamples}"
+                                 Accent="{Binding Accent}"
+                                 Muted="{Binding Bypass}" />
+                </Border>
                 <Grid ColumnDefinitions="Auto,*,Auto">
                   <TextBlock Classes="lane" Text="Сила" Width="46" />
                   <Slider Grid.Column="1" Classes="param" Minimum="-2" Maximum="2" Value="{Binding Amount, Mode=TwoWay}" TickFrequency="0.01" />
@@ -246,11 +250,15 @@
                                          Margin="6,0" />
                               <Button Grid.Column="3" Classes="close" Content="&#x2715;" Command="{Binding DeleteCommand}" ToolTip.Tip="Отключить кабель" />
                             </Grid>
-                            <ui:RouteScope Samples="{Binding RoutedSamples}"
-                                           RawSamples="{Binding RawSamples}"
-                                           Accent="{Binding Accent}"
-                                           Muted="{Binding Bypass}"
-                                           Margin="7,0,7,0" />
+                            <Border Background="#0A0B09"
+                                    BorderBrush="#242219"
+                                    BorderThickness="1"
+                                    Margin="7,0,7,0">
+                              <ui:RouteScope Samples="{Binding RoutedSamples}"
+                                             RawSamples="{Binding RawSamples}"
+                                             Accent="{Binding Accent}"
+                                             Muted="{Binding Bypass}" />
+                            </Border>
                             <StackPanel Spacing="5" Margin="7,6,7,7">
                               <Grid ColumnDefinitions="38,*,Auto">
                                 <TextBlock Classes="lane" Text="Сила" />
