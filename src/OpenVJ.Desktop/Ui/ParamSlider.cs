@@ -23,6 +23,7 @@ public sealed class ParamSlider : Avalonia.Controls.Control
     private static readonly IBrush BandBrush = new SolidColorBrush(Color.Parse("#1FE2B74F"));
     private static readonly IPen BandLinePen = new Pen(new SolidColorBrush(Color.Parse("#61F0D089")), 1);
     private static readonly IPen TickPen = new Pen(new SolidColorBrush(Color.Parse("#80F0D089")), 1);
+    private static readonly IPen ClipTickPen = new Pen(new SolidColorBrush(Color.Parse("#CCFFEFC9")), 2);
     private static readonly IBrush LiveBrush = new SolidColorBrush(Color.Parse("#FFEFC9"));
     private static readonly IPen LivePen = new Pen(new SolidColorBrush(Color.Parse("#FFEFC9")), 1);
     private static readonly IBrush ThumbBrush = new SolidColorBrush(Color.Parse("#EDE9DD"));
@@ -50,12 +51,15 @@ public sealed class ParamSlider : Avalonia.Controls.Control
     public static readonly StyledProperty<double> LiveValueProperty =
         AvaloniaProperty.Register<ParamSlider, double>(nameof(LiveValue), double.NaN);
 
+    public static readonly StyledProperty<bool> ClipHighProperty =
+        AvaloniaProperty.Register<ParamSlider, bool>(nameof(ClipHigh));
+
     private bool _dragging;
 
     static ParamSlider()
     {
         AffectsRender<ParamSlider>(MinimumProperty, MaximumProperty, ValueProperty, StepProperty,
-            BandLoProperty, BandHiProperty, LiveValueProperty);
+            BandLoProperty, BandHiProperty, LiveValueProperty, ClipHighProperty);
     }
 
     public ParamSlider()
@@ -84,6 +88,9 @@ public sealed class ParamSlider : Avalonia.Controls.Control
     /// <summary>Current modulated value, or NaN when no route is live.</summary>
     public double LiveValue { get => GetValue(LiveValueProperty); set => SetValue(LiveValueProperty, value); }
 
+    /// <summary>True when a route asks for more than the declaration allows: the high tick doubles.</summary>
+    public bool ClipHigh { get => GetValue(ClipHighProperty); set => SetValue(ClipHighProperty, value); }
+
     public override void Render(DrawingContext context)
     {
         double width = Bounds.Width;
@@ -109,7 +116,7 @@ public sealed class ParamSlider : Avalonia.Controls.Control
             context.DrawLine(BandLinePen, new Point(lo, centerY - 5), new Point(hi, centerY - 5));
             context.DrawLine(BandLinePen, new Point(lo, centerY + 5), new Point(hi, centerY + 5));
             context.DrawLine(TickPen, new Point(lo, centerY - 7), new Point(lo, centerY + 7));
-            context.DrawLine(TickPen, new Point(hi, centerY - 7), new Point(hi, centerY + 7));
+            context.DrawLine(ClipHigh ? ClipTickPen : TickPen, new Point(hi, centerY - 7), new Point(hi, centerY + 7));
         }
 
         double liveX = ValueToX(LiveValue, Minimum, Maximum, width);
