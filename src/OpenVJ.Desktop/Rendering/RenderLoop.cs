@@ -84,6 +84,12 @@ internal sealed class RenderLoop : IDisposable
     private GpuTextureRef _frameTexture;
     private GpuTextureRef _halfFrameTexture;
     private GpuTextureRef _sourceTexture;
+
+    // Resolved Output-node settings for the frame currently being produced (bank data, applied at the boundary).
+    private int _outputWidth;
+    private int _outputHeight;
+    private int _outputFps;
+    private long _nextFrameDue;
     private readonly OpenVJ.Control.Transport.AutoDegradeController _degrade = new(TimeProvider.System, budgetMs: 16.67);
 
     /// <summary>Decode target of the video file source; a separate slot so a camera frame is never overwritten.</summary>
@@ -150,6 +156,16 @@ internal sealed class RenderLoop : IDisposable
 
     /// <summary>[Query] Frames handed to the encoder since the recording started.</summary>
     public int RecordedFrames => Volatile.Read(ref _recordFrames);
+
+    /// <summary>
+    /// [Query] Pixel size the graph renders at, resolved from the edited bank's Output node. Present scales it to
+    /// the preview; the recorder uses it as the encoder geometry. Read cross-thread; two ints may tear for one
+    /// frame around a resolution change, which the record path only sees when the user starts a take.
+    /// </summary>
+    public (int Width, int Height) OutputSize => (_outputWidth, _outputHeight);
+
+    /// <summary>[Query] Output frame-rate cap in Hz, or 0 when the display refresh paces the loop.</summary>
+    public int OutputFps => _outputFps;
 
     /// <summary>[Command] Enables or disables rolling p95 auto-degradation (spec §15.2).</summary>
     public bool AutoDegradeEnabled
@@ -347,6 +363,7 @@ internal sealed class RenderLoop : IDisposable
                 ApplyPendingResize();
                 ApplySceneAndCommands();
                 DrainMidi();
+                ApplyOutputSettings();
 
                 // A headless pass replaces the presented frame entirely: no vsync pacing, no Present, fixed timestep.
                 if (_offline is { } pass)
@@ -355,6 +372,7 @@ internal sealed class RenderLoop : IDisposable
                     continue;
                 }
 
+                ApplyOutputPacing();
                 long frameStart = Stopwatch.GetTimestamp();
                 long frameNumber = _frameIndex++;
                 FrameContext ctx = new(frameNumber, clock.Elapsed.TotalSeconds);
@@ -398,7 +416,7 @@ internal sealed class RenderLoop : IDisposable
                     PublishMaskFrame(frameNumber, clock);
                     ApplyLatestMask();
 
-                    _stress.Run(ctx, render, _frameTexture, _swapchain.Width, _swapchain.Height);
+                    _stress.Run(ctx, render, _frameTexture, _outputWidth, _outputHeight);
 
                     ProbeOnce(frameNumber);
 
@@ -772,10 +790,71 @@ internal sealed class RenderLoop : IDisposable
         // Three targets: the scene reads a source and writes its output into _frameTexture, so a frame without a new
         // capture can never feed the previous composite back in as the camera. The file decoder gets its own slot so
         // a camera frame and a file frame can never overwrite each other.
-        _frameTexture = _backend.CreateTexture(width, height, TexturePixelFormat.Rgba8);
-        _halfFrameTexture = _backend.CreateTexture(Math.Max(16, width / 2), Math.Max(16, height / 2), TexturePixelFormat.Rgba8);
+        // The conversion targets follow the viewport; the graph frame follows the bank's Output settings.
         _sourceTexture = _backend.CreateTexture(width, height, TexturePixelFormat.Rgba8);
         _fileTexture = _backend.CreateTexture(width, height, TexturePixelFormat.Rgba8);
+        CreateOutputTargets(width, height);
+    }
+
+    /// <summary>
+    /// [Command] Re-creates the two graph targets at the resolved output size. Preview scales the result to the
+    /// swapchain in Present, so the window size never dictates the rendered resolution.
+    /// </summary>
+    private void CreateOutputTargets(int viewportWidth, int viewportHeight)
+    {
+        (int width, int height) = (_scene?.OutputSettings ?? OutputSettings.Default)
+            .Resolve(viewportWidth, viewportHeight);
+        _outputWidth = width;
+        _outputHeight = height;
+        _frameTexture = _backend.CreateTexture(width, height, TexturePixelFormat.Rgba8);
+        _halfFrameTexture = _backend.CreateTexture(Math.Max(16, width / 2), Math.Max(16, height / 2), TexturePixelFormat.Rgba8);
+    }
+
+    /// <summary>
+    /// [Command] Frame boundary: applies the edited bank's Output-node settings — the render size and the FPS cap.
+    /// A resolution change recreates the graph targets and drops the history ring (its frames hold the old geometry).
+    /// </summary>
+    private void ApplyOutputSettings()
+    {
+        OutputSettings settings = _scene?.OutputSettings ?? OutputSettings.Default;
+
+        int fps = settings.FpsOrZero;
+        if (fps != _outputFps)
+        {
+            _outputFps = fps;
+            _nextFrameDue = 0;
+        }
+
+        (int width, int height) = settings.Resolve(_swapchain.Width, _swapchain.Height);
+        if (width == _outputWidth && height == _outputHeight && _frameTexture.IsValid)
+            return;
+
+        _backend.ReleaseTexture(_frameTexture);
+        _frameTexture = default;
+        _backend.ReleaseTexture(_halfFrameTexture);
+        _halfFrameTexture = default;
+        CreateOutputTargets(_swapchain.Width, _swapchain.Height);
+        _backend.ResetHistory();
+    }
+
+    /// <summary>
+    /// [Command] Caps the loop to the bank's output frame rate by waiting out the rest of the frame slot. A value of
+    /// 0 leaves pacing to the vsync Present. The wait goes through the stop signal, so teardown is never delayed.
+    /// </summary>
+    private void ApplyOutputPacing()
+    {
+        if (_outputFps <= 0)
+            return;
+
+        long period = Math.Max(1, Stopwatch.Frequency / _outputFps);
+        long now = Stopwatch.GetTimestamp();
+        if (_nextFrameDue == 0 || now - _nextFrameDue > period * 4)
+            _nextFrameDue = now;
+
+        while (!_stopSignal.IsSet && Stopwatch.GetTimestamp() < _nextFrameDue)
+            _stopSignal.Wait(2);
+
+        _nextFrameDue += period;
     }
 
     private void ApplyPendingResize()

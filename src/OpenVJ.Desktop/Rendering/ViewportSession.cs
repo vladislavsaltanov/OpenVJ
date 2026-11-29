@@ -149,7 +149,8 @@ internal sealed class ViewportSession : IDisposable
                         await Task.Delay(50).ConfigureAwait(false);
 
                     string path = StartRecording();
-                    Console.WriteLine($"[record] started {path} ({_swapchain.Width}x{_swapchain.Height})");
+                    (int recordWidth, int recordHeight) = _loop.OutputSize;
+                    Console.WriteLine($"[record] started {path} ({recordWidth}x{recordHeight})");
 
                     // Per-second counters locate a dead encoder: a crash before the first write is a Start
                     // problem, a flat FramesWritten is a rejected input type, a late crash is a lifetime bug.
@@ -174,7 +175,7 @@ internal sealed class ViewportSession : IDisposable
                 catch (Exception exception)
                 {
                     Console.WriteLine($"[record] failed: {exception.GetType().Name}: {exception.Message}"
-                        + $" (swap {_swapchain.Width}x{_swapchain.Height})");
+                        + $" (out {_loop.OutputSize.Width}x{_loop.OutputSize.Height})");
                 }
             });
         }
@@ -304,7 +305,7 @@ internal sealed class ViewportSession : IDisposable
     /// 11on12 (that removed the device) — and the SinkWriter reads that texture directly, so no pixel reaches the CPU.
     /// Throws when Media Foundation refuses, so the shell can report it.
     /// </summary>
-    public string StartRecording(string? path = null, int fps = 60, bool offlineTimestamps = false)
+    public string StartRecording(string? path = null, int fps = 0, bool offlineTimestamps = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_writer is not null)
@@ -321,12 +322,16 @@ internal sealed class ViewportSession : IDisposable
         if (!string.IsNullOrEmpty(directory))
             Directory.CreateDirectory(directory);
 
-        // H.264 4:2:0 halves chroma on both axes, so an odd viewport side is cropped by one pixel; the encoder is
-        // created for the even geometry and the copy subresource follows it.
-        int width = _swapchain.Width & ~1;
-        int height = _swapchain.Height & ~1;
+        // The bank's Output node owns the resolution: the encoder records the graph frame, not the window. H.264
+        // 4:2:0 halves chroma on both axes, so an odd side is cropped by one pixel; the copy subresource follows.
+        (int outputWidth, int outputHeight) = _loop.OutputSize;
+        int width = outputWidth & ~1;
+        int height = outputHeight & ~1;
+        if (width < 16 || height < 16)
+            throw new InvalidOperationException("Выход ещё не готов: запись можно начать после первого кадра.");
+        int nominalFps = fps > 0 ? fps : _loop.OutputFps > 0 ? _loop.OutputFps : 60;
         D3D11On12Bridge.EncoderSurface surface = _bridge.CreateEncoderSurface(width, height);
-        MfH264SinkWriter writer = new(target, width, height, fps);
+        MfH264SinkWriter writer = new(target, width, height, nominalFps);
         try
         {
             writer.Start();
