@@ -380,20 +380,14 @@ public sealed class ControlGraphEvaluator
             if (rising)
                 step.CycleCounter++;
 
-            float held = (float)Hash01(step.CycleCounter, seed);
+            float held = RandomShape.Value01(step.CycleCounter, seed);
             SetOutput(plan, ref step, 0, held, true);
             return;
         }
 
         double cycles = (tempoSynced ? _beat.ContinuousBeats : ctx.TimeSeconds) * rateHz;
         SplitCycles(cycles, out long cycleIndex, out double phase);
-        double value = mode switch
-        {
-            RandomMode.Smooth => Hash01(cycleIndex, seed)
-                + (Hash01(cycleIndex + 1, seed) - Hash01(cycleIndex, seed)) * phase,
-            RandomMode.Trigger => Hash01(cycleIndex, seed) * (1.0 - phase),
-            _ => Hash01(cycleIndex, seed),
-        };
+        double value = RandomShape.Evaluate(mode, phase, cycleIndex, seed);
         SetOutput(plan, ref step, 0, (float)value, true);
     }
 
@@ -633,15 +627,6 @@ public sealed class ControlGraphEvaluator
         double edge = Math.Floor(bounded);
         cycleIndex = (long)edge;
         phase = bounded - edge;
-    }
-
-    private static double Hash01(long cycleIndex, int seed)
-    {
-        ulong z = unchecked((ulong)cycleIndex + ((ulong)(uint)seed * 0x9E3779B97F4A7C15UL));
-        z = unchecked((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9UL);
-        z = unchecked((z ^ (z >> 27)) * 0x94D049BB133111EBUL);
-        z ^= z >> 31;
-        return (z >> 11) * (1.0 / 9007199254740992.0);
     }
 
     private static float Unit(float value) => float.IsFinite(value) ? Math.Clamp(value, 0f, 1f) : 0f;
