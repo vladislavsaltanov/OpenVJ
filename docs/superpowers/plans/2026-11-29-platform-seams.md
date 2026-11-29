@@ -10,12 +10,12 @@
 
 **Spec:** `docs/project-audit-2026-11-29.md` §4.1–§4.5; `.pi/handoff-2026-11-29-audit-plan.md` item 2.
 
-**Progress (2026-11-29):** Tasks 1–5 are implemented, verified and committed — `b541472` (contract + render
+**Progress (2026-11-30):** Tasks 1–6 are implemented, verified and committed — `b541472` (contract + render
 seams), `788121a` (renderer → Platform.Win), `3ee33b5` (capture rig), `6eb67e3` (video encoder seam),
-`6470ee7` (audio + MIDI seams). Task 6 is next. Deviations from the original text and the verification evidence
-are recorded per task and in the **Execution log** at the end; trust this file plus
-`.pi/handoff-2026-11-29-audit-plan.md` over any older snapshot. Each unfinished step below is still the
-authoritative instruction; each finished task keeps its text for the record.
+`6470ee7` (audio + MIDI seams), `dac4e15` (platform rig + host split). Task 7 is next. Deviations from the
+original text and the verification evidence are recorded per task and in the **Execution log** at the end;
+trust this file plus `.pi/handoff-2026-11-29-audit-plan.md` over any older snapshot. Each unfinished step below
+is still the authoritative instruction; each finished task keeps its text for the record.
 
 ## Global Constraints
 
@@ -460,7 +460,37 @@ git commit -m "refactor(platform): add audio capture and MIDI adapter seams"
 
 ---
 
-### Task 6: Platform rig + host split
+### Task 6: Platform rig + host split — DONE (`dac4e15`)
+
+**Result, with deviations from the text below:**
+- `IPlatformRig`, `IPlatformRigFactory` and `IDisplayStateMonitor` match the plan's Produces blocks.
+  `IMediaPlayback` is the neutral file-playback seam the Task 3 note asked for; it carries `IsPaused`,
+  `PositionSeconds`, `DurationSeconds`, `SetPaused` and `SeekSeconds`, so both `ViewportSession`'s file controls and
+  `RenderLoop`'s metrics/paused-resize path name no Media Foundation type.
+- `WindowsPlatformRig` (Platform.Win) builds the swapchain, the Skia backend and the capture rig over one 11on12
+  bridge; its factories construct the video encoder (through the rig's internal bridge factory), the WASAPI
+  capture, the WinMM input and the ORT mask source (moved from `ViewportSession`, same degrade-to-null logic).
+  Teardown is capture → backend → host. `WindowsPlatformRigFactory` is what the host hands the shell.
+- `ViewportSession(IPlatformRig, Action<FrameMetrics>)` keeps only shell policy; `_host`/`_backend`/`_capture` are
+  interface views and the rig is disposed last. `ICaptureRig` lost `CreateVideoEncoder`/`CreateAudioCapture`/
+  `CreateMidiAdapter` (moved to `IPlatformRig` per the plan); `WindowsCaptureRig.CreateVideoEncoder` is internal.
+- `OpenVJ.Desktop` is a `net10.0` library: no `OpenVJ.Platform.Win`, no `OpenVJ.Inference`, no Skia/Vortice, no
+  app manifest, no model content; it references `OpenVJ.Audio` directly. `Program.cs` is `OpenVJDesktop.Run`; `App`
+  installs the static factory; `MainWindow(IPlatformRigFactory)` and `AttachDisplayMonitor` combine the monitor with
+  `WindowState.Minimized`. The session-construction failure path disposes the rig it created.
+- `OpenVJ.Host.Win` (`net10.0-windows`, `WinExe`) owns `Program` (the `Win32PlatformOptions` block verbatim),
+  `app.manifest` (requiredOS verbatim, assemblyIdentity renamed) and the model `Content`;
+  `WindowsDisplayStateMonitor` owns the WTS/power hooks and raises one `Changed` event. The host is the only
+  executable.
+- New guard `Desktop_ReferencesNoPlatformWinOrInference`.
+
+Gates: build 13 projects / 0 errors / 0 warnings; **557/557 tests**; live through the host: window opens at
+144 fps, two `MoveWindow` resizes keep 144 fps, `CloseMainWindow` exits 0; 3 s record 225 pulled / 224 written /
+`finalize=ok`; import `copied=3 failure=none`; offline render `frames=239 written=239 sinks=240 error=none`; every
+harness closed with exit 0. The mask still resolves (`mask DmlExecutionProvider`), so the moved model content is
+found next to the host exe.
+
+Review pass (four lenses plus refuters): three findings, all refuted as pre-existing or unreachable; no code change.
 
 **Files:**
 - Create: `src/OpenVJ.Platform.Contract/IPlatformRig.cs`
@@ -621,6 +651,7 @@ git commit -m "test(platform): split core and Windows test projects"
 | 3 | `3ee33b5` | build 0 errors; 556/556; import `copied=3`; render A/B 239/240 | `ICaptureRig` + `WindowsCaptureRig`; temporary `Bridge` property until Task 4 |
 | 4 | `6eb67e3` | build 0 errors; 556/556; HW test 1/1; record 419 pulled / 418 written / `finalize=ok`; offline 239/240; smoke 144 fps | `IVideoEncoder` + `WindowsVideoEncoder`; bridge/pointer handoff deleted; guard covers all Vortice; `Stop` failure priority kept |
 | 5 | `6470ee7` | build 0 errors; 556/556; default + `OPENVJ_NO_MIDI` smokes 144 fps; 3 s record `finalize=ok` | `IAudioCapture`/`IMidiAdapter` + Windows wrappers; diagnostics read `IsRunning` |
+| 6 | `dac4e15` | build 13 projects / 0 errors; 557/557; host launch/resize/clean-close; record/import/render harnesses | `IPlatformRig` + `WindowsPlatformRig`; Desktop → net10.0 library; `OpenVJ.Host.Win` executable; `IMediaPlayback` removed the MF type from the shell |
 
 Live-smoke commands used on this machine (RTX 3060 Ti):
 
