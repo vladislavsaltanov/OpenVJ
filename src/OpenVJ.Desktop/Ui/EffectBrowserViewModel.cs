@@ -5,8 +5,9 @@ using OpenVJ.Plugin.Contract;
 namespace OpenVJ.Desktop.Ui;
 
 /// <summary>
-/// The effect palette: the shipped catalog, a substring search and the Все / Избранное tabs. All of it is a display
-/// filter over declarations the engine already compiled — the browser never touches a shader.
+/// The effect palette: the shipped catalog, a substring search, the Все / Избранное tabs and a category chip row
+/// that separates generators, glitches, stylize, feedback and the rest. All of it is a display filter over
+/// declarations the engine already compiled — the browser never touches a shader.
 /// </summary>
 public sealed class EffectBrowserViewModel : ObservableObject
 {
@@ -14,12 +15,21 @@ public sealed class EffectBrowserViewModel : ObservableObject
     private readonly ObservableCollection<EffectItemViewModel> _visible = new();
     private string _searchText = string.Empty;
     private bool _favouritesOnly;
+    private EffectCategory? _category;
 
     public EffectBrowserViewModel()
     {
         ShowAllCommand = new RelayCommand(() => FavouritesOnly = false);
         ShowFavouritesCommand = new RelayCommand(() => FavouritesOnly = true);
+        Categories = BuildCategories();
+        Categories[0].IsActive = true;
     }
+
+    /// <summary>Category chips in display order; the first one means "all categories".</summary>
+    public IReadOnlyList<EffectCategoryChipViewModel> Categories { get; }
+
+    /// <summary>[Query] Active category chip; null shows every pack.</summary>
+    public EffectCategory? Category => _category;
 
     /// <summary>Rows the view shows, in catalog order.</summary>
     public ObservableCollection<EffectItemViewModel> Visible => _visible;
@@ -83,6 +93,38 @@ public sealed class EffectBrowserViewModel : ObservableObject
 
     private void OnAdd(EffectItemViewModel item) => AddRequested?.Invoke(item.Effect);
 
+    private EffectCategoryChipViewModel[] BuildCategories()
+    {
+        (string Title, EffectCategory? Category)[] definitions =
+        [
+            ("Все", null),
+            ("Генераторы", EffectCategory.Generator),
+            ("Глитч", EffectCategory.Glitch),
+            ("Feedback", EffectCategory.Feedback),
+            ("Стилизация", EffectCategory.Stylize),
+            ("Маска", EffectCategory.MaskKey),
+            ("Сборка", EffectCategory.Composite),
+        ];
+
+        EffectCategoryChipViewModel[] chips = new EffectCategoryChipViewModel[definitions.Length];
+        for (int i = 0; i < definitions.Length; i++)
+            chips[i] = new EffectCategoryChipViewModel(definitions[i].Title, definitions[i].Category, SelectCategory);
+        return chips;
+    }
+
+    private void SelectCategory(EffectCategoryChipViewModel selected)
+    {
+        if (_category == selected.Category)
+            return;
+
+        _category = selected.Category;
+        for (int i = 0; i < Categories.Count; i++)
+            Categories[i].IsActive = ReferenceEquals(Categories[i], selected);
+
+        OnPropertyChanged(nameof(Category));
+        Refresh();
+    }
+
     // [Query] One linear pass per filter change: a 26-row palette does not need an index.
     private void Refresh()
     {
@@ -91,6 +133,8 @@ public sealed class EffectBrowserViewModel : ObservableObject
         {
             EffectItemViewModel item = _all[i];
             if (_favouritesOnly && !item.IsFavourite)
+                continue;
+            if (_category is { } category && item.Category != category)
                 continue;
             if (_searchText.Length > 0 && item.Title.IndexOf(_searchText, StringComparison.OrdinalIgnoreCase) < 0)
                 continue;

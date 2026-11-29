@@ -28,6 +28,9 @@ public sealed class EffectItemViewModel : ObservableObject
 
     public string Title => Effect.Title;
 
+    /// <summary>Declaring pack, so the palette can filter without re-reading the effect.</summary>
+    public EffectCategory Category => Effect.Category;
+
     public bool IsFavourite
     {
         get => _isFavourite;

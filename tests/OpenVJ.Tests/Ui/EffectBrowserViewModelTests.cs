@@ -93,6 +93,32 @@ public sealed class EffectBrowserViewModelTests
     }
 
     [Fact]
+    public void CategoryChips_FilterOnePackAndTheAllChipRestoresEveryRow()
+    {
+        EffectBrowserViewModel browser = Loaded();
+        EffectCategoryChipViewModel all = browser.Categories.Single(chip => chip.Category is null);
+        EffectCategoryChipViewModel generators =
+            browser.Categories.Single(chip => chip.Category == EffectCategory.Generator);
+
+        Assert.True(all.IsActive);
+        Assert.False(generators.IsActive);
+
+        generators.SelectCommand.Execute(null);
+
+        Assert.True(generators.IsActive);
+        Assert.False(all.IsActive);
+        Assert.Equal(EffectCategory.Generator, browser.Category);
+        Assert.NotEmpty(browser.Visible);
+        Assert.All(browser.Visible, row => Assert.Equal(EffectCategory.Generator, row.Category));
+
+        all.SelectCommand.Execute(null);
+
+        Assert.True(all.IsActive);
+        Assert.Null(browser.Category);
+        Assert.Equal(Catalog.Count, browser.Visible.Count);
+    }
+
+    [Fact]
     public void SearchAndFavourites_Compose()
     {
         EffectBrowserViewModel browser = Loaded();
