@@ -264,6 +264,31 @@ public sealed class NodeCanvasViewModelTests
     }
 
     [Fact]
+    public void EditsRefitTheAutoViewport_MovingACardOrPanningChangesWhoOwnsTheCamera()
+    {
+        NodeCanvasViewModel canvas = Loaded();
+        int fits = 0;
+        canvas.ViewFitRequested += () => fits++;
+
+        // Moving a card is not a camera gesture: the auto viewport stays active.
+        NodeViewModel camera = Node(canvas, "n_cam1");
+        canvas.BeginDrag(camera, camera.X + 5, camera.Y + 5);
+        canvas.DragTo(camera.X + 40, camera.Y + 20);
+        canvas.EndDrag(camera.X + 40, camera.Y + 20);
+        Assert.False(canvas.HasCustomViewport);
+
+        // A structural edit re-frames the graph while the camera is still automatic.
+        canvas.AddEffect(Catalog[0]);
+        Assert.Equal(1, fits);
+
+        // A real pan hands the camera to the user; later edits keep that framing.
+        canvas.PanBy(40, 12);
+        Assert.True(canvas.HasCustomViewport);
+        canvas.AddEffect(Catalog[1]);
+        Assert.Equal(1, fits);
+    }
+
+    [Fact]
     public void ZoomAt_KeepsPivotPointInvariantInSceneSpaceAndPanByMovesViewport()
     {
         NodeCanvasViewModel canvas = Loaded();

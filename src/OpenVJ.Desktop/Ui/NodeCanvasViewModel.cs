@@ -289,7 +289,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
             return _graph; // degenerate graph (no output node): the palette click does nothing, the show goes on
         }
 
-        LoadPreservingViewport(PinMissingPositions(updated));
+        Load(PinMissingPositions(updated));
         SceneChanged?.Invoke(updated);
         return updated;
     }
@@ -438,7 +438,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
             return false;
 
         SceneGraph updated = SceneGraph.Create(copy, pinnedBase.Edges, pinnedBase.ControlEdges);
-        LoadPreservingViewport(updated);
+        Load(updated);
         SceneChanged?.Invoke(updated);
         return true;
     }
@@ -455,7 +455,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
 
         CloseParams();
         Select(null);
-        LoadPreservingViewport(updated);
+        Load(updated);
         SceneChanged?.Invoke(updated);
         return true;
     }
@@ -474,7 +474,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
         nextNodes[^1] = added;
 
         SceneGraph updated = SceneGraph.Create(nextNodes, baseGraph.Edges, baseGraph.ControlEdges);
-        LoadPreservingViewport(updated);
+        Load(updated);
         SceneChanged?.Invoke(updated);
         return updated;
     }
@@ -850,7 +850,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
         if (ReferenceEquals(updated, _graph))
             return false;
 
-        LoadPreservingViewport(PinMissingPositions(updated));
+        Load(PinMissingPositions(updated));
         SceneChanged?.Invoke(updated);
         return true;
     }
@@ -860,7 +860,6 @@ public sealed class NodeCanvasViewModel : ObservableObject
     {
         ArgumentNullException.ThrowIfNull(node);
 
-        _hasUserViewport = true;
         Select(node);
         _dragging = node;
         _dragOffsetX = x - node.X;
@@ -999,7 +998,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
         if (ReferenceEquals(updated, _graph))
             return false;
 
-        LoadPreservingViewport(PinMissingPositions(updated));
+        Load(PinMissingPositions(updated));
         SceneChanged?.Invoke(updated);
         return true;
     }
@@ -1012,7 +1011,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
 
         _dragging = null;
         HoveredEdge = null;
-        LoadPreservingViewport(_graph);
+        Load(_graph);
     }
 
     /// <summary>[Command] Starts a video cable drag from a card's bottom output dot.</summary>
@@ -1095,7 +1094,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
         if (ReferenceEquals(updated, _graph))
             return false;
 
-        LoadPreservingViewport(PinMissingPositions(updated));
+        Load(PinMissingPositions(updated));
         SceneChanged?.Invoke(updated);
         return true;
     }
@@ -1236,7 +1235,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
         if (ReferenceEquals(updated, _graph))
             return false;
 
-        LoadPreservingViewport(updated);
+        Load(updated);
         SceneChanged?.Invoke(updated);
         return true;
     }
@@ -1269,7 +1268,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
         if (ReferenceEquals(updated, _graph))
             return;
 
-        LoadPreservingViewport(PinMissingPositions(updated));
+        Load(PinMissingPositions(updated));
         SceneChanged?.Invoke(updated);
     }
 
@@ -1303,7 +1302,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
             return false;
 
         Select(null);
-        LoadPreservingViewport(PinMissingPositions(updated));
+        Load(PinMissingPositions(updated));
         SceneChanged?.Invoke(updated);
         return true;
     }
@@ -1344,7 +1343,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
             return false;
         }
 
-        LoadPreservingViewport(PinMissingPositions(updated));
+        Load(PinMissingPositions(updated));
         SceneChanged?.Invoke(updated);
         return true;
     }
@@ -1380,13 +1379,6 @@ public sealed class NodeCanvasViewModel : ObservableObject
 
     /// <summary>[Query] Catalog effect by id, for a palette drag that arrives as a string payload.</summary>
     public IEffect? EffectById(string effectId) => Find(effectId);
-
-    /// <summary>[Query] Keeps a dragged card inside the growable canvas instead of off in empty space.</summary>
-    private void LoadPreservingViewport(SceneGraph graph)
-    {
-        _hasUserViewport = true;
-        Load(graph);
-    }
 
     private SceneGraph PinMissingPositions(SceneGraph graph)
     {
