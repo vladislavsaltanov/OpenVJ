@@ -46,14 +46,19 @@ render stack below.
   - `src/OpenVJ.Control/` — command router, scene banks, zero-alloc control
     graph evaluator, modulation, TransportClock, controller profiles.
 - **Imperative shell**:
-  - `src/OpenVJ.Desktop/` — Avalonia UI, SkiaRenderBackend, DI.
+  - `src/OpenVJ.Platform.Contract/` — platform seam interfaces (render host/backend,
+    capture rig, encoder, audio, MIDI, rig, display state).
+  - `src/OpenVJ.Desktop/` — Avalonia UI shell (`net10.0` library, no platform
+    packages); receives an `IPlatformRigFactory`.
+  - `src/OpenVJ.Host.Win/` — the Windows executable (Program, app manifest, Win32
+    display-state hooks).
   - `src/OpenVJ.Platform.Mac/`, `src/OpenVJ.Platform.Win/` — OS adapters
-    (capture, encode, MIDI, vcam plumbing).
+    (renderer, capture, encode, MIDI, vcam plumbing).
   - `src/OpenVJ.VCam.Win/` — NativeAOT COM proxy for Frame Server (no CLR in
     svchost; HKLM registration + ACL `RX` for ALL APPLICATION PACKAGES).
   - `android/OpenVJSource/` — Kotlin companion APK.
-- `tests/` — architectural tests, unit tests (FakeTimeProvider), golden-frame
-  tests.
+- `tests/` — `OpenVJ.Tests` (`net10.0` core: architectural, unit with FakeTimeProvider)
+  and `OpenVJ.Tests.Windows` (Media Foundation, Vortice, golden-frame tests).
 
 ## Verification Commands (file/project-scoped only)
 
