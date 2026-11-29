@@ -16,6 +16,10 @@ public sealed partial class NodeCanvas : UserControl
 {
     private const double PanThresholdPx = 3.0;
 
+    // Must match DropEffectOnEdge's SnapDistance (NodeCanvasViewModel.cs:1351): the preview highlights
+    // exactly the cable the drop would splice.
+    private const double PaletteSnap = 18d;
+
     /// <summary>Data payload of a palette drag: the effect id travels as text so no type is shared across controls.</summary>
     public const string EffectDragFormat = "openvj.effect-id";
 
@@ -446,15 +450,24 @@ public sealed partial class NodeCanvas : UserControl
             e.Handled = true;
     }
 
-    /// <summary>[Command] Palette drag over the canvas: accept it, the effect is inserted on release.</summary>
+    /// <summary>[Command] Palette drag over the canvas: accept it, previewing the cable the drop would splice.</summary>
     private void OnDragOver(object? sender, DragEventArgs e)
     {
-        e.DragEffects = e.DataTransfer.Contains(DataFormat.Text) ? DragDropEffects.Copy : DragDropEffects.None;
+        bool isPalette = e.DataTransfer.Contains(DataFormat.Text);
+        e.DragEffects = isPalette ? DragDropEffects.Copy : DragDropEffects.None;
         e.Handled = true;
+
+        if (!isPalette || Model is not { } model)
+            return;
+
+        Point screen = e.GetPosition(Viewport);
+        (double x, double y) = model.ScreenToScene(screen.X, screen.Y);
+        model.UpdateHoverEdge(x, y, PaletteSnap);
     }
 
     /// <summary>
     /// [Command] Drop of a palette effect: on a cable it splits the cable, otherwise adds before output.
+    /// A drop over a card never splices — cards occlude cables — so it lands standalone at the drop point.
     /// </summary>
     private void OnDrop(object? sender, DragEventArgs e)
     {
@@ -468,10 +481,18 @@ public sealed partial class NodeCanvas : UserControl
 
         Point screen = e.GetPosition(Viewport);
         (double x, double y) = model.ScreenToScene(screen.X, screen.Y);
-        if (!model.DropEffectOnEdge(effect, x, y))
-            model.AddEffect(effect, x, y);
+        if (CardOf(e.Source) is not null || !model.DropEffectOnEdge(effect, x, y))
+            model.AddEffectStandalone(effect, x, y);
 
+        model.UpdateHoverEdge(double.NaN, double.NaN);
         e.Handled = true;
+    }
+
+    /// <summary>[Command] Palette drag left the canvas (or was Esc-cancelled): clear the cable preview.</summary>
+    private void OnDragLeave(object? sender, DragEventArgs e)
+    {
+        if (Model is { } model)
+            model.UpdateHoverEdge(double.NaN, double.NaN);
     }
 
     private static bool IsHudButton(object? source)

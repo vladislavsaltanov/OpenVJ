@@ -46,6 +46,18 @@ public static class SceneEdit
         return SceneGraph.Create(nodes, edges, graph.ControlEdges);
     }
 
+    /// <summary>[Command] Returns a graph with <paramref name="node"/> appended and nothing rewired.</summary>
+    public static SceneGraph AppendNode(SceneGraph graph, SceneNode node)
+    {
+        ArgumentNullException.ThrowIfNull(graph);
+        ArgumentNullException.ThrowIfNull(node);
+
+        List<SceneNode> nodes = new(graph.Nodes.Count + 1);
+        nodes.AddRange(graph.Nodes);
+        nodes.Add(node);
+        return SceneGraph.Create(nodes, graph.Edges, graph.ControlEdges);
+    }
+
     /// <summary>[Query] Index of the presented output node, -1 when the scene has none.</summary>
     public static int IndexOfOutput(SceneGraph graph)
     {

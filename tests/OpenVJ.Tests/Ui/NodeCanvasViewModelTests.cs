@@ -201,6 +201,7 @@ public sealed class NodeCanvasViewModelTests
         Assert.Contains(updated.Edges, edge => edge.FromInstanceId == added.InstanceId && edge.ToInstanceId == "n_out");
         Assert.Contains(updated.Edges, edge => edge.FromInstanceId == "n_smear" && edge.ToInstanceId == added.InstanceId);
         Assert.DoesNotContain(updated.Edges, edge => edge.FromInstanceId == "n_smear" && edge.ToInstanceId == "n_out");
+        Assert.Null(updated.Nodes.Single(node => node.InstanceId == added.InstanceId).Position); // clicks carry no coordinates, so nothing is pinned
     }
 
     [Fact]
@@ -380,7 +381,7 @@ public sealed class NodeCanvasViewModelTests
         Assert.True(mergeEdges[0].X2 < mergeEdges[1].X2);
 
         IEffect blockGlitch = Catalog.Single(effect => effect.Id == "fx.block_glitch");
-        SceneGraph updated = canvas.AddEffect(blockGlitch, 300, 220);
+        SceneGraph updated = canvas.AddEffectStandalone(blockGlitch, 300, 220);
         SceneNode added = updated.Nodes.Single(n => n.InstanceId.StartsWith("n_add_", StringComparison.Ordinal));
         Assert.NotNull(added.Position);
         Assert.Equal(300 - NodeCanvasViewModel.NodeWidth / 2d, added.Position!.Value.X, 2);
@@ -410,7 +411,7 @@ public sealed class NodeCanvasViewModelTests
         double outY = Node(canvas, "n_out").Y;
 
         IEffect blockGlitch = Catalog.Single(effect => effect.Id == "fx.block_glitch");
-        canvas.AddEffect(blockGlitch, 280, 140);
+        canvas.AddEffectStandalone(blockGlitch, 280, 140);
 
         Assert.Equal(camX, Node(canvas, "n_cam1").X, 2);
         Assert.Equal(camY, Node(canvas, "n_cam1").Y, 2);
@@ -564,6 +565,134 @@ public sealed class NodeCanvasViewModelTests
         SceneNode preserved = afterAdd.Nodes.Single(n => n.InstanceId == "n_glitch");
         Assert.False(preserved.Enabled);
         Assert.Equal(0.042f, preserved.Params["amount"].X, 4);
+    }
+
+    [Fact]
+    public void PaletteDrop_OnCable_SplicesEffect()
+    {
+        NodeCanvasViewModel canvas = Loaded();
+        IEffect effect = Catalog.Single(e => e.Id == "fx.block_glitch");
+        int edgesBefore = canvas.Edges.Count;
+        string fromId = canvas.Edges[0].FromId;
+        string toId = canvas.Edges[0].ToId;
+        int toPort = canvas.Edges[0].ToPort;
+        SceneGraph? announced = null;
+        canvas.SceneChanged += graph => announced = graph;
+
+        (double x, double y) = canvas.Edges[0].PointAt(0.5);
+        Assert.True(canvas.DropEffectOnEdge(effect, x, y));
+
+        // Split one cable in two: +1 node, +1 edge net, old cable replaced by producer->new->consumer.
+        Assert.Equal(8, canvas.Graph.Nodes.Count);
+        Assert.Equal(edgesBefore + 1, canvas.Graph.Edges.Count);
+        Assert.NotNull(announced);
+        Assert.Equal(8, announced!.Nodes.Count);
+        Assert.Equal(edgesBefore + 1, announced.Edges.Count);
+        SceneNode added = canvas.Graph.Nodes.Single(n => n.InstanceId.StartsWith("n_add_", StringComparison.Ordinal));
+        Assert.Equal(effect.Id, added.EffectId);
+        Assert.Contains(canvas.Graph.Edges, edge =>
+            edge.FromInstanceId == fromId && edge.ToInstanceId == added.InstanceId && edge.ToPort == 0);
+        Assert.Contains(canvas.Graph.Edges, edge =>
+            edge.FromInstanceId == added.InstanceId && edge.ToInstanceId == toId && edge.ToPort == toPort);
+    }
+
+    [Fact]
+    public void PaletteDrop_OnEmptyCanvas_CreatesStandaloneAtDropPoint()
+    {
+        NodeCanvasViewModel canvas = Loaded();
+        IEffect effect = Catalog.Single(e => e.Id == "fx.block_glitch");
+
+        // 500 px away from every cable: nothing to splice.
+        const double x = 5000d;
+        const double y = 5000d;
+        foreach (EdgeViewModel edge in canvas.Edges)
+            Assert.True(edge.DistanceTo(x, y) > 18d);
+        Assert.False(canvas.DropEffectOnEdge(effect, x, y));
+
+        // The standalone path leaves every cable drawn, wires nothing to the new card,
+        // and keeps the siblings where the canvas laid them out.
+        int edgesBefore = canvas.Edges.Count;
+        Dictionary<string, (double X, double Y)> layoutBefore = canvas.Nodes.ToDictionary(
+            node => node.InstanceId, node => (node.X, node.Y), StringComparer.Ordinal);
+        IReadOnlyList<ControlEdge> controlBefore = canvas.Graph.ControlEdges;
+        SceneGraph? announced = null;
+        canvas.SceneChanged += graph => announced = graph;
+        SceneGraph updated = canvas.AddEffectStandalone(effect, x, y);
+
+        Assert.Same(updated, announced);
+        SceneNode added = updated.Nodes.Single(n => n.InstanceId.StartsWith("n_add_", StringComparison.Ordinal));
+        Assert.Equal(effect.Id, added.EffectId);
+        Assert.NotNull(added.Position);
+        Assert.Equal(x - NodeCanvasViewModel.NodeWidth / 2d, added.Position!.Value.X, 2);
+        Assert.Equal(y - NodeCanvasViewModel.NodeHeight / 2d, added.Position!.Value.Y, 2);
+        Assert.Equal(edgesBefore, updated.Edges.Count);
+        Assert.DoesNotContain(updated.Edges, edge =>
+            edge.FromInstanceId == added.InstanceId || edge.ToInstanceId == added.InstanceId);
+        Assert.Equal(controlBefore, updated.ControlEdges);
+        foreach (NodeViewModel sibling in canvas.Nodes.Where(n => n.InstanceId != added.InstanceId))
+        {
+            Assert.Equal(layoutBefore[sibling.InstanceId].X, sibling.X, 2);
+            Assert.Equal(layoutBefore[sibling.InstanceId].Y, sibling.Y, 2);
+        }
+    }
+
+    [Fact]
+    public void Preview_HoverTracksDropPredicate()
+    {
+        NodeCanvasViewModel canvas = Loaded();
+        IEffect effect = Catalog.Single(e => e.Id == "fx.block_glitch");
+        (double x, double y) = canvas.Edges[0].PointAt(0.5);
+
+        EdgeViewModel? hovered = canvas.UpdateHoverEdge(x, y, 18d);
+
+        Assert.NotNull(hovered);
+        Assert.True(hovered!.SameConnection(canvas.Edges[0]));
+        // The preview must agree with the drop: highlighted means the drop would splice.
+        Assert.True(canvas.DropEffectOnEdge(effect, x, y));
+    }
+
+    [Fact]
+    public void Preview_HoverFarFromCable_StaysClear()
+    {
+        NodeCanvasViewModel canvas = Loaded();
+
+        const double x = 5000d;
+        const double y = 5000d;
+        foreach (EdgeViewModel edge in canvas.Edges)
+            Assert.True(edge.DistanceTo(x, y) > 18d);
+
+        Assert.Null(canvas.UpdateHoverEdge(x, y, 18d));
+        Assert.Null(canvas.HoveredEdge);
+    }
+
+    [Fact]
+    public void Preview_ClearOnNaN()
+    {
+        NodeCanvasViewModel canvas = Loaded();
+        (double x, double y) = canvas.Edges[0].PointAt(0.5);
+
+        Assert.NotNull(canvas.UpdateHoverEdge(x, y, 18d));
+        Assert.NotNull(canvas.HoveredEdge);
+
+        // The exact clear path OnDrop/OnDragLeave call: NaN hits nothing, so the highlight drops.
+        Assert.Null(canvas.UpdateHoverEdge(double.NaN, double.NaN));
+        Assert.Null(canvas.HoveredEdge);
+    }
+
+    [Fact]
+    public void Preview_SameConnectionNoOp()
+    {
+        NodeCanvasViewModel canvas = Loaded();
+        (double x, double y) = canvas.Edges[0].PointAt(0.5);
+
+        EdgeViewModel? first = canvas.UpdateHoverEdge(x, y, 18d);
+        EdgeViewModel? second = canvas.UpdateHoverEdge(x, y, 18d);
+
+        Assert.NotNull(first);
+        Assert.NotNull(second);
+        Assert.True(first!.SameConnection(canvas.Edges[0]));
+        Assert.True(second!.SameConnection(canvas.Edges[0]));
+        Assert.Same(canvas.HoveredEdge, second);
     }
 
     [Fact]

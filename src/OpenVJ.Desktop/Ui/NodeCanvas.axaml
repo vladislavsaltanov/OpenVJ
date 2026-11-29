@@ -39,6 +39,7 @@
          KeyDown="OnKeyDown"
          DragDrop.DragOver="OnDragOver"
          DragDrop.Drop="OnDrop"
+         DragDrop.DragLeave="OnDragLeave"
          SizeChanged="OnViewportSizeChanged">
     <!-- Adaptive TouchDesigner-style dot/line grid rendered in screen space. -->
     <ui:CanvasGridLayer PanX="{Binding PanX}"

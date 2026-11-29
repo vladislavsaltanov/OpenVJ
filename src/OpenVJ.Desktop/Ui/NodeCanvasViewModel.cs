@@ -260,23 +260,14 @@ public sealed class NodeCanvasViewModel : ObservableObject
     }
 
     /// <summary>
-    /// [Command] Inserts a catalog effect just before the output, redraws and announces the new graph. A rejected
-    /// edit keeps the current scene: a click must never leave the canvas and the engine out of step.
+    /// [Command] Inserts a catalog effect just before the output (palette click), redraws and announces the new
+    /// graph. A rejected edit keeps the current scene: a click must never leave the canvas and the engine out of step.
     /// </summary>
-    public SceneGraph AddEffect(IEffect effect) => AddEffect(effect, double.NaN, double.NaN);
-
-    /// <summary>
-    /// [Command] Inserts a catalog effect just before the output, optionally pinning it near <paramref name="x"/>,
-    /// <paramref name="y"/> when dropped from the palette into empty canvas space.
-    /// </summary>
-    public SceneGraph AddEffect(IEffect effect, double x, double y)
+    public SceneGraph AddEffect(IEffect effect)
     {
         ArgumentNullException.ThrowIfNull(effect);
 
-        CanvasPosition? pos = double.IsFinite(x) && double.IsFinite(y)
-            ? new CanvasPosition((float)(x - NodeWidth / 2d), (float)(y - NodeHeight / 2d))
-            : null;
-        SceneNode node = new(NextInstanceId(), NodeKind.Effect, effect.Id, Enabled: true, SceneNode.EmptyParams, pos);
+        SceneNode node = new(NextInstanceId(), NodeKind.Effect, effect.Id, Enabled: true, SceneNode.EmptyParams, null);
         SceneGraph updated;
         try
         {
@@ -290,6 +281,22 @@ public sealed class NodeCanvasViewModel : ObservableObject
         Load(PinMissingPositions(updated));
         SceneChanged?.Invoke(updated);
         return updated;
+    }
+
+    /// <summary>
+    /// [Command] Appends a catalog effect at the palette drop point with no cables (a drop off the wire).
+    /// </summary>
+    public SceneGraph AddEffectStandalone(IEffect effect, double x, double y)
+    {
+        ArgumentNullException.ThrowIfNull(effect);
+        try
+        {
+            return AddStandaloneNode(NodeKind.Effect, effect.Id, SceneNode.EmptyParams, x, y);
+        }
+        catch (SceneValidationException)
+        {
+            return _graph; // a drop must never throw out of the drag handler
+        }
     }
 
     /// <summary>[Command] Opens the <c>⚙</c> popover for one card.</summary>
@@ -502,12 +509,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
         double py = double.IsFinite(y) ? y - NodeHeight / 2d : Padding;
         SceneNode added = new(NextInstanceId(), kind, effectId, Enabled: true, parameters, new CanvasPosition((float)px, (float)py));
 
-        SceneNode[] nextNodes = new SceneNode[baseGraph.Nodes.Count + 1];
-        for (int i = 0; i < baseGraph.Nodes.Count; i++)
-            nextNodes[i] = baseGraph.Nodes[i];
-        nextNodes[^1] = added;
-
-        SceneGraph updated = SceneGraph.Create(nextNodes, baseGraph.Edges, baseGraph.ControlEdges);
+        SceneGraph updated = SceneEdit.AppendNode(baseGraph, added);
         Load(updated);
         SceneChanged?.Invoke(updated);
         return updated;
