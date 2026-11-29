@@ -186,12 +186,11 @@
                                FontFamily="Consolas" />
                   </Grid>
 
-                  <Slider Classes="param"
-                          Minimum="{Binding Min}"
-                          Maximum="{Binding Max}"
-                          Value="{Binding Value, Mode=TwoWay}"
-                          TickFrequency="{Binding Step}"
-                          IsVisible="{Binding ShowSlider}" />
+                  <ui:ParamSlider Minimum="{Binding Min}"
+                                  Maximum="{Binding Max}"
+                                  Value="{Binding Value, Mode=TwoWay}"
+                                  Step="{Binding Step}"
+                                  IsVisible="{Binding ShowSlider}" />
 
                   <ComboBox ItemsSource="{Binding Options}"
                             SelectedIndex="{Binding SelectedIndex, Mode=TwoWay}"
