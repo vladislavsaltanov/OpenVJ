@@ -30,12 +30,6 @@ public sealed class NodeCanvasViewModel : ObservableObject
 
     public const double Padding = 8;
 
-    /// <summary>
-    /// Blank canvas the automatic layout keeps above and left of every card. Node positions are clamped at the
-    /// origin, so without this headroom the first row cannot be dragged up or left at all.
-    /// </summary>
-    public const double LayoutOrigin = 320;
-
     /// <summary>Narrowest canvas; wider ranks stretch it instead of clipping the cards.</summary>
     public const double MinimumWidth = 310;
 
@@ -208,9 +202,8 @@ public sealed class NodeCanvasViewModel : ObservableObject
 
         double controlColumnOffset = unpinnedControlCount > 0 ? NodeWidth + ColumnGap : 0d;
         double inner = Math.Max(MinimumWidth - 2 * Padding, widest);
-        double width = LayoutOrigin + inner + 2 * Padding + controlColumnOffset;
-        double height = LayoutOrigin
-            + (rows > 0 ? 2 * Padding + rows * NodeHeight + (rows - 1) * RowGap : 2 * Padding);
+        double width = inner + 2 * Padding + controlColumnOffset;
+        double height = rows > 0 ? 2 * Padding + rows * NodeHeight + (rows - 1) * RowGap : 2 * Padding;
 
         int[] placed = new int[rows];
         int controlPlaced = 0;
@@ -221,13 +214,13 @@ public sealed class NodeCanvasViewModel : ObservableObject
             double y;
             if (node.Position is { } pinned)
             {
-                x = Math.Max(0d, pinned.X);
-                y = Math.Max(0d, pinned.Y);
+                x = pinned.X;
+                y = pinned.Y;
             }
             else if (node.Kind.IsControl())
             {
-                x = LayoutOrigin + Padding;
-                y = LayoutOrigin + Padding + controlPlaced * (NodeHeight + RowGap * 0.6);
+                x = Padding;
+                y = Padding + controlPlaced * (NodeHeight + RowGap * 0.6);
                 controlPlaced++;
             }
             else
@@ -235,8 +228,8 @@ public sealed class NodeCanvasViewModel : ObservableObject
                 int rank = ranks[i];
                 double rowWidth = RowWidth(perRow[rank]);
                 double left = Padding + controlColumnOffset + (inner - rowWidth) / 2d;
-                x = LayoutOrigin + left + placed[rank] * (NodeWidth + ColumnGap);
-                y = LayoutOrigin + Padding + rank * (NodeHeight + RowGap);
+                x = left + placed[rank] * (NodeWidth + ColumnGap);
+                y = Padding + rank * (NodeHeight + RowGap);
                 placed[rank]++;
             }
 
@@ -276,7 +269,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
         ArgumentNullException.ThrowIfNull(effect);
 
         CanvasPosition? pos = double.IsFinite(x) && double.IsFinite(y)
-            ? new CanvasPosition((float)Math.Max(0d, x - NodeWidth / 2d), (float)Math.Max(0d, y - NodeHeight / 2d))
+            ? new CanvasPosition((float)(x - NodeWidth / 2d), (float)(y - NodeHeight / 2d))
             : null;
         SceneNode node = new(NextInstanceId(), NodeKind.Effect, effect.Id, Enabled: true, SceneNode.EmptyParams, pos);
         SceneGraph updated;
@@ -464,8 +457,8 @@ public sealed class NodeCanvasViewModel : ObservableObject
         double x, double y)
     {
         SceneGraph baseGraph = PinMissingPositions(_graph);
-        double px = double.IsFinite(x) ? Math.Max(0d, x - NodeWidth / 2d) : LayoutOrigin + Padding;
-        double py = double.IsFinite(y) ? Math.Max(0d, y - NodeHeight / 2d) : LayoutOrigin + Padding;
+        double px = double.IsFinite(x) ? x - NodeWidth / 2d : Padding;
+        double py = double.IsFinite(y) ? y - NodeHeight / 2d : Padding;
         SceneNode added = new(NextInstanceId(), kind, effectId, Enabled: true, parameters, new CanvasPosition((float)px, (float)py));
 
         SceneNode[] nextNodes = new SceneNode[baseGraph.Nodes.Count + 1];
@@ -866,15 +859,14 @@ public sealed class NodeCanvasViewModel : ObservableObject
         _dragOffsetY = y - node.Y;
     }
 
-    /// <summary>[Command] Moves the dragged card; avoids Surface measure invalidation and previews splice targets.</summary>
+    /// <summary>[Command] Moves the dragged card in unbounded scene space; previews splice targets.</summary>
     public void DragTo(double x, double y)
     {
         if (_dragging is null)
             return;
 
-        Clip(out double left, out double top, out double right, out double bottom);
-        _dragging.X = Math.Clamp(x - _dragOffsetX, left, right);
-        _dragging.Y = Math.Clamp(y - _dragOffsetY, top, bottom);
+        _dragging.X = x - _dragOffsetX;
+        _dragging.Y = y - _dragOffsetY;
         Edges = BuildEdges(_graph);
         OnPropertyChanged(nameof(Edges));
         if (_dragging.Kind == NodeKind.Effect)
@@ -1331,7 +1323,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
         if (nearest is null || nearest.FromId.Length == 0)
             return false;
 
-        CanvasPosition pos = new((float)Math.Max(0d, x - NodeWidth / 2d), (float)Math.Max(0d, y - NodeHeight / 2d));
+        CanvasPosition pos = new((float)(x - NodeWidth / 2d), (float)(y - NodeHeight / 2d));
         SceneNode node = new(NextInstanceId(), NodeKind.Effect, effect.Id, Enabled: true, SceneNode.EmptyParams, pos);
         SceneGraph updated;
         try
@@ -1469,14 +1461,6 @@ public sealed class NodeCanvasViewModel : ObservableObject
             _graph = SceneGraph.Create(nodes, _graph.Edges, _graph.ControlEdges);
             return;
         }
-    }
-
-    private static void Clip(out double left, out double top, out double right, out double bottom)
-    {
-        left = 0d;
-        top = 0d;
-        right = 8000d;
-        bottom = 8000d;
     }
 
     private string? TitleOf(string effectId) => Find(effectId)?.Title;

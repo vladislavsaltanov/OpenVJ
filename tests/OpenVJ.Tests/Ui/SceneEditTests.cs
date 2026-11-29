@@ -200,17 +200,18 @@ public sealed class SceneEditTests
     }
 
     [Fact]
-    public void MoveNode_PinsThePositionAndClampsNegatives()
+    public void MoveNode_PinsAnyFinitePositionIncludingNegativeSpace()
     {
         SceneGraph updated = SceneEdit.MoveNode(Chain(), "n_eff", 180.5, -40);
 
         SceneNode moved = updated.Nodes.Single(node => node.InstanceId == "n_eff");
-        Assert.Equal<CanvasPosition?>(new CanvasPosition(180.5f, 0f), moved.Position);
+        Assert.Equal<CanvasPosition?>(new CanvasPosition(180.5f, -40f), moved.Position);
         Assert.Null(updated.Nodes.Single(node => node.InstanceId == "n_src").Position);
         Assert.Equal(2, updated.Edges.Count); // pinning a card never rewires anything
 
-        // Same pin twice is not a change, so the canvas keeps the graph it is already painting.
-        Assert.Same(updated, SceneEdit.MoveNode(updated, "n_eff", 180.5, 0));
+        // Same pin twice is not a change, and a non-finite pin is rejected outright.
+        Assert.Same(updated, SceneEdit.MoveNode(updated, "n_eff", 180.5, -40));
+        Assert.Same(updated, SceneEdit.MoveNode(updated, "n_eff", double.NaN, 0));
         Assert.Same(updated, SceneEdit.MoveNode(updated, "n_missing", 10, 10));
     }
 

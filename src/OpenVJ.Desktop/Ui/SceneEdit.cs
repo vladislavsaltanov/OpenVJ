@@ -195,20 +195,22 @@ public static class SceneEdit
 
     /// <summary>
     /// [Command] Pins where the shell draws one card; rank layout only fills in the nodes nobody has dragged.
-    /// Negative coordinates clamp to the origin corner, and the same instance comes back when the pin did not
-    /// move, so a drag that ends where it started does not repaint the canvas.
+    /// The canvas is unbounded — negative coordinates are real space to the left/above — so any finite pin is
+    /// kept, and the same instance comes back when the pin did not move.
     /// </summary>
     public static SceneGraph MoveNode(SceneGraph graph, string instanceId, double x, double y)
     {
         ArgumentNullException.ThrowIfNull(graph);
         ArgumentException.ThrowIfNullOrEmpty(instanceId);
+        if (!double.IsFinite(x) || !double.IsFinite(y))
+            return graph;
 
         int moved = IndexOfNode(graph, instanceId);
         if (moved < 0)
             return graph;
 
         SceneNode node = graph.Nodes[moved];
-        CanvasPosition pinned = new((float)Math.Max(0d, x), (float)Math.Max(0d, y));
+        CanvasPosition pinned = new((float)x, (float)y);
         if (node.Position == pinned)
             return graph;
 

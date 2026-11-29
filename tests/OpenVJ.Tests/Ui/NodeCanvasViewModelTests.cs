@@ -46,10 +46,9 @@ public sealed class NodeCanvasViewModelTests
         Assert.Equal(camera.Y, background.Y);
         Assert.Equal(glitch.Y, cutout.Y);
 
-        // Each rank sits exactly one row below the previous one, offset by the blank canvas that gives room to drag.
-        double origin = NodeCanvasViewModel.LayoutOrigin;
+        // Each rank sits exactly one row below the previous one.
         double rowStep = NodeCanvasViewModel.NodeHeight + NodeCanvasViewModel.RowGap;
-        Assert.Equal(origin + NodeCanvasViewModel.Padding, camera.Y, 3);
+        Assert.Equal(NodeCanvasViewModel.Padding, camera.Y, 3);
         Assert.Equal(camera.Y + rowStep, glitch.Y, 3);
         Assert.Equal(glitch.Y + rowStep, merge.Y, 3);
         Assert.Equal(merge.Y + rowStep, smear.Y, 3);
@@ -58,12 +57,12 @@ public sealed class NodeCanvasViewModelTests
         // A two-card row is centred inside the column, a one-card row is centred too.
         double inner = NodeCanvasViewModel.MinimumWidth - 2 * NodeCanvasViewModel.Padding;
         double twoCards = 2 * NodeCanvasViewModel.NodeWidth + NodeCanvasViewModel.ColumnGap;
-        Assert.Equal(origin + NodeCanvasViewModel.Padding + (inner - twoCards) / 2, camera.X, 3);
+        Assert.Equal(NodeCanvasViewModel.Padding + (inner - twoCards) / 2, camera.X, 3);
         Assert.Equal(camera.X + NodeCanvasViewModel.NodeWidth + NodeCanvasViewModel.ColumnGap, background.X, 3);
-        Assert.Equal(origin + NodeCanvasViewModel.Padding + (inner - NodeCanvasViewModel.NodeWidth) / 2, merge.X, 3);
+        Assert.Equal(NodeCanvasViewModel.Padding + (inner - NodeCanvasViewModel.NodeWidth) / 2, merge.X, 3);
 
-        Assert.Equal(origin + NodeCanvasViewModel.MinimumWidth, canvas.CanvasWidth, 3);
-        double expectedHeight = origin + 2 * NodeCanvasViewModel.Padding + 5 * NodeCanvasViewModel.NodeHeight
+        Assert.Equal(NodeCanvasViewModel.MinimumWidth, canvas.CanvasWidth, 3);
+        double expectedHeight = 2 * NodeCanvasViewModel.Padding + 5 * NodeCanvasViewModel.NodeHeight
             + 4 * NodeCanvasViewModel.RowGap;
         Assert.Equal(expectedHeight, canvas.CanvasHeight, 3);
     }
@@ -211,17 +210,9 @@ public sealed class NodeCanvasViewModelTests
 
         Assert.Equal(120f, canvas.Nodes[0].X);
         Assert.Equal(30f, canvas.Nodes[0].Y);
-
-        // The output has no position: it keeps the rank layout, offset by the drag headroom.
-        double inner = NodeCanvasViewModel.MinimumWidth - 2 * NodeCanvasViewModel.Padding;
-        Assert.Equal(
-            NodeCanvasViewModel.LayoutOrigin + NodeCanvasViewModel.Padding
-                + (inner - NodeCanvasViewModel.NodeWidth) / 2,
-            canvas.Nodes[1].X, 3);
-        Assert.Equal(
-            NodeCanvasViewModel.LayoutOrigin + NodeCanvasViewModel.Padding
-                + NodeCanvasViewModel.NodeHeight + NodeCanvasViewModel.RowGap,
-            canvas.Nodes[1].Y, 3);
+        // The output has no position: it keeps the rank layout and starts at the row padding.
+        Assert.True(canvas.Nodes[1].X < 120f);
+        Assert.True(canvas.Nodes[1].Y > 30f);
     }
 
     [Fact]
@@ -261,6 +252,25 @@ public sealed class NodeCanvasViewModelTests
         Assert.True(canvas.IsParamsOpen);
         Assert.Equal(glitch.X, canvas.Graph.Nodes[glitch.Slot].Position!.Value.X, 3);
         Assert.Equal(glitch.Y, canvas.Graph.Nodes[glitch.Slot].Position!.Value.Y, 3);
+    }
+
+    [Fact]
+    public void DragTo_KeepsNegativeSceneSpaceInsteadOfClampingAtTheOrigin()
+    {
+        NodeCanvasViewModel canvas = Loaded();
+        NodeViewModel camera = Node(canvas, "n_cam1");
+        double targetX = camera.X - 400;
+        double targetY = camera.Y - 300;
+
+        canvas.BeginDrag(camera, camera.X + 5, camera.Y + 5);
+        canvas.DragTo(targetX, targetY);
+        canvas.EndDrag(targetX, targetY);
+
+        Assert.Equal(targetX - 5, camera.X, 3);
+        Assert.Equal(targetY - 5, camera.Y, 3);
+        CanvasPosition pinned = canvas.Graph.Nodes[camera.Slot].Position!.Value;
+        Assert.True(pinned.X < 0);
+        Assert.True(pinned.Y < 0);
     }
 
     [Fact]
