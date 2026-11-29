@@ -22,7 +22,7 @@ public static class SceneEdit
 
         int output = IndexOfOutput(graph);
         if (output < 0)
-            return SceneGraph.Create(nodes, graph.Edges); // no output yet: the card joins the canvas unwired
+            return SceneGraph.Create(nodes, graph.Edges, graph.ControlEdges); // no output yet: the card joins the canvas unwired
 
         string outputId = graph.Nodes[output].InstanceId;
         List<SceneEdge> edges = new(graph.Edges.Count + 1);

@@ -362,7 +362,7 @@ public sealed class DeckPair : IDisposable
         SceneGraph next;
         try
         {
-            next = SceneGraph.Create(copy, graph.Edges);
+            next = SceneGraph.Create(copy, graph.Edges, graph.ControlEdges);
         }
         catch (SceneValidationException)
         {

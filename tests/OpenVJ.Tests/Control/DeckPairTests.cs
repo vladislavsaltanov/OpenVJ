@@ -234,6 +234,32 @@ public sealed class DeckPairTests
     }
 
     [Fact]
+    public void SetParamAndBypass_PreserveControlEdges()
+    {
+        FakeEffect effect = new("fx.a", parameters: [Gain()]);
+        using DeckPair pair = NewPair(effect);
+        SceneNode sine = new("c_sin", NodeKind.ControlSource, ControlNodeCatalog.SineId, true, SceneNode.EmptyParams);
+        ControlEdge cable = new("c_sin", "value", "e", "gain", Amount: 1f, Bipolar: false);
+        SceneGraph graph = SceneGraph.Create(
+            [
+                SceneFixtures.Source("s", CameraSource),
+                SceneFixtures.Effect("e", effect.Id),
+                SceneFixtures.Output("out"),
+                sine,
+            ],
+            [SceneFixtures.Edge("s", "e"), SceneFixtures.Edge("e", "out")],
+            [cable]);
+        pair.Load(Deck.A, new SceneBank("mod", "Modulated", graph));
+        pair.SetEditDeck(Deck.A);
+
+        Assert.True(pair.ApplyCommand(new FrameCommand(CommandKind.SetParam, 1, 0, 0.25f, float.NaN)));
+        Assert.True(pair.ApplyCommand(new FrameCommand(CommandKind.SetBypass, 1, 0, 0f, float.NaN)));
+        pair.FlushEdits();
+
+        Assert.Equal(cable, Assert.Single(pair.GraphOf(Deck.A).ControlEdges));
+    }
+
+    [Fact]
     public void TryUpdatePositions_PreservesLiveParamsAndInstancesWithoutRebuild()
     {
         FakeEffect effect = new("fx.a", parameters: [Gain()]);

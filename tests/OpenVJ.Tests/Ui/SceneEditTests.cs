@@ -101,6 +101,22 @@ public sealed class SceneEditTests
     }
 
     [Fact]
+    public void InsertBeforeOutput_WithoutOutput_KeepsControlEdges()
+    {
+        SceneNode sine = new("c_sin", NodeKind.ControlSource, ControlNodeCatalog.SineId, true, SceneNode.EmptyParams);
+        ControlEdge cable = new("c_sin", "value", "n_eff", "amount", Amount: 1f, Bipolar: false);
+        SceneGraph graph = SceneGraph.Create(
+            [Node("n_src", NodeKind.Source), Node("n_eff", NodeKind.Effect), sine],
+            [new SceneEdge("n_src", "n_eff", 0)],
+            [cable]);
+
+        SceneGraph updated = SceneEdit.InsertBeforeOutput(graph, Node("n_add", NodeKind.Effect));
+
+        Assert.Equal(4, updated.Nodes.Count);
+        Assert.Equal(cable, Assert.Single(updated.ControlEdges));
+    }
+
+    [Fact]
     public void InsertOnEdge_SplitsACableAndKeepsTheConsumerPort()
     {
         SceneGraph graph = Merged();
