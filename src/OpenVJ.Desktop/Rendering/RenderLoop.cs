@@ -36,6 +36,9 @@ internal sealed class RenderLoop : IDisposable
     private const long NoPendingResize = 0;
     private const int MaskSize = 256;
     private const int MaskSubmitInterval = 2;
+
+    /// <summary>Offline mask wait bound: a stalled worker leaves the previous mask instead of hanging the pass.</summary>
+    private const int MaskFrameWaitMs = 2000;
     private const int PurgeFrameInterval = 600;
     private const int OccludedWaitMs = 50;
     private const int OccludedProbeStep = 5;
@@ -606,16 +609,17 @@ internal sealed class RenderLoop : IDisposable
     /// <summary>
     /// Spec §6.1 downscale stage: every <see cref="MaskSubmitInterval"/> frames the frame is read back at
     /// 256x256 and handed to the mask service, so the mask rate stays below the render rate. Both the RGB
-    /// buffer and the readback surface are reused; nothing is allocated in steady state.
+    /// buffer and the readback surface are reused; nothing is allocated in steady state. Returns true when this
+    /// frame was actually submitted.
     /// </summary>
-    private void PublishMaskFrame(long frameNumber, Stopwatch clock)
+    private bool PublishMaskFrame(long frameNumber, Stopwatch clock)
     {
         if (_scene is not null && !_scene.RequiresPersonMask && !_stress.Enabled)
-            return;
+            return false;
 
         int interval = Math.Max(MaskSubmitInterval, _degrade.MaskInterval);
         if (_mask is null || !_mask.Enabled || !_hasInput || frameNumber % interval != 0)
-            return;
+            return false;
 
         try
         {
@@ -626,10 +630,40 @@ internal sealed class RenderLoop : IDisposable
             // A readback the device refuses is not a per-frame condition: park the bus, keep rendering.
             Trace.WriteLine($"[mask] capture failed, mask bus disabled: {exception.Message}");
             _mask.Enabled = false;
+            return false;
+        }
+
+        return _mask.TrySubmit(_maskRgb, MaskSize, frameNumber, clock.Elapsed.TotalSeconds);
+    }
+
+    /// <summary>
+    /// Offline (spec §10.3): the pass is headless and paced, so it waits for the mask inferred from this exact
+    /// frame instead of consuming a lagged one — the result no longer depends on worker timing. Frames between
+    /// submissions reuse the last mask, deterministically. A worker that dies or stalls leaves the previous mask
+    /// after a bounded wait: the render degrades, never hangs.
+    /// </summary>
+    private void AwaitMaskFrame(long frameNumber, Stopwatch clock)
+    {
+        if (!PublishMaskFrame(frameNumber, clock))
+            return;
+
+        long deadline = clock.ElapsedMilliseconds + MaskFrameWaitMs;
+        while (!_stopSignal.IsSet && clock.ElapsedMilliseconds < deadline)
+        {
+            if (!_mask!.TryAcquireLatestMask(out PersonMask mask))
+            {
+                Thread.Sleep(1); // the worker is one inference behind by design
+                continue;
+            }
+
+            if (mask.FrameIndex < frameNumber)
+                continue; // a stale mask from before this submit: keep waiting for ours
+
+            UploadMask(mask);
             return;
         }
 
-        _mask.TrySubmit(_maskRgb, MaskSize, frameNumber, clock.Elapsed.TotalSeconds);
+        Trace.WriteLine($"[mask] offline frame {frameNumber}: no mask within {MaskFrameWaitMs} ms, keeping the previous one");
     }
 
     /// <summary>
@@ -642,6 +676,12 @@ internal sealed class RenderLoop : IDisposable
             return;
         if (!_mask.TryAcquireLatestMask(out PersonMask mask) || mask.Width <= 0)
             return;
+
+        UploadMask(mask);
+    }
+
+    private void UploadMask(in PersonMask mask)
+    {
         if (mask.R8 is not { Length: > 0 } r8 || r8.Length < mask.Width * mask.Width)
             return;
 
@@ -652,7 +692,7 @@ internal sealed class RenderLoop : IDisposable
         catch (Exception exception)
         {
             Trace.WriteLine($"[mask] upload failed, mask bus disabled: {exception.Message}");
-            _mask.Enabled = false;
+            _mask!.Enabled = false;
         }
     }
 
@@ -1064,11 +1104,10 @@ internal sealed class RenderLoop : IDisposable
             _backend.SetCurrentInput(_fileTexture);
             _hasInput = true;
 
+            // Spec §10.3: infer and apply THIS frame's mask before the scene runs, so the offline result is
+            // frame-exact instead of a race with the inference worker.
+            AwaitMaskFrame(frameNumber, clock);
             RenderSceneOrPlasma(ctx, render, forceFullRes: true);
-
-            // Spec §10.3: inference is synchronous here, so the mask belongs to this frame instead of a lagged one.
-            PublishMaskFrame(frameNumber, clock);
-            ApplyLatestMask();
 
             RecordFrameIfArmed(_frameTexture, frameNumber);
             pass.Advance();
