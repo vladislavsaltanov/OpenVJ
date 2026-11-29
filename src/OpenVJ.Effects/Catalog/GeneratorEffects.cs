@@ -105,7 +105,10 @@ public static class GeneratorEffects
         }
         """;
 
-    /// <summary>Animated ramp with 2..4 stops; <c>type</c> picks linear, radial or conic geometry.</summary>
+    /// <summary>
+    /// Animated ramp with 2..4 stops; <c>type</c> picks linear, radial or conic geometry. Linear and conic mirror
+    /// the ramp instead of wrapping it: a sawtooth seam reads as a hard 1→0 flash once <c>animate</c> sweeps it.
+    /// </summary>
     private const string GradientSkSl = """
         uniform shader srcTex;
         uniform float type;
@@ -135,11 +138,12 @@ public static class GeneratorEffects
             float a = uTime * clamp(animate, 0.0, 1.0) * 0.4;
             float t = 0.0;
             if (type < 0.5) {
-                t = fract(uv.x * cos(a) + uv.y * sin(a) + a * 0.1);
+                // abs() folds the sawtooth into a triangle: no 1->0 edge to snap the eye while animating.
+                t = abs(fract(uv.x * cos(a) + uv.y * sin(a) + a * 0.1) * 2.0 - 1.0);
             } else if (type < 1.5) {
                 t = clamp(length(c) * (1.6 + a), 0.0, 1.0);
             } else {
-                t = fract(atan(c.y, c.x) / 6.2831853 + 0.5 + a);
+                t = abs(fract(atan(c.y, c.x) / 6.2831853 + 0.5 + a) * 2.0 - 1.0);
             }
             // The stop count sets how many ramp segments the coordinate spans: fewer stops, wider bands.
             float s = clamp(stops, 2.0, 4.0);
