@@ -10,11 +10,12 @@
 
 **Spec:** `docs/project-audit-2026-11-29.md` §4.1–§4.5; `.pi/handoff-2026-11-29-audit-plan.md` item 2.
 
-**Progress (2026-11-29):** Tasks 1–4 are implemented, verified and committed — `b541472` (contract + render
-seams), `788121a` (renderer → Platform.Win), `3ee33b5` (capture rig), `6eb67e3` (video encoder seam). Task 5 is
-next. Deviations from the original text and the verification evidence are recorded per task and in the
-**Execution log** at the end; trust this file plus `.pi/handoff-2026-11-29-audit-plan.md` over any older snapshot.
-Each unfinished step below is still the authoritative instruction; each finished task keeps its text for the record.
+**Progress (2026-11-29):** Tasks 1–5 are implemented, verified and committed — `b541472` (contract + render
+seams), `788121a` (renderer → Platform.Win), `3ee33b5` (capture rig), `6eb67e3` (video encoder seam),
+`6470ee7` (audio + MIDI seams). Task 6 is next. Deviations from the original text and the verification evidence
+are recorded per task and in the **Execution log** at the end; trust this file plus
+`.pi/handoff-2026-11-29-audit-plan.md` over any older snapshot. Each unfinished step below is still the
+authoritative instruction; each finished task keeps its text for the record.
 
 ## Global Constraints
 
@@ -388,7 +389,25 @@ git commit -m "refactor(platform): move the record path behind a video encoder s
 
 ---
 
-### Task 5: Audio capture and MIDI adapter seams
+### Task 5: Audio capture and MIDI adapter seams — DONE (`6470ee7`)
+
+**Result, with deviations from the text below:**
+- `IAudioCapture` / `IMidiAdapter` match the plan's Produces block. `WindowsAudioCapture` wraps one
+  `WasapiLoopbackSource`; `WinMmMidiAdapter` wraps one `WinMmMidiSource`; both keep the pre-change degrade behavior
+  (log once, leave `IsRunning` false, never throw out of the session).
+- `ICaptureRig` gained `CreateAudioCapture(SpectrumAnalyzer)` / `CreateMidiAdapter()` (Task 6 moves them to
+  `IPlatformRig`). `ViewportSession` still owns the `OPENVJ_NO_MIDI` switch and the `MidiModulationInput`, and now
+  passes `_midi?.Input` to the loop.
+- Diagnostics are truthful now: both status lines read the seam's `IsRunning` instead of "object is non-null". A
+  machine with no render endpoint now shows "Недоступен (нет loopback)" and a machine with no controller shows
+  "Не подключен"; previously both claimed to be active because the underlying sources degrade without throwing. The
+  running-device text is unchanged: `WinMM открыт (N привязок)` / `WASAPI loopback активен`.
+- Review pass (three lenses plus refuters): five findings, all refuted as parity-preserving; the only change it
+  produced is the `IMidiAdapter.Input` doc wording (a silent input is kept on no device, matching the pre-change
+  path) and `Describe()` now mirrors `IsRunning`.
+
+Gates: build 0 errors; **556/556 tests**; default run (MIDI adapter created, `aud` band alive) and
+`OPENVJ_NO_MIDI=1` run clean at 144 fps; 3 s record 264 pulled / 263 written / `finalize=ok`, MP4 3.014 s.
 
 **Files:**
 - Create: `src/OpenVJ.Platform.Contract/IAudioCapture.cs`
@@ -601,6 +620,7 @@ git commit -m "test(platform): split core and Windows test projects"
 | 2 | `788121a` | build 0 errors; 555/555; smoke + resize | Five files moved (three helpers move with the backend); Platform.Win → Control; guard allows only `Vortice.Direct3D11` until Task 4 |
 | 3 | `3ee33b5` | build 0 errors; 556/556; import `copied=3`; render A/B 239/240 | `ICaptureRig` + `WindowsCaptureRig`; temporary `Bridge` property until Task 4 |
 | 4 | `6eb67e3` | build 0 errors; 556/556; HW test 1/1; record 419 pulled / 418 written / `finalize=ok`; offline 239/240; smoke 144 fps | `IVideoEncoder` + `WindowsVideoEncoder`; bridge/pointer handoff deleted; guard covers all Vortice; `Stop` failure priority kept |
+| 5 | `6470ee7` | build 0 errors; 556/556; default + `OPENVJ_NO_MIDI` smokes 144 fps; 3 s record `finalize=ok` | `IAudioCapture`/`IMidiAdapter` + Windows wrappers; diagnostics read `IsRunning` |
 
 Live-smoke commands used on this machine (RTX 3060 Ti):
 

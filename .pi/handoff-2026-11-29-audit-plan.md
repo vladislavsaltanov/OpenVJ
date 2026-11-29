@@ -1,15 +1,15 @@
 # OpenVJ handoff — audit + plan continuation (2026-11-29)
 
-> **Status update (2026-11-29, platform seams Tasks 1–4):** last code commit `6eb67e3` (+ this docs update),
+> **Status update (2026-11-30, platform seams Tasks 1–5):** last code commit `6470ee7` (+ this docs update),
 > tree clean, not pushed. **P1-04 is done** in `90cdb06` (+ docs `65967aa`): zero-copy hardware H.264 via a
 > shared D3D11 texture with `IDXGIKeyedMutex` and an MF hardware MFT, CPU readback kept as the explicit
 > fallback; implementation details and driver facts are in `.pi/handoff-2026-11-29.md`. **Platform seams:**
 > Task 1 `b541472` (contract + render seams), Task 2 `788121a` (renderer → Platform.Win), Task 3 `3ee33b5`
-> (capture rig), Task 4 `6eb67e3` (video encoder seam) are done and verified — 556/556 tests. **Next: Task 5
-> (`IAudioCapture` + `IMidiAdapter`).** The plan `docs/superpowers/plans/2026-11-29-platform-seams.md` carries
-> per-task results, deviations and the Execution log; read it plus the section at the bottom of this file.
-> Items 3–5 remain unchanged. Subagents work again after the model switch to DeepSeek V4.1 Flash; probe with
-> one cheap agent before a large fan-out.
+> (capture rig), Task 4 `6eb67e3` (video encoder seam), Task 5 `6470ee7` (audio + MIDI seams) are done and
+> verified — 556/556 tests. **Next: Task 6 (`IPlatformRig` + host split).** The plan
+> `docs/superpowers/plans/2026-11-29-platform-seams.md` carries per-task results, deviations and the Execution
+> log; read it plus the section at the bottom of this file. Items 3–5 remain unchanged. Subagents work again
+> after the model switch to DeepSeek V4.1 Flash; probe with one cheap agent before a large fan-out.
 
 Repo: `E:\OtherProjects\OpenVJ`, branch `feat/phase1-mvp`, HEAD `ffd4ad5` at the time this plan was written
 (superseded — see the status block above for the current state). Working tree clean. Not pushed
@@ -209,10 +209,11 @@ plan is authoritative for interfaces and steps.
 **Read order:** `AGENTS.md` → `docs/project-audit-2026-11-29.md` §4, §9, §12 → this file →
 `docs/superpowers/plans/2026-11-29-platform-seams.md` → `.pi/handoff-2026-11-29.md` (P1-04 facts).
 
-**State:** branch `feat/phase1-mvp`; last code commit `6eb67e3` (this docs update sits on top), tree clean,
-not pushed. Debug build green; **556/556 tests**. Tasks 1–4 live-verified: default smoke 144 fps / 6.9 ms /
+**State:** branch `feat/phase1-mvp`; last code commit `6470ee7` (this docs update sits on top), tree clean,
+not pushed. Debug build green; **556/556 tests**. Tasks 1–5 live-verified: default smoke 144 fps / 6.9 ms /
 576 B/frame; import `copied=3 failure=none`; offline render A/B `frames=239 written=239 sinks=240 error=none`
-on `.pi/media/testclip.mp4`; 5 s hardware record 419 pulled / 418 written / `finalize=ok`.
+on `.pi/media/testclip.mp4`; 5 s hardware record 419 pulled / 418 written / `finalize=ok`; default and
+`OPENVJ_NO_MIDI=1` runs clean with audio loopback alive; 3 s record `finalize=ok`.
 
 **Plan tasks, in order (each ends with build + tests + a commit):**
 
@@ -226,8 +227,9 @@ on `.pi/media/testclip.mp4`; 5 s hardware record 419 pulled / 418 written / `fin
 4. [x] `6eb67e3` — `IVideoEncoder` + `WindowsVideoEncoder`: the whole record path (hardware + CPU fallback)
    left `ViewportSession`; the bridge/pointer handoff is deleted; the arch guard forbids all Vortice in
    Desktop; `RenderFileAsync` reports the active encoder's counters for both paths.
-5. [ ] **Next — `IAudioCapture` + `IMidiAdapter`:** WASAPI and WinMM behind interfaces.
-6. [ ] `IPlatformRig` + host split: Desktop becomes a `net10.0` library, new `OpenVJ.Host.Win` owns
+5. [x] `6470ee7` — `IAudioCapture` + `IMidiAdapter`: WASAPI and WinMM behind interfaces; diagnostics read the
+   seam's `IsRunning`.
+6. [ ] **Next — `IPlatformRig` + host split:** Desktop becomes a `net10.0` library, new `OpenVJ.Host.Win` owns
    `Program`/`app.manifest`/Win32 display hooks; `ViewportSession(IPlatformRig)`; resolve the MF file-control
    cast.
 7. [ ] Split tests into `OpenVJ.Tests` (net10.0) and `OpenVJ.Tests.Windows`; add the Ubuntu core-test job.
@@ -235,13 +237,14 @@ on `.pi/media/testclip.mp4`; 5 s hardware record 419 pulled / 418 written / `fin
 **Execution method:** subagents work again after the 2026-11-29 model switch to DeepSeek V4.1 Flash (a
 `general-purpose` probe returned `OK`; a second agent reviewed the Task 2 diff and found two real guard
 issues). Probe with one cheap agent before a large fan-out, and fall back to native work if a provider
-outage returns. Do not start Task 5 before Task 4 is committed and green; the tasks deliberately keep the
+outage returns. Do not start Task 6 before Task 5 is committed and green; the tasks deliberately keep the
 tree shippable.
 
-**First move (Task 5):** add `IAudioCapture` + `IMidiAdapter` and `ICaptureRig.CreateAudioCapture(SpectrumAnalyzer)`
-/ `CreateMidiAdapter`, move `WasapiLoopbackSource` and `WinMmMidiSource` behind them in Platform.Win, and retype
-ViewportSession's diagnostics and modulation composition. Then run the default and `OPENVJ_NO_MIDI=1` smokes
-and commit `refactor(platform): add audio capture and MIDI adapter seams`.
+**First move (Task 6):** add `IPlatformRig`/`IPlatformRigFactory`/`IDisplayStateMonitor`, `WindowsPlatformRig`,
+and `OpenVJ.Host.Win` (Program + app.manifest + `WindowsDisplayStateMonitor`); make Desktop a `net10.0` library
+with `MainWindow(IPlatformRigFactory)`; move the mask source and the model content item; then verify launch,
+resize, record, file import/render and a clean window close. Commit
+`refactor(platform): inject the platform rig and split the Windows host`.
 
 **Verification commands:**
 
