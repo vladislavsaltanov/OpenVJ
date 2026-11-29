@@ -74,9 +74,7 @@ internal sealed class ViewportSession : IDisposable
         _source = StartSource(_bridge);
         _mask = StartMaskSource();
 
-        GenPlasmaEffect effect = new((source, language, layout) => _backend.CompileShader(source, language, layout));
         IEffectHost host = new EffectHost(_backend);
-        IEffectInstance instance = effect.Create(host);
 
         // One catalog registry for the live scene and, later, the palette: both must describe the same effects.
         EffectRegistry registry = new();
@@ -84,7 +82,7 @@ internal sealed class ViewportSession : IDisposable
             registry.Register(declared);
         _registry = registry;
 
-        // Startup chain: Camera 1 -> fx.dither -> Output; fallback plasma runs if graph produces nothing.
+        // Startup chain: Camera 1 -> fx.dither -> Output; a graph with no picture shows a dark background.
         _scene = new SceneRenderer(_backend, host, registry);
         _scene.SetScene(SceneRenderer.DefaultScene);
 
@@ -125,7 +123,7 @@ internal sealed class ViewportSession : IDisposable
             _audio = null;
         }
 
-        _loop = new RenderLoop(_swapchain, _backend, (GenPlasmaEffect.Instance)instance, onMetrics, _source, _mask,
+        _loop = new RenderLoop(_swapchain, _backend, onMetrics, _source, _mask,
             _scene, Commands, _analyzer, _midi, _midiInput, _controlRouter,
             kind => MidiShellAction?.Invoke(kind));
 

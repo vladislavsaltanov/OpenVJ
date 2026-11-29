@@ -3,7 +3,6 @@ using OpenVJ.Control.Commands;
 using OpenVJ.Core.Capture;
 using OpenVJ.Core.Inference;
 using OpenVJ.Core.Scene;
-using OpenVJ.Effects;
 using OpenVJ.Platform.Win.Decode;
 using OpenVJ.Plugin.Contract;
 
@@ -23,9 +22,8 @@ internal readonly record struct FrameMetrics(double Fps, double MsAvg, double Ms
 /// <summary>
 /// Frame loop on its own MTA thread: BeginFrame -> scene DAG (or capture CONV) -> Present -> EndFrame.
 /// Pacing comes from the blocking vsync Present, so there is no timer and no sleep in the loop.
-/// A capture source is optional: with one, camera frames feed the scene; without one, plasma stays
-/// (degrade-never-fail, spec §5). A scene is optional too — no scene, or a graph that yields no output,
-/// leaves the generator as the producer.
+/// A capture source is optional: with one, camera frames feed the scene; without a scene picture the frame is
+/// cleared to a dark background instead of drawing a generator the user did not put in the graph.
 /// </summary>
 internal sealed class RenderLoop : IDisposable
 {
@@ -46,7 +44,6 @@ internal sealed class RenderLoop : IDisposable
 
     private readonly D3D12Swapchain _swapchain;
     private readonly SkiaRenderBackend _backend;
-    private readonly GenPlasmaEffect.Instance _effect;
     private readonly IVideoSource? _source;
     private readonly IMaskSource? _mask;
     private readonly StressChain _stress;
@@ -118,7 +115,7 @@ internal sealed class RenderLoop : IDisposable
     private bool _started;
     private bool _disposed;
 
-    public RenderLoop(D3D12Swapchain swapchain, SkiaRenderBackend backend, GenPlasmaEffect.Instance effect,
+    public RenderLoop(D3D12Swapchain swapchain, SkiaRenderBackend backend,
         Action<FrameMetrics> onMetrics, IVideoSource? source = null, IMaskSource? mask = null,
         SceneRenderer? scene = null, CommandQueue? commands = null,
         OpenVJ.Audio.SpectrumAnalyzer? analyzer = null, OpenVJ.Core.Midi.IMidiIn? midi = null,
@@ -128,7 +125,6 @@ internal sealed class RenderLoop : IDisposable
     {
         _swapchain = swapchain ?? throw new ArgumentNullException(nameof(swapchain));
         _backend = backend ?? throw new ArgumentNullException(nameof(backend));
-        _effect = effect ?? throw new ArgumentNullException(nameof(effect));
         _onMetrics = onMetrics ?? throw new ArgumentNullException(nameof(onMetrics));
         _source = source;
         _mask = mask;
@@ -395,7 +391,7 @@ internal sealed class RenderLoop : IDisposable
 
                     skipRender = _degrade.FrameDivisor > 1 && (frameNumber % _degrade.FrameDivisor) != 0 && _hasInput;
                     if (!skipRender)
-                        RenderSceneOrPlasma(ctx, render);
+                        RenderScene(ctx, render);
 
                     // Mask bus runs before the stress chain, and off the RAW capture: the scene already applied the
                     // cutout, so reading the composited frame back would feed the mask its own output.
@@ -461,7 +457,7 @@ internal sealed class RenderLoop : IDisposable
     /// sites learning about the scene. Before the first capture frame arrives the scene has nothing to show, so the
     /// generator keeps the viewport alive exactly as it did before the graph existed.
     /// </summary>
-    private void RenderSceneOrPlasma(in FrameContext ctx, IRenderContext render, bool forceFullRes = false)
+    private void RenderScene(in FrameContext ctx, IRenderContext render, bool forceFullRes = false)
     {
         if (_scene is not null && !_sceneBroken && _hasInput)
         {
@@ -495,7 +491,9 @@ internal sealed class RenderLoop : IDisposable
                 return;
         }
 
-        _effect.Process(in ctx, render, default, _frameTexture);
+        // Nothing in the graph produced a picture (empty deck, unwired output, or a failed scene): show a dark
+        // background. The shell never invents a generator the user did not place in the graph.
+        render.Clear(_frameTexture);
     }
 
     /// <summary>
@@ -542,7 +540,10 @@ internal sealed class RenderLoop : IDisposable
         }
 
         if (changed)
+        {
+            _sceneBroken = false; // an edit or bank switch replaces whatever frame failed
             _scene?.FlushEdits();
+        }
     }
 
     private void ApplyMidiCommand(FrameCommand command)
@@ -775,7 +776,6 @@ internal sealed class RenderLoop : IDisposable
         _halfFrameTexture = _backend.CreateTexture(Math.Max(16, width / 2), Math.Max(16, height / 2), TexturePixelFormat.Rgba8);
         _sourceTexture = _backend.CreateTexture(width, height, TexturePixelFormat.Rgba8);
         _fileTexture = _backend.CreateTexture(width, height, TexturePixelFormat.Rgba8);
-        _effect.Initialize(new FrameInfo(width, height, TargetFps, ColorMatrix.Bt709, ColorRange.Full));
     }
 
     private void ApplyPendingResize()
@@ -845,11 +845,17 @@ internal sealed class RenderLoop : IDisposable
 
         OpenVJ.Core.Presets.ScenePreset? preset = Interlocked.Exchange(ref _pendingPreset, null);
         if (preset is not null)
+        {
+            _sceneBroken = false; // a new scene gets a fresh attempt: one bad frame must not poison the session
             _scene?.LoadPreset(preset);
+        }
 
         SceneGraph? requested = Interlocked.Exchange(ref _pendingScene, null);
         if (requested is not null)
+        {
+            _sceneBroken = false;
             _scene?.SetScene(requested);
+        }
 
         if (_commands is null || _scene is null)
             return;
@@ -1108,7 +1114,7 @@ internal sealed class RenderLoop : IDisposable
             // Spec §10.3: infer and apply THIS frame's mask before the scene runs, so the offline result is
             // frame-exact instead of a race with the inference worker.
             AwaitMaskFrame(frameNumber, clock);
-            RenderSceneOrPlasma(ctx, render, forceFullRes: true);
+            RenderScene(ctx, render, forceFullRes: true);
 
             RecordFrameIfArmed(_frameTexture, frameNumber);
             pass.Advance();
