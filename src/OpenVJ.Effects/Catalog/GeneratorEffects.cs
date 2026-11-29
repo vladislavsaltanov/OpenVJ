@@ -21,7 +21,7 @@ public static class GeneratorEffects
         return
         [
             new SkSlEffect("gen.noise", "Noise", EffectCategory.Generator, NoiseSkSl,
-                new EffectParam("scale", ParamType.Float, "Scale", 4f, 1f, 32f, 1f),
+                new EffectParam("scale", ParamType.Float, "Scale", 8f, 1f, 32f, 1f),
                 new EffectParam("speed", ParamType.Float, "Speed", 1f, 0f, 4f),
                 new EffectParam("octaves", ParamType.Float, "Octaves", 4f, 1f, 6f, 1f),
                 new EffectParam("palette", ParamType.Float, "Palette", 0.5f),
@@ -61,7 +61,11 @@ public static class GeneratorEffects
         uniform float uTime;
 
         float hash21(float2 p) {
-            return fract(sin(dot(p, float2(127.1, 311.7))) * 43758.5453);
+            // Precision-safe hash: fract(sin(x)) loses every bit of detail on drivers that reduce large
+            // arguments coarsely, which collapses the whole field to one colour.
+            float3 q = fract(float3(p.x, p.y, p.x) * 0.1031);
+            q += dot(q, q.yzx + 33.33);
+            return fract((q.x + q.y) * q.z);
         }
 
         float valueNoise(float2 p) {
