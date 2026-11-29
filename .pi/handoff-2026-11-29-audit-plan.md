@@ -1,11 +1,13 @@
 # OpenVJ handoff — audit + plan continuation (2026-11-29)
 
-> **Status update (2026-11-29, later):** HEAD is now `65967aa`, tree clean, not pushed.
+> **Status update (2026-11-29, later):** HEAD is now `0e813d8`, tree clean, not pushed.
 > **P1-04 is done** in `90cdb06` (+ docs `65967aa`): zero-copy hardware H.264 via a shared D3D11 texture
 > with `IDXGIKeyedMutex` and an MF hardware MFT, CPU readback kept as the explicit fallback. Verified:
 > Debug/Release 552/552 tests, env-gated integration test 120/120 frames, live 5 s take 536/536 frames
 > at 13.5 Mbps. Implementation details and the driver facts are in `.pi/handoff-2026-11-29.md`.
-> **Next: item 2 below — platform seams (§4.1–§4.5).** Items 3–5 remain unchanged.
+> **Next: item 2 below — platform seams (§4.1–§4.5).** The implementation plan is written and committed:
+> `docs/superpowers/plans/2026-11-29-platform-seams.md` (`74199f4`). A new session starts at **Task 1**
+> (Platform contract + render seams) and executes the seven tasks in order. Items 3–5 remain unchanged.
 
 Repo: `E:\OtherProjects\OpenVJ`, branch `feat/phase1-mvp`, HEAD `ffd4ad5` at the time this plan was written
 (now `65967aa`; see the status update above). Working tree clean. Not pushed
@@ -195,9 +197,55 @@ Landed on `feat/phase1-mvp`, commits `cebddfc`..`a99dbff` (9, not pushed):
    whether the existing `ctrl.math` stays for remap/mix or is migrated; palette grouping; tests for
    each op and for unwired/NaN inputs; preset migration if ids change.
 
-## Next: platform seams (P1-04 is done)
+## Next session: start platform seams (Task 1)
 
-P1-04 is closed. Next: **platform seams (§4.1–§4.5)** → spec actualization → split time model → macOS
-(each only after the user confirms; the monitor/audio part 2 of the output settings plan is still
-deferred and needs its own plan). See "Audit part 2" above and `.pi/handoff-2026-11-29.md` for the
-P1-04 implementation facts and exact verification commands.
+P1-04 is closed. The next task is **platform seams (§4.1–§4.5)**. The full implementation plan is
+committed at `docs/superpowers/plans/2026-11-29-platform-seams.md` (`74199f4`); read it before touching
+code. This section is the start bookkeeping; the plan is authoritative for interfaces and steps.
+
+**Read order:** `AGENTS.md` → `docs/project-audit-2026-11-29.md` §4, §9, §12 → this file →
+`docs/superpowers/plans/2026-11-29-platform-seams.md` → `.pi/handoff-2026-11-29.md` (P1-04 facts).
+
+**State:** branch `feat/phase1-mvp`, HEAD `0e813d8`, tree clean, not pushed. Debug/Release build green;
+552/552 tests; P1-04 live-verified (536/536 frames, 5.0 s, 13.5 Mbps).
+
+**Plan tasks, in order (each ends with build + tests + a commit):**
+
+1. `OpenVJ.Platform.Contract` + `IRenderHost` / `IEngineRenderBackend`; retype `RenderLoop`,
+   `SceneRenderer`, `StressChain`; architecture tests. Files stay in Desktop for this task.
+2. Move `D3D12Swapchain` + `SkiaRenderBackend` to `OpenVJ.Platform.Win`; SkiaSharp/Vortice leave Desktop.
+3. `ICaptureRig` — camera/synthetic/file sources and the 11on12 bridges behind the interface.
+4. `IVideoEncoder` — the whole record path (hardware + CPU fallback) leaves `ViewportSession`.
+5. `IAudioCapture` + `IMidiAdapter` — WASAPI and WinMM behind interfaces.
+6. `IPlatformRig` + host split: Desktop becomes a `net10.0` library, new `OpenVJ.Host.Win` owns
+   `Program`/`app.manifest`/Win32 display hooks; `ViewportSession(IPlatformRig)`.
+7. Split tests into `OpenVJ.Tests` (net10.0) and `OpenVJ.Tests.Windows`; add the Ubuntu core-test job.
+
+**Execution method:** **Native** — subagents are unavailable (`Agent`/`Workflow` return 400
+"Model is unavailable: muse-spark-1.3-contributor"), so the session implements the tasks itself. Do not
+start Task 2 before Task 1 is committed and green; the tasks deliberately keep the tree shippable.
+
+**First move (Task 1):** `dotnet sln OpenVJ.sln add src/OpenVJ.Platform.Contract/...`; add the three
+contract files with the exact signatures from the plan; make the swapchain/backend implement them; retype
+the engine consumers; add `PlatformContract_ReferencesNeitherSkiaSharpNorAvalonia`; run
+`dotnet build OpenVJ.sln` and `dotnet test tests/OpenVJ.Tests`; live metrics smoke; commit
+`refactor(platform): add render host/backend seams`.
+
+**Verification commands:**
+
+```powershell
+dotnet build OpenVJ.sln
+dotnet test tests/OpenVJ.Tests --no-build
+$env:OPENVJ_METRICS_STDOUT = "1"; dotnet run --project src/OpenVJ.Desktop   # 10 s smoke, then close
+```
+
+After Task 4 also run the P1-04 checks from `.pi/handoff-2026-11-29.md` (hardware integration test +
+`OPENVJ_RECORD_SECONDS=5`); after Task 6 launch `dotnet run --project src/OpenVJ.Host.Win` and verify
+resize, record, file import/render and clean window close.
+
+**Out of scope for this plan:** §4.3 split time model, §4.4 inference EP portability, macOS host,
+Android, vcam COM proxy, monitor/audio output part 2 — separate plans. Do not push; the owner confirms
+pushes explicitly.
+
+See "Audit part 2" above and `.pi/handoff-2026-11-29.md` for the P1-04 implementation facts and exact
+verification commands.
