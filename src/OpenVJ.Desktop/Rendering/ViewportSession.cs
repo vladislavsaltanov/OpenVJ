@@ -14,8 +14,6 @@ using OpenVJ.Audio;
 using OpenVJ.Platform.Contract;
 using OpenVJ.Platform.Win.Capture;
 using OpenVJ.Platform.Win.Decode;
-using OpenVJ.Platform.Win.Audio;
-using OpenVJ.Platform.Win.Midi;
 using OpenVJ.Platform.Win.Rendering;
 using OpenVJ.Plugin.Contract;
 
@@ -39,9 +37,9 @@ internal sealed class ViewportSession : IDisposable
     private readonly SpectrumAnalyzer _analyzer;
     private readonly MidiModulationInput _midiInput = new();
     private readonly ControlRouter _controlRouter = new();
-    private readonly WinMmMidiSource? _midi;
+    private readonly IMidiAdapter? _midi;
     private readonly object _recordGate = new();
-    private WasapiLoopbackSource? _audio;
+    private readonly IAudioCapture _audio;
     private IVideoEncoder? _encoder;
     private MfVideoFileSource? _fileSource;
     private string? _filePath;
@@ -85,38 +83,15 @@ internal sealed class ViewportSession : IDisposable
 
         // MIDI in (spec §12.5): WinMM carries Note/CC/PC byte-identically to MIDI 2.0 for this model. A machine
         // without a controller, or a driver that refuses to open, leaves the MIDI sources silent.
-        WinMmMidiSource? midi = null;
-        if (Environment.GetEnvironmentVariable("OPENVJ_NO_MIDI") is null)
-        {
-            try
-            {
-                midi = new WinMmMidiSource();
-                midi.Start();
-            }
-            catch (Exception exception)
-            {
-                Trace.WriteLine($"[midi] no controller, MIDI sources stay silent: {exception.Message}");
-                midi?.Dispose();
-                midi = null;
-            }
-        }
-
-        _midi = midi;
-        _scene.SetModulationInput(midi is null ? audioInput : new CompositeModulationInput(audioInput, _midiInput));
-        _audio = new WasapiLoopbackSource(_analyzer);
-        try
-        {
-            _audio.Start();
-        }
-        catch (Exception exception)
-        {
-            Trace.WriteLine($"[audio] loopback unavailable, band modulation stays silent: {exception.Message}");
-            _audio.Dispose();
-            _audio = null;
-        }
+        _midi = Environment.GetEnvironmentVariable("OPENVJ_NO_MIDI") is null ? _capture.CreateMidiAdapter() : null;
+        _scene.SetModulationInput(_midi is { IsRunning: true }
+            ? new CompositeModulationInput(audioInput, _midiInput)
+            : audioInput);
+        _audio = _capture.CreateAudioCapture(_analyzer);
+        _audio.Start();
 
         _loop = new RenderLoop(_swapchain, _backend, onMetrics, _capture.Source, _mask,
-            _scene, Commands, _analyzer, _midi, _midiInput, _controlRouter,
+            _scene, Commands, _analyzer, _midi?.Input, _midiInput, _controlRouter,
             kind => MidiShellAction?.Invoke(kind));
 
         // Measurement harness (spec §17.1.4): OPENVJ_STRESS=1 arms the DoD chain for automated runs,
@@ -291,8 +266,10 @@ internal sealed class ViewportSession : IDisposable
         string mask = _mask is null
             ? "Недоступна (stand-in не загружен)"
             : $"{_mask.Backend.Provider} · {_mask.Backend.Hertz:0} Hz";
-        string audio = _audio is null ? "Недоступен (нет loopback)" : "WASAPI loopback активен";
-        string midi = _midi is null ? "Не подключен" : $"WinMM открыт ({_controlRouter.Bindings.Count} привязок)";
+        string audio = _audio.IsRunning ? "WASAPI loopback активен" : "Недоступен (нет loopback)";
+        string midi = _midi is { IsRunning: true } adapter
+            ? $"{adapter.Describe()} ({_controlRouter.Bindings.Count} привязок)"
+            : "Не подключен";
         string quality = _loop.DegradeLabel.Length == 0 ? "Полное качество" : _loop.DegradeLabel;
         string file = _filePath is null ? "Нет" : Path.GetFileName(_filePath);
         return new SessionDiagnostics(capture, mask, audio, midi, quality, file);
@@ -584,8 +561,7 @@ internal sealed class ViewportSession : IDisposable
 
         StopRecording();
         _midi?.Dispose();
-        _audio?.Dispose();
-        _audio = null;
+        _audio.Dispose();
         // Instances only reference shaders the backend owns: drop them before the backend tears its cache down.
         _scene.Dispose();
         // The rig stops the source and unwraps every 11on12 resource; the loop already released its plane wraps,

@@ -1,8 +1,11 @@
 using System.Diagnostics;
+using OpenVJ.Audio;
 using OpenVJ.Core.Capture;
 using OpenVJ.Platform.Contract;
+using OpenVJ.Platform.Win.Audio;
 using OpenVJ.Platform.Win.Decode;
 using OpenVJ.Platform.Win.Encode;
+using OpenVJ.Platform.Win.Midi;
 
 namespace OpenVJ.Platform.Win.Capture;
 
@@ -39,6 +42,14 @@ public sealed class WindowsCaptureRig : ICaptureRig
         ArgumentNullException.ThrowIfNull(backend);
         return new WindowsVideoEncoder(_bridge, backend, _adapter);
     }
+
+    public IAudioCapture CreateAudioCapture(SpectrumAnalyzer analyzer)
+    {
+        ArgumentNullException.ThrowIfNull(analyzer);
+        return new WindowsAudioCapture(analyzer);
+    }
+
+    public IMidiAdapter CreateMidiAdapter() => new WinMmMidiAdapter();
 
     public IVideoSource CreateFileSource(string path, bool offline, bool startPaused)
     {

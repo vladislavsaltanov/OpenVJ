@@ -1,3 +1,4 @@
+using OpenVJ.Audio;
 using OpenVJ.Core.Capture;
 
 namespace OpenVJ.Platform.Contract;
@@ -24,4 +25,10 @@ public interface ICaptureRig : IAsyncDisposable
     /// 11on12 device its frame pool uses, so the encoder surface stays in the one GPU universe (spec §5.2).
     /// </summary>
     IVideoEncoder CreateVideoEncoder(IEngineRenderBackend backend);
+
+    /// <summary>Creates the loopback capture that feeds <paramref name="analyzer"/>; start it separately.</summary>
+    IAudioCapture CreateAudioCapture(SpectrumAnalyzer analyzer);
+
+    /// <summary>Creates the platform MIDI input; it opens on construction and degrades to a silent input.</summary>
+    IMidiAdapter CreateMidiAdapter();
 }
