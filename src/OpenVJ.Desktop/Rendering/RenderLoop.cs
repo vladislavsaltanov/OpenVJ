@@ -298,14 +298,20 @@ internal sealed class RenderLoop : IDisposable
     public (long Frame, bool Done, string? Error) OfflineProgress
         => _offline is { } pass ? (pass.FrameIndex, pass.Done, pass.Error) : (0, false, null);
 
-    /// <summary>Signals the loop and waits up to 2 s for the render thread to leave the frame.</summary>
-    public void Stop()
+    /// <summary>
+    /// [Command] Signals the loop and waits up to 2 s for the render thread to leave the frame. Returns false when
+    /// the thread is still alive: the caller must then keep every GPU object it owns alive, because freeing one
+    /// under a running render thread is a native use-after-free.
+    /// </summary>
+    public bool Stop()
     {
         _stopSignal.Set();
         _offline?.Finish("stopped");
-        if (_started && _thread.IsAlive)
-            _thread.Join(2000);
+        return !_started || !_thread.IsAlive || _thread.Join(2000);
     }
+
+    /// <summary>[Query] True while the render thread is alive; teardown must not free GPU objects it can still touch.</summary>
+    public bool IsRunning => _started && _thread.IsAlive;
 
     public void Dispose()
     {
@@ -313,8 +319,15 @@ internal sealed class RenderLoop : IDisposable
             return;
 
         _disposed = true;
-        Stop();
-        _stopSignal.Dispose();
+        if (Stop())
+        {
+            _stopSignal.Dispose();
+            return;
+        }
+
+        // The render thread outlived the bounded stop: dispose the signal now and a late frame dies with
+        // ObjectDisposedException outside the frame try/catch. Leak the event with the process instead.
+        Trace.WriteLine("[render] render thread did not stop within 2 s; keeping the stop signal alive.");
     }
 
     private void Run()

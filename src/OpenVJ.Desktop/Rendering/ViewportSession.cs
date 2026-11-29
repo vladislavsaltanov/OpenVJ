@@ -641,6 +641,14 @@ internal sealed class ViewportSession : IDisposable
         _disposed = true;
 
         _loop.Dispose();
+        if (_loop.IsRunning)
+        {
+            // The render thread outlived the bounded stop. Freeing the backend, bridges or swapchain under it is
+            // a native use-after-free, so keep the whole GPU rig alive with the process and tear nothing else down.
+            Trace.WriteLine("[viewport] render thread still alive after teardown; keeping GPU objects alive.");
+            return;
+        }
+
         StopRecording();
         _midi?.Dispose();
         _audio?.Dispose();
