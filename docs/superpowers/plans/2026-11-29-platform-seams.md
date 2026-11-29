@@ -10,6 +10,12 @@
 
 **Spec:** `docs/project-audit-2026-11-29.md` §4.1–§4.5; `.pi/handoff-2026-11-29-audit-plan.md` item 2.
 
+**Progress (2026-11-29):** Tasks 1–3 are implemented, verified and committed — `b541472` (contract + render
+seams), `788121a` (renderer → Platform.Win), `3ee33b5` (capture rig). Task 4 is next. Deviations from the
+original text and the verification evidence are recorded per task and in the **Execution log** at the end;
+trust this file plus `.pi/handoff-2026-11-29-audit-plan.md` over any older snapshot. Each unfinished step below
+is still the authoritative instruction; each finished task keeps its text for the record.
+
 ## Global Constraints
 
 - ABI quarantine (spec §5.3, invariant 1): `OpenVJ.Core`, `OpenVJ.Plugin.Contract`, `OpenVJ.Platform.Contract`, `OpenVJ.Effects`, `OpenVJ.Control`, `OpenVJ.Audio`, `OpenVJ.Inference` must not reference SkiaSharp or Avalonia. `Platform.Contract` additionally must not reference Vortice or Windows SDK packages.
@@ -31,7 +37,14 @@
 
 ---
 
-### Task 1: Platform contract + render seams
+### Task 1: Platform contract + render seams — DONE (`b541472`)
+
+**Result:** `OpenVJ.Platform.Contract` (`net10.0`) with `IRenderHost`, `IEngineRenderBackend : IRenderBackend`
+and `DeckSlot`, referenced by Desktop, Platform.Win and the test project; `D3D12Swapchain : IRenderHost`;
+`SkiaRenderBackend : IEngineRenderBackend` with history methods taking `DeckSlot` (the backend maps to
+`Deck`); `RenderLoop`, `SceneRenderer`, `StressChain` and `RenderFrameContext` name only the interfaces.
+Gates: build 12 projects / 0 errors, 554/554 tests (552 + the two new guards), live smoke 144 fps / 6.9 ms /
+576 B/frame. All steps below are complete; they stay verbatim as the record.
 
 **Files:**
 - Create: `src/OpenVJ.Platform.Contract/OpenVJ.Platform.Contract.csproj`
@@ -136,7 +149,26 @@ git commit -m "refactor(platform): add render host/backend seams"
 
 ---
 
-### Task 2: Move the renderer into Platform.Win
+### Task 2: Move the renderer into Platform.Win — DONE (`788121a`)
+
+**Result, with deviations from the text below:**
+- **Five files moved, not two.** `CompiledSkShader.cs`, `HistoryRing.cs` and `RenderFrameContext.cs` are
+  constructed/owned by `SkiaRenderBackend` (`BeginFrame` creates the frame context; the shader/history helpers
+  are its implementation), so Platform.Win cannot compile without them in-assembly. All five live in
+  `src/OpenVJ.Platform.Win/Rendering/`, namespace `OpenVJ.Platform.Win.Rendering`; the two renderer classes are
+  `public sealed`, the three helpers stay `internal` (tests see them through the existing InternalsVisibleTo).
+- **Platform.Win gained an `OpenVJ.Control` reference.** `RenderFrameContext` implements `IDeckHistoryPort` and
+  the backend maps `DeckSlot → Deck`; this is a normal platform → functional-core edge, no cycle.
+- **Desktop is source-clean of Skia/Vortice:** packages removed, `ViewportSession` uses `out var` for the
+  encoder target, `grep -rn "using Vortice" src/OpenVJ.Desktop` is empty.
+- **The original guard is not achievable in this task.** The record path calls
+  `H264HardwareEncoder.TryAcquireTarget(out …, out ID3D11Texture2D)`; the call-site MemberRef emits a
+  `Vortice.Direct3D11` AssemblyRef even through `out var`. `Desktop_ReferencesNoRendererPackages` therefore
+  forbids `SkiaSharp*` and every `Vortice*` **except** `Vortice.Direct3D11`, with the Task-4 exception documented
+  in the test. Task 4 must tighten it to all Vortice after the record path moves.
+
+Gates: build 0 errors, 555/555 tests, live smoke 144 fps / 6.9 ms / 576 B/frame, window resize
+1166×758 → 766×558 keeps rendering (probe showed the new `out (WxH)`). All steps below are complete.
 
 **Files:**
 - Move: `src/OpenVJ.Desktop/Rendering/D3D12Swapchain.cs` → `src/OpenVJ.Platform.Win/Rendering/D3D12Swapchain.cs`
@@ -179,7 +211,26 @@ git commit -m "refactor(platform): move the D3D12/Skia renderer behind the Windo
 
 ---
 
-### Task 3: Capture rig seam
+### Task 3: Capture rig seam — DONE (`3ee33b5`)
+
+**Result, with deviations from the text below:**
+- `WindowsCaptureRig` owns the default 11on12 bridge, the camera → synthetic live source and the per-geometry
+  file bridges. It exposes `public D3D11On12Bridge Bridge` **temporarily**: the record path in `ViewportSession`
+  still calls `CreateEncoderSurface` / `CopyEncoderSurfaceToShared` / `ReadbackEncoderSurface`. Task 4 deletes
+  the property and the `ViewportSession._bridge` field.
+- `CreateFileSource` returns `IVideoSource`; `ViewportSession` casts it to `MfVideoFileSource` for the existing
+  pause/seek controls (`IsFilePaused`, `ToggleFilePause`, `SeekFile`, `RestartFile`). Task 6 decides their
+  platform-neutral shape — do not leave the cast in the shared library.
+- The headless test calls `WindowsCaptureRig.ProbeFileSize` (internal static), because constructing the rig
+  needs a GPU; `TryProbeFileSize` delegates to it and the probe catches everything (a broken file is a boolean,
+  not an import abort).
+- Teardown: `rig.DisposeAsync()` disposes the source and bridges in one call before the Skia backend. Safe
+  because the render loop already released every plane wrap; the old literal order (backend before bridges) no
+  longer applies.
+
+Gates: build 0 errors, 556/556 tests; live default 144 fps / 6.9 ms; import
+`[file] testclip.mp4 seen=3 noTexture=3 copied=3 failure=none`; offline render A/B against the pre-change tree
+identical: `frames=239 written=0 failed=0 sinks=240 error=none`. All steps below are complete.
 
 **Files:**
 - Create: `src/OpenVJ.Platform.Contract/ICaptureRig.cs`
@@ -262,6 +313,20 @@ public interface IVideoEncoder : IDisposable
 // ICaptureRig gains this member in Task 4 and loses it in Task 6:
 // IVideoEncoder CreateVideoEncoder(IEngineRenderBackend backend);
 ```
+
+**Preconditions and facts from Tasks 1–3 (read before starting):**
+- `WindowsCaptureRig.Bridge` and `ViewportSession._bridge` exist only for this task: after it, delete both the
+  property and the field. `WindowsVideoEncoder` lives in Platform.Win, so its constructor takes the concrete
+  `D3D11On12Bridge` from the rig; `ICaptureRig.CreateVideoEncoder(IEngineRenderBackend)` supplies it.
+- Tighten `Desktop_ReferencesNoRendererPackages` to forbid `SkiaSharp*` and **every** `Vortice*`; the
+  `Vortice.Direct3D11` exception exists only because of the `TryAcquireTarget` call removed here.
+- Known reporting gap to fix in this task: `RenderFileAsync` prints `written` from `_writer` only, so a hardware
+  take reports `written=0` while `sinks` is correct. Read the active encoder through
+  `IVideoEncoder.FramesWritten` / `WriteFailures` / `FinalizeFailure` for both paths.
+- Offline baseline on `.pi/media/testclip.mp4` (pre-change tree): `frames=239, sinks=240, failed=0, error=none`.
+  The extra sink call is the frame armed before the offline pass takes over; keep it or gate it deliberately.
+- `ICaptureRig.VideoContextPointer` is currently unused; consume it here if the encoder needs the immediate
+  context, otherwise drop it when the interface moves to `IPlatformRig` in Task 6.
 
 - [ ] **Step 1: Move the record path into `WindowsVideoEncoder`**
 
@@ -400,6 +465,11 @@ It constructs the swapchain/backend/bridge, owns `WindowsCaptureRig`, and implem
 
 Constructor: `ViewportSession(IPlatformRig rig, Action<FrameMetrics> onMetrics)`. It uses `rig.Host`, `rig.Backend`, `rig.Capture.Source`, `rig.CreateMaskSource()`, `rig.CreateAudioCapture(_analyzer)`, `rig.CreateMidiAdapter()`, `rig.CreateVideoEncoder()`. No `OpenVJ.Platform.Win`, Vortice, SkiaSharp, MF or Inference types remain.
 
+**Note from Task 3:** `ViewportSession` still casts the file source to `MfVideoFileSource` for
+`IsFilePaused`/`ToggleFilePause`/`SeekFile`/`RestartFile`. Give these a platform-neutral home here (an
+`IMediaPlayback` seam, or members on `IPlatformRig`) or keep the file-playback controls in the Windows host;
+do not leave the MF cast in the shared library.
+
 - [ ] **Step 3: Make Desktop a net10.0 library and inject the rig**
 
 `OpenVJ.Desktop` targets `net10.0`, drops `OpenVJ.Platform.Win`/`OpenVJ.Inference`, adds `OpenVJ.Audio`, and keeps Avalonia. `MainWindow(IPlatformRigFactory factory)`; `ViewportHost` creates the session with `factory.Create(childHwnd, width, height)` after the first layout (preserve the 1×1 fix: resize after session assignment). `MainWindow.AttachDisplayMonitor(IDisplayStateMonitor monitor)` subscribes to `Changed` and combines it with `WindowState.Minimized`; the Win32 `WTSRegisterSessionNotification`/`RegisterPowerSettingNotification`/`Win32Properties` code moves to `WindowsDisplayStateMonitor` in Host.Win. Move the `models/segmentation_standin.onnx` `Content` item from Desktop.csproj to Host.Win so the mask source still finds it next to the executable.
@@ -480,6 +550,26 @@ Add `core-tests` on `ubuntu-latest`: checkout, setup-dotnet 10, `dotnet test tes
 ```bash
 git add tests OpenVJ.sln .github/workflows/ci.yml
 git commit -m "test(platform): split core and Windows test projects"
+```
+
+---
+
+## Execution log (2026-11-29)
+
+| Task | Commit | Gates | What actually happened |
+|---|---|---|---|
+| 1 | `b541472` | build 12 projects / 0 errors; 554/554; smoke 144 fps / 6.9 ms / 576 B/frame | Contract project + three seams; two architecture guards |
+| 2 | `788121a` | build 0 errors; 555/555; smoke + resize | Five files moved (three helpers move with the backend); Platform.Win → Control; guard allows only `Vortice.Direct3D11` until Task 4 |
+| 3 | `3ee33b5` | build 0 errors; 556/556; import `copied=3`; render A/B 239/240 | `ICaptureRig` + `WindowsCaptureRig`; temporary `Bridge` property until Task 4 |
+
+Live-smoke commands used on this machine (RTX 3060 Ti):
+
+```powershell
+$env:OPENVJ_METRICS_STDOUT = "1"; $env:OPENVJ_NO_MIDI = "1"
+dotnet run --project src/OpenVJ.Desktop            # default synthetic source, ~10 s
+
+$env:OPENVJ_OPEN_FILE = ".pi\media\testclip.mp4"   # file import
+$env:OPENVJ_RENDER_FILE = ".pi\media\testclip.mp4" # offline render (hardware encoder, ~20 s)
 ```
 
 ---
