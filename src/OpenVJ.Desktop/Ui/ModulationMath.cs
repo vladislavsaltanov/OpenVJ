@@ -6,7 +6,7 @@ using OpenVJ.Plugin.Contract;
 namespace OpenVJ.Desktop.Ui;
 
 /// <summary>Snapshot of the control node feeding an incoming route: what the UI needs to preview it.</summary>
-internal sealed record ControlSourceInfo(string InstanceId, string EffectId, IReadOnlyDictionary<string, ParamValue> Params);
+public sealed record ControlSourceInfo(string InstanceId, string EffectId, IReadOnlyDictionary<string, ParamValue> Params);
 
 /// <summary>
 /// Pure route maths shared by the inspector band, marker and scope. Every formula mirrors
@@ -71,11 +71,11 @@ internal static class ModulationMath
 
         if (string.Equals(source.EffectId, ControlNodeCatalog.SineId, StringComparison.Ordinal))
         {
-            LfoShape shape = (LfoShape)Math.Clamp((int)MathF.Round(Read(source, "shape", 0f)), 0, (int)LfoShape.NoiseHold);
-            double rateHz = Read(source, "rateHz", 0.5f);
-            bool tempoSynced = Read(source, "tempoSynced", 1f) >= 0.5f;
-            double phaseOffset = Read(source, "phase", 0f);
-            bool bipolar = Read(source, "bipolar", 0f) >= 0.5f;
+            LfoShape shape = (LfoShape)Math.Clamp((int)MathF.Round(ReadParam(source, "shape", 0f)), 0, (int)LfoShape.NoiseHold);
+            double rateHz = ReadParam(source, "rateHz", 0.5f);
+            bool tempoSynced = ReadParam(source, "tempoSynced", 1f) >= 0.5f;
+            double phaseOffset = ReadParam(source, "phase", 0f);
+            bool bipolar = ReadParam(source, "bipolar", 0f) >= 0.5f;
 
             double cycles = (tempoSynced ? timeSeconds * bpm / 60.0 : timeSeconds) * rateHz + phaseOffset;
             SplitCycles(cycles, out long cycleIndex, out double phase);
@@ -87,10 +87,10 @@ internal static class ModulationMath
 
         if (string.Equals(source.EffectId, ControlNodeCatalog.RandomId, StringComparison.Ordinal))
         {
-            RandomMode mode = (RandomMode)Math.Clamp((int)MathF.Round(Read(source, "mode", 0f)), 0, (int)RandomMode.Trigger);
-            double rateHz = Read(source, "rateHz", 1f);
-            bool tempoSynced = Read(source, "tempoSynced", 0f) >= 0.5f;
-            int seed = (int)MathF.Round(Read(source, "seed", 1f));
+            RandomMode mode = (RandomMode)Math.Clamp((int)MathF.Round(ReadParam(source, "mode", 0f)), 0, (int)RandomMode.Trigger);
+            double rateHz = ReadParam(source, "rateHz", 1f);
+            bool tempoSynced = ReadParam(source, "tempoSynced", 0f) >= 0.5f;
+            int seed = (int)MathF.Round(ReadParam(source, "seed", 1f));
 
             double cycles = (tempoSynced ? timeSeconds * bpm / 60.0 : timeSeconds) * rateHz;
             SplitCycles(cycles, out long cycleIndex, out double phase);
@@ -103,7 +103,8 @@ internal static class ModulationMath
         return false;
     }
 
-    private static float Read(ControlSourceInfo source, string paramId, float fallback)
+    /// <summary>[Query] A source parameter with the catalog default as the fallback.</summary>
+    internal static float ReadParam(ControlSourceInfo source, string paramId, float fallback)
     {
         if (source.Params.TryGetValue(paramId, out ParamValue stored) && float.IsFinite(stored.X))
             return stored.X;

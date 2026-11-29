@@ -1,6 +1,10 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Windows.Input;
+using MediaBrush = Avalonia.Media.IBrush;
+using MediaColor = Avalonia.Media.Color;
+using MediaSolidColorBrush = Avalonia.Media.SolidColorBrush;
+using OpenVJ.Control.Modulation;
 using OpenVJ.Control.Commands;
 using OpenVJ.Core.Midi;
 using OpenVJ.Core.Modulation;
@@ -20,6 +24,7 @@ public sealed class NodeParamsViewModel : ObservableObject
     private readonly Func<ControlTarget, ControlBinding?>? _queryBinding;
     private readonly Func<ControlTarget, bool>? _unbind;
     private readonly ControlTarget _bypassTarget;
+    private IReadOnlyDictionary<string, float>? _portLevels;
     private bool _isBypassLearning;
     private bool _hasBypassBinding;
     private string _bypassLearnText = "MIDI";
@@ -33,9 +38,11 @@ public sealed class NodeParamsViewModel : ObservableObject
         IReadOnlyList<ControlEdge>? incomingControlEdges = null,
         Func<string, string>? resolveNodeTitle = null,
         Action<ControlEdge>? onControlEdgeChanged = null,
-        Action<ControlEdge>? onControlEdgeDeleted = null)
+        Action<ControlEdge>? onControlEdgeDeleted = null,
+        IReadOnlyDictionary<string, ControlSourceInfo>? sources = null)
     {
         ArgumentNullException.ThrowIfNull(node);
+        _portLevels = null;
         ArgumentNullException.ThrowIfNull(send);
 
         Node = node;
@@ -118,7 +125,8 @@ public sealed class NodeParamsViewModel : ObservableObject
                     parameters.Add(ParamViewModel.Create(
                         node.Slot, slot, declaration, node.Params, send,
                         target, beginLearn, cancelLearn, unbind, onParamChanged,
-                        labels, incomingControlEdges, resolveNodeTitle, onControlEdgeChanged, onControlEdgeDeleted));
+                        labels, incomingControlEdges, resolveNodeTitle, onControlEdgeChanged, onControlEdgeDeleted,
+                        sources));
                 }
 
                 slot += width; // auto-driven slots stay addressable even though they have no control
@@ -136,7 +144,7 @@ public sealed class NodeParamsViewModel : ObservableObject
     }
 
     private NodeParamsViewModel(ControlEdge edge, string title, Action close,
-        Action<ControlEdge> onChanged, Action<ControlEdge> onDeleted)
+        Action<ControlEdge> onChanged, Action<ControlEdge> onDeleted, ControlSourceInfo? source = null)
     {
         Node = null!;
         Title = title;
@@ -152,7 +160,7 @@ public sealed class NodeParamsViewModel : ObservableObject
         {
             onDeleted(e);
             close();
-        })];
+        }, source)];
         Hint = string.Empty;
         SourceDetailsText = string.Empty;
     }
@@ -164,11 +172,12 @@ public sealed class NodeParamsViewModel : ObservableObject
         string targetTitle,
         Action close,
         Action<ControlEdge> onChanged,
-        Action<ControlEdge> onDeleted)
+        Action<ControlEdge> onDeleted,
+        ControlSourceInfo? source = null)
     {
         ArgumentNullException.ThrowIfNull(edge);
         string title = $"{sourceTitle} ({edge.FromPortId}) → {targetTitle}.{edge.ToTargetId}";
-        return new NodeParamsViewModel(edge, title, close, onChanged, onDeleted);
+        return new NodeParamsViewModel(edge, title, close, onChanged, onDeleted, source);
     }
 
     public NodeViewModel Node { get; }
@@ -181,6 +190,18 @@ public sealed class NodeParamsViewModel : ObservableObject
 
     /// <summary>Populated only when inspecting a single <see cref="ControlEdge"/> cable directly.</summary>
     public IReadOnlyList<ControlEdgeRouteViewModel> DirectEdges { get; }
+
+    /// <summary>[Command] UI tick: advance every route preview (called by the inspector window's timer).</summary>
+    public void Tick(double timeSeconds, double bpm)
+    {
+        for (int i = 0; i < Params.Count; i++)
+            Params[i].Tick(timeSeconds, bpm, _portLevels);
+        for (int i = 0; i < DirectEdges.Count; i++)
+            DirectEdges[i].Tick(timeSeconds, bpm, _portLevels);
+    }
+
+    /// <summary>[Command] Latest per-port control telemetry, read by the next tick.</summary>
+    public void UpdatePortLevels(IReadOnlyDictionary<string, float>? levels) => _portLevels = levels;
 
     public bool HasDirectEdges => DirectEdges.Count > 0;
 
@@ -296,6 +317,8 @@ public sealed class NodeParamsViewModel : ObservableObject
 /// <summary>Editable view model for one incoming <see cref="ControlEdge"/> modulation cable.</summary>
 public sealed class ControlEdgeRouteViewModel : ObservableObject
 {
+    private const int ScopeCapacity = 90;
+
     private static readonly IReadOnlyList<string> CurveNames =
     [
         "Линия",
@@ -305,20 +328,39 @@ public sealed class ControlEdgeRouteViewModel : ObservableObject
         "S-кривая",
     ];
 
+    private static readonly MediaBrush TealBrush = new MediaSolidColorBrush(MediaColor.Parse("#7DE8DC"));
+    private static readonly MediaBrush AmberBrush = new MediaSolidColorBrush(MediaColor.Parse("#F0D089"));
+
     private readonly Action<ControlEdge> _onChanged;
     private readonly Action<ControlEdge> _onDeleted;
+    private readonly ControlSourceInfo? _source;
+    private readonly float? _targetMin;
+    private readonly float? _targetMax;
+    private readonly float[] _routed = new float[ScopeCapacity];
+    private readonly float[] _raw = new float[ScopeCapacity];
+    private IReadOnlyList<float>? _routedSamples;
+    private IReadOnlyList<float>? _rawSamples;
+    private int _head;
+    private int _count;
+    private double _currentDelta;
     private ControlEdge _edge;
 
     public ControlEdgeRouteViewModel(
         ControlEdge edge,
         string sourceLabel,
         Action<ControlEdge> onChanged,
-        Action<ControlEdge> onDeleted)
+        Action<ControlEdge> onDeleted,
+        ControlSourceInfo? source = null,
+        float? targetMin = null,
+        float? targetMax = null)
     {
         _edge = edge ?? throw new ArgumentNullException(nameof(edge));
         SourceLabel = sourceLabel;
         _onChanged = onChanged ?? throw new ArgumentNullException(nameof(onChanged));
         _onDeleted = onDeleted ?? throw new ArgumentNullException(nameof(onDeleted));
+        _source = source;
+        _targetMin = targetMin;
+        _targetMax = targetMax;
         DeleteCommand = new RelayCommand(() => _onDeleted(_edge));
     }
 
@@ -416,6 +458,131 @@ public sealed class ControlEdgeRouteViewModel : ObservableObject
         }
     }
 
+    /// <summary>[Query] True for an audio-domain source; the accent follows the domain, not the route.</summary>
+    public bool IsAudio => _source is { } source
+        && source.EffectId.StartsWith("ctrl.audio", StringComparison.Ordinal);
+
+    /// <summary>[Query] Domain accent for the scope trace and the source dot.</summary>
+    public MediaColor Accent => IsAudio ? MediaColor.Parse("#E2B74F") : MediaColor.Parse("#4FD1C5");
+
+    /// <summary>[Query] Brush twin of <see cref="Accent"/> for XAML fills.</summary>
+    public MediaBrush AccentBrush => IsAudio ? AmberBrush : TealBrush;
+
+    /// <summary>[Query] True when the route targets a declared parameter (a cable into a control input has no span).</summary>
+    public bool HasTargetSpan => _targetMin.HasValue && _targetMax.HasValue;
+
+    /// <summary>[Query] Current parameter offset of this route, in the target's units.</summary>
+    public double CurrentDelta => _currentDelta;
+
+    /// <summary>[Query] Routed signal history (0..1) for the mini scope, newest at the right edge.</summary>
+    public IReadOnlyList<float>? RoutedSamples
+    {
+        get => _routedSamples;
+        private set => SetProperty(ref _routedSamples, value);
+    }
+
+    /// <summary>[Query] Raw source history (0..1) drawn as the faded ghost.</summary>
+    public IReadOnlyList<float>? RawSamples
+    {
+        get => _rawSamples;
+        private set => SetProperty(ref _rawSamples, value);
+    }
+
+    /// <summary>[Query] Source frequency for the header, or empty when the source is not periodic.</summary>
+    public string FrequencyText
+    {
+        get
+        {
+            if (_source is null)
+                return string.Empty;
+
+            if (string.Equals(_source.EffectId, ControlNodeCatalog.SineId, StringComparison.Ordinal))
+                return ModulationMath.ReadParam(_source, "rateHz", 0.5f).ToString("0.00", CultureInfo.InvariantCulture) + " Гц";
+            if (string.Equals(_source.EffectId, ControlNodeCatalog.RandomId, StringComparison.Ordinal))
+                return ModulationMath.ReadParam(_source, "rateHz", 1f).ToString("0.00", CultureInfo.InvariantCulture) + " Гц";
+
+            return string.Empty;
+        }
+    }
+
+    /// <summary>[Query] Window bounds printed beside the two window sliders.</summary>
+    public string WindowText
+        => _edge.RangeMin.ToString("0.00", CultureInfo.InvariantCulture)
+            + "–" + _edge.RangeMax.ToString("0.00", CultureInfo.InvariantCulture);
+
+    /// <summary>[Query] Reachable offset range in target units; null when there is no declaration.</summary>
+    internal (float Min, float Max)? DeltaRange
+        => HasTargetSpan ? ModulationMath.DeltaRange(_edge, _targetMin!.Value, _targetMax!.Value) : null;
+
+    /// <summary>[Command] UI tick: sample the source and append to the scope history.</summary>
+    internal void Tick(double timeSeconds, double bpm, IReadOnlyDictionary<string, float>? portLevels)
+    {
+        if (_edge.Bypass || _source is null)
+        {
+            _currentDelta = 0;
+            ClearScope();
+            return;
+        }
+
+        double sourceValue;
+        double raw01;
+        if (!ModulationMath.TryPeriodicValue(_source, timeSeconds, bpm, out sourceValue, out raw01))
+        {
+            string key = _edge.FromInstanceId + "/" + _edge.FromPortId;
+            if (portLevels is null || !portLevels.TryGetValue(key, out float level))
+            {
+                _currentDelta = 0;
+                ClearScope();
+                return;
+            }
+
+            sourceValue = level;
+            raw01 = Math.Clamp(level, 0f, 1f);
+        }
+
+        float windowed = ModMap.Window((float)sourceValue, _edge.RangeMin, _edge.RangeMax);
+        double signed = ModMap.Signed(ModMap.Apply(_edge.Curve, windowed), _edge.Bipolar);
+        Append(_edge.Bipolar ? (signed + 1.0) * 0.5 : signed, raw01);
+
+        _currentDelta = HasTargetSpan
+            ? ModulationMath.Delta(_edge, (float)sourceValue, _targetMin!.Value, _targetMax!.Value)
+            : 0;
+    }
+
+    private void Append(double routed, double raw)
+    {
+        _routed[_head] = (float)Math.Clamp(routed, 0, 1);
+        _raw[_head] = (float)Math.Clamp(raw, 0, 1);
+        _head = _head + 1 == ScopeCapacity ? 0 : _head + 1;
+        if (_count < ScopeCapacity)
+            _count++;
+
+        float[] routedSamples = new float[_count];
+        float[] rawSamples = new float[_count];
+        int start = _head - _count;
+        if (start < 0)
+            start += ScopeCapacity;
+        for (int i = 0; i < _count; i++)
+        {
+            int index = start + i;
+            if (index >= ScopeCapacity)
+                index -= ScopeCapacity;
+            routedSamples[i] = _routed[index];
+            rawSamples[i] = _raw[index];
+        }
+
+        RoutedSamples = routedSamples;
+        RawSamples = rawSamples;
+    }
+
+    private void ClearScope()
+    {
+        _head = 0;
+        _count = 0;
+        RoutedSamples = null;
+        RawSamples = null;
+    }
+
     private void Update(ControlEdge updated)
     {
         _edge = updated;
@@ -448,13 +615,18 @@ public sealed class ParamViewModel : ObservableObject
     private bool _isLearning;
     private bool _hasBinding;
     private string _learnText = "MIDI";
+    private double _bandLo = double.NaN;
+    private double _bandHi = double.NaN;
+    private double _liveValue = double.NaN;
+    private bool _hasClip;
 
     private ParamViewModel(int nodeSlot, int slot, EffectParam declaration, ParamValue current,
         Action<FrameCommand> send,
         ControlTarget? learnTarget, Action<ControlTarget>? beginLearn, Action? cancelLearn, Func<ControlTarget, bool>? unbind,
         Action<string, ParamValue>? onParamChanged, string[]? customEnumLabels,
         IReadOnlyList<ControlEdge>? incomingControlEdges, Func<string, string>? resolveNodeTitle,
-        Action<ControlEdge>? onControlEdgeChanged, Action<ControlEdge>? onControlEdgeDeleted)
+        Action<ControlEdge>? onControlEdgeChanged, Action<ControlEdge>? onControlEdgeDeleted,
+        IReadOnlyDictionary<string, ControlSourceInfo>? sources = null)
     {
         _send = send;
         _nodeSlot = nodeSlot;
@@ -484,7 +656,8 @@ public sealed class ParamViewModel : ObservableObject
             ? (customEnumLabels is { Length: > 0 } ? customEnumLabels : EnumOptions(declaration))
             : Array.Empty<string>();
 
-        IncomingRoutes = BuildRoutes(declaration.Id, 0, incomingControlEdges, resolveNodeTitle, onControlEdgeChanged, onControlEdgeDeleted);
+        IncomingRoutes = BuildRoutes(declaration.Id, 0, incomingControlEdges, resolveNodeTitle,
+            onControlEdgeChanged, onControlEdgeDeleted, sources, _min, _max);
         Components = CreateComponents(nodeSlot, slot, declaration, current, send, UpdateComponent,
             incomingControlEdges, resolveNodeTitle, onControlEdgeChanged, onControlEdgeDeleted);
     }
@@ -514,6 +687,85 @@ public sealed class ParamViewModel : ObservableObject
     public ObservableCollection<ControlEdgeRouteViewModel> IncomingRoutes { get; }
 
     public bool HasIncomingRoutes => IncomingRoutes.Count > 0;
+
+    /// <summary>[Query] True when at least one incoming cable can move this value.</summary>
+    public bool HasModulation => IncomingRoutes.Count > 0;
+
+    /// <summary>[Query] Lower reachable value of the active routes, in declaration units (NaN when none).</summary>
+    public double BandLo
+    {
+        get => _bandLo;
+        private set
+        {
+            if (SetProperty(ref _bandLo, value))
+                OnPropertyChanged(nameof(ReachText));
+        }
+    }
+
+    /// <summary>[Query] Upper reachable value of the active routes (NaN when none).</summary>
+    public double BandHi
+    {
+        get => _bandHi;
+        private set
+        {
+            if (SetProperty(ref _bandHi, value))
+                OnPropertyChanged(nameof(ReachText));
+        }
+    }
+
+    /// <summary>[Query] Current modulated value (NaN when no route is live).</summary>
+    public double LiveValue
+    {
+        get => _liveValue;
+        private set => SetProperty(ref _liveValue, value);
+    }
+
+    /// <summary>[Query] True when a route asks for more than the declaration allows.</summary>
+    public bool HasClip
+    {
+        get => _hasClip;
+        private set => SetProperty(ref _hasClip, value);
+    }
+
+    /// <summary>[Query] "lo – hi" readout under the slider; empty when no band applies.</summary>
+    public string ReachText => double.IsFinite(_bandLo) && double.IsFinite(_bandHi)
+        ? ParamFormat.Scalar(_bandLo, Step) + " – " + ParamFormat.Scalar(_bandHi, Step)
+        : string.Empty;
+
+    /// <summary>[Command] UI tick: refresh every route and recompute the band, marker and clip flag.</summary>
+    internal void Tick(double timeSeconds, double bpm, IReadOnlyDictionary<string, float>? portLevels)
+    {
+        if (IncomingRoutes.Count == 0)
+        {
+            BandLo = double.NaN;
+            BandHi = double.NaN;
+            LiveValue = double.NaN;
+            HasClip = false;
+            return;
+        }
+
+        List<(float Min, float Max)> ranges = new(IncomingRoutes.Count);
+        double live = _value;
+        bool clip = false;
+        for (int i = 0; i < IncomingRoutes.Count; i++)
+        {
+            ControlEdgeRouteViewModel route = IncomingRoutes[i];
+            route.Tick(timeSeconds, bpm, portLevels);
+            if (route.Bypass || route.DeltaRange is not { } range)
+                continue;
+
+            ranges.Add(range);
+            live += route.CurrentDelta;
+            if (_value + range.Max > _max || _value + range.Min < _min)
+                clip = true;
+        }
+
+        (double lo, double hi) = ModulationMath.Band(_value, _min, _max, ranges);
+        BandLo = lo;
+        BandHi = hi;
+        HasClip = clip;
+        LiveValue = ranges.Count > 0 ? Math.Clamp(live, _min, _max) : double.NaN;
+    }
 
     public bool HasLearn { get; }
 
@@ -644,7 +896,8 @@ public sealed class ParamViewModel : ObservableObject
         IReadOnlyList<ControlEdge>? incomingControlEdges = null,
         Func<string, string>? resolveNodeTitle = null,
         Action<ControlEdge>? onControlEdgeChanged = null,
-        Action<ControlEdge>? onControlEdgeDeleted = null)
+        Action<ControlEdge>? onControlEdgeDeleted = null,
+        IReadOnlyDictionary<string, ControlSourceInfo>? sources = null)
     {
         ArgumentNullException.ThrowIfNull(declaration);
         ArgumentNullException.ThrowIfNull(send);
@@ -654,7 +907,7 @@ public sealed class ParamViewModel : ObservableObject
             : ParamLayout.ToParamValue(declaration.Default);
         return new ParamViewModel(nodeSlot, slot, declaration, current, send,
             learnTarget, beginLearn, cancelLearn, unbind, onParamChanged, customEnumLabels,
-            incomingControlEdges, resolveNodeTitle, onControlEdgeChanged, onControlEdgeDeleted);
+            incomingControlEdges, resolveNodeTitle, onControlEdgeChanged, onControlEdgeDeleted, sources);
     }
 
     public static IReadOnlyList<string> EnumOptions(EffectParam declaration)
@@ -680,7 +933,9 @@ public sealed class ParamViewModel : ObservableObject
 
     private static ObservableCollection<ControlEdgeRouteViewModel> BuildRoutes(
         string paramId, int component, IReadOnlyList<ControlEdge>? edges,
-        Func<string, string>? resolveTitle, Action<ControlEdge>? onChanged, Action<ControlEdge>? onDeleted)
+        Func<string, string>? resolveTitle, Action<ControlEdge>? onChanged, Action<ControlEdge>? onDeleted,
+        IReadOnlyDictionary<string, ControlSourceInfo>? sources = null,
+        float? declaredMin = null, float? declaredMax = null)
     {
         ObservableCollection<ControlEdgeRouteViewModel> list = new();
         if (edges is null || onChanged is null || onDeleted is null)
@@ -694,13 +949,15 @@ public sealed class ParamViewModel : ObservableObject
 
             string src = resolveTitle?.Invoke(edge.FromInstanceId) ?? edge.FromInstanceId;
             string label = $"{src} · {edge.FromPortId}";
+            ControlSourceInfo? source = null;
+            sources?.TryGetValue(edge.FromInstanceId, out source);
             ControlEdgeRouteViewModel? vm = null;
             vm = new ControlEdgeRouteViewModel(edge, label, onChanged, deleted =>
             {
                 if (vm is not null)
                     list.Remove(vm);
                 onDeleted(deleted);
-            });
+            }, source, declaredMin, declaredMax);
             list.Add(vm);
         }
 

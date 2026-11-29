@@ -81,8 +81,12 @@ public sealed class NodeCanvasViewModel : ObservableObject
         get => _params;
         private set
         {
-            if (SetProperty(ref _params, value))
-                OnPropertyChanged(nameof(IsParamsOpen));
+            if (!SetProperty(ref _params, value))
+                return;
+
+            if (value is not null && ControlPortLevels is not null)
+                value.UpdatePortLevels(ControlPortLevels);
+            OnPropertyChanged(nameof(IsParamsOpen));
         }
     }
 
@@ -300,6 +304,14 @@ public sealed class NodeCanvasViewModel : ObservableObject
                 incoming.Add(_graph.ControlEdges[i]);
         }
 
+        Dictionary<string, ControlSourceInfo> sources = new(_graph.Nodes.Count, StringComparer.Ordinal);
+        for (int i = 0; i < _graph.Nodes.Count; i++)
+        {
+            SceneNode source = _graph.Nodes[i];
+            sources[source.InstanceId] = new ControlSourceInfo(source.InstanceId, source.EffectId,
+                source.Params ?? SceneNode.EmptyParams);
+        }
+
         Params = new NodeParamsViewModel(
             node,
             Find(node.EffectId),
@@ -317,7 +329,8 @@ public sealed class NodeCanvasViewModel : ObservableObject
             incoming,
             ResolveNodeTitle,
             UpdateControlEdge,
-            DeleteControlEdge);
+            DeleteControlEdge,
+            sources);
     }
 
     /// <summary>[Command] Opens the parameter popover for one control cable.</summary>
@@ -342,7 +355,8 @@ public sealed class NodeCanvasViewModel : ObservableObject
                     ResolveNodeTitle(candidate.ToInstanceId),
                     CloseParams,
                     UpdateControlEdge,
-                    DeleteControlEdge);
+                    DeleteControlEdge,
+                    SourceInfoOf(candidate.FromInstanceId));
                 return;
             }
         }
@@ -388,7 +402,23 @@ public sealed class NodeCanvasViewModel : ObservableObject
 
     /// <summary>[Command] Updates the per-port telemetry snapshot; ignored while no inspector is open.</summary>
     public void UpdateControlPortLevels(IReadOnlyDictionary<string, float>? levels)
-        => ControlPortLevels = levels;
+    {
+        ControlPortLevels = levels;
+        Params?.UpdatePortLevels(levels);
+    }
+
+    /// <summary>[Query] Snapshot of one graph node for the route preview, or null when it left the graph.</summary>
+    private ControlSourceInfo? SourceInfoOf(string instanceId)
+    {
+        for (int i = 0; i < _graph.Nodes.Count; i++)
+        {
+            SceneNode node = _graph.Nodes[i];
+            if (string.Equals(node.InstanceId, instanceId, StringComparison.Ordinal))
+                return new ControlSourceInfo(node.InstanceId, node.EffectId, node.Params ?? SceneNode.EmptyParams);
+        }
+
+        return null;
+    }
 
     /// <summary>[Command] Creates a new media source node at <paramref name="x"/>,<paramref name="y"/>.</summary>
     public SceneGraph AddSourceNode(string sourceEffectId, double x = double.NaN, double y = double.NaN)
