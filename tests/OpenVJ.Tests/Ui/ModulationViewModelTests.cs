@@ -103,6 +103,32 @@ public sealed class ModulationViewModelTests
     }
 
     [Fact]
+    public void WindowHandlesNeverCross()
+    {
+        ParamViewModel param = Param(0.5f, SineEdge("value", amount: 0.5f), SineSource(rateHz: 1f));
+        ControlEdgeRouteViewModel route = param.IncomingRoutes[0];
+
+        route.RangeMax = 0.2;
+        Assert.Equal(0.0, route.RangeMin, 3);
+        Assert.Equal(0.2, route.RangeMax, 3);
+
+        route.RangeMin = 0.8; // carries the other handle instead of inverting the pair
+        Assert.Equal(0.8, route.RangeMin, 3);
+        Assert.Equal(0.8, route.RangeMax, 3);
+        Assert.Equal("весь сигнал", route.WindowText);
+    }
+
+    [Fact]
+    public void InvertedPresetWindowReadsAsWholeSignal()
+    {
+        ParamViewModel param = Param(0.5f,
+            SineEdge("value", amount: 0.5f, rangeMin: 0.6f, rangeMax: 0.1f),
+            SineSource(rateHz: 1f));
+
+        Assert.Equal("весь сигнал", param.IncomingRoutes[0].WindowText);
+    }
+
+    [Fact]
     public void RoutePastTheTopClips()
     {
         ParamViewModel param = Param(0.9f, SineEdge("value", amount: 0.5f), SineSource(rateHz: 1f));

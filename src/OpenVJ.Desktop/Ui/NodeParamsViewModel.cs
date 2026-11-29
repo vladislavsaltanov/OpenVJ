@@ -408,7 +408,8 @@ public sealed class ControlEdgeRouteViewModel : ObservableObject
             float next = Math.Clamp((float)value, 0f, 1f);
             if (MathF.Abs(next - _edge.RangeMin) < 1e-4f)
                 return;
-            Update(_edge with { RangeMin = next });
+            // The handles never cross: dragging one past the other carries it along.
+            Update(_edge with { RangeMin = next, RangeMax = MathF.Max(next, _edge.RangeMax) });
         }
     }
 
@@ -420,7 +421,7 @@ public sealed class ControlEdgeRouteViewModel : ObservableObject
             float next = Math.Clamp((float)value, 0f, 1f);
             if (MathF.Abs(next - _edge.RangeMax) < 1e-4f)
                 return;
-            Update(_edge with { RangeMax = next });
+            Update(_edge with { RangeMin = MathF.Min(next, _edge.RangeMin), RangeMax = next });
         }
     }
 
@@ -505,10 +506,14 @@ public sealed class ControlEdgeRouteViewModel : ObservableObject
         }
     }
 
-    /// <summary>[Query] Window bounds printed beside the two window sliders.</summary>
-    public string WindowText
-        => _edge.RangeMin.ToString("0.00", CultureInfo.InvariantCulture)
-            + "–" + _edge.RangeMax.ToString("0.00", CultureInfo.InvariantCulture);
+    /// <summary>
+    /// [Query] Window bounds printed beside the two sliders. An inverted or zero-width pair is the engine's
+    /// "no window" pass-through, so it is named instead of printed as "0.58–0.00".
+    /// </summary>
+    public string WindowText => _edge.RangeMax > _edge.RangeMin
+        ? _edge.RangeMin.ToString("0.00", CultureInfo.InvariantCulture)
+            + "–" + _edge.RangeMax.ToString("0.00", CultureInfo.InvariantCulture)
+        : "весь сигнал";
 
     /// <summary>[Query] Reachable offset range in target units; null when there is no declaration.</summary>
     internal (float Min, float Max)? DeltaRange
