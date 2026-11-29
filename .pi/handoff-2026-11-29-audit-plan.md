@@ -1,15 +1,17 @@
 # OpenVJ handoff — audit + plan continuation (2026-11-29)
 
-> **Status update (2026-11-30, platform seams plan COMPLETE):** last code commit `98a3c4c` (+ this docs
-> update), tree clean, **not pushed** (push waits for the owner's explicit confirmation). **P1-04 is done** in
-> `90cdb06`: zero-copy hardware H.264 via a shared D3D11 texture with `IDXGIKeyedMutex` and an MF hardware MFT,
-> CPU readback kept as the explicit fallback. **Platform seams:** all seven tasks are done and verified
-> (`b541472`, `788121a`, `3ee33b5`, `6eb67e3`, `6470ee7`, `dac4e15`, `98a3c4c`) — 558 tests, `OpenVJ.Desktop`
-> is a `net10.0` library, `OpenVJ.Host.Win` is the only executable, core tests run on `net10.0`. The plan
-> `docs/superpowers/plans/2026-11-29-platform-seams.md` carries per-task results, deviations and the Execution
-> log. **Next** (separate plans, not started): the remaining audit part 2 items (spec actualization §5/§9.8,
-> split time model §4.3, inference EP portability §4.4), then the macOS host. Items 3–5 above remain unchanged.
-> Subagents work again after the model switch to DeepSeek V4.1 Flash.
+> **Status update (2026-11-30, platform seams plan COMPLETE + record perf fix):** last code commit `2ce6c54`
+> (this docs update sits on top), tree clean, **not pushed** (push waits for the owner's explicit confirmation).
+> **P1-04 is done** in `90cdb06`: zero-copy hardware H.264 via a shared D3D11 texture with `IDXGIKeyedMutex` and
+> an MF hardware MFT, CPU readback kept as the explicit fallback. **Platform seams:** all seven tasks are done and
+> verified (`b541472`, `788121a`, `3ee33b5`, `6eb67e3`, `6470ee7`, `dac4e15`, `98a3c4c`) — 558 tests,
+> `OpenVJ.Desktop` is a `net10.0` library, `OpenVJ.Host.Win` is the only executable, core tests run on `net10.0`.
+> **Follow-up (`2ce6c54`):** recording held ~75–105 fps because the hardware MFT's `ProcessOutput` blocked ~5.6 ms
+> on the render thread; an ordered MTA submit worker now owns that wait and recording holds 144 fps / 6.9 ms.
+> The plan `docs/superpowers/plans/2026-11-29-platform-seams.md` carries per-task results, deviations and the
+> Execution log. **Next** (separate plans, not started): the remaining audit part 2 items (spec actualization
+> §5/§9.8, split time model §4.3, inference EP portability §4.4), then the macOS host. Items 3–5 above remain
+> unchanged. Subagents work again after the model switch to DeepSeek V4.1 Flash.
 
 Repo: `E:\OtherProjects\OpenVJ`, branch `feat/phase1-mvp`, HEAD `ffd4ad5` at the time this plan was written
 (superseded — see the status block above for the current state). Working tree clean. Not pushed

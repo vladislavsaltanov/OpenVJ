@@ -313,6 +313,12 @@ Gates: build 12 projects / 0 errors; **556/556 tests**; `HardwareEncodeIntegrati
 `frames=239 written=239 failed=0 sinks=240 error=none` (frame and sink counts identical to the pre-change baseline;
 the old `written=0` was the fixed reporting bug); default smoke 144 fps / 6.93 ms / 576 B/frame.
 
+Follow-up performance fix (`2ce6c54`, 2026-11-30): a user report that recording drops below 144 fps was confirmed
+by profiling — the hardware MFT blocked ~5.6 ms per frame inside `ProcessOutput` on the render thread. `Submit` now
+only releases the keyed mutex and enqueues the slot; an ordered MTA submit worker drives the video-processor blit,
+`ProcessInput` and `DrainOutput`. Recording holds 144 fps / 6.9 ms, the offline render and the hardware integration
+test are unchanged.
+
 Note, not a seam change: the hardware offline path still drops coded frames under load — this run's MP4 holds 197
 packets for 239 rendered frames, and the two pre-change runs tonight produced 210/211. That is the open P1-04
 frame-budget follow-up, not behavior this task moved. All steps below are complete.
@@ -674,6 +680,7 @@ git commit -m "test(platform): split core and Windows test projects"
 | 5 | `6470ee7` | build 0 errors; 556/556; default + `OPENVJ_NO_MIDI` smokes 144 fps; 3 s record `finalize=ok` | `IAudioCapture`/`IMidiAdapter` + Windows wrappers; diagnostics read `IsRunning` |
 | 6 | `dac4e15` | build 13 projects / 0 errors; 557/557; host launch/resize/clean-close; record/import/render harnesses | `IPlatformRig` + `WindowsPlatformRig`; Desktop → net10.0 library; `OpenVJ.Host.Win` executable; `IMediaPlayback` removed the MF type from the shell |
 | 7 | `98a3c4c` | Release build 0 errors; 558/558 (243 Windows + 315 core); core-only 315/315 on net10.0 | core tests net10.0; Windows tests moved by grep + helper dependency; Ubuntu core-test job (unverified until CI) |
+| 4b | `2ce6c54` | record 144 fps / 6.9 ms during a 5 s take (was 71–80 fps / 13 ms); offline 239/240 unchanged; HW test 1/1 | `ProcessOutput` blocks ~5.6 ms/frame; an ordered MTA submit worker owns the wait, the render thread only publishes the slot |
 
 Live-smoke commands used on this machine (RTX 3060 Ti):
 
