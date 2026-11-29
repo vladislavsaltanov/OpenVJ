@@ -98,6 +98,8 @@
 
 **Исправление:** отдельный zero-copy hardware encode path через D3D12 video encode/NVENC либо shared D3D11 texture с `IDXGIKeyedMutex`; текущий CPU path оставить как явный fallback.
 
+**Статус:** исправлено в `90cdb06` (см. §12): аппаратный H.264 MFT + shared-текстуры с keyed mutex, CPU-readback остался fallback'ом.
+
 ### P2-05 — Offline mask не синхронна
 
 **Доказательство:**
@@ -278,7 +280,7 @@ Passed: 491, Failed: 0, Skipped: 0. (447 ms)
 7. **P2:** скрыть `NativeHandle` из plugin-facing API до появления plugin loader; поправить `IsValid`.
 8. **P2:** актуализировать `AGENTS.md` (`OpenVJ.scene/3`, Windows D3D12/D3D11on12 stack, control graph), `.pi` handoff и `docs/spec-v2.2.md` (§11.3 `scene/2`, §4/§18 SkiaSharp 3.x/GRContext).
 9. **P2:** обновить .NET 10 SDK/runtime pack (ILCompiler 10.0.11, GHSA-p3jp-9v83-76w9) перед NativeAOT-публикацией.
-10. **P1-04, перед релизом записи:** zero-copy hardware encode (D3D12 video/NVENC) и замерить стоимость readback на целевом железе; CPU-путь оставить fallback'ом.
+10. **P1-04 (сделано, `90cdb06`):** zero-copy hardware encode через аппаратный H.264 MFT и shared-текстуры с keyed mutex; CPU-путь остался fallback'ом. Readback-стоимость больше не входит в record path по умолчанию; на целевом железе замерять остаточную стоимость аппаратного энкода.
 11. **Далее:** macOS, Android, VCam.
 
 ## 10. Verification
@@ -295,7 +297,7 @@ dotnet test OpenVJ.sln -c Release --no-build --nologo
 
 ## 11. Остаточный риск
 
-Аудит статический. Live GPU paths, реальные устройства и macOS не запускались. Поэтому performance, hardware compatibility и CMIO/VideoToolbox поведение остаются неподтверждёнными до отдельных integration runs. Верификация 2026-11-29 добавила только полную пересборку и повторный прогон тестов (491/491) — frame-budget P1-04 по-прежнему не измерен.
+Аудит статический. Live GPU paths, реальные устройства и macOS не запускались. Поэтому performance, hardware compatibility и CMIO/VideoToolbox поведение остаются неподтверждёнными до отдельных integration runs. Верификация 2026-11-29 добавила только полную пересборку и повторный прогон тестов (491/491). Исправление P1-04 (`90cdb06`) убирает readback из record path по умолчанию и проверено live; стоимость аппаратного энкода и frame budget записи на целевом железе ещё подлежат отдельному замеру.
 
 ## 12. Статус исправлений (2026-11-29, ветка `feat/phase1-mvp`)
 
@@ -310,11 +312,12 @@ dotnet test OpenVJ.sln -c Release --no-build --nologo
 | P2-06 | `133e122` | `ViewportSession` строится вне UI-потока; статус `initializing/ready/failed`; render thread стартует после готовности platform rig. |
 | P2-07 | `0d7a9d7` | `GpuTextureRef` больше не содержит `NativeHandle`; указатель живёт в engine-side `VideoFrame`; arch-тест запрещает `IntPtr`/`UIntPtr` в публичном контракте. |
 | P2-08 | `4748258` | Known-pack override: ILCompiler и NativeAOT runtime pack 10.0.14 (GHSA-p3jp-9v83-76w9), `NU1903` исчез; убрать после перехода на SDK 10.0.403+. |
+| P1-04 | `90cdb06` | Zero-copy hardware H.264: `H264HardwareEncoder` создаёт нативный D3D11-девайс на адаптере рендера, кольцо из 8 keyed-mutex BGRA-текстур, конвертирует их в NV12 аппаратным VideoProcessor и кормит аппаратный H.264 MFT через `IMFDXGIBuffer`; Annex B муксится SinkWriter'ом поверх `MFCreateMPEG4MediaSink`. `ICodecAPI` задаёт VBR на запрошенный битрейт (CBR давал 38 Mbps при типе 12 Mbps; VBR — 11.4–13.5 Mbps). CPU-readback `MfH264SinkWriter` остался явным fallback'ом. Live: 1166x758, 536/536 кадров, 5.02 s MP4, 0 ошибок, `finalize=ok`; integration test `OPENVJ_HW_ENCODE_TEST=1` — 120/120 кадров; Debug и Release 552/552. |
 | §5 docs | — | `AGENTS.md` приведён к фактическому состоянию (Windows MVP, SkiaSharp 4.157/D3D12, scene/3, control graph). |
 
-Остаются открытыми: P1-04 (zero-copy hardware encode — отдельная фаза), §4.1–§4.5
-(platform seams и macOS-порт), актуализация `docs/spec-v2.2.md` (scene/3 и modular
-control graph требуют отдельного решения о том, как описывать engine-раздел).
+Остаются открытыми: §4.1–§4.5 (platform seams и macOS-порт), актуализация
+`docs/spec-v2.2.md` (scene/3 и modular control graph требуют отдельного решения
+о том, как описывать engine-раздел).
 
 Проверка после исправлений: `dotnet build OpenVJ.sln` — 0 ошибок, 0 `NU1903`;
 `dotnet test OpenVJ.sln` — 496 passed, 0 failed. Живой smoke-запуск (20 s,
