@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -11,6 +10,7 @@ using OpenVJ.Core.Presets;
 using OpenVJ.Core.Scene;
 using OpenVJ.Desktop.Rendering;
 using OpenVJ.Desktop.Ui;
+using OpenVJ.Platform.Contract;
 
 namespace OpenVJ.Desktop;
 
@@ -21,29 +21,19 @@ namespace OpenVJ.Desktop;
 /// </summary>
 public sealed partial class MainWindow : Window
 {
-    private const uint WmPowerBroadcast = 0x0218;
-    private const uint WmWtsSessionChange = 0x02B1;
-    private const int PbtPowerSettingChange = 0x8013;
-    private const int WtsSessionLock = 7;
-    private const int WtsSessionUnlock = 8;
-    private const uint NotifyForThisSession = 0;
-    private const uint DeviceNotifyWindowHandle = 0;
-    private static readonly Guid GuidConsoleDisplayState = new("6FE69556-704A-47A0-8F24-C28D936FDA47");
-
+    private readonly IPlatformRigFactory _factory;
     private readonly ShellViewModel _shell = new();
     private ViewportSession? _session;
     private InspectorWindow? _inspector;
-    private Win32Properties.CustomWndProcHookCallback? _wndProcHook;
-    private nint _hookHwnd;
-    private nint _powerNotifyHandle;
-    private bool _wtsRegistered;
+    private IDisplayStateMonitor? _displayMonitor;
     private bool _isMinimized;
-    private bool _isSessionLocked;
-    private bool _isDisplayOff;
     private bool _displaySuspended;
 
-    public MainWindow()
+    public MainWindow(IPlatformRigFactory factory)
     {
+        ArgumentNullException.ThrowIfNull(factory);
+        _factory = factory;
+
         InitializeComponent();
         DataContext = _shell;
 
@@ -97,7 +87,19 @@ public sealed partial class MainWindow : Window
             // Camera/MF startup, ONNX session creation and the MIDI/WASAPI opens can take seconds. The rig is
             // built off the UI thread (spec §11.5: a frozen UI is a bug) and the render thread starts only once
             // every platform piece it reads is ready.
-            session = await Task.Run(() => new ViewportSession(childHwnd, width, height, OnMetrics));
+            session = await Task.Run(() =>
+            {
+                IPlatformRig rig = _factory.Create(childHwnd, width, height);
+                try
+                {
+                    return new ViewportSession(rig, OnMetrics);
+                }
+                catch
+                {
+                    rig.Dispose(); // the session never took ownership
+                    throw;
+                }
+            });
         }
         catch (Exception exception)
         {
@@ -631,13 +633,35 @@ public sealed partial class MainWindow : Window
         return line;
     }
 
+    /// <summary>
+    /// [Command] Host hook: installs the platform display-state monitor. The window combines its suspended state
+    /// with <see cref="WindowState.Minimized"/> and pauses the session when either is active.
+    /// </summary>
+    public void AttachDisplayMonitor(IDisplayStateMonitor monitor)
+    {
+        ArgumentNullException.ThrowIfNull(monitor);
+        _displayMonitor?.Dispose();
+        _displayMonitor = monitor;
+        monitor.Changed += UpdateDisplaySuspended;
+
+        nint hwnd = TryGetPlatformHandle()?.Handle ?? 0;
+        if (hwnd != 0)
+            monitor.Attach(hwnd);
+        UpdateDisplaySuspended();
+    }
+
     // Teardown order: stop and join the render thread, release backend, then the swapchain, and only then
     // does Avalonia destroy the child HWND (DestroyNativeControlCore).
     private void OnClosing(object? sender, WindowClosingEventArgs e)
     {
         _inspector?.AllowClose(); // the owned tool window must not cancel the app's shutdown
         _inspector?.Close();      // a hidden tool window must not outlive the main window
-        UnregisterDisplayHooks();
+        if (_displayMonitor is { } monitor)
+        {
+            monitor.Changed -= UpdateDisplaySuspended;
+            monitor.Dispose();
+            _displayMonitor = null;
+        }
         Volatile.Write(ref _displaySuspended, true);
 
         ViewportSession? session = _session;
@@ -648,18 +672,10 @@ public sealed partial class MainWindow : Window
     private void OnWindowOpened(object? sender, EventArgs e)
     {
         _isMinimized = WindowState == WindowState.Minimized;
-        UpdateDisplaySuspended();
-
         nint hwnd = TryGetPlatformHandle()?.Handle ?? 0;
-        if (hwnd == 0 || _wndProcHook is not null)
-            return;
-
-        _hookHwnd = hwnd;
-        _wndProcHook = WndProcHook;
-        Win32Properties.AddWndProcHookCallback(this, _wndProcHook);
-        _wtsRegistered = WTSRegisterSessionNotification(hwnd, NotifyForThisSession);
-        Guid displayGuid = GuidConsoleDisplayState;
-        _powerNotifyHandle = RegisterPowerSettingNotification(hwnd, in displayGuid, DeviceNotifyWindowHandle);
+        if (hwnd != 0)
+            _displayMonitor?.Attach(hwnd);
+        UpdateDisplaySuspended();
     }
 
     private void OnWindowPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
@@ -671,72 +687,10 @@ public sealed partial class MainWindow : Window
         UpdateDisplaySuspended();
     }
 
-    private nint WndProcHook(nint hWnd, uint msg, nint wParam, nint lParam, ref bool handled)
-    {
-        if (msg == WmWtsSessionChange)
-        {
-            int state = unchecked((int)wParam);
-            if (state == WtsSessionLock)
-                _isSessionLocked = true;
-            else if (state == WtsSessionUnlock)
-                _isSessionLocked = false;
-            UpdateDisplaySuspended();
-        }
-        else if (msg == WmPowerBroadcast && unchecked((int)wParam) == PbtPowerSettingChange && lParam != 0)
-        {
-            // POWERBROADCAST_SETTING: GUID (16B) + DWORD DataLength (4B) + DWORD Data at offset 20.
-            Guid setting = Marshal.PtrToStructure<Guid>(lParam);
-            int length = Marshal.ReadInt32(lParam, 16);
-            if (setting == GuidConsoleDisplayState && length >= 4)
-            {
-                int displayState = Marshal.ReadInt32(lParam, 20);
-                _isDisplayOff = displayState == 0;
-                UpdateDisplaySuspended();
-            }
-        }
-
-        return 0;
-    }
-
     private void UpdateDisplaySuspended()
     {
-        bool suspended = _isMinimized || _isSessionLocked || _isDisplayOff;
+        bool suspended = _isMinimized || (_displayMonitor?.IsSuspended ?? false);
         Volatile.Write(ref _displaySuspended, suspended);
         _session?.SetDisplaySuspended(suspended);
     }
-
-    private void UnregisterDisplayHooks()
-    {
-        if (_wndProcHook is not null)
-        {
-            Win32Properties.RemoveWndProcHookCallback(this, _wndProcHook);
-            _wndProcHook = null;
-        }
-
-        if (_powerNotifyHandle != 0)
-        {
-            UnregisterPowerSettingNotification(_powerNotifyHandle);
-            _powerNotifyHandle = 0;
-        }
-
-        if (_wtsRegistered && _hookHwnd != 0)
-        {
-            WTSUnRegisterSessionNotification(_hookHwnd);
-            _wtsRegistered = false;
-        }
-
-        _hookHwnd = 0;
-    }
-
-    [DllImport("wtsapi32.dll", SetLastError = true)]
-    private static extern bool WTSRegisterSessionNotification(nint hWnd, uint dwFlags);
-
-    [DllImport("wtsapi32.dll", SetLastError = true)]
-    private static extern bool WTSUnRegisterSessionNotification(nint hWnd);
-
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern nint RegisterPowerSettingNotification(nint hRecipient, in Guid powerSettingGuid, uint flags);
-
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern bool UnregisterPowerSettingNotification(nint handle);
 }

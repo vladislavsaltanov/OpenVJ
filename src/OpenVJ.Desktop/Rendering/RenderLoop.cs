@@ -4,7 +4,6 @@ using OpenVJ.Core.Capture;
 using OpenVJ.Core.Inference;
 using OpenVJ.Core.Scene;
 using OpenVJ.Platform.Contract;
-using OpenVJ.Platform.Win.Decode;
 using OpenVJ.Plugin.Contract;
 
 namespace OpenVJ.Desktop.Rendering;
@@ -846,7 +845,7 @@ internal sealed class RenderLoop : IDisposable
         }
 
         // Re-blit paused video frames cleanly at the new aspect ratio instead of holding a startup 1x1 or stretched frame.
-        if (_fileSource is OpenVJ.Platform.Win.Decode.MfVideoFileSource pausedFile && pausedFile.IsPaused)
+        if (_fileSource is IMediaPlayback { IsPaused: true } pausedFile)
             pausedFile.SeekSeconds(pausedFile.PositionSeconds);
 
         _hasInput = hadInput;
@@ -1089,7 +1088,7 @@ internal sealed class RenderLoop : IDisposable
                 portLevels = new Dictionary<string, float>(buffer, StringComparer.Ordinal);
         }
 
-        MfVideoFileSource? video = _fileSource as MfVideoFileSource;
+        IMediaPlayback? video = _fileSource as IMediaPlayback;
         FrameMetrics metrics = new(
             frames / elapsedSeconds,
             _ringCount == 0 ? 0 : totalMs / _ringCount,

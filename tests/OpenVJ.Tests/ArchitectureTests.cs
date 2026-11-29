@@ -73,6 +73,25 @@ public sealed class ArchitectureTests
     }
 
     /// <summary>
+    /// Platform seams (plan Task 6): the shared shell is a net10.0 library that receives an
+    /// <see cref="IPlatformRigFactory"/>; it must not link the Windows platform, the inference runtime, or any
+    /// renderer package, so the same assembly can run under a macOS host.
+    /// </summary>
+    [Fact]
+    public void Desktop_ReferencesNoPlatformWinOrInference()
+    {
+        string[] forbidden = Assembly.Load(new AssemblyName("OpenVJ.Desktop")).GetReferencedAssemblies()
+            .Select(reference => reference.Name ?? string.Empty)
+            .Where(name => name.StartsWith("OpenVJ.Platform.Win", StringComparison.Ordinal)
+                || name.StartsWith("OpenVJ.Inference", StringComparison.Ordinal)
+                || name.StartsWith("Vortice", StringComparison.Ordinal)
+                || name.StartsWith("SkiaSharp", StringComparison.Ordinal))
+            .ToArray();
+
+        Assert.Empty(forbidden);
+    }
+
+    /// <summary>
     /// Spec §5.3: plugin-facing refs are opaque. A raw pointer in the contract would let a plugin bypass the
     /// backend's slot table (and crash a Metal/D3D port), so no public member may carry one.
     /// </summary>

@@ -28,6 +28,8 @@
     <!-- RenderFrameContext implements IDeckHistoryPort and maps DeckSlot -> Deck for the backend. -->
     <ProjectReference Include="..\OpenVJ.Control\OpenVJ.Control.csproj" />
     <ProjectReference Include="..\OpenVJ.Core\OpenVJ.Core.csproj" />
+    <!-- WindowsPlatformRig.CreateMaskSource builds the ORT mask service behind IMaskSource. -->
+    <ProjectReference Include="..\OpenVJ.Inference\OpenVJ.Inference.csproj" />
     <ProjectReference Include="..\OpenVJ.Platform.Contract\OpenVJ.Platform.Contract.csproj" />
     <ProjectReference Include="..\OpenVJ.Plugin.Contract\OpenVJ.Plugin.Contract.csproj" />
   </ItemGroup>

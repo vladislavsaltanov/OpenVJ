@@ -1,4 +1,3 @@
-using OpenVJ.Audio;
 using OpenVJ.Core.Capture;
 
 namespace OpenVJ.Platform.Contract;
@@ -19,16 +18,4 @@ public interface ICaptureRig : IAsyncDisposable
 
     /// <summary>Probes the native frame size of a file; false for a missing or unreadable path, never throws.</summary>
     bool TryProbeFileSize(string path, out int width, out int height);
-
-    /// <summary>
-    /// Creates an encoder that draws its second pass through <paramref name="backend"/>. The rig supplies the same
-    /// 11on12 device its frame pool uses, so the encoder surface stays in the one GPU universe (spec §5.2).
-    /// </summary>
-    IVideoEncoder CreateVideoEncoder(IEngineRenderBackend backend);
-
-    /// <summary>Creates the loopback capture that feeds <paramref name="analyzer"/>; start it separately.</summary>
-    IAudioCapture CreateAudioCapture(SpectrumAnalyzer analyzer);
-
-    /// <summary>Creates the platform MIDI input; it opens on construction and degrades to a silent input.</summary>
-    IMidiAdapter CreateMidiAdapter();
 }

@@ -1,16 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0-windows</TargetFramework>
-    <OutputType>WinExe</OutputType>
+    <!-- Shared shell (platform-seams Task 6): platform-neutral; the Windows host supplies IPlatformRigFactory. -->
+    <TargetFramework>net10.0</TargetFramework>
     <RootNamespace>OpenVJ.Desktop</RootNamespace>
-    <!-- requiredOS manifest: without it the Win32 NativeControlHost child window creation fails -->
-    <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
 
   <!--
-    Imperative shell UI only: the D3D12/Skia renderer and its packages live in OpenVJ.Platform.Win
-    (platform-seams Task 2). ViewportSession still constructs the concrete types until Task 6 injects IPlatformRig.
+    Imperative shell UI only: Avalonia stays here, the renderer/capture/encoder stack lives in OpenVJ.Platform.Win
+    behind OpenVJ.Platform.Contract. OpenVJ.Host.Win owns the executable, the app manifest and the Win32 hooks.
   -->
   <ItemGroup>
     <PackageReference Include="Avalonia" Version="12.0.5" />
@@ -20,23 +18,14 @@
 
   <ItemGroup>
     <ProjectReference Include="..\OpenVJ.Plugin.Contract\OpenVJ.Plugin.Contract.csproj" />
-    <!-- Platform seams: the loop and scene adapters name IRenderHost/IEngineRenderBackend, not the D3D12 types. -->
+    <!-- Platform seams: the loop and scene adapters name IRenderHost/IEngineRenderBackend/IVideoEncoder. -->
     <ProjectReference Include="..\OpenVJ.Platform.Contract\OpenVJ.Platform.Contract.csproj" />
     <ProjectReference Include="..\OpenVJ.Core\OpenVJ.Core.csproj" />
     <ProjectReference Include="..\OpenVJ.Effects\OpenVJ.Effects.csproj" />
     <!-- Spec §2.3.5: UI edits travel as FrameCommand structs through the control queue, not as engine calls. -->
     <ProjectReference Include="..\OpenVJ.Control\OpenVJ.Control.csproj" />
-    <!-- Step-3 §3: the capture rig (D3D11On12 bridge + sources) is the platform seam the viewport wires up. -->
-    <ProjectReference Include="..\OpenVJ.Platform.Win\OpenVJ.Platform.Win.csproj" />
-    <!-- Step-4 §3: the ORT mask service behind IMaskSource (OpenVJ.Core.Inference). -->
-    <ProjectReference Include="..\OpenVJ.Inference\OpenVJ.Inference.csproj" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <!-- Spec §8.2: the stand-in segmentation model ships as a declarative resource next to the exe. -->
-    <Content Include="..\..\models\segmentation_standin.onnx"
-             Link="models\segmentation_standin.onnx"
-             CopyToOutputDirectory="PreserveNewest" />
+    <!-- Spec §13: the spectrum analyzer the rig's audio capture fills. -->
+    <ProjectReference Include="..\OpenVJ.Audio\OpenVJ.Audio.csproj" />
   </ItemGroup>
 
 </Project>

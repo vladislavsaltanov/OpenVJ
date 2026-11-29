@@ -9,12 +9,8 @@ using OpenVJ.Core.Inference;
 using OpenVJ.Core.Modulation;
 using OpenVJ.Core.Scene;
 using OpenVJ.Effects;
-using OpenVJ.Inference;
 using OpenVJ.Audio;
 using OpenVJ.Platform.Contract;
-using OpenVJ.Platform.Win.Capture;
-using OpenVJ.Platform.Win.Decode;
-using OpenVJ.Platform.Win.Rendering;
 using OpenVJ.Plugin.Contract;
 
 namespace OpenVJ.Desktop.Rendering;
@@ -25,13 +21,13 @@ namespace OpenVJ.Desktop.Rendering;
 /// </summary>
 internal sealed class ViewportSession : IDisposable
 {
-    private const string MaskModelPath = "models/segmentation_standin.onnx";
     private const int RenderProgressIntervalMilliseconds = 250;
 
-    private readonly D3D12Swapchain _swapchain;
-    private readonly SkiaRenderBackend _backend;
+    private readonly IPlatformRig _rig;
+    private readonly IRenderHost _host;
+    private readonly IEngineRenderBackend _backend;
     private readonly ICaptureRig _capture;
-    // Mask bus: started here, consumed by the render loop; null when ORT or the model is unavailable.
+    // Mask bus: created through the rig, consumed by the render loop; null when ORT or the model is unavailable.
     private readonly IMaskSource? _mask;
     private readonly SceneRenderer _scene;
     private readonly SpectrumAnalyzer _analyzer;
@@ -41,7 +37,8 @@ internal sealed class ViewportSession : IDisposable
     private readonly object _recordGate = new();
     private readonly IAudioCapture _audio;
     private IVideoEncoder? _encoder;
-    private MfVideoFileSource? _fileSource;
+    private IVideoSource? _fileSource;
+    private IMediaPlayback? _playback;
     private string? _filePath;
     private long _sinkCalls;
     private volatile bool _offlineArmed;
@@ -51,18 +48,18 @@ internal sealed class ViewportSession : IDisposable
     private string _lastRecordingSummary = string.Empty;
     private bool _disposed;
 
-    public ViewportSession(nint childHwnd, int width, int height, Action<FrameMetrics> onMetrics)
+    public ViewportSession(IPlatformRig rig, Action<FrameMetrics> onMetrics)
     {
+        ArgumentNullException.ThrowIfNull(rig);
         ArgumentNullException.ThrowIfNull(onMetrics);
 
-        _swapchain = new D3D12Swapchain(childHwnd, width, height);
-        _backend = new SkiaRenderBackend(_swapchain);
-
-        // One device universe (spec §1): the capture rig owns the 11On12 bridge over the same D3D12
-        // adapter/device/queue Skia renders with, so a captured frame never crosses the CPU.
-        WindowsCaptureRig capture = new(_swapchain.AdapterPointer, _swapchain.DevicePointer, _swapchain.QueuePointer);
-        _capture = capture;
-        _mask = StartMaskSource();
+        // The composition root owns the swapchain/backend/capture rig over one GPU universe (spec §1); the session
+        // only drives them and disposes the rig last.
+        _rig = rig;
+        _host = rig.Host;
+        _backend = rig.Backend;
+        _capture = rig.Capture;
+        _mask = rig.CreateMaskSource();
 
         IEffectHost host = new EffectHost(_backend);
 
@@ -83,14 +80,14 @@ internal sealed class ViewportSession : IDisposable
 
         // MIDI in (spec §12.5): WinMM carries Note/CC/PC byte-identically to MIDI 2.0 for this model. A machine
         // without a controller, or a driver that refuses to open, leaves the MIDI sources silent.
-        _midi = Environment.GetEnvironmentVariable("OPENVJ_NO_MIDI") is null ? _capture.CreateMidiAdapter() : null;
+        _midi = Environment.GetEnvironmentVariable("OPENVJ_NO_MIDI") is null ? _rig.CreateMidiAdapter() : null;
         _scene.SetModulationInput(_midi is { IsRunning: true }
             ? new CompositeModulationInput(audioInput, _midiInput)
             : audioInput);
-        _audio = _capture.CreateAudioCapture(_analyzer);
+        _audio = _rig.CreateAudioCapture(_analyzer);
         _audio.Start();
 
-        _loop = new RenderLoop(_swapchain, _backend, onMetrics, _capture.Source, _mask,
+        _loop = new RenderLoop(_host, _backend, onMetrics, _capture.Source, _mask,
             _scene, Commands, _analyzer, _midi?.Input, _midiInput, _controlRouter,
             kind => MidiShellAction?.Invoke(kind));
 
@@ -112,7 +109,7 @@ internal sealed class ViewportSession : IDisposable
                 {
                     // The harness starts with the app, so it waits for the first layout: the viewport is 1x1 until
                     // Avalonia measures it, and a recording of a 1x1 surface is not a test of anything.
-                    for (int attempt = 0; attempt < 60 && _swapchain.Width < 16; attempt++)
+                    for (int attempt = 0; attempt < 60 && _host.Width < 16; attempt++)
                         await Task.Delay(50).ConfigureAwait(false);
 
                     string path = StartRecording();
@@ -162,7 +159,7 @@ internal sealed class ViewportSession : IDisposable
             {
                 try
                 {
-                    for (int attempt = 0; attempt < 60 && _swapchain.Width < 16; attempt++)
+                    for (int attempt = 0; attempt < 60 && _host.Width < 16; attempt++)
                         await Task.Delay(50).ConfigureAwait(false);
 
                     // The decoder is created inside the render, already in offline mode, and travels with the pass; the
@@ -289,7 +286,7 @@ internal sealed class ViewportSession : IDisposable
 
         string target = path ?? DefaultRecordingPath();
         // The viewport is 1x1 until Avalonia lays it out; encoding that would either fail in MF or record a speck.
-        if (_swapchain.Width < 16 || _swapchain.Height < 16)
+        if (_host.Width < 16 || _host.Height < 16)
             throw new InvalidOperationException("Виджет ещё не разложен: запись можно начать после первого кадра.");
         if (!offlineTimestamps && _loop.Paused)
             throw new InvalidOperationException("Снимите рендер с паузы перед началом записи.");
@@ -307,7 +304,7 @@ internal sealed class ViewportSession : IDisposable
             throw new InvalidOperationException("Выход ещё не готов: запись можно начать после первого кадра.");
         int nominalFps = fps > 0 ? fps : _loop.OutputFps > 0 ? _loop.OutputFps : 60;
 
-        IVideoEncoder encoder = _capture.CreateVideoEncoder(_backend);
+        IVideoEncoder encoder = _rig.CreateVideoEncoder();
         try
         {
             encoder.Start(target, width, height, nominalFps);
@@ -399,14 +396,14 @@ internal sealed class ViewportSession : IDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
         // Interactive imports open paused on frame 0 so the user explicitly starts playback from the timeline.
-        // The rig returns the platform decoder; the file controls below need its pause/seek surface.
-        MfVideoFileSource source =
-            (MfVideoFileSource)_capture.CreateFileSource(path, offline, startPaused: !offline);
+        // The rig returns the platform decoder; the file controls below use its neutral playback surface.
+        IVideoSource source = _capture.CreateFileSource(path, offline, startPaused: !offline);
         if (offline)
             source.SetOffline(true);
 
         _loop.SetFileSource(source, SceneRenderer.FileSourceId(path));
         _fileSource = source;
+        _playback = source as IMediaPlayback;
         _filePath = path;
     }
 
@@ -423,7 +420,7 @@ internal sealed class ViewportSession : IDisposable
         string? outputPath = null, Action<string>? onProgress = null, string? sourcePath = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (_swapchain.Width < 16 || _swapchain.Height < 16)
+        if (_host.Width < 16 || _host.Height < 16)
             throw new InvalidOperationException("Виджет ещё не разложен: рендер можно начать после первого кадра.");
 
         string path = sourcePath ?? _filePath
@@ -431,7 +428,7 @@ internal sealed class ViewportSession : IDisposable
 
         // A render reads the file once from its first frame, so it gets its own reader in the deterministic pull.
         // SetCurrentPosition fails on an advanced-processing reader (measured E_INVALIDARG): a new reader is the rewind.
-        MfVideoFileSource fresh = (MfVideoFileSource)_capture.CreateFileSource(path, offline: true, startPaused: false);
+        IVideoSource fresh = _capture.CreateFileSource(path, offline: true, startPaused: false);
         int fps = (int)Math.Round(fresh.Info.Fps > 0 ? fresh.Info.Fps : 30);
         string target = outputPath ?? DefaultRenderPath(path);
 
@@ -442,6 +439,7 @@ internal sealed class ViewportSession : IDisposable
             _offlineArmed = true;
             _loop.BeginOfflinePass(fps, fresh, SceneRenderer.FileSourceId(path));
             _fileSource = fresh;
+            _playback = fresh as IMediaPlayback;
             _filePath = path;
         }
         catch
@@ -497,34 +495,35 @@ internal sealed class ViewportSession : IDisposable
     {
         _loop.CloseFile();
         _fileSource = null;
+        _playback = null;
         _filePath = null;
     }
 
     /// <summary>[Query] True when an open video file decoder is currently paused.</summary>
-    public bool IsFilePaused => _fileSource?.IsPaused ?? false;
+    public bool IsFilePaused => _playback?.IsPaused ?? false;
 
     /// <summary>[Command] Toggles pause/resume on the active video file decoder without freezing the GPU loop.</summary>
     public bool ToggleFilePause()
     {
-        if (_fileSource is not { } file)
+        if (_playback is not { } playback)
             return false;
 
-        bool next = !file.IsPaused;
-        file.SetPaused(next);
+        bool next = !playback.IsPaused;
+        playback.SetPaused(next);
         return next;
     }
 
     /// <summary>[Command] Seeks the active video file decoder to <paramref name="seconds"/>.</summary>
-    public void SeekFile(double seconds) => _fileSource?.SeekSeconds(seconds);
+    public void SeekFile(double seconds) => _playback?.SeekSeconds(seconds);
 
     /// <summary>[Command] Restarts the active video file from frame zero and resumes playback.</summary>
     public void RestartFile()
     {
-        if (_fileSource is not { } file)
+        if (_playback is not { } playback)
             return;
 
-        file.SetPaused(false);
-        file.SeekSeconds(0);
+        playback.SetPaused(false);
+        playback.SeekSeconds(0);
     }
 
     /// <summary>[Command] Hands a new scene to the render thread (a palette insertion), applied between frames.</summary>
@@ -564,14 +563,11 @@ internal sealed class ViewportSession : IDisposable
         _audio.Dispose();
         // Instances only reference shaders the backend owns: drop them before the backend tears its cache down.
         _scene.Dispose();
-        // The rig stops the source and unwraps every 11on12 resource; the loop already released its plane wraps,
-        // so no Skia object points at a bridge texture when they go.
-        DisposeDetached(_capture.DisposeAsync(), "capture");
         if (_mask is not null)
             DisposeDetached(_mask.DisposeAsync(), "mask");
-
-        _backend.Dispose();
-        _swapchain.Dispose();
+        // The rig stops the source, unwraps every 11on12 resource, then drops the backend and the swapchain; the
+        // loop already released its plane wraps, so no Skia object points at a bridge texture when they go.
+        _rig.Dispose();
     }
 
     // Source lifecycle runs on the pool: Media Foundation blocks and may await inside StartAsync/DisposeAsync,
@@ -588,31 +584,6 @@ internal sealed class ViewportSession : IDisposable
         catch (Exception exception)
         {
             Trace.WriteLine($"[{label}] teardown failed: {exception.Message}");
-        }
-    }
-
-    /// <summary>
-    /// [Command] Opens the mask bus (spec §3): ORT resolves its EP, loads the stand-in model and starts an MTA
-    /// worker. Any failure degrades to no mask source — the viewport keeps rendering with the white stand-in.
-    /// </summary>
-    private static IMaskSource? StartMaskSource()
-    {
-        string modelPath = Path.Combine(AppContext.BaseDirectory, MaskModelPath);
-        OrtMaskSource? source = null;
-        try
-        {
-            source = new OrtMaskSource(modelPath);
-            RunDetached(() => source.StartAsync(CancellationToken.None));
-            return source;
-        }
-        catch (Exception exception)
-        {
-            // ponytail: ORT failures surface as a family (DllNotFound, BadImageFormat, session init), so the
-            // tolerant path catches the base type: degrade-never-fail (invariant 8) beats a dead viewport.
-            Trace.WriteLine($"[mask] unavailable from {modelPath}: {exception.Message}");
-            if (source is not null)
-                DisposeDetached(source.DisposeAsync(), "mask");
-            return null;
         }
     }
 }

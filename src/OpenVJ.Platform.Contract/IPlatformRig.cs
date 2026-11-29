@@ -1,0 +1,30 @@
+using OpenVJ.Audio;
+using OpenVJ.Core.Inference;
+
+namespace OpenVJ.Platform.Contract;
+
+/// <summary>
+/// Platform composition root for one native viewport: owns the render host, the engine backend and the capture rig
+/// over a single GPU, and creates the per-take and per-device services the shell asks for. The desktop shell names
+/// this interface only, so a macOS host can supply the same seams without the Windows stack.
+/// </summary>
+public interface IPlatformRig : IDisposable
+{
+    IRenderHost Host { get; }
+
+    IEngineRenderBackend Backend { get; }
+
+    ICaptureRig Capture { get; }
+
+    /// <summary>Creates the record path for one take.</summary>
+    IVideoEncoder CreateVideoEncoder();
+
+    /// <summary>Creates the loopback capture that feeds <paramref name="analyzer"/>; start it separately.</summary>
+    IAudioCapture CreateAudioCapture(SpectrumAnalyzer analyzer);
+
+    /// <summary>Creates the platform MIDI input; it opens on construction and degrades to a silent input.</summary>
+    IMidiAdapter CreateMidiAdapter();
+
+    /// <summary>Creates and starts the mask bus, or null when the model or the inference runtime is unavailable.</summary>
+    IMaskSource? CreateMaskSource();
+}

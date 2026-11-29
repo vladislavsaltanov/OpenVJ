@@ -63,7 +63,7 @@ Active once `OpenVJ.sln` exists (Phase 0 scaffolding):
 - Build solution: `dotnet build OpenVJ.sln`
 - All tests: `dotnet test`
 - Single test: `dotnet test tests/<TestProject> --filter "FullyQualifiedName~<Name>"`
-- Run app: `dotnet run --project src/OpenVJ.Desktop`
+- Run app: `dotnet run --project src/OpenVJ.Host.Win`
 - NativeAOT vcam: `dotnet publish src/OpenVJ.VCam.Win -c Release`
 
 ## Invariants (spec-backed, non-negotiable)

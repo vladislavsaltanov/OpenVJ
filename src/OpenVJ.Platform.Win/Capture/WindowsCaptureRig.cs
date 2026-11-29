@@ -1,11 +1,8 @@
 using System.Diagnostics;
-using OpenVJ.Audio;
 using OpenVJ.Core.Capture;
 using OpenVJ.Platform.Contract;
-using OpenVJ.Platform.Win.Audio;
 using OpenVJ.Platform.Win.Decode;
 using OpenVJ.Platform.Win.Encode;
-using OpenVJ.Platform.Win.Midi;
 
 namespace OpenVJ.Platform.Win.Capture;
 
@@ -37,19 +34,12 @@ public sealed class WindowsCaptureRig : ICaptureRig
 
     public IVideoSource Source => _source;
 
-    public IVideoEncoder CreateVideoEncoder(IEngineRenderBackend backend)
+    /// <summary>Creates the record path on this rig's 11on12 bridge; the platform rig is the only caller.</summary>
+    internal IVideoEncoder CreateVideoEncoder(IEngineRenderBackend backend)
     {
         ArgumentNullException.ThrowIfNull(backend);
         return new WindowsVideoEncoder(_bridge, backend, _adapter);
     }
-
-    public IAudioCapture CreateAudioCapture(SpectrumAnalyzer analyzer)
-    {
-        ArgumentNullException.ThrowIfNull(analyzer);
-        return new WindowsAudioCapture(analyzer);
-    }
-
-    public IMidiAdapter CreateMidiAdapter() => new WinMmMidiAdapter();
 
     public IVideoSource CreateFileSource(string path, bool offline, bool startPaused)
     {

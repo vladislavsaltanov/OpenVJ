@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <OutputType>WinExe</OutputType>
+    <RootNamespace>OpenVJ.Host.Win</RootNamespace>
+    <!-- requiredOS manifest: without it the Win32 NativeControlHost child window creation fails -->
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+  </PropertyGroup>
+
+  <!--
+    Windows host (platform-seams Task 6): the only executable. It owns the Avalonia bootstrap, the app manifest
+    and the Win32 display-state hooks, and hands the shared shell a Windows rig factory.
+  -->
+  <ItemGroup>
+    <PackageReference Include="Avalonia.Desktop" Version="12.0.5" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\OpenVJ.Desktop\OpenVJ.Desktop.csproj" />
+    <ProjectReference Include="..\OpenVJ.Platform.Win\OpenVJ.Platform.Win.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Spec §8.2: the stand-in segmentation model ships as a declarative resource next to the exe. -->
+    <Content Include="..\..\models\segmentation_standin.onnx"
+             Link="models\segmentation_standin.onnx"
+             CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

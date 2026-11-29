@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using OpenVJ.Core.Capture;
+using OpenVJ.Platform.Contract;
 using OpenVJ.Platform.Win.Capture;
 using OpenVJ.Plugin.Contract;
 using Vortice.Direct3D11;
@@ -18,7 +19,7 @@ namespace OpenVJ.Platform.Win.Decode;
 /// (scaling to bridge geometry via Advanced Video Processing), paces against wall-clock PTS anchored cleanly on the
 /// first sample of each pass, and supports live Pause, Seek, Duration readout, and seamless EOS looping.
 /// </summary>
-public sealed class MfVideoFileSource : IVideoSource
+public sealed class MfVideoFileSource : IVideoSource, IMediaPlayback
 {
     private const uint MfVersion = 0x00020070;
     private const uint FirstVideoStream = 0xFFFFFFFC;
