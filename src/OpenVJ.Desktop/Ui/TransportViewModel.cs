@@ -33,6 +33,9 @@ public sealed class TransportViewModel : ObservableObject
 
     // Last mirrored values: Refresh only reformats when the clock actually moved, so a 2 Hz tick costs no strings.
     private double _lastBpm = double.NaN;
+
+    /// <summary>[Query] Current tempo for previews that follow Sync BPM.</summary>
+    public double Bpm { get; private set; } = 120;
     private long _lastBar = -1;
     private int _lastBeatInBar = -1;
     private TransportSource _lastSource = (TransportSource)(-1);
@@ -185,6 +188,7 @@ public sealed class TransportViewModel : ObservableObject
             return;
 
         double bpm = clock.Bpm;
+        Bpm = bpm;
         if (bpm != _lastBpm)
         {
             _lastBpm = bpm;

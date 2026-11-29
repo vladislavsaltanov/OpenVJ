@@ -324,23 +324,6 @@
       </Grid>
     </Border>
 
-    <!-- Parameter popover: a scrim over the right column, closed by the ✕ or by a click outside the card. -->
-    <Grid Grid.Column="2" IsVisible="{Binding Nodes.IsParamsOpen}">
-      <Button Background="#99000000"
-              BorderThickness="0"
-              Padding="0"
-              Command="{Binding Nodes.CloseParamsCommand}" />
-      <Border Width="298"
-              MaxHeight="600"
-              VerticalAlignment="Center"
-              HorizontalAlignment="Center"
-              Background="#101010"
-              BorderBrush="#4A4A4A"
-              BorderThickness="1">
-        <ui:NodeParamsPopup DataContext="{Binding Nodes.Params}" />
-      </Border>
-    </Grid>
-
     <!-- Settings overlay: docked on the right column so it is never occluded by the native HWND viewport. -->
     <Grid Grid.Column="2" IsVisible="{Binding IsSettingsOpen}">
       <Button Background="#99000000"

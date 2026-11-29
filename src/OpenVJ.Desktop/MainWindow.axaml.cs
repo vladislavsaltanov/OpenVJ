@@ -32,6 +32,7 @@ public sealed partial class MainWindow : Window
 
     private readonly ShellViewModel _shell = new();
     private ViewportSession? _session;
+    private InspectorWindow? _inspector;
     private Win32Properties.CustomWndProcHookCallback? _wndProcHook;
     private nint _hookHwnd;
     private nint _powerNotifyHandle;
@@ -63,6 +64,7 @@ public sealed partial class MainWindow : Window
             }
         };
         _shell.LoadScene(SceneRenderer.DefaultScene); // default chain before the GPU session starts
+        _shell.Nodes.PropertyChanged += OnNodesPropertyChanged;
 
         KeyDown += OnKeyDown;
         AddHandler(KeyDownEvent, OnWindowKeyDownTunnel, Avalonia.Interactivity.RoutingStrategies.Tunnel);
@@ -543,6 +545,32 @@ public sealed partial class MainWindow : Window
         return false;
     }
 
+    /// <summary>
+    /// The inspector follows the shell's params state: a new node while it is open swaps the data context,
+    /// closing the params hides it. Both <c>Params</c> and <c>IsParamsOpen</c> change, and the flag stays true
+    /// when switching nodes, so the handler listens to either.
+    /// </summary>
+    private void OnNodesPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is not (nameof(NodeCanvasViewModel.Params) or nameof(NodeCanvasViewModel.IsParamsOpen)))
+            return;
+
+        if (_shell.Nodes.Params is null)
+        {
+            _inspector?.HideInspector();
+            return;
+        }
+
+        if (_inspector is null)
+        {
+            InspectorWindow window = new(this, () => _shell.Transport.Bpm);
+            window.CloseRequested += () => _shell.Nodes.CloseParams();
+            _inspector = window;
+        }
+
+        _inspector.ShowFor(_shell.Nodes.Params);
+    }
+
     // [Command] metrics travel render thread -> Dispatcher -> status row; no GPU object crosses this boundary.
     private void OnMetrics(FrameMetrics metrics)
     {
@@ -607,6 +635,7 @@ public sealed partial class MainWindow : Window
     // does Avalonia destroy the child HWND (DestroyNativeControlCore).
     private void OnClosing(object? sender, WindowClosingEventArgs e)
     {
+        _inspector?.AllowClose(); // the owned tool window must not cancel the app's shutdown
         UnregisterDisplayHooks();
         Volatile.Write(ref _displaySuspended, true);
 

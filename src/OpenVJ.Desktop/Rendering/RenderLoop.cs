@@ -1083,8 +1083,9 @@ internal sealed class RenderLoop : IDisposable
             Dictionary<string, float> buffer = _controlPortsSwap ? _controlPortsA : _controlPortsB;
             _controlPortsSwap = !_controlPortsSwap;
             _scene.SnapshotControlPortOutputs(buffer);
+            // The inspector reads this at 30 fps while the render thread reuses the buffer; hand it a copy.
             if (buffer.Count > 0)
-                portLevels = buffer;
+                portLevels = new Dictionary<string, float>(buffer, StringComparer.Ordinal);
         }
 
         MfVideoFileSource? video = _fileSource as MfVideoFileSource;
