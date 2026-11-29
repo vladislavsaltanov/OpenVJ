@@ -1,5 +1,6 @@
 ﻿using System.Runtime.InteropServices;
 using OpenVJ.Control.Banks;
+using OpenVJ.Platform.Contract;
 using OpenVJ.Plugin.Contract;
 using SkiaSharp;
 
@@ -10,7 +11,7 @@ namespace OpenVJ.Desktop.Rendering;
 /// Public surface is the plugin contract only: textures are opaque slot indices, nothing Skia-typed
 /// crosses it. Every frame wraps the current back buffer once, then drops the wrapper in EndFrame.
 /// </summary>
-internal sealed class SkiaRenderBackend : IRenderBackend
+internal sealed class SkiaRenderBackend : IEngineRenderBackend
 {
     /// <summary>D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE: the state the 12-side hands a sampled plane back in.</summary>
     private const uint PlaneResourceState = 0x80;
@@ -191,7 +192,7 @@ internal sealed class SkiaRenderBackend : IRenderBackend
     }
 
     /// <summary>[Command] Releases unlocked GPU cache entries in Ganesh so native driver allocations stay bounded.</summary>
-    internal void PurgeUnlockedResources()
+    public void PurgeUnlockedResources()
     {
         if (_disposed)
             return;
@@ -275,7 +276,7 @@ internal sealed class SkiaRenderBackend : IRenderBackend
     /// references to the current ID3D12Resources and ResizeBuffers fails while those are alive.
     /// Back buffers are not slots, so no cached slot image is dropped here.
     /// </summary>
-    internal void InvalidateBackBuffers()
+    public void InvalidateBackBuffers()
     {
         foreach (SKSurface? surface in _bufferSurfaces)
             surface?.Dispose();
@@ -451,12 +452,12 @@ internal sealed class SkiaRenderBackend : IRenderBackend
     /// glitch. Runs right after the deck executes, before the crossfade merge, so a feedback pass only ever sees its
     /// own deck, and the next deck's passes cannot overwrite the pooled output before this copy is ordered.
     /// </summary>
-    public void CommitHistory(Deck deck, GpuTextureRef frame)
+    public void CommitHistory(DeckSlot deck, GpuTextureRef frame)
     {
         if (_disposed || !frame.IsValid)
             return;
 
-        DeckHistory history = HistoryOf(deck);
+        DeckHistory history = HistoryOf(deck == DeckSlot.A ? Deck.A : Deck.B);
         if (history.Ring.Remember(frame.Width, frame.Height))
             ReleaseHistoryTextures(history); // also frees the "nothing allocated yet" case, which is a no-op
 
@@ -488,7 +489,7 @@ internal sealed class SkiaRenderBackend : IRenderBackend
     /// invalid ref. Never throws and never hands out a released slot: effects treat an invalid frame as "no
     /// history yet" (degrade, never fail).
     /// </summary>
-    public GpuTextureRef HistoryFrame(Deck deck, int framesAgo)
+    public GpuTextureRef HistoryFrame(DeckSlot deck, int framesAgo)
     {
         if (_disposed)
             return default;
@@ -496,7 +497,7 @@ internal sealed class SkiaRenderBackend : IRenderBackend
         if (framesAgo == 0)
             return IsAlive(_currentInput) ? _currentInput : default;
 
-        DeckHistory history = HistoryOf(deck);
+        DeckHistory history = HistoryOf(deck == DeckSlot.A ? Deck.A : Deck.B);
         if (!history.Ring.TrySlotFor(framesAgo, out int index) || index >= history.Textures.Length)
             return default;
 
@@ -518,9 +519,9 @@ internal sealed class SkiaRenderBackend : IRenderBackend
     }
 
     /// <summary>[Command] Frees one deck's ring; the next commit allocates it again (spec §12.3: sleeping deck).</summary>
-    public void ReleaseHistory(Deck deck)
+    public void ReleaseHistory(DeckSlot deck)
     {
-        DeckHistory history = HistoryOf(deck);
+        DeckHistory history = HistoryOf(deck == DeckSlot.A ? Deck.A : Deck.B);
         ReleaseHistoryTextures(history);
         history.Ring.Reset();
     }

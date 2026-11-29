@@ -3,6 +3,7 @@ using OpenVJ.Control.Commands;
 using OpenVJ.Core.Capture;
 using OpenVJ.Core.Inference;
 using OpenVJ.Core.Scene;
+using OpenVJ.Platform.Contract;
 using OpenVJ.Platform.Win.Decode;
 using OpenVJ.Plugin.Contract;
 
@@ -43,8 +44,8 @@ internal sealed class RenderLoop : IDisposable
     private const int OccludedProbeStep = 5;
     private static readonly double MillisecondsPerTick = 1000.0 / Stopwatch.Frequency;
 
-    private readonly D3D12Swapchain _swapchain;
-    private readonly SkiaRenderBackend _backend;
+    private readonly IRenderHost _host;
+    private readonly IEngineRenderBackend _backend;
     private readonly IVideoSource? _source;
     private readonly IMaskSource? _mask;
     private readonly StressChain _stress;
@@ -125,7 +126,7 @@ internal sealed class RenderLoop : IDisposable
     private bool _started;
     private bool _disposed;
 
-    public RenderLoop(D3D12Swapchain swapchain, SkiaRenderBackend backend,
+    public RenderLoop(IRenderHost host, IEngineRenderBackend backend,
         Action<FrameMetrics> onMetrics, IVideoSource? source = null, IMaskSource? mask = null,
         SceneRenderer? scene = null, CommandQueue? commands = null,
         OpenVJ.Audio.SpectrumAnalyzer? analyzer = null, OpenVJ.Core.Midi.IMidiIn? midi = null,
@@ -133,7 +134,7 @@ internal sealed class RenderLoop : IDisposable
         OpenVJ.Control.Midi.IControlRouter? controlRouter = null,
         Action<OpenVJ.Core.Midi.ControlTargetKind>? onMidiShellAction = null)
     {
-        _swapchain = swapchain ?? throw new ArgumentNullException(nameof(swapchain));
+        _host = host ?? throw new ArgumentNullException(nameof(host));
         _backend = backend ?? throw new ArgumentNullException(nameof(backend));
         _onMetrics = onMetrics ?? throw new ArgumentNullException(nameof(onMetrics));
         _source = source;
@@ -352,7 +353,7 @@ internal sealed class RenderLoop : IDisposable
     private void Run()
     {
         Stopwatch clock = Stopwatch.StartNew();
-        CreateFrameTarget(_swapchain.Width, _swapchain.Height);
+        CreateFrameTarget(_host.Width, _host.Height);
         _lastAllocBytes = GC.GetAllocatedBytesForCurrentThread();
         _windowStart = clock.Elapsed.TotalSeconds;
 
@@ -826,7 +827,7 @@ internal sealed class RenderLoop : IDisposable
         // Ring frames hold the old geometry: a feedback node must never sample a stale-size texture.
         _backend.ResetHistory();
 
-        CreateFrameTarget(_swapchain.Width, _swapchain.Height);
+        CreateFrameTarget(_host.Width, _host.Height);
 
         // Preserve live source/file pixels across the change and re-bind _scene before the next frame executes.
         if (oldSource.IsValid)
@@ -875,7 +876,7 @@ internal sealed class RenderLoop : IDisposable
             _nextFrameDue = 0;
         }
 
-        (int width, int height) = settings.Resolve(_swapchain.Width, _swapchain.Height);
+        (int width, int height) = settings.Resolve(_host.Width, _host.Height);
         if (width == _outputWidth && height == _outputHeight && _frameTexture.IsValid)
             return;
 
@@ -933,7 +934,7 @@ internal sealed class RenderLoop : IDisposable
         bool purged = false;
         int probeTick = 0;
 
-        while (!_stopSignal.IsSet && ShouldSuspendFrame(_displaySuspended, _swapchain.IsOccluded, _recording, _offline is not null))
+        while (!_stopSignal.IsSet && ShouldSuspendFrame(_displaySuspended, _host.IsOccluded, _recording, _offline is not null))
         {
             if (!purged)
             {
@@ -948,12 +949,12 @@ internal sealed class RenderLoop : IDisposable
             if (Interlocked.Read(ref _pendingResize) != NoPendingResize)
             {
                 ApplyPendingResize();
-                _swapchain.CheckOccluded();
+                _host.CheckOccluded();
                 continue;
             }
 
-            if (!_displaySuspended && _swapchain.IsOccluded && (++probeTick % OccludedProbeStep) == 0)
-                _swapchain.CheckOccluded();
+            if (!_displaySuspended && _host.IsOccluded && (++probeTick % OccludedProbeStep) == 0)
+                _host.CheckOccluded();
         }
 
         return !_stopSignal.IsSet;
@@ -1011,11 +1012,11 @@ internal sealed class RenderLoop : IDisposable
 
         int width = (int)(packed >> 32);
         int height = (int)(packed & 0xFFFF_FFFF);
-        if (width == _swapchain.Width && height == _swapchain.Height)
+        if (width == _host.Width && height == _host.Height)
             return;
 
         _backend.InvalidateBackBuffers(); // wraps pin the current back-buffer COM objects; ResizeBuffers fails while alive
-        _swapchain.Resize(width, height);
+        _host.Resize(width, height);
         RebuildTargets();
     }
 

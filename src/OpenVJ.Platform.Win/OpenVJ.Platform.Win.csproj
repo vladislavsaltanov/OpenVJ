@@ -24,6 +24,7 @@
   <ItemGroup>
     <ProjectReference Include="..\OpenVJ.Audio\OpenVJ.Audio.csproj" />
     <ProjectReference Include="..\OpenVJ.Core\OpenVJ.Core.csproj" />
+    <ProjectReference Include="..\OpenVJ.Platform.Contract\OpenVJ.Platform.Contract.csproj" />
     <ProjectReference Include="..\OpenVJ.Plugin.Contract\OpenVJ.Plugin.Contract.csproj" />
   </ItemGroup>
 

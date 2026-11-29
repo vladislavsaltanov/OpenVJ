@@ -5,6 +5,7 @@ using OpenVJ.Core.Modulation;
 using OpenVJ.Core.Presets;
 using OpenVJ.Core.Scene;
 using OpenVJ.Effects;
+using OpenVJ.Platform.Contract;
 using OpenVJ.Plugin.Contract;
 
 namespace OpenVJ.Desktop.Rendering;
@@ -49,7 +50,7 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
     private bool _disposed;
 
     /// <summary>Registry from the shipped catalog; used by the shell that wires no registry of its own.</summary>
-    public SceneRenderer(SkiaRenderBackend backend, IEffectHost host)
+    public SceneRenderer(IEngineRenderBackend backend, IEffectHost host)
         : this(backend, host, CatalogRegistry(host))
     {
     }
@@ -58,7 +59,7 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
     /// <paramref name="registry"/> is the shell's catalog instance, so a later settings surface reads the same
     /// effect metadata the engine compiled.
     /// </summary>
-    public SceneRenderer(SkiaRenderBackend backend, IEffectHost host, EffectRegistry registry)
+    public SceneRenderer(IEngineRenderBackend backend, IEffectHost host, EffectRegistry registry)
     {
         // The backend is not driven directly — every GPU call travels through the IRenderContext the loop passes
         // to Render, and the host owns shader compilation — but a scene must never be built against no device.

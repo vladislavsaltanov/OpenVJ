@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using OpenVJ.Effects;
+using OpenVJ.Platform.Contract;
 using OpenVJ.Plugin.Contract;
 
 namespace OpenVJ.Desktop.Rendering;
@@ -16,7 +17,7 @@ internal sealed class StressChain
     private const double PhaseStep = 0.1;
     private static readonly double MillisecondsPerTick = 1000.0 / Stopwatch.Frequency;
 
-    private readonly SkiaRenderBackend _backend;
+    private readonly IEngineRenderBackend _backend;
     private readonly PassEffect.Instance[] _instances;
     private readonly double[] _frameMs = new double[RingSize];
     private volatile bool _enabled;
@@ -24,7 +25,7 @@ internal sealed class StressChain
     private int _ringCount;
     private double _totalMs;
 
-    public StressChain(SkiaRenderBackend backend,
+    public StressChain(IEngineRenderBackend backend,
         Func<string, ShaderLanguage, UniformField[], ICompiledShader> compileShader)
     {
         _backend = backend ?? throw new ArgumentNullException(nameof(backend));

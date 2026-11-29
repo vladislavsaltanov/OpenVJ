@@ -13,6 +13,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\OpenVJ.Core\OpenVJ.Core.csproj" />
     <ProjectReference Include="..\..\src\OpenVJ.Plugin.Contract\OpenVJ.Plugin.Contract.csproj" />
+    <ProjectReference Include="..\..\src\OpenVJ.Platform.Contract\OpenVJ.Platform.Contract.csproj" />
     <ProjectReference Include="..\..\src\OpenVJ.Effects\OpenVJ.Effects.csproj" />
     <ProjectReference Include="..\..\src\OpenVJ.Inference\OpenVJ.Inference.csproj" />
     <ProjectReference Include="..\..\src\OpenVJ.Audio\OpenVJ.Audio.csproj" />

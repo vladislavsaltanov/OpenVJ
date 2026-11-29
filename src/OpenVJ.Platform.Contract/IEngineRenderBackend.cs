@@ -1,0 +1,62 @@
+using OpenVJ.Plugin.Contract;
+
+namespace OpenVJ.Platform.Contract;
+
+/// <summary>
+/// Engine-side render backend the frame loop and scene adapters drive. <see cref="IRenderBackend"/> is the
+/// plugin-facing surface; this one adds the shell-only operations (history, temps, mask bus, readbacks) so the
+/// loop names no concrete Skia/D3D type and a second platform backend can implement the same contract.
+/// </summary>
+public interface IEngineRenderBackend : IRenderBackend
+{
+    GpuTextureRef MaskTexture { get; }
+
+    GpuTextureRef CreateDrawableTarget(nint resource12, int width, int height, TexturePixelFormat format);
+
+    void Submit();
+
+    void PurgeUnlockedResources();
+
+    void InvalidateBackBuffers();
+
+    GpuTextureRef RentTempTexture(int width, int height, TexturePixelFormat format);
+
+    GpuTextureRef CreateExternalTexture(nint resource, int width, int height, TexturePixelFormat format);
+
+    void ReleaseExternalTexture(GpuTextureRef texture);
+
+    void SetCurrentInput(GpuTextureRef frame);
+
+    void CommitHistory(DeckSlot deck, GpuTextureRef frame);
+
+    GpuTextureRef HistoryFrame(DeckSlot deck, int framesAgo);
+
+    void ResetHistory();
+
+    void ReleaseHistory(DeckSlot deck);
+
+    void DrawShader(ICompiledShader shader, GpuTextureRef target, ReadOnlySpan<byte> uniformBlock);
+
+    void Blit(GpuTextureRef source, GpuTextureRef target, BlendMode blend);
+
+    void Clear(GpuTextureRef target);
+
+    void Merge(GpuTextureRef target, ReadOnlySpan<GpuTextureRef> inputs, BlendMode blend, float opacity,
+        bool swapInputs);
+
+    void UploadMask(ReadOnlySpan<byte> r8, int size);
+
+    void ApplyMask(GpuTextureRef destination, GpuTextureRef mask);
+
+    void CaptureRgb256(GpuTextureRef source, Span<byte> rgb, int size);
+
+    void DebugCaptureRgba(GpuTextureRef source, Span<byte> rgba, int size);
+
+    void DrawPass(ICompiledShader shader, GpuTextureRef source, GpuTextureRef destination,
+        ReadOnlySpan<byte> uniformBlock);
+
+    void DrawPass2(ICompiledShader shader, GpuTextureRef source, GpuTextureRef history,
+        GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock);
+
+    void BlitExternal(GpuTextureRef source, GpuTextureRef destination);
+}

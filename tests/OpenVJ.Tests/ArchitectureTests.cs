@@ -1,4 +1,5 @@
 using System.Reflection;
+using OpenVJ.Platform.Contract;
 using OpenVJ.Plugin.Contract;
 using Xunit;
 
@@ -32,6 +33,27 @@ public sealed class ArchitectureTests
     [Fact]
     public void Inference_ReferencesNeitherSkiaSharpNorAvalonia()
         => AssertQuarantined(Assembly.Load(new AssemblyName("OpenVJ.Inference")));
+
+    [Fact]
+    public void PlatformContract_ReferencesNeitherSkiaSharpNorAvalonia()
+        => AssertQuarantined(typeof(IRenderHost).Assembly);
+
+    /// <summary>
+    /// The platform contract must stay implementable off Windows: no Vortice or Windows SDK reference may leak in,
+    /// otherwise macOS cannot satisfy the same interfaces without the Windows packages.
+    /// </summary>
+    [Fact]
+    public void PlatformContract_ReferencesNoPlatformPackages()
+    {
+        string[] forbidden = typeof(IRenderHost).Assembly.GetReferencedAssemblies()
+            .Select(reference => reference.Name ?? string.Empty)
+            .Where(name => name.StartsWith("Vortice", StringComparison.Ordinal)
+                || name.StartsWith("Microsoft.Windows.CsWin32", StringComparison.Ordinal)
+                || name.StartsWith("Windows.Win32", StringComparison.Ordinal))
+            .ToArray();
+
+        Assert.Empty(forbidden);
+    }
 
     /// <summary>
     /// Spec §5.3: plugin-facing refs are opaque. A raw pointer in the contract would let a plugin bypass the

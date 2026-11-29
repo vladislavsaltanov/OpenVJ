@@ -1,4 +1,5 @@
 using OpenVJ.Control.Banks;
+using OpenVJ.Platform.Contract;
 using OpenVJ.Plugin.Contract;
 
 namespace OpenVJ.Desktop.Rendering;
@@ -17,13 +18,15 @@ internal sealed class RenderFrameContext : IRenderContext, IDeckHistoryPort
 
     public void BeginDeckHistory(Deck deck) => _activeDeck = deck;
 
-    public void CommitDeckHistory(Deck deck, GpuTextureRef frame) => _backend.CommitHistory(deck, frame);
+    public void CommitDeckHistory(Deck deck, GpuTextureRef frame) => _backend.CommitHistory(ToSlot(deck), frame);
 
-    public void ReleaseDeckHistory(Deck deck) => _backend.ReleaseHistory(deck);
+    public void ReleaseDeckHistory(Deck deck) => _backend.ReleaseHistory(ToSlot(deck));
 
     // History 0 is the raw input the shell published, 1..16 are the active deck's ring frames; an invalid ref
     // means "no history yet" and effects must treat it that way (degrade, never fail).
-    public GpuTextureRef GetHistoryFrame(int framesAgo) => _backend.HistoryFrame(_activeDeck, framesAgo);
+    public GpuTextureRef GetHistoryFrame(int framesAgo) => _backend.HistoryFrame(ToSlot(_activeDeck), framesAgo);
+
+    private static DeckSlot ToSlot(Deck deck) => deck == Deck.A ? DeckSlot.A : DeckSlot.B;
 
     public GpuTextureRef GetMaskTexture() => _backend.MaskTexture;
 
