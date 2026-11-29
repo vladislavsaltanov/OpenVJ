@@ -61,6 +61,17 @@ public sealed partial class H264HardwareEncoder : IDisposable
     private bool _streaming;
     private bool _outputSeen;
 
+    // The hardware MFT blocks in ProcessOutput until it finishes a frame (~6 ms measured). The submit worker owns
+    // that wait: the render thread only publishes a filled slot, and this ordered queue keeps timestamps in order.
+    private Thread? _worker;
+    private readonly object _jobGate = new();
+    private readonly int[] _jobSlots = new int[SlotCount];
+    private readonly long[] _jobTimes = new long[SlotCount];
+    private int _jobHead;
+    private int _jobTail;
+    private int _jobCount;
+    private bool _workerStop;
+
     private IMFByteStream? _muxStream;
     private IMFMediaSink? _muxSink;
     private IMFSinkWriter? _muxWriter;
@@ -361,7 +372,7 @@ public sealed partial class H264HardwareEncoder : IDisposable
             }
         }
 
-        _framesDropped++;
+        Interlocked.Increment(ref _framesDropped);
         slot = -1;
         target = null!;
         return false;
@@ -372,7 +383,7 @@ public sealed partial class H264HardwareEncoder : IDisposable
     {
         if (slot < 0 || slot >= SlotCount)
             return;
-        _framesDropped++;
+        Interlocked.Increment(ref _framesDropped);
         try
         {
             _slots[slot].RenderMutex.ReleaseSync(0);
@@ -384,25 +395,78 @@ public sealed partial class H264HardwareEncoder : IDisposable
     }
 
     /// <summary>
-    /// [Command] Producer side: publishes the copied texture and runs the encoder on the encoder device. Called only
-    /// after the bridge copied the composite into <see cref="TryAcquireTarget"/>'s texture.
+    /// [Command] Producer side: hands a filled slot to the submit worker and returns immediately. The MFT wait lives
+    /// on the worker; this call only releases the keyed mutex and enqueues, so the render thread never blocks on it.
     /// </summary>
     public void Submit(int slot, long timestampHns)
     {
         if (_disposed || _transform is null || slot < 0 || slot >= SlotCount)
             return;
 
+        try
+        {
+            _slots[slot].RenderMutex.ReleaseSync(1);
+        }
+        catch (Exception failure)
+        {
+            Interlocked.Increment(ref _writeFailures);
+            FirstFailure ??= $"{failure.GetType().Name}: {failure.Message}";
+            Trace.WriteLine($"[encode] hardware slot release failed: {failure.Message}");
+            return;
+        }
+
+        lock (_jobGate)
+        {
+            if (_jobCount == _jobSlots.Length)
+            {
+                // TryAcquireTarget gates on the same slots, so this is unreachable; drop rather than overwrite a job.
+                Interlocked.Increment(ref _framesDropped);
+                return;
+            }
+
+            _jobSlots[_jobTail] = slot;
+            _jobTimes[_jobTail] = timestampHns;
+            _jobTail = (_jobTail + 1) % _jobSlots.Length;
+            _jobCount++;
+            Monitor.Pulse(_jobGate);
+        }
+    }
+
+    // Worker side: one queued slot at a time, in submission order, so H.264 timestamps stay monotonic.
+    private void SubmitLoop()
+    {
+        while (true)
+        {
+            int slot;
+            long timestampHns;
+            lock (_jobGate)
+            {
+                while (_jobCount == 0 && !_workerStop)
+                    Monitor.Wait(_jobGate);
+                if (_jobCount == 0)
+                    return; // stopped after the last job
+                slot = _jobSlots[_jobHead];
+                timestampHns = _jobTimes[_jobHead];
+                _jobHead = (_jobHead + 1) % _jobSlots.Length;
+                _jobCount--;
+            }
+
+            SubmitCore(slot, timestampHns);
+        }
+    }
+
+    private void SubmitCore(int slot, long timestampHns)
+    {
         SharedSlot shared = _slots[slot];
         try
         {
-            shared.RenderMutex.ReleaseSync(1);
             try
             {
                 shared.EncoderMutex.AcquireSync(1, AcquireTimeoutMs);
             }
             catch
             {
-                _framesDropped++;
+                Interlocked.Increment(ref _framesDropped);
                 return;
             }
 
@@ -421,7 +485,7 @@ public sealed partial class H264HardwareEncoder : IDisposable
             IMFSample sample = CreateTextureSample(_nv12Textures[slot], timestampHns);
             try
             {
-                _transform.ProcessInput(0, sample, 0);
+                _transform!.ProcessInput(0, sample, 0);
             }
             finally
             {
@@ -432,7 +496,7 @@ public sealed partial class H264HardwareEncoder : IDisposable
         }
         catch (Exception failure)
         {
-            _writeFailures++;
+            Interlocked.Increment(ref _writeFailures);
             FirstFailure ??= $"{failure.GetType().Name}: {failure.Message}";
             Trace.WriteLine($"[encode] hardware frame failed: {failure.GetType().Name}: {failure.Message}");
         }
@@ -476,6 +540,8 @@ public sealed partial class H264HardwareEncoder : IDisposable
 
         try
         {
+            // Finish every frame the render thread already published before the MFT is drained and released.
+            StopWorker();
             if (_transform is not null && _streaming)
             {
                 _streaming = false;
@@ -684,6 +750,30 @@ public sealed partial class H264HardwareEncoder : IDisposable
         _transform.ProcessMessage(MFT_MESSAGE_TYPE.MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
         _transform.ProcessMessage(MFT_MESSAGE_TYPE.MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
         _streaming = true;
+
+        // The MFT and the encoder device are MTA objects; the worker inherits that apartment and drives them alone.
+        _worker = new Thread(SubmitLoop)
+        {
+            IsBackground = true,
+            Name = "OpenVJ hardware encoder submit",
+        };
+        _worker.SetApartmentState(ApartmentState.MTA);
+        _worker.Start();
+    }
+
+    private void StopWorker()
+    {
+        Thread? worker;
+        lock (_jobGate)
+        {
+            _workerStop = true;
+            Monitor.PulseAll(_jobGate);
+            worker = _worker;
+            _worker = null;
+        }
+
+        if (worker is not null && !worker.Join(2000))
+            Trace.WriteLine("[encode] submit worker did not stop within 2 s; draining anyway.");
     }
 
     private void DrainOutput(bool allowErrors = false)
@@ -713,7 +803,7 @@ public sealed partial class H264HardwareEncoder : IDisposable
             {
                 if (!allowErrors && !_outputSeen)
                     return;
-                _writeFailures++;
+                Interlocked.Increment(ref _writeFailures);
                 FirstFailure ??= $"{failure.GetType().Name}: {failure.Message}";
                 Trace.WriteLine($"[encode] hardware ProcessOutput failed: {failure.Message}");
                 return;
@@ -745,7 +835,7 @@ public sealed partial class H264HardwareEncoder : IDisposable
         }
         catch (Exception failure)
         {
-            _writeFailures++;
+            Interlocked.Increment(ref _writeFailures);
             FirstFailure ??= $"{failure.GetType().Name}: {failure.Message}";
             Trace.WriteLine($"[encode] hardware muxer rejected a sample: {failure.Message}");
         }
