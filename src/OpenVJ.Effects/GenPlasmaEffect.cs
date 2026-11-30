@@ -10,7 +10,7 @@ namespace OpenVJ.Effects;
 public sealed class GenPlasmaEffect : IEffect
 {
     /// <summary>Generator SkSL: iTime animates the bands, iResolution normalises the pixel coordinate.</summary>
-    public const string SkSl = @"uniform float iTime; uniform float2 iResolution; half4 main(float2 p){ float2 uv=(p/iResolution)*2.-1.; float v=sin(uv.x*4.+iTime)+sin(uv.y*3.-iTime*1.3)+sin((uv.x+uv.y)*2.+iTime*.7); v/=3.; half3 c=half3(sin(v*3.14),sin(v*3.14+2.1),sin(v*3.14+4.2))*.5+.5; return half4(c,1.); }";
+    public const string SkSl = @"uniform float iTime; uniform float2 iResolution; half4 main(float2 p){ float2 uv=(p/iResolution)*2.-1.; uv.x*=iResolution.x/iResolution.y; float v=sin(uv.x*4.+iTime)+sin(uv.y*3.-iTime*1.3)+sin((uv.x+uv.y)*2.+iTime*.7); v/=3.; half3 c=half3(sin(v*3.14),sin(v*3.14+2.1),sin(v*3.14+4.2))*.5+.5; return half4(c,1.); }";
 
     /// <summary>Uniform block layout: iTime Float @0/4, iResolution Vec2 @4/8 (12 B used of a 16 B block).</summary>
     private static readonly UniformField[] LayoutFields =

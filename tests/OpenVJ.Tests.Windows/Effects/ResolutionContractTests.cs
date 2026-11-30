@@ -87,6 +87,33 @@ public sealed class ResolutionContractTests
     }
 
     [Theory]
+    [InlineData("gen.noise", 0)]
+    [InlineData("gen.plasma", 160)]
+    public void HeightReferencedGenerators_MatchAtTheSamePixelsAcrossAspectRatios(string id, int centerOffset)
+    {
+        using EffectGoldenTests.CpuSkiaRenderHarness wide = new(1280, 720, normalizedSource: true);
+        using EffectGoldenTests.CpuSkiaRenderHarness narrow = new(960, 720, normalizedSource: true);
+        FrameContext ctx = new(FrameIndex: 30, TimeSeconds: 0.5);
+
+        byte[] widePixels = Render(id, wide, in ctx);
+        byte[] narrowPixels = Render(id, narrow, in ctx);
+
+        int worst = 0;
+        for (int y = 0; y < 720; y++)
+        {
+            for (int x = centerOffset; x < centerOffset + 960; x++)
+            {
+                int index = (y * 1280 + x) * 4;
+                int narrowIndex = (y * 960 + x - centerOffset) * 4;
+                for (int channel = 0; channel < 4; channel++)
+                    worst = Math.Max(worst, Math.Abs(widePixels[index + channel] - narrowPixels[narrowIndex + channel]));
+            }
+        }
+
+        Assert.True(worst <= 2, $"{id} changes at identical pixels when only the aspect ratio changes: maxAbsDiff={worst}.");
+    }
+
+    [Theory]
     [MemberData(nameof(PixelScaledIds))]
     public void PixelScaledEffects_KeepTheSameNormalizedGeometryAtTwoResolutions(string id)
     {

@@ -90,7 +90,8 @@ public static class GeneratorEffects
             float srcTick = 1.0 - max(0.0, -float(srcTex.eval(p).a));
             float t = uTime * clamp(speed, 0.0, 4.0);
             float oct = clamp(octaves, 1.0, 6.0);
-            float2 q = (p / uResolution) * clamp(scale, 1.0, 32.0) + float2(t * 0.35, t * 0.21);
+            float2 q = (p / uResolution) * float2(uResolution.x / uResolution.y, 1.0)
+                * clamp(scale, 1.0, 32.0) + float2(t * 0.35, t * 0.21);
             float sum = 0.0;
             float amp = 0.5;
             float norm = 0.0;
