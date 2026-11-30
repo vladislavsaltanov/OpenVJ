@@ -73,6 +73,35 @@ public sealed class GraphSchedulerTests
     }
 
     [Fact]
+    public void BrokenEffectNode_FallsBackToPassthroughAndKeepsTheBank()
+    {
+        FakeEffect broken = new("fx.broken", requiresMask: true, historyFrames: 4) { ThrowOnCreate = true };
+        FakeEffectHost host = new();
+        EffectRegistry registry = new();
+        registry.Register(broken);
+        using GraphScheduler scheduler = new(new SceneCompiler(registry, host));
+        scheduler.Apply(SceneGraph.Create(
+            [
+                SceneFixtures.Source("s", "src.camera.1"),
+                SceneFixtures.Effect("e", "fx.broken"),
+                SceneFixtures.Output("out"),
+            ],
+            [SceneFixtures.Edge("s", "e"), SceneFixtures.Edge("e", "out")]));
+
+        FakeRenderContext render = new();
+        FakeSourceProvider sources = new();
+        GpuTextureRef camera = FakeRenderContext.Texture(7, 64, 64);
+        sources.Sources["src.camera.1"] = camera;
+        GpuTextureRef frame = scheduler.Execute(Frame, render, sources);
+
+        Assert.True(frame.IsValid);
+        Assert.Contains(render.Blits, blit => blit.Source == camera.SlotId && blit.Target == frame.SlotId);
+        Assert.Contains(host.Logs, log => log.Contains("fx.broken", StringComparison.Ordinal));
+        Assert.False(scheduler.Plan.RequiresPersonMask);
+        Assert.Equal(0, scheduler.Plan.HistoryFramesRequired);
+    }
+
+    [Fact]
     public void PartialMerge_OneBoundPort_PassesASingleElementSpan()
     {
         using GraphScheduler scheduler = new(SceneFixtures.Compiler());
@@ -482,8 +511,12 @@ internal sealed class FakeEffect : IEffect
 
     public List<FakeEffectInstance> Instances { get; } = [];
 
+    public bool ThrowOnCreate { get; init; }
+
     public IEffectInstance Create(IEffectHost host)
     {
+        if (ThrowOnCreate)
+            throw new InvalidOperationException($"shader for {Id} failed to compile");
         FakeEffectInstance instance = new(_requiresMask, _historyFrames);
         Instances.Add(instance);
         return instance;
@@ -549,9 +582,11 @@ internal sealed class FakeEffectInstance : IEffectInstance
 
 internal sealed class FakeEffectHost : IEffectHost
 {
+    public List<string> Logs { get; } = [];
+
     public string ResolveAssetPath(string relativePath) => relativePath;
 
-    public void Log(string message) { }
+    public void Log(string message) => Logs.Add(message);
 
     public bool SupportsShaderLanguage(ShaderLanguage language) => true;
 

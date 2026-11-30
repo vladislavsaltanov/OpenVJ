@@ -391,7 +391,16 @@ public sealed class GraphScheduler : IDisposable
             NodeRuntime runtime = new() { Params = graph.Nodes[current.NodeIndex].Params };
             if (current.Kind == NodeKind.Effect && _compiler.Registry.TryGet(current.EffectId, out IEffect effect))
             {
-                runtime.Instance = effect.Create(_compiler.Host);
+                try
+                {
+                    runtime.Instance = effect.Create(_compiler.Host);
+                }
+                catch (Exception exception)
+                {
+                    // One broken node must not reject the whole bank: degrade this node to a blit.
+                    _compiler.Host.Log($"effect '{effect.Id}' failed to instantiate, using passthrough: {exception.Message}");
+                    runtime.Instance = new PassthroughEffectInstance();
+                }
                 runtime.Layout = new ParamLayout(effect.Params);
                 runtime.Buffer = runtime.Layout.CreateBuffer();
             }
@@ -451,6 +460,23 @@ public sealed class GraphScheduler : IDisposable
     {
         for (int step = 0; step < runtimes.Length; step++)
             runtimes[step].Instance?.Dispose();
+    }
+
+    /// <summary>Fallback for one broken effect: copies its input to its output so the bank keeps rendering.</summary>
+    private sealed class PassthroughEffectInstance : IEffectInstance
+    {
+        public int HistoryFramesRequired => 0;
+
+        public bool RequiresPersonMask => false;
+
+        public void SetParams(ReadOnlySpan<ParamValue> values) { }
+
+        public void Initialize(in FrameInfo frame) { }
+
+        public void Process(in FrameContext ctx, IRenderContext render, GpuTextureRef src, GpuTextureRef dst)
+            => render.Blit(src, dst);
+
+        public void Dispose() { }
     }
 
     /// <summary>Per-step state the plan does not carry: the live instance, its packed layout and the node's overrides.</summary>
