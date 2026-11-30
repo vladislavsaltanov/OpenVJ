@@ -36,7 +36,7 @@ public sealed class ResolutionContractTests
         foreach (string id in new[]
                  {
                      "fx.chroma_bleed", "fx.block_glitch", "fx.pixel_sort", "fx.datamosh_lite", "fx.kuwahara", "fx.vhs",
-                     "fx.blur",
+                     "fx.blur", "fx.kaleidoscope", "fx.pixelate", "fx.mirror_tile", "fx.zoom_blur",
                  })
             data.Add(id);
         return data;

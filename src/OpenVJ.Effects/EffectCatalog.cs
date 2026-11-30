@@ -10,7 +10,7 @@ namespace OpenVJ.Effects;
 public static class EffectCatalog
 {
     /// <summary>
-    /// [Query] Declarations only, 29 entries: glitch 7, stylize 8 (including the 3 Stage-2 foundational operations),
+    /// [Query] Declarations only, 33 entries: glitch 7, stylize 12 (MVP 5 + Stage-2 foundation 3 + spatial 4),
     /// generators 5 (<c>gen.plasma</c> keeps its hand-written effect), feedback 5, mask/key 3, and the
     /// metadata-only <c>core.merge</c>. Nothing compiles here — <paramref name="host"/> is forwarded so each pack
     /// keeps the same factory shape.
@@ -24,6 +24,7 @@ public static class EffectCatalog
             .. GlitchEffects.CreateAll(host),
             .. StylizeEffects.CreateAll(host),
             .. FoundationEffects.CreateAll(host),
+            .. SpatialEffects.CreateAll(host),
             .. GeneratorEffects.CreateAll(host),
             // gen.plasma is the pre-catalog generator: it draws through DrawShader, not the srcTex pass seam,
             // so it is constructed with the host's compiler instead of a declaration.
