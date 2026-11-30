@@ -410,9 +410,27 @@ internal sealed class ViewportSession : IDisposable
         IMonitorOutput? owned = _monitor;
         _monitor = null;
 
-        owned?.Dispose();
-        if (previous is not null && !ReferenceEquals(previous, owned))
+        try
+        {
+            owned?.Dispose();
+        }
+        catch (Exception exception)
+        {
+            // Teardown must continue: the rig still has to release the device the monitor borrowed.
+            Trace.WriteLine($"[monitor] teardown failed: {exception.Message}");
+        }
+
+        if (previous is null || ReferenceEquals(previous, owned))
+            return;
+
+        try
+        {
             previous.Dispose();
+        }
+        catch (Exception exception)
+        {
+            Trace.WriteLine($"[monitor] teardown failed: {exception.Message}");
+        }
     }
 
     /// <summary>[Query] Where a recording lands when the shell does not name a file: the user's Videos folder.</summary>
