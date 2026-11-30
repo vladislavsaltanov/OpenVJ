@@ -875,6 +875,25 @@ public sealed class NodeCanvasViewModel : ObservableObject
         return nearest;
     }
 
+    /// <summary>
+    /// [Query] Card covering a scene point, if any. Palette drops consult it so an over-card drop goes
+    /// standalone even when the drag event source never resolves to a card.
+    /// </summary>
+    public NodeViewModel? NodeAt(double x, double y)
+    {
+        if (!double.IsFinite(x) || !double.IsFinite(y))
+            return null;
+
+        for (int i = 0; i < Nodes.Count; i++)
+        {
+            NodeViewModel node = Nodes[i];
+            if (x >= node.X && x <= node.X + node.Width && y >= node.Y && y <= node.Y + node.Height)
+                return node;
+        }
+
+        return null;
+    }
+
     /// <summary>[Command] Cuts an existing video or control cable and emits the updated graph.</summary>
     public bool DisconnectEdge(EdgeViewModel edge)
     {

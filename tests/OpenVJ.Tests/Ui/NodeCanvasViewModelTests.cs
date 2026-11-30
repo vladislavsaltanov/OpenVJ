@@ -771,6 +771,41 @@ public sealed class NodeCanvasViewModelTests
     }
 
     [Fact]
+    public void NodeAt_ReturnsCoveringCardAndNullElsewhere()
+    {
+        NodeCanvasViewModel canvas = Loaded();
+        NodeViewModel glitch = Node(canvas, "n_glitch");
+
+        NodeViewModel? hit = canvas.NodeAt(glitch.X + glitch.Width / 2d, glitch.Y + glitch.Height / 2d);
+        Assert.NotNull(hit);
+        Assert.Equal(glitch.InstanceId, hit.InstanceId);
+
+        Assert.Null(canvas.NodeAt(5000d, 5000d));
+        Assert.Null(canvas.NodeAt(double.NaN, double.NaN));
+    }
+
+    [Fact]
+    public void OverCard_DropPoint_GoesStandaloneEvenWithCableUnderneath()
+    {
+        NodeCanvasViewModel canvas = Loaded();
+        IEffect effect = Catalog.Single(e => e.Id == "fx.block_glitch");
+        NodeViewModel glitch = Node(canvas, "n_glitch");
+
+        // Just inside the producer's bottom edge: covered by the card, ~1 px from its output cable.
+        double x = glitch.X + glitch.Width / 2d;
+        double y = glitch.Y + glitch.Height - 1d;
+
+        // The code-behind standalone guard (NodeAt) fires here ...
+        NodeViewModel? covering = canvas.NodeAt(x, y);
+        Assert.NotNull(covering);
+        Assert.Equal(glitch.InstanceId, covering.InstanceId);
+        // ... even though a video cable is inside the splice radius, so the VM
+        // predicate alone would splice and only the guard keeps the drop standalone.
+        Assert.NotNull(canvas.HitTestEdge(x, y, 18d, videoOnly: true));
+        Assert.True(canvas.DropEffectOnEdge(effect, x, y));
+    }
+
+    [Fact]
     public void ModularControlNodes_SupportAddCablePickerLiveMeterAndDisconnect()
     {
         NodeCanvasViewModel canvas = new(_ => { });

@@ -465,8 +465,13 @@ public sealed partial class NodeCanvas : UserControl
         if (!isPalette || Model is not { } model)
             return;
 
+        Point screen = e.GetPosition(Viewport);
+        (double x, double y) = model.ScreenToScene(screen.X, screen.Y);
+
         // Cards occlude cables: the drop over a card goes standalone, so no cable may promise a splice there.
-        if (CardOf(e.Source) is not null)
+        // The scene-position guard carries the decision (headlessly pinned); the visual-tree source is only
+        // a second signal, since drag-event source semantics are not something a test can pin.
+        if (CardOf(e.Source) is not null || model.NodeAt(x, y) is not null)
         {
             model.UpdateHoverEdge(double.NaN, double.NaN);
             return;
@@ -478,8 +483,6 @@ public sealed partial class NodeCanvas : UserControl
             return;
         }
 
-        Point screen = e.GetPosition(Viewport);
-        (double x, double y) = model.ScreenToScene(screen.X, screen.Y);
         model.UpdateHoverEdge(x, y, PaletteSnap, videoOnly: true);
         _paletteDragOver = true;
     }
@@ -509,7 +512,7 @@ public sealed partial class NodeCanvas : UserControl
 
         Point screen = e.GetPosition(Viewport);
         (double x, double y) = model.ScreenToScene(screen.X, screen.Y);
-        if (CardOf(e.Source) is not null || !model.DropEffectOnEdge(effect, x, y))
+        if (CardOf(e.Source) is not null || model.NodeAt(x, y) is not null || !model.DropEffectOnEdge(effect, x, y))
             model.AddEffectStandalone(effect, x, y);
 
         _paletteDragOver = false;
