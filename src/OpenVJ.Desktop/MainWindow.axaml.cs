@@ -28,11 +28,23 @@ public sealed partial class MainWindow : Window
     private IDisplayStateMonitor? _displayMonitor;
     private bool _isMinimized;
     private bool _displaySuspended;
+    private MonitorWindow? _monitorWindow;
+    private int _monitorAttachedIndex;
+    private int _monitorFailedIndex;
+    private int _monitorOverride;
+    private int _lastDesiredMonitor;
 
     public MainWindow(IPlatformRigFactory factory)
     {
         ArgumentNullException.ThrowIfNull(factory);
         _factory = factory;
+
+        // Harness override (no user-facing UI): OPENVJ_MONITOR=1..8 pins the monitor display for automated runs.
+        if (int.TryParse(Environment.GetEnvironmentVariable("OPENVJ_MONITOR"), out int monitorOverride)
+            && monitorOverride is >= 1 and <= 8)
+        {
+            _monitorOverride = monitorOverride;
+        }
 
         InitializeComponent();
         DataContext = _shell;
@@ -594,6 +606,7 @@ public sealed partial class MainWindow : Window
                 metrics.VideoDurationSeconds);
             _shell.Nodes.UpdateControlLevels(metrics.ControlLevels);
             _shell.Nodes.UpdateControlPortLevels(metrics.ControlPortLevels);
+            ReconcileMonitor(metrics.MonitorIndex);
         });
     }
 
@@ -629,9 +642,84 @@ public sealed partial class MainWindow : Window
             line += string.Format(" | aud {0:0.00}", audio);
         if (metrics.DegradeLabel is { Length: > 0 } degrade)
             line += " | " + degrade;
+        if (metrics.MonitorActive)
+            line += string.Format(" | monitor {0}", metrics.MonitorIndex);
 
         return line;
     }
+
+    /// <summary>
+    /// [Command] UI thread: the Output node's monitor setting decides whether one native popup exists for one
+    /// display. Runs on every metrics tick, but attaches only when the desired setting changes.
+    /// </summary>
+    private void ReconcileMonitor(int desiredSetting)
+    {
+        if (_session is null)
+            return;
+
+        int desired = _monitorOverride > 0 ? _monitorOverride : desiredSetting;
+        _lastDesiredMonitor = desired;
+
+        if (_monitorFailedIndex != desired)
+            _monitorFailedIndex = 0;
+
+        int screen = MonitorDisplay.Resolve(desired, Screens.All.Count);
+        if (screen < 0)
+        {
+            CloseMonitor();
+            return;
+        }
+
+        // The setting already owns a window: a lost output may show a frozen frame until the setting changes,
+        // but re-creating or retrying every tick would only churn the swapchain.
+        if (_monitorWindow is not null && _monitorAttachedIndex == desired)
+            return;
+
+        CloseMonitor();
+        if (_monitorFailedIndex == desired)
+            return;
+
+        MonitorWindow window;
+        try
+        {
+            window = new MonitorWindow(Screens.All[screen]);
+        }
+        catch (Exception exception)
+        {
+            System.Diagnostics.Trace.WriteLine($"[monitor] window creation failed: {exception}");
+            _monitorFailedIndex = desired;
+            _shell.Status.Hint = "Монитор недоступен";
+            return;
+        }
+
+        if (!_session.AttachMonitor(window.Handle, window.Size.Width, window.Size.Height))
+        {
+            _monitorFailedIndex = desired;
+            window.Dispose();
+            _shell.Status.Hint = "Монитор недоступен";
+            return;
+        }
+
+        _monitorWindow = window;
+        _monitorAttachedIndex = desired;
+    }
+
+    /// <summary>[Command] UI thread: detaches the GPU surface, then destroys its popup; safe when none exists.</summary>
+    private void CloseMonitor()
+    {
+        if (_monitorWindow is null)
+            return;
+
+        _session?.DetachMonitor();
+        _monitorWindow.Dispose();
+        _monitorWindow = null;
+        _monitorAttachedIndex = 0;
+    }
+
+    // A display appeared or vanished: re-run the last setting against the new screen list (a removed display
+    // closes the monitor, no primary fallback). Posted so the reconcile always runs on the UI thread.
+    private void OnScreensChanged(object? sender, EventArgs e)
+        => Dispatcher.UIThread.Post(() => ReconcileMonitor(_lastDesiredMonitor));
 
     /// <summary>
     /// [Command] Host hook: installs the platform display-state monitor. The window combines its suspended state
@@ -663,6 +751,10 @@ public sealed partial class MainWindow : Window
             _displayMonitor = null;
         }
         Volatile.Write(ref _displaySuspended, true);
+        Screens.Changed -= OnScreensChanged;
+
+        // The monitor swapchain borrows the preview device/queue: it must be gone before the session tears down.
+        CloseMonitor();
 
         ViewportSession? session = _session;
         _session = null;
@@ -672,6 +764,8 @@ public sealed partial class MainWindow : Window
     private void OnWindowOpened(object? sender, EventArgs e)
     {
         _isMinimized = WindowState == WindowState.Minimized;
+        Screens.Changed -= OnScreensChanged; // remove before add: one subscription even if Opened fires again
+        Screens.Changed += OnScreensChanged;
         nint hwnd = TryGetPlatformHandle()?.Handle ?? 0;
         if (hwnd != 0)
             _displayMonitor?.Attach(hwnd);
