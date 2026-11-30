@@ -1,5 +1,8 @@
 # Group B item 4 — tolerance-based reference-image tests
 
+**Status:** DONE 2026-11-30 (`a78b42d` goldens, `0d60581` first-Build uniform fix; 652 tests). 32 baselines,
+7/7 merge coverage, zero pixel drift; the suite exposed and fixed a real first-frame uniform bug.
+
 **Source:** [`2026-11-29-platform-seams.md`](2026-11-29-platform-seams.md) → "Phase 1 remainder", group B
 item 4. Spec §7.4/§17: the Phase-1 gate is a tolerance-based reference comparison, not just determinism.
 Today `EffectGoldenTests` checks determinism, non-blank output and a synthetic-mask heuristic; no baseline

@@ -727,8 +727,11 @@ product polish, proof, two quality gates and one platform half. Work the groups 
 `dotnet test` is 616/616 (358 core + 258 Windows). Item 3 closed as 3a monitor output (live popup at
 1920x1080, 144 fps held) + 3c AAC record/offline track (live 18.6 ms A/V delta; offline 5.4 ms), with 3b
 playback skipped by decision. The proof also fixed three pre-existing offline-render defects (decode bridge
-geometry, hardware-MFT head loss, stray live frame). Next: group B, starting with item 4 (golden reference
-tests) and item 10 (spec actualization); items 5-7 need the minimum GPU / a MIDI controller. See
+geometry, hardware-MFT head loss, stray live frame). **Group B items 4 and 10 are also DONE** — 32
+reference baselines with a tolerance diff and 7/7 merge coverage (`a78b42d`), plus the first-Build uniform
+bug they exposed (`0d60581`), and the spec actualization (`a0b8714`); `dotnet test` is 652/652. Next:
+item 8 (HUD DoD fields: mask age, dropped frames per source, event→pixel), then item 9 (TimeProvider split,
+its own plan); items 5-7 need the minimum GPU / a MIDI controller; item 11 needs CI/push. See
 [`2026-11-30-monitor-audio-output.md`](2026-11-30-monitor-audio-output.md) "Results".
 
 ### A. First priority: the lighter product backlog
@@ -751,11 +754,14 @@ tests) and item 10 (spec actualization); items 5-7 need the minimum GPU / a MIDI
 
 ### B. Close the Phase-1 DoD on Windows
 
-4. **Golden reference-image tests.** `EffectGoldenTests` checks determinism, non-blank output and a synthetic-mask
-   heuristic — not screenshot-vs-reference. Spec §7.4/§17 wants a tolerance-based reference comparison as the CI
-   gate; baseline PNGs do not exist and `core.merge` blend coverage is 4/7. Add baseline frames per effect on the
-   CPU Skia harness, a small pixel-diff with tolerance, and the missing blend cases.
-   Evidence: `tests/OpenVJ.Tests.Windows/Effects/EffectGoldenTests.cs:32-97`; no `*.png` baselines under `tests/`.
+4. **Golden reference-image tests — DONE 2026-11-30 (`a78b42d`, `0d60581`).** 32 committed 64x64 baselines
+   (25 effects + 7 merge modes), a decoded-PNG comparison with `maxAbsDiff <= 4` / `meanAbsDiff <= 0.5`, and
+   `core.merge` coverage at 7/7. The goldens exposed a real first-frame bug: `CompiledSkShader` never pushed
+   zero-valued uniforms on the first Build, so shaders read uninitialized uniform memory; `0d60581` marks every
+   field dirty initially, removes the test shim and adds a `CompiledSkShader` regression test. Focused suite
+   green twice; full suite 652/652; the committed pixels did not change with the fix.
+   Evidence: `tests/OpenVJ.Tests.Windows/Effects/EffectGoldenTests.cs`, `Effects/Baselines/*.png`,
+   `tests/OpenVJ.Tests.Windows/Rendering/CompiledSkShaderTests.cs`.
 5. **Target-hardware budget runs.** §3 budgets (M5 1080p60 ≈ 8–12 ms; UHD 620 720p30 ≈ 20–28 ms) and the stress
    chain are measured only on the RTX 3060 Ti dev box. Run `OPENVJ_STRESS=1` + `OPENVJ_METRICS_STDOUT` on the
    minimum Windows GPU and record the numbers here/audit. M5 waits for the macOS host (group C).
@@ -770,10 +776,13 @@ tests) and item 10 (spec actualization); items 5-7 need the minimum GPU / a MIDI
 9. **Split time model (§4.3).** The render/offline timeline still uses `Stopwatch`/`Thread.Sleep`
    (`RenderLoop`, `ViewportSession`); invariant 9 wants `TimeProvider` and deterministic offline tests.
    Behavior-sensitive: its own plan with determinism tests.
-10. **Spec actualization.** `docs/spec-v2.2.md` still says `scene/2`, SkiaSharp 3.x/`GRContext` and 25 effects;
-    the code ships `scene/3` (with `scene/2` migration), SkiaSharp 4.157 on D3D12/11on12, 26 effect ids (+
-    `core.merge`) and a HUD the spec describes only partially. AGENTS.md is current. Also fix
-    `ScenePresetSerializer`'s doc comment (says `scene/2`, writes `scene/3`).
+10. **Spec actualization — DONE 2026-11-30 (`a0b8714`).** `docs/spec-v2.2.md` now states `scene/3` (with
+    `scene/2` migration), SkiaSharp 4.157 on D3D12 + 11on12, 25 effects + `core.merge`, the monitor output,
+    the AAC record/offline track and the shipped HUD extras; the unimplemented HUD DoD fields stay as
+    requirements (item 8). The header carries a 2.3 changelog line and `ScenePresetSerializer`'s comment says
+    `scene/3`. Two known follow-ups are recorded: the §11.3 JSON example stays illustrative, and §5.2/§15.4
+    keep D3D11-era wording (matches AGENTS.md invariant 3) to reconcile when the macOS/D3D12 wording is
+    refreshed.
 11. **CI hygiene.** The `ubuntu-latest` core-tests job has never run (added in `98a3c4c`); that run is the only
     proof the core suite is platform-neutral. Drop the ILCompiler/runtime-pack pin in
     `OpenVJ.VCam.Win.csproj` once the build machine runs SDK 10.0.403+.

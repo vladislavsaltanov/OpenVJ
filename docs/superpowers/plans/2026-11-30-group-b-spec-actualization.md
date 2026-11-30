@@ -1,5 +1,8 @@
 # Group B item 10 — spec actualization
 
+**Status:** DONE 2026-11-30 (`a0b8714`, 652 tests). The spec now matches the shipped Windows stack, schema,
+catalog, monitor output, AAC track and HUD extras; two non-blocking follow-ups are recorded in the seams plan.
+
 **Source:** [`2026-11-29-platform-seams.md`](2026-11-29-platform-seams.md) → "Phase 1 remainder", group B
 item 10. `docs/spec-v2.2.md` predates the shipped Windows MVP: it says `scene/2`, SkiaSharp 3.x /
 `GRContext` over Metal/D3D11, 25 effects, and a HUD/record section without the monitor output or the AAC
