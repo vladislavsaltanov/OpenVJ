@@ -35,6 +35,41 @@ risks rework, so the next session starts here.
 
 Record the answers in this file before writing a slice plan.
 
+### Decisions taken 2026-11-30 (owner approved the plan and delegated the rulings)
+
+**Monitor**
+
+1. **Bank semantics: edit deck, same Output node as resolution/FPS.** The monitor presents exactly the
+   frame the graph produces, and that frame's size is already resolved from the edited bank. A program-bank
+   rule would need a second settings source and could resize the graph mid-crossfade (a re-render storm).
+   *Cost if wrong:* during a crossfade the monitor follows the bank being edited, not the one dominating the
+   program; the rule is documented here and in the plan.
+2. **Display identity: 1-based index into `Screens.All` order (`monitor` param 1..8, 0 = off).** No stable
+   display id (Avalonia exposes none). A removed/invalid display disables the monitor; no primary fallback
+   (covering the UI display unexpectedly is worse). The setting stays in the bank so a returning display can
+   be re-selected.
+3. **Window mode: borderless topmost non-activating popup covering the chosen screen.** No focus stealing
+   (`WS_EX_NOACTIVATE`), no cursor hiding, no exclusive fullscreen.
+4. **Monitor resolution: letterbox the program frame to the display, never switch display modes.**
+5. **Present policy: preview vsync paces the loop; monitor presents with DXGI sync interval 0.** A second
+   `Present(1)` would add a vblank wait per frame (~7 ms at 144 Hz). A monitor slower than the render rate
+   backpressures the shared flip queue — accepted for the MVP and recorded as a risk.
+6. **Suspension: the existing loop park covers lock/display-off/minimize; the monitor holds its last frame.**
+   Monitor-window occlusion does not park the loop.
+7. **Recording/offline: the monitor keeps presenting the live program during a take; offline render is
+   headless and presents nothing.**
+8. **Device loss: the output disables itself, the loop stops calling it, preview/record continue.** The
+   window may hold a frozen frame until the setting is toggled; it is not auto-destroyed.
+
+**Audio**
+
+1. **Shape: record/offline AAC track first (3c); no playback/monitor audio in Phase 1 (3b skipped).**
+2. Live source: the same WASAPI loopback the analyzer hears, tapped once and shared.
+3. Offline source: the source file's audio track; no audio stream when the file has none.
+4. Feedback: no monitor playback, so no loopback feedback path in Phase 1.
+5. Codec: AAC-LC, 48 kHz, stereo, ~192 kbps.
+6. A/V sync: live wall clock, offline frame timestamps; drift budget one video frame per take.
+
 ### Monitor
 
 1. **Bank semantics.** Should the monitor follow the program/on-air bank rather than the edit deck?
