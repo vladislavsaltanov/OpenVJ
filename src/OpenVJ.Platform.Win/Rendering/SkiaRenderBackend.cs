@@ -235,19 +235,9 @@ public sealed class SkiaRenderBackend : IEngineRenderBackend
 
         if (_bufferSurfaces[index] is null)
         {
-            using GRD3DTextureResourceInfo info = new()
-            {
-                Resource = backBuffer,
-                // 0 == D3D12_RESOURCE_STATE_PRESENT: Skia transitions to render-target per flush and back afterwards.
-                ResourceState = 0,
-                Format = D3D12Swapchain.BackBufferFormat,
-                SampleCount = 1,
-                LevelCount = 1,
-            };
-
-            _bufferTargets[index] = new GRBackendRenderTarget(_swapchain.Width, _swapchain.Height, info);
-            _bufferSurfaces[index] = SKSurface.Create(_gr, _bufferTargets[index]!, GRSurfaceOrigin.TopLeft, SKColorType.Rgba8888)
-                ?? throw new InvalidOperationException("SKSurface.Create over the swapchain back buffer returned null: the D3D12 wrap failed.");
+            _bufferSurfaces[index] = CreateBackBufferSurface(backBuffer, _swapchain.Width, _swapchain.Height,
+                out GRBackendRenderTarget target);
+            _bufferTargets[index] = target;
         }
 
         _backBufferTarget = _bufferTargets[index];
@@ -289,8 +279,7 @@ public sealed class SkiaRenderBackend : IEngineRenderBackend
         _backBufferResource = 0;
 
         // Skia's D3D12 backend keeps command-list/cache refs to wrapped back buffers until a synchronous flush + purge.
-        _gr.Flush(submit: true, synchronous: true);
-        _gr.PurgeResources();
+        FlushAndPurge();
     }
 
     /// <summary>[Command] Called with the back-buffer resource right after the frame is drawn into it and before the
@@ -315,27 +304,8 @@ public sealed class SkiaRenderBackend : IEngineRenderBackend
             return;
         }
 
-        if (frame.IsValid && _slots.TryGetValue(frame.SlotId, out TextureSlot? slot))
-        {
-            // Read, not write: the back buffer is not a slot, so nothing cached is invalidated here.
-            _blitPaint.BlendMode = SKBlendMode.SrcOver;
-            SKCanvas canvas = _backBufferSurface.Canvas;
-            if (slot.Width == _swapchain.Width && slot.Height == _swapchain.Height)
-            {
-                slot.Surface.Draw(canvas, 0, 0, _blitPaint);
-            }
-            else
-            {
-                // Letterbox, never stretch: the preview shows the program frame's aspect, exactly as the file records it.
-                (float scale, float x, float y) = PresentFit(slot.Width, slot.Height, _swapchain.Width, _swapchain.Height);
-                canvas.Clear(SKColors.Black);
-                canvas.Save();
-                canvas.Translate(x, y);
-                canvas.Scale(scale, scale);
-                slot.Surface.Draw(canvas, 0, 0, _blitPaint);
-                canvas.Restore();
-            }
-        }
+        // DrawFrame no-ops on an invalid/unknown ref: the flip still presents whatever the back buffer holds.
+        DrawFrame(frame, _backBufferSurface, _swapchain.Width, _swapchain.Height);
 
         _gr.Flush(submit: true, synchronous: false);
 
@@ -346,6 +316,89 @@ public sealed class SkiaRenderBackend : IEngineRenderBackend
         // this frame's only queue advance.
         BackBufferDrawn?.Invoke(_backBufferResource);
         _swapchain.Present();
+    }
+
+    /// <summary>
+    /// [Command] Wraps an RGBA8 ID3D12Resource* as a surface Skia can draw into, exactly like <see cref="BeginFrame"/>
+    /// wraps the preview back buffer: same resource state, swapchain format and color type. The caller owns the
+    /// returned surface and <paramref name="target"/> and disposes both before the swapchain resizes or dies.
+    /// </summary>
+    internal SKSurface CreateBackBufferSurface(nint resource, int width, int height,
+        out GRBackendRenderTarget target)
+    {
+        ThrowIfDisposed();
+        ValidateSize(width, height);
+
+        using GRD3DTextureResourceInfo info = new()
+        {
+            Resource = resource,
+            // 0 == D3D12_RESOURCE_STATE_PRESENT: Skia transitions to render-target per flush and back afterwards.
+            ResourceState = 0,
+            Format = D3D12Swapchain.BackBufferFormat,
+            SampleCount = 1,
+            LevelCount = 1,
+        };
+
+        GRBackendRenderTarget created = new(width, height, info);
+        SKSurface? surface = SKSurface.Create(_gr, created, GRSurfaceOrigin.TopLeft, SKColorType.Rgba8888);
+        if (surface is null)
+        {
+            created.Dispose();
+            throw new InvalidOperationException("SKSurface.Create over the swapchain back buffer returned null: the D3D12 wrap failed.");
+        }
+
+        target = created;
+        return surface;
+    }
+
+    /// <summary>
+    /// [Command] Draws <paramref name="frame"/> into a presentation surface with the one scaling rule: a direct draw
+    /// when the sizes match, otherwise <see cref="PresentFit"/> over a black clear. An invalid or unknown slot draws
+    /// nothing (the surface keeps its pixels and is still presented), exactly like the preview.
+    /// </summary>
+    internal void DrawFrame(GpuTextureRef frame, SKSurface target, int width, int height)
+    {
+        ThrowIfDisposed();
+        if (!frame.IsValid || !_slots.TryGetValue(frame.SlotId, out TextureSlot? slot))
+            return;
+
+        // Read, not write: the target is not a slot, so nothing cached is invalidated here.
+        _blitPaint.BlendMode = SKBlendMode.SrcOver;
+        SKCanvas canvas = target.Canvas;
+        if (slot.Width == width && slot.Height == height)
+        {
+            slot.Surface.Draw(canvas, 0, 0, _blitPaint);
+        }
+        else
+        {
+            // Letterbox, never stretch: the picture keeps the program frame's aspect, exactly as the file records it.
+            (float scale, float x, float y) = PresentFit(slot.Width, slot.Height, width, height);
+            canvas.Clear(SKColors.Black);
+            canvas.Save();
+            canvas.Translate(x, y);
+            canvas.Scale(scale, scale);
+            slot.Surface.Draw(canvas, 0, 0, _blitPaint);
+            canvas.Restore();
+        }
+    }
+
+    /// <summary>
+    /// [Command] Blocks until the GPU finished every queued draw, then purges unlocked cache entries. A monitor back
+    /// buffer that is about to be resized or dropped needs this: the flush releases the Skia references to it. Only a
+    /// synchronous flush happens here, so the preview's cached back-buffer wraps stay valid (unlike InvalidateBackBuffers).
+    /// </summary>
+    internal void FlushSynchronous()
+    {
+        if (_disposed)
+            return;
+
+        FlushAndPurge();
+    }
+
+    private void FlushAndPurge()
+    {
+        _gr.Flush(submit: true, synchronous: true);
+        _gr.PurgeResources();
     }
 
     /// <summary>Rents a pooled temp texture for this frame; EndFrame returns it to the pool.</summary>

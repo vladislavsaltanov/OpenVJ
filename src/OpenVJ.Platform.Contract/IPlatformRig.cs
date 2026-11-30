@@ -25,6 +25,12 @@ public interface IPlatformRig : IDisposable
     /// <summary>Creates the platform MIDI input; it opens on construction and degrades to a silent input.</summary>
     IMidiAdapter CreateMidiAdapter();
 
+    /// <summary>
+    /// Creates the second presentation surface over <paramref name="hwnd"/>, sharing the preview's GPU.
+    /// Same degrade contract as the other factories: a throw means "unavailable".
+    /// </summary>
+    IMonitorOutput CreateMonitorOutput(nint hwnd, int width, int height);
+
     /// <summary>Creates and starts the mask bus, or null when the model or the inference runtime is unavailable.</summary>
     IMaskSource? CreateMaskSource();
 }

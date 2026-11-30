@@ -40,14 +40,16 @@ public sealed class D3D12Swapchain : IDisposable, IRenderHost
     private const uint IdleTimeoutMilliseconds = 2000;
     private const int DxgiStatusOccluded = 0x087A0001; // DXGI_STATUS_OCCLUDED (not projected in Vortice.DXGI.ResultCode)
 
-    private readonly IDXGIAdapter1 _adapter;
+    private readonly IDXGIAdapter1? _adapter;
     private readonly ID3D12Device _device;
     private readonly ID3D12CommandQueue _queue;
-    private readonly IDXGISwapChain3 _swapChain;
-    private readonly ID3D12Fence _fence;
+    private readonly bool _ownsGpu;
+    private readonly uint _syncInterval;
+    private IDXGISwapChain3 _swapChain = null!;
+    private ID3D12Fence _fence = null!;
     private readonly ID3D12Resource?[] _backBuffers = new ID3D12Resource?[BufferCount];
     private readonly ulong[] _bufferFenceValues = new ulong[BufferCount];
-    private readonly nint _fenceEvent;
+    private nint _fenceEvent;
 
     private ulong _fenceValue;
     private int _currentBufferIndex;
@@ -58,19 +60,19 @@ public sealed class D3D12Swapchain : IDisposable, IRenderHost
 
     public D3D12Swapchain(nint hwnd, int width, int height)
     {
-        if (hwnd == 0)
-            throw new ArgumentException("A parent window handle is required.", nameof(hwnd));
-        if (width <= 0 || height <= 0)
-            throw new ArgumentOutOfRangeException(nameof(width), "Swapchain dimensions must be positive.");
+        ValidateArguments(hwnd, width, height);
 
         _width = width;
         _height = height;
+        _ownsGpu = true;
+        _syncInterval = 1;
 
         using IDXGIFactory2 factory = DXGI.CreateDXGIFactory2<IDXGIFactory2>(debug: false)
             ?? throw new InvalidOperationException("CreateDXGIFactory2 returned null.");
 
         // Ganesh requires the adapter alongside device + queue (GrD3DBackendContext.h: fAdapter
         // is a gr_cp<IDXGIAdapter1>); without it GRContext.CreateDirect3D returns null.
+        IDXGIAdapter1 adapter;
         for (uint i = 0; ; i++)
         {
             var enumResult = factory.EnumAdapters1(i, out IDXGIAdapter1 candidate);
@@ -83,30 +85,40 @@ public sealed class D3D12Swapchain : IDisposable, IRenderHost
                 continue;
             }
 
-            _adapter = candidate;
+            adapter = candidate;
             break;
         }
 
-        ID3D12Device? device = D3D12.D3D12CreateDevice<ID3D12Device>(_adapter, FeatureLevel.Level_11_0);
+        _adapter = adapter;
+        ID3D12Device? device = D3D12.D3D12CreateDevice<ID3D12Device>(adapter, FeatureLevel.Level_11_0);
         if (device is null)
             throw new InvalidOperationException("D3D12CreateDevice returned null: the selected adapter is not D3D12-capable.");
         _device = device;
 
         _queue = _device.CreateCommandQueue(new CommandQueueDescription(CommandListType.Direct, 0, CommandQueueFlags.None, 0));
-        _fence = _device.CreateFence(0, FenceFlags.None);
+        Initialize(hwnd, width, height);
+    }
 
-        _fenceEvent = CreateEvent(0, manualReset: false, initialState: false, name: 0);
-        if (_fenceEvent == 0)
-            throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateEvent failed for the frame fence.");
+    /// <summary>
+    /// Second swapchain on a device/queue this instance does not own (the preview's): it creates its own fence,
+    /// factory and swapchain, and hands the borrowed COM wrappers back untouched on <see cref="Dispose"/>.
+    /// <paramref name="syncInterval"/> 0 presents a monitor output without vblank pacing.
+    /// </summary>
+    internal D3D12Swapchain(nint hwnd, int width, int height, ID3D12Device device, ID3D12CommandQueue queue,
+        uint syncInterval)
+    {
+        ArgumentNullException.ThrowIfNull(device);
+        ArgumentNullException.ThrowIfNull(queue);
+        ValidateArguments(hwnd, width, height);
 
-        // FlipDiscard + 3 buffers + no AllowTearing: Presents with sync interval 1, so the Win10 path stays valid.
-        SwapChainDescription1 description = new((uint)width, (uint)height, Format.R8G8B8A8_UNorm, stereo: false,
-            Usage.RenderTargetOutput, BufferCount, Scaling.Stretch, SwapEffect.FlipDiscard, AlphaMode.Unspecified,
-            SwapChainFlags.None);
-
-        using IDXGISwapChain1 swapChain = factory.CreateSwapChainForHwnd(_queue, hwnd, description, null, null);
-        _swapChain = swapChain.QueryInterface<IDXGISwapChain3>();
-        CacheBackBuffers();
+        _width = width;
+        _height = height;
+        _adapter = null;
+        _device = device;
+        _queue = queue;
+        _ownsGpu = false;
+        _syncInterval = syncInterval;
+        Initialize(hwnd, width, height);
     }
 
     public int Width => _width;
@@ -119,8 +131,14 @@ public sealed class D3D12Swapchain : IDisposable, IRenderHost
     /// <summary>Native ID3D12CommandQueue* handed to Skia's GRD3DBackendContext.</summary>
     public nint QueuePointer => _queue.NativePointer;
 
+    /// <summary>The device this swapchain renders on; borrowed when this instance does not own the GPU.</summary>
+    internal ID3D12Device DeviceObject => _device;
+
+    /// <summary>The command queue this swapchain presents through; borrowed when this instance does not own the GPU.</summary>
+    internal ID3D12CommandQueue QueueObject => _queue;
+
     /// <summary>Native IDXGIAdapter1* handed to Skia's GRD3DBackendContext (required: GrD3DBackendContext.fAdapter).</summary>
-    public nint AdapterPointer => _adapter.NativePointer;
+    public nint AdapterPointer => _adapter?.NativePointer ?? 0;
 
     /// <summary>Zero-based index of the back buffer the latest AcquireBackBuffer handed out.</summary>
     public int CurrentIndex => _currentBufferIndex;
@@ -155,7 +173,7 @@ public sealed class D3D12Swapchain : IDisposable, IRenderHost
         return stillOccluded;
     }
 
-    /// <summary>[Command] Queues the frame fence, then flips with vsync pacing (sync interval 1); tracks DXGI occlusion.</summary>
+    /// <summary>[Command] Queues the frame fence, then flips with the configured sync interval (1 preview, 0 monitor); tracks DXGI occlusion.</summary>
     public void Present()
     {
         ThrowIfDisposed();
@@ -163,7 +181,7 @@ public sealed class D3D12Swapchain : IDisposable, IRenderHost
         _fenceValue++;
         _queue.Signal(_fence, _fenceValue);
         _bufferFenceValues[_currentBufferIndex] = _fenceValue;
-        Result result = _swapChain.Present(1, PresentFlags.None);
+        Result result = _swapChain.Present(_syncInterval, PresentFlags.None);
         if (result.Code == DxgiStatusOccluded)
         {
             _occluded = true;
@@ -205,10 +223,45 @@ public sealed class D3D12Swapchain : IDisposable, IRenderHost
         ReleaseBackBuffers();
         _swapChain.Dispose();
         _fence.Dispose();
-        _queue.Dispose();
-        _device.Dispose();
-        _adapter.Dispose();
+        if (_ownsGpu)
+        {
+            // Borrowed device/queue belong to the preview's swapchain: releasing them here would kill its reference.
+            _queue.Dispose();
+            _device.Dispose();
+            _adapter?.Dispose();
+        }
+
         CloseHandle(_fenceEvent);
+    }
+
+    // Shared setup for both constructors: frame fence, flip-model swapchain and cached back buffers.
+    private void Initialize(nint hwnd, int width, int height)
+    {
+        using IDXGIFactory2 factory = DXGI.CreateDXGIFactory2<IDXGIFactory2>(debug: false)
+            ?? throw new InvalidOperationException("CreateDXGIFactory2 returned null.");
+
+        _fence = _device.CreateFence(0, FenceFlags.None);
+
+        _fenceEvent = CreateEvent(0, manualReset: false, initialState: false, name: 0);
+        if (_fenceEvent == 0)
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateEvent failed for the frame fence.");
+
+        // FlipDiscard + 3 buffers + no AllowTearing: Present uses the caller's sync interval, so the Win10 path stays valid.
+        SwapChainDescription1 description = new((uint)width, (uint)height, Format.R8G8B8A8_UNorm, stereo: false,
+            Usage.RenderTargetOutput, BufferCount, Scaling.Stretch, SwapEffect.FlipDiscard, AlphaMode.Unspecified,
+            SwapChainFlags.None);
+
+        using IDXGISwapChain1 swapChain = factory.CreateSwapChainForHwnd(_queue, hwnd, description, null, null);
+        _swapChain = swapChain.QueryInterface<IDXGISwapChain3>();
+        CacheBackBuffers();
+    }
+
+    private static void ValidateArguments(nint hwnd, int width, int height)
+    {
+        if (hwnd == 0)
+            throw new ArgumentException("A parent window handle is required.", nameof(hwnd));
+        if (width <= 0 || height <= 0)
+            throw new ArgumentOutOfRangeException(nameof(width), "Swapchain dimensions must be positive.");
     }
 
     private void CacheBackBuffers()

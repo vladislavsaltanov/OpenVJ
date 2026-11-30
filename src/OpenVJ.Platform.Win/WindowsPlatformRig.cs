@@ -46,6 +46,9 @@ public sealed class WindowsPlatformRig : IPlatformRig
 
     public IMidiAdapter CreateMidiAdapter() => new WinMmMidiAdapter();
 
+    public IMonitorOutput CreateMonitorOutput(nint hwnd, int width, int height)
+        => new WindowsMonitorOutput(_host, _backend, hwnd, width, height);
+
     public IMaskSource? CreateMaskSource()
     {
         string modelPath = Path.Combine(AppContext.BaseDirectory, MaskModelPath);
