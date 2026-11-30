@@ -67,10 +67,12 @@ internal sealed class ViewportSession : IDisposable
         IEffectHost host = new EffectHost(_backend);
 
         // One catalog registry for the live scene and, later, the palette: both must describe the same effects.
+        IReadOnlyList<IEffect> declarations = EffectCatalog.CreateAll(host);
         EffectRegistry registry = new();
-        foreach (IEffect declared in EffectCatalog.CreateAll(host))
+        foreach (IEffect declared in declarations)
             registry.Register(declared);
         _registry = registry;
+        EffectCatalog.Prewarm(host, declarations); // broken shaders are logged here, not on first use in a bank
 
         // Startup chain: Camera 1 -> fx.dither -> Output; a graph with no picture shows a dark background.
         _scene = new SceneRenderer(_backend, host, registry);

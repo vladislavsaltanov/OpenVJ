@@ -31,4 +31,31 @@ public static class EffectCatalog
             .. CompositeEffects.CreateAll(host),
         ];
     }
+
+    /// <summary>
+    /// [Command] Instantiates and disposes every declaration once so a broken shader is known at startup rather
+    /// than when a scene first uses it. Returns the ids that failed; each failure is logged through the host.
+    /// </summary>
+    public static IReadOnlyList<string> Prewarm(IEffectHost host, IReadOnlyList<IEffect> effects)
+    {
+        ArgumentNullException.ThrowIfNull(host);
+        ArgumentNullException.ThrowIfNull(effects);
+
+        List<string> failed = new();
+        for (int i = 0; i < effects.Count; i++)
+        {
+            IEffect effect = effects[i];
+            try
+            {
+                effect.Create(host).Dispose();
+            }
+            catch (Exception exception)
+            {
+                host.Log($"effect '{effect.Id}' failed startup prewarm: {exception.Message}");
+                failed.Add(effect.Id);
+            }
+        }
+
+        return failed;
+    }
 }
