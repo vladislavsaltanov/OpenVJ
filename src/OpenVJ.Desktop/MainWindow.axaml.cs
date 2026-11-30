@@ -438,10 +438,15 @@ public sealed partial class MainWindow : Window
     private void OnWindowKeyDownTunnel(object? sender, KeyEventArgs e)
     {
         // Emergency kill: the tunnel fires before focused text/numeric fields, and the NOACTIVATE monitor popup
-        // leaves focus here, so this is the one chord that still works in the stuck states.
-        if (e.Key == Key.Escape
+        // leaves focus here, so these chords work in the stuck states. Ctrl+Alt+Shift+O is the advertised one:
+        // Windows reserves Alt+Esc for window switching, which eats the Alt+Shift+Esc alias in practice.
+        bool ctrlAltShift = e.KeyModifiers.HasFlag(KeyModifiers.Control)
             && e.KeyModifiers.HasFlag(KeyModifiers.Alt)
-            && e.KeyModifiers.HasFlag(KeyModifiers.Shift))
+            && e.KeyModifiers.HasFlag(KeyModifiers.Shift);
+        if ((e.Key == Key.O && ctrlAltShift)
+            || (e.Key == Key.Escape
+                && e.KeyModifiers.HasFlag(KeyModifiers.Alt)
+                && e.KeyModifiers.HasFlag(KeyModifiers.Shift)))
         {
             DisableExtraOutputs();
             e.Handled = true;
@@ -794,7 +799,7 @@ public sealed partial class MainWindow : Window
 
         _monitorWindow = window;
         _monitorAttachedIndex = desired;
-        _shell.Status.Hint = $"Монитор: дисплей {desired} ({target.Bounds.Width}×{target.Bounds.Height}) — Alt+Shift+Esc отключит";
+        _shell.Status.Hint = $"Монитор: дисплей {desired} ({target.Bounds.Width}×{target.Bounds.Height}) — Ctrl+Alt+Shift+O отключит";
     }
 
     /// <summary>[Command] UI thread: detaches the GPU surface, then destroys its popup; safe when none exists.</summary>
@@ -874,8 +879,8 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>
-    /// [Command] UI thread: emergency kill for both extra outputs (Alt+Shift+Esc). The bank's Output setting stays
-    /// unchanged; the failed index only stops <see cref="ReconcileMonitor"/> from recreating the popup this run.
+    /// [Command] UI thread: emergency kill for both extra outputs (Ctrl+Alt+Shift+O). The bank's Output setting
+    /// stays unchanged; the failed index only stops <see cref="ReconcileMonitor"/> from recreating the popup this run.
     /// </summary>
     private void DisableExtraOutputs()
     {
@@ -885,7 +890,7 @@ public sealed partial class MainWindow : Window
 
         CloseMonitor();
         CloseOutputWindow();
-        _shell.Status.Hint = "Вывод отключён: Alt+Shift+Esc";
+        _shell.Status.Hint = "Вывод отключён: Ctrl+Alt+Shift+O";
     }
 
     // A display appeared or vanished: re-run the last setting against the new screen list (a removed display
