@@ -123,6 +123,58 @@ public sealed class ControlGraphEvaluatorTests
     }
 
     [Fact]
+    public void MidiIn_SoftTakeover_HoldsUntilControllerCrossesLastOutput()
+    {
+        float[] outputs = RunMidiContinuous(softTakeover: true, 0.2f, 0.5f, 0.1f, 0.3f);
+
+        Assert.Equal(0.2f, outputs[0], 3);
+        Assert.Equal(0.2f, outputs[1], 3);
+        Assert.Equal(0.1f, outputs[2], 3);
+        Assert.Equal(0.1f, outputs[3], 3);
+    }
+
+    [Fact]
+    public void MidiIn_WithoutSoftTakeover_TracksEveryValue()
+    {
+        float[] outputs = RunMidiContinuous(softTakeover: false, 0.2f, 0.5f, 0.1f, 0.3f);
+
+        Assert.Equal(new[] { 0.2f, 0.5f, 0.1f, 0.3f }, outputs);
+    }
+
+    private static float[] RunMidiContinuous(bool softTakeover, params float[] controllers)
+    {
+        FakeTimeProvider time = new();
+        using TransportClock clock = new(time, bpm: 120.0);
+        SceneGraph graph = SceneGraph.Create(
+            [
+                new SceneNode("c_midi", NodeKind.ControlSource, ControlNodeCatalog.MidiInId, true,
+                    new Dictionary<string, ParamValue>
+                    {
+                        ["channel"] = 0f,
+                        ["controller"] = 74f,
+                        ["mode"] = 0f,
+                        ["softTakeover"] = softTakeover ? 1f : 0f,
+                    }),
+                SceneFixtures.Effect("e", "fx.a"),
+                SceneFixtures.Output("out"),
+            ],
+            [SceneFixtures.Edge("e", "out")]);
+        FakeProbe probe = new();
+        ControlGraphEvaluator evaluator = new(clock) { Input = probe };
+        evaluator.Compile(graph, [new FakeEffect("fx.a")]);
+
+        float[] outputs = new float[controllers.Length];
+        for (int i = 0; i < controllers.Length; i++)
+        {
+            probe.Controller = controllers[i];
+            evaluator.Evaluate(new FrameContext(i, i / 60.0));
+            Assert.True(evaluator.TryGetPrimaryOutput("c_midi", out outputs[i]));
+        }
+
+        return outputs;
+    }
+
+    [Fact]
     public void DeckPair_ControlNodeParamEditAndMergeModulation_WorkInPlace()
     {
         FakeTimeProvider time = new();

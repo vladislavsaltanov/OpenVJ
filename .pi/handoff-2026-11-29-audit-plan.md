@@ -1,5 +1,20 @@
 # OpenVJ handoff — audit + plan continuation (2026-11-29)
 
+> **LATEST UPDATE — 2026-11-30 late session (read this first):** P0-6 is DONE (softTakeover + ranges),
+> Debug/Release suites 731/731 (369 core + 362 Windows), plan/design/ledger updated; next item is P0-7
+> startup catalog validation/per-node passthrough, then `fx.transform` / `fx.color_grade` / `fx.blur`.
+> Previous state: last commit `2219626`, branch
+> `feat/phase1-mvp`, tree had uncommitted P0-6 RED tests (see `TASK_STATE.md`). The original effects/nodes audit
+> `docs/effects-nodes-audit-2026-11-30.md` is the active work. P0-1..P0-5 are DONE with independent reviews where
+> required; verified Debug/Release suite at `2219626` is **728/728** (366 core + 362 Windows), Release build
+> 0 errors. P0-6 (`ctrl.midi_in.softTakeover` + ranges) is IN PROGRESS: tests are written, production fix is not.
+> Design: `docs/superpowers/specs/2026-11-30-midi-in-design.md`; plan: `docs/superpowers/plans/2026-11-30-midi-in.md`;
+> ledger: `.superpowers/sdd/2026-11-30-midi-in/progress.md`. A command-classifier outage blocked the RED run and
+> some `git` commands; the owner ran verification via `! <command>`. New session should first check `git status`,
+> run the P0-6 targeted tests, implement the evaluator/catalog fix, verify, commit, then continue with P0-7 and
+> afterwards the new foundational effects (`fx.transform`, `fx.color_grade`, `fx.blur`). New effects were explicitly
+> asked for by the owner; they come after remaining P0 correctness items. Push still awaits owner confirmation.
+
 > **Status update (2026-11-30, platform seams plan COMPLETE + record perf fix):** last code commit `2ce6c54`
 > (this docs update sits on top), tree clean, **not pushed** (push waits for the owner's explicit confirmation).
 > **P1-04 is done** in `90cdb06`: zero-copy hardware H.264 via a shared D3D11 texture with `IDXGIKeyedMutex` and

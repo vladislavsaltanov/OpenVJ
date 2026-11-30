@@ -189,6 +189,14 @@ public sealed class SceneGraphTests
     }
 
     [Fact]
+    public void MidiInCatalog_RangesMatchEvaluatorClamps()
+    {
+        Assert.True(ControlNodeCatalog.TryGet(ControlNodeCatalog.MidiInId, out ControlNodeDescriptor descriptor));
+        Assert.Equal(15f, descriptor.Params.Single(parameter => parameter.Id == "channel").Max);
+        Assert.Equal(127f, descriptor.Params.Single(parameter => parameter.Id == "controller").Max);
+    }
+
+    [Fact]
     public void ControlEdgeFactories_UseTargetSpecificDefaults()
     {
         ControlEdge port = ControlEdge.ForPort("c_in", "level", "c_math", "a");

@@ -434,7 +434,7 @@ public sealed class ControlGraphEvaluator
         }
 
         int channel = Math.Clamp((int)MathF.Round(step.EvalParamBuffer[0].X), 0, 15);
-        int controller = Math.Clamp((int)MathF.Round(step.EvalParamBuffer[1].X), 0, 130);
+        int controller = Math.Clamp((int)MathF.Round(step.EvalParamBuffer[1].X), 0, 127);
         int mode = Math.Clamp((int)MathF.Round(step.EvalParamBuffer[2].X), 0, 4);
 
         bool hasTrigger = input.TryGetTrigger(channel, out float gate, out float velocity);
@@ -473,7 +473,32 @@ public sealed class ControlGraphEvaluator
             default: // Continuous CC
             {
                 bool hasCc = input.TryGetController(channel, controller, out float ccVal);
-                SetOutput(plan, ref step, 0, hasCc ? Unit(ccVal) : 0f, hasCc);
+                float value = hasCc ? Unit(ccVal) : 0f;
+                if (step.EvalParamBuffer[3].X >= 0.5f && hasCc)
+                {
+                    // Follow only when the controller crosses the held output from the opposite side.
+                    if (!step.TakeoverInitialized)
+                    {
+                        step.TakeoverInitialized = true;
+                        step.StateA = value;
+                        step.StateB = value;
+                    }
+                    else
+                    {
+                        if ((step.StateB < step.StateA && value >= step.StateA)
+                            || (step.StateB > step.StateA && value <= step.StateA))
+                        {
+                            step.StateA = value;
+                        }
+                        step.StateB = value;
+                    }
+                    value = step.StateA;
+                }
+                else
+                {
+                    step.TakeoverInitialized = false;
+                }
+                SetOutput(plan, ref step, 0, value, hasCc);
                 SetOutput(plan, ref step, 1, gateOut, hasTrigger);
                 break;
             }
@@ -756,6 +781,7 @@ public sealed class ControlGraphEvaluator
         public float StateB;
         public double PhaseAccumulator;
         public bool HasAccumulator;
+        public bool TakeoverInitialized;
         public long CycleCounter;
     }
 

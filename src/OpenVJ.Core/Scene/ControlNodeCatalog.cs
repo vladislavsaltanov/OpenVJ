@@ -245,7 +245,7 @@ public static class ControlNodeCatalog
                 ],
                 parameters:
                 [
-                    new EffectParam("channel", ParamType.Float, "Канал (0=Все)", 0f, 0f, 16f, 1f),
+                    new EffectParam("channel", ParamType.Float, "Канал (0=Все)", 0f, 0f, 15f, 1f),
                     new EffectParam("controller", ParamType.Float, "CC / Нота", 74f, 0f, 127f, 1f),
                     new EffectParam("mode", ParamType.Enum, "Режим", 0, 0f, 4f, 1f),
                     new EffectParam("softTakeover", ParamType.Toggle, "Soft-Takeover", true),

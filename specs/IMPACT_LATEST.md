@@ -1,29 +1,27 @@
 ## Target
 
-P0-5 from `docs/effects-nodes-audit-2026-11-30.md`: target-aware defaults for `ControlEdge.Amount`/`Bipolar`.
+P0-6 from `docs/effects-nodes-audit-2026-11-30.md`: honor `ctrl.midi_in.softTakeover` and align channel/controller ranges.
 
 ## Dependents
 
-- `src/OpenVJ.Core/Scene/ControlEdge.cs`: record defaults and new factories.
-- `src/OpenVJ.Core/Presets/ScenePresetSerializer.cs`: partial JSON reading needs target node metadata.
-- `src/OpenVJ.Desktop/Ui/NodeCanvasViewModel.cs`: UI cable creation uses factories.
-- `tests/OpenVJ.Tests/Presets/ScenePresetTests.cs`, `Ui/NodeCanvasViewModelTests.cs`, `Scene/SceneGraphTests.cs`: behavior and regression coverage.
+- `src/OpenVJ.Control/Modulation/ControlGraphEvaluator.cs`: Continuous CC state machine.
+- `src/OpenVJ.Core/Scene/ControlNodeCatalog.cs`: published ranges.
+- `tests/OpenVJ.Tests/Control/ControlGraphEvaluatorTests.cs` and `SceneGraphTests.cs`: behavior/range coverage.
 
 ## Affected Stories
 
-- Phase 1 correctness: audit P0-5.
-- Control graph compatibility: old scenes and presets must keep working.
+- Phase 1 correctness: audit P0-6.
+- MIDI control UX: no unexpected jumps when a hardware knob starts away from the current value.
 
 ## Test Coverage
 
-- Existing preset tests cover full round trips and migration with explicit values.
-- Existing UI tests create both signal-port and parameter cables.
-- Gap: no partial JSON target-aware default tests and no factory default assertions.
+- Existing MIDI tests cover Continuous, Gate and Trigger modes without soft takeover.
+- Gap: no takeover transition test and no descriptor-range assertion.
 
 ## Risk: Medium
 
-Changing record defaults affects only callers that omit Amount/Bipolar. Full presets keep explicit fields; legacy migration stays explicit. Main risk is wrong target classification in serialization.
+The change affects per-node state and parameter interpretation; Toggle/Trigger modes must keep their existing state usage. Full preset compatibility is unchanged.
 
 ## Recommended action
 
-Proceed with the approved TDD plan; verify partial JSON cases and UI cable defaults before full suite.
+Proceed with targeted tests first, then full verification.
