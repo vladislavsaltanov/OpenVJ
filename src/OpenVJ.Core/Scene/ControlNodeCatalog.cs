@@ -76,6 +76,10 @@ public static class ControlNodeCatalog
     public const string SineId = "ctrl.sine";
     public const string RandomId = "ctrl.random";
     public const string MidiInId = "ctrl.midi_in";
+    public const string MathAddId = "ctrl.math.add";
+    public const string MathSubId = "ctrl.math.sub";
+    public const string MathMulId = "ctrl.math.mul";
+    public const string MathDivId = "ctrl.math.div";
     public const string MathId = "ctrl.math";
     public const string MixId = "ctrl.mix";
 
@@ -250,6 +254,82 @@ public static class ControlNodeCatalog
                 {
                     ["mode"] = ["Continuous", "NoteGate", "NoteVelocity", "Toggle", "Trigger"],
                 }),
+
+            new ControlNodeDescriptor(
+                MathAddId,
+                "Математика: Сложение",
+                NodeKind.ControlProcessor,
+                inputs:
+                [
+                    new ControlPortDescriptor("a", "A", PortKind.Scalar),
+                    new ControlPortDescriptor("b", "B", PortKind.Scalar),
+                ],
+                outputs:
+                [
+                    new ControlPortDescriptor("out", "Выход", PortKind.Scalar),
+                ],
+                parameters:
+                [
+                    new EffectParam("constB", ParamType.Float, "B (фикс.)", 0f, -4f, 4f, 0.05f),
+                ],
+                enumLabels: new Dictionary<string, string[]>(0)),
+
+            new ControlNodeDescriptor(
+                MathSubId,
+                "Математика: Вычитание",
+                NodeKind.ControlProcessor,
+                inputs:
+                [
+                    new ControlPortDescriptor("a", "A", PortKind.Scalar),
+                    new ControlPortDescriptor("b", "B", PortKind.Scalar),
+                ],
+                outputs:
+                [
+                    new ControlPortDescriptor("out", "Выход", PortKind.Scalar),
+                ],
+                parameters:
+                [
+                    new EffectParam("constB", ParamType.Float, "B (фикс.)", 0f, -4f, 4f, 0.05f),
+                ],
+                enumLabels: new Dictionary<string, string[]>(0)),
+
+            new ControlNodeDescriptor(
+                MathMulId,
+                "Математика: Умножение",
+                NodeKind.ControlProcessor,
+                inputs:
+                [
+                    new ControlPortDescriptor("a", "A", PortKind.Scalar),
+                    new ControlPortDescriptor("b", "B", PortKind.Scalar),
+                ],
+                outputs:
+                [
+                    new ControlPortDescriptor("out", "Выход", PortKind.Scalar),
+                ],
+                parameters:
+                [
+                    new EffectParam("constB", ParamType.Float, "B (фикс.)", 1f, -4f, 4f, 0.05f),
+                ],
+                enumLabels: new Dictionary<string, string[]>(0)),
+
+            new ControlNodeDescriptor(
+                MathDivId,
+                "Математика: Деление",
+                NodeKind.ControlProcessor,
+                inputs:
+                [
+                    new ControlPortDescriptor("a", "A", PortKind.Scalar),
+                    new ControlPortDescriptor("b", "B", PortKind.Scalar),
+                ],
+                outputs:
+                [
+                    new ControlPortDescriptor("out", "Выход", PortKind.Scalar),
+                ],
+                parameters:
+                [
+                    new EffectParam("constB", ParamType.Float, "B (фикс.)", 1f, -4f, 4f, 0.05f),
+                ],
+                enumLabels: new Dictionary<string, string[]>(0)),
 
             new ControlNodeDescriptor(
                 MathId,

@@ -173,4 +173,170 @@ public sealed class ControlGraphEvaluatorTests
         Assert.Equal(1f, merge.Opacity, 3);
     }
 
+    [Fact]
+    public void MathAdd_UnwiredB_UsesConstB()
+    {
+        (float outValue, _) = RunMath(ControlNodeCatalog.MathAddId,
+            mathParams: new Dictionary<string, ParamValue> { ["constB"] = 0.5f });
+
+        // A = Controller (0.6) + constB (0.5). The node output is 1.1; the default 0..1 source window
+        // clips it to 1 at the video edge, which is downstream behavior and not this node's contract.
+        Assert.Equal(1.1f, outValue, 4);
+    }
+
+    [Fact]
+    public void MathSub_UnwiredB_UsesDefaultConst()
+    {
+        (float outValue, _) = RunMath(ControlNodeCatalog.MathSubId);
+
+        Assert.Equal(0.6f, outValue, 4); // 0.6 - 0 (the add/sub default constB)
+    }
+
+    [Fact]
+    public void MathMul_UnwiredB_UsesDefaultConst()
+    {
+        (float outValue, _) = RunMath(ControlNodeCatalog.MathMulId);
+
+        Assert.Equal(0.6f, outValue, 4); // 0.6 * 1 (the mul/div default constB)
+    }
+
+    [Fact]
+    public void MathDiv_UnwiredB_UsesDefaultConst()
+    {
+        (float outValue, _) = RunMath(ControlNodeCatalog.MathDivId);
+
+        Assert.Equal(0.6f, outValue, 4); // 0.6 / 1 (the mul/div default constB)
+    }
+
+    [Fact]
+    public void MathMul_BothWired_MultipliesInputsAndKeepsTheFramePathZeroAlloc()
+    {
+        FakeTimeProvider time = new();
+        using TransportClock clock = new(time, bpm: 120.0);
+        FakeEffect effect = new("fx.a", parameters: [new EffectParam("amount", ParamType.Float, "Amount", 0f, 0f, 2f)]);
+        SceneGraph graph = SceneGraph.Create(
+            [
+                new SceneNode("c_midi", NodeKind.ControlSource, ControlNodeCatalog.MidiInId, true,
+                    new Dictionary<string, ParamValue> { ["channel"] = 0f, ["controller"] = 74f, ["mode"] = 0f }),
+                new SceneNode("c_audio", NodeKind.ControlSource, ControlNodeCatalog.AudioInId, true,
+                    new Dictionary<string, ParamValue> { ["gain"] = 2f, ["smooth"] = 0f }),
+                new SceneNode("c_math", NodeKind.ControlProcessor, ControlNodeCatalog.MathMulId, true,
+                    SceneNode.EmptyParams),
+                SceneFixtures.Effect("e", "fx.a"),
+                SceneFixtures.Output("out"),
+            ],
+            [SceneFixtures.Edge("e", "out")],
+            [
+                new ControlEdge("c_midi", "value", "c_math", "a", Amount: 1f, Bipolar: false),
+                new ControlEdge("c_audio", "level", "c_math", "b", Amount: 1f, Bipolar: false),
+                // Amount 0.5 maps the unit signal onto the 0..2 amount range 1:1, so values[0].X is the node output.
+                new ControlEdge("c_math", "out", "e", "amount", Amount: 0.5f, Bipolar: false),
+            ]);
+
+        ControlGraphEvaluator evaluator = new(clock)
+        {
+            Input = new FakeProbe { Controller = 0.6f, Bands = [0.5f, 0.5f] }, // B = peak 0.5 * gain 2 = 1.0
+        };
+        evaluator.Compile(graph, [effect]);
+
+        ParamLayout layout = new(effect.Params);
+        ParamValue[] values = layout.CreateBuffer();
+
+        FrameContext warm = new(0, 0.0);
+        layout.Resolve(null, in warm, values);
+        evaluator.ModulateVideoNode(3, layout, values, in warm);
+
+        long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (int frame = 1; frame <= 10; frame++)
+        {
+            FrameContext ctx = new(frame, frame * (1.0 / 60.0));
+            layout.Resolve(null, in ctx, values);
+            evaluator.ModulateVideoNode(3, layout, values, in ctx);
+        }
+        long allocAfter = GC.GetAllocatedBytesForCurrentThread();
+
+        Assert.Equal(0, allocAfter - allocBefore);
+        Assert.True(evaluator.TryGetPrimaryOutput("c_math", out float outValue));
+        Assert.Equal(0.6f, outValue, 4);
+        Assert.Equal(0.6f, values[0].X, 4);
+    }
+
+    [Fact]
+    public void MathDiv_ByZero_YieldsZero()
+    {
+        (float byZero, _) = RunMath(ControlNodeCatalog.MathDivId, wireB: true, bands: [0f, 0f]);
+        Assert.Equal(0f, byZero, 4);
+
+        // 0 / 0 must yield 0, not NaN.
+        (float zeroOverZero, _) = RunMath(ControlNodeCatalog.MathDivId, wireB: true, bands: [0f, 0f], controller: 0f);
+        Assert.Equal(0f, zeroOverZero, 4);
+    }
+
+    [Theory]
+    [InlineData(ControlNodeCatalog.MathAddId)]
+    [InlineData(ControlNodeCatalog.MathSubId)]
+    [InlineData(ControlNodeCatalog.MathMulId)]
+    [InlineData(ControlNodeCatalog.MathDivId)]
+    public void MathNodes_Disabled_PassInputAThrough(string nodeId)
+    {
+        (float outValue, _) = RunMath(nodeId, enabled: false);
+
+        Assert.Equal(0.6f, outValue, 4); // bypass passes A regardless of the op and constB
+    }
+
+    /// <summary>Builds a one-math-node graph (MIDI → A, optional audio → B) and runs one or more frames.</summary>
+    private static (float Out, ParamValue[] Values) RunMath(
+        string nodeId,
+        bool enabled = true,
+        bool wireB = false,
+        Dictionary<string, ParamValue>? mathParams = null,
+        float controller = 0.6f,
+        float[]? bands = null,
+        int frames = 1)
+    {
+        FakeTimeProvider time = new();
+        using TransportClock clock = new(time, bpm: 120.0);
+        FakeEffect effect = new("fx.a", parameters: [new EffectParam("amount", ParamType.Float, "Amount", 0f, 0f, 2f)]);
+
+        List<SceneNode> nodes =
+        [
+            new SceneNode("c_midi", NodeKind.ControlSource, ControlNodeCatalog.MidiInId, true,
+                new Dictionary<string, ParamValue> { ["channel"] = 0f, ["controller"] = 74f, ["mode"] = 0f }),
+            new SceneNode("c_math", NodeKind.ControlProcessor, nodeId, enabled, mathParams ?? SceneNode.EmptyParams),
+            SceneFixtures.Effect("e", "fx.a"),
+            SceneFixtures.Output("out"),
+        ];
+        List<ControlEdge> controlEdges =
+        [
+            new ControlEdge("c_midi", "value", "c_math", "a", Amount: 1f, Bipolar: false),
+            // Amount 0.5 maps the unit signal onto the 0..2 amount range 1:1, so values[0].X is the node output.
+            new ControlEdge("c_math", "out", "e", "amount", Amount: 0.5f, Bipolar: false),
+        ];
+        if (wireB)
+        {
+            nodes.Insert(1, new SceneNode("c_audio", NodeKind.ControlSource, ControlNodeCatalog.AudioInId, true,
+                new Dictionary<string, ParamValue> { ["gain"] = 2f, ["smooth"] = 0f }));
+            controlEdges.Add(new ControlEdge("c_audio", "level", "c_math", "b", Amount: 1f, Bipolar: false));
+        }
+
+        SceneGraph graph = SceneGraph.Create(nodes, [SceneFixtures.Edge("e", "out")], controlEdges);
+        ControlGraphEvaluator evaluator = new(clock)
+        {
+            Input = new FakeProbe { Controller = controller, Bands = bands ?? [] },
+        };
+        evaluator.Compile(graph, [effect]);
+
+        ParamLayout layout = new(effect.Params);
+        ParamValue[] values = layout.CreateBuffer();
+        float outValue = 0f;
+        for (int frame = 1; frame <= frames; frame++)
+        {
+            FrameContext ctx = new(frame, frame * (1.0 / 60.0));
+            layout.Resolve(null, in ctx, values);
+            evaluator.ModulateVideoNode(nodes.Count - 2, layout, values, in ctx);
+            Assert.True(evaluator.TryGetPrimaryOutput("c_math", out outValue));
+        }
+
+        return (outValue, values);
+    }
 }

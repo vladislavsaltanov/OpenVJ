@@ -243,7 +243,8 @@ public sealed class ControlGraphEvaluator
         if (!step.Enabled)
         {
             // Bypassing Math/Mix passes input 0 through; bypassing sources/audio_react mutes them.
-            if (step.Op is ControlNodeOp.Math or ControlNodeOp.Mix)
+            if (step.Op is ControlNodeOp.Math or ControlNodeOp.Mix
+                or ControlNodeOp.MathAdd or ControlNodeOp.MathSub or ControlNodeOp.MathMul or ControlNodeOp.MathDiv)
             {
                 bool hasIn0 = TryReadInput(plan, ref step, 0, out float passthrough);
                 SetOutput(plan, ref step, 0, hasIn0 ? passthrough : 0f, hasIn0);
@@ -275,6 +276,12 @@ public sealed class ControlGraphEvaluator
                 break;
             case ControlNodeOp.Math:
                 EvalMath(plan, ref step);
+                break;
+            case ControlNodeOp.MathAdd:
+            case ControlNodeOp.MathSub:
+            case ControlNodeOp.MathMul:
+            case ControlNodeOp.MathDiv:
+                EvalArithmetic(plan, ref step, step.Op);
                 break;
             case ControlNodeOp.Mix:
                 EvalMix(plan, ref step);
@@ -508,6 +515,30 @@ public sealed class ControlGraphEvaluator
         SetOutput(plan, ref step, 0, result, valid);
     }
 
+    private static void EvalArithmetic(CompiledControlPlan plan, ref StepState step, ControlNodeOp op)
+    {
+        bool hasA = TryReadInput(plan, ref step, 0, out float a);
+        bool hasB = TryReadInput(plan, ref step, 1, out float b);
+        if (!hasA)
+            a = 0f;
+        if (!hasB)
+            b = step.EvalParamBuffer[0].X; // constB is the only param -> index 0 (NOT [5] as in EvalMath)
+
+        float result = op switch
+        {
+            ControlNodeOp.MathAdd => a + b,
+            ControlNodeOp.MathSub => a - b,
+            ControlNodeOp.MathMul => a * b,
+            ControlNodeOp.MathDiv => b == 0f ? 0f : a / b,
+            _ => 0f,
+        };
+
+        if (!float.IsFinite(result))
+            result = 0f;
+
+        SetOutput(plan, ref step, 0, result, hasA || hasB);
+    }
+
     private static void EvalMix(CompiledControlPlan plan, ref StepState step)
     {
         int mode = Math.Clamp((int)MathF.Round(step.EvalParamBuffer[0].X), 0, 3);
@@ -665,6 +696,10 @@ public sealed class ControlGraphEvaluator
         Random,
         MidiIn,
         Math,
+        MathAdd,
+        MathSub,
+        MathMul,
+        MathDiv,
         Mix,
     }
 
@@ -988,6 +1023,10 @@ public sealed class ControlGraphEvaluator
             ControlNodeCatalog.SineId => ControlNodeOp.Sine,
             ControlNodeCatalog.RandomId => ControlNodeOp.Random,
             ControlNodeCatalog.MidiInId => ControlNodeOp.MidiIn,
+            ControlNodeCatalog.MathAddId => ControlNodeOp.MathAdd,
+            ControlNodeCatalog.MathSubId => ControlNodeOp.MathSub,
+            ControlNodeCatalog.MathMulId => ControlNodeOp.MathMul,
+            ControlNodeCatalog.MathDivId => ControlNodeOp.MathDiv,
             ControlNodeCatalog.MathId => ControlNodeOp.Math,
             ControlNodeCatalog.MixId => ControlNodeOp.Mix,
             _ => ControlNodeOp.Sine,

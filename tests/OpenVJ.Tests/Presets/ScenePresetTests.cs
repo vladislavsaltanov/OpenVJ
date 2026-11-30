@@ -516,6 +516,37 @@ public sealed class ScenePresetTests
         Assert.Contains("Osc", kindError.Message);
     }
 
+    [Fact]
+    public void RoundTrip_PreservesDedicatedMathNodeWithItsParamsAndCables()
+    {
+        ScenePreset preset = new()
+        {
+            Id = "math-div",
+            Title = "Math Div",
+            Graph = SceneGraph.Create(
+                [
+                    new SceneNode("n_sin", NodeKind.ControlSource, ControlNodeCatalog.SineId, true,
+                        Params(("rateHz", ParamValue.Of(1f)))),
+                    new SceneNode("n_div", NodeKind.ControlProcessor, ControlNodeCatalog.MathDivId, true,
+                        Params(("constB", ParamValue.Of(2f)))),
+                    new SceneNode("n_fx", NodeKind.Effect, "fx.rgb_shift", true, SceneNode.EmptyParams),
+                    new SceneNode("n_out", NodeKind.Output, "core.output", true, SceneNode.EmptyParams),
+                ],
+                [new SceneEdge("n_fx", "n_out", 0)],
+                [
+                    new ControlEdge("n_sin", "value", "n_div", "a", Amount: 1f, Bipolar: false),
+                    new ControlEdge("n_div", "out", "n_fx", "amount", Amount: 1f, Bipolar: false),
+                ]),
+        };
+
+        ScenePreset loaded = ScenePresetSerializer.Deserialize(ScenePresetSerializer.Serialize(preset));
+
+        AssertGraphEqual(preset.Graph, loaded.Graph);
+        SceneNode div = loaded.Graph.Nodes.Single(node => node.InstanceId == "n_div");
+        Assert.Equal(ControlNodeCatalog.MathDivId, div.EffectId);
+        Assert.Equal(2f, div.Params["constB"].X);
+    }
+
     private static ScenePreset Sample() => new()
     {
         Id = "vhs-singer",
