@@ -22,6 +22,24 @@ public sealed class FrameHoldEffectTests
     }
 
     [Fact]
+    public void FrameHold_InitialHighBeforeInitializeStillCaptures()
+    {
+        using EffectGoldenTests.CpuSkiaRenderHarness harness = new(4, 4);
+        (IEffectInstance instance, ParamLayout layout, ParamValue[] values) = CreateInstance(harness, initialize: false);
+        FrameContext first = new(FrameIndex: 0, TimeSeconds: 0);
+        layout.Resolve(null, in first, values);
+        values[layout.IndexOf("release")] = ParamValue.Of(1f);
+        instance.SetParams(values);
+        instance.Initialize(new FrameInfo(4, 4, 60, ColorMatrix.Bt709, ColorRange.Full));
+
+        byte[] captured = Render(instance, harness, layout, values, 0, 1, 0, 255, 0);
+        byte[] held = Render(instance, harness, layout, values, 1, 1, 0, 0, 255);
+
+        AssertPixel(captured, 0, 255, 0);
+        AssertPixel(held, 0, 255, 0);
+    }
+
+    [Fact]
     public void FrameHold_RisingEdgeCapturesCurrentFrameAndHoldsIt()
     {
         using EffectGoldenTests.CpuSkiaRenderHarness harness = new(4, 4);
@@ -50,6 +68,43 @@ public sealed class FrameHoldEffectTests
 
         AssertPixel(stillHeld, 0, 255, 0);
         AssertPixel(releaseStart, 0, 255, 0);
+        AssertPixel(midpoint, 127, 255, 127);
+        AssertPixel(complete, 255, 255, 255);
+    }
+
+    [Fact]
+    public void FrameHold_PulseDuringReleaseCapturesANewFrame()
+    {
+        using EffectGoldenTests.CpuSkiaRenderHarness harness = new(4, 4);
+        (IEffectInstance instance, ParamLayout layout, ParamValue[] values) = CreateInstance(harness);
+
+        Render(instance, harness, layout, values, 0, 0, 255, 255, 255);
+        Render(instance, harness, layout, values, 1, 1, 0, 255, 0);
+        Render(instance, harness, layout, values, 2, 0, 0, 255, 0);
+        Render(instance, harness, layout, values, 3, 1, 255, 255, 255);
+        Render(instance, harness, layout, values, 3.05, 0, 255, 255, 255);
+        byte[] recaptured = Render(instance, harness, layout, values, 3.1, 1, 0, 0, 255);
+        byte[] held = Render(instance, harness, layout, values, 4, 1, 255, 255, 0);
+
+        AssertPixel(recaptured, 0, 0, 255);
+        AssertPixel(held, 0, 0, 255);
+    }
+
+    [Fact]
+    public void FrameHold_ReleaseSurvivesTimelineReset()
+    {
+        using EffectGoldenTests.CpuSkiaRenderHarness harness = new(4, 4);
+        (IEffectInstance instance, ParamLayout layout, ParamValue[] values) = CreateInstance(harness);
+
+        Render(instance, harness, layout, values, 1000, 0, 255, 255, 255);
+        Render(instance, harness, layout, values, 1001, 1, 0, 255, 0);
+        Render(instance, harness, layout, values, 1002, 0, 0, 255, 0);
+        Render(instance, harness, layout, values, 1003, 1, 255, 255, 255);
+        byte[] reset = Render(instance, harness, layout, values, 0, 1, 255, 255, 255);
+        byte[] midpoint = Render(instance, harness, layout, values, 0.25, 1, 255, 255, 255);
+        byte[] complete = Render(instance, harness, layout, values, 0.5, 1, 255, 255, 255);
+
+        AssertPixel(reset, 0, 255, 0);
         AssertPixel(midpoint, 127, 255, 127);
         AssertPixel(complete, 255, 255, 255);
     }
@@ -92,6 +147,28 @@ public sealed class FrameHoldEffectTests
         int releasedCount = harness.ReleasedTextures.Count;
         instance.Dispose();
         Assert.Equal(releasedCount, harness.ReleasedTextures.Count);
+    }
+
+    [Fact]
+    public void FrameHold_InvalidInputOnCaptureClearsOutputWithoutBlit()
+    {
+        CompilingEffectHost host = new();
+        IEffect effect = EffectCatalog.CreateAll(host).Single(candidate => candidate.Id == "fx.frame_hold");
+        using IEffectInstance instance = effect.Create(host);
+        instance.Initialize(new FrameInfo(4, 4, 60, ColorMatrix.Bt709, ColorRange.Full));
+        ParamLayout layout = new(effect.Params);
+        ParamValue[] values = layout.CreateBuffer();
+        FrameContext ctx = new(FrameIndex: 0, TimeSeconds: 0);
+        layout.Resolve(null, in ctx, values);
+        values[layout.IndexOf("release")] = ParamValue.Of(1f);
+        instance.SetParams(values);
+        RecordingRenderContext render = new() { ThrowOnInvalidBlit = true };
+        GpuTextureRef destination = new(2, 4, 4, TexturePixelFormat.Rgba8);
+
+        instance.Process(in ctx, render, default, destination);
+
+        Assert.Equal(0, render.BlitCount);
+        Assert.Equal(1, render.ClearCount);
     }
 
     [Fact]

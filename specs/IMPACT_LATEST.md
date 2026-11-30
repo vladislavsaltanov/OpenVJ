@@ -11,7 +11,7 @@ P0-3 from `docs/effects-nodes-audit-2026-11-30.md`: replace `fx.frame_hold` peri
 - `tests/OpenVJ.Tests.Windows/Effects/EffectGoldenTests.cs`: CPU host needs real texture lifecycle and history-call instrumentation.
 - `tests/OpenVJ.Tests.Windows/Effects/SkSlEffectTests.cs`, `ControlRouterTests.cs`, `GraphSchedulerTests.cs`, `EffectBrowserViewModelTests.cs`: test `IEffectHost` implementations.
 - `FeedbackCatalogTests` / `EffectCatalogTests`: frame-hold is no longer a ring-required `SkSlEffect`.
-- `tests/OpenVJ.Tests.Windows/Effects/Baselines/fx.frame_hold.png`: intentional output change.
+- `tests/OpenVJ.Tests.Windows/Effects/Baselines/fx.frame_hold.png`: verified unchanged because the canonical frame remains initial Live passthrough.
 
 ## Affected Stories
 

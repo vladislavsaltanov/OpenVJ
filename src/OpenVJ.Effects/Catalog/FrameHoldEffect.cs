@@ -73,7 +73,9 @@ public sealed class FrameHoldEffect : IEffect
         private bool _lastRelease;
         private bool _holding;
         private bool _releasing;
-        private double _releaseStarted;
+        private float _releaseElapsed;
+        private double _lastFrameTime;
+        private bool _hasLastFrameTime;
         private float _liveMix = 1f;
         private bool _disposed;
 
@@ -102,7 +104,8 @@ public sealed class FrameHoldEffect : IEffect
             if (_capture.IsValid && _width == width && _height == height)
                 return;
 
-            if (_capture.IsValid)
+            bool resizing = _capture.IsValid;
+            if (resizing)
                 _host.ReleaseTexture(_capture);
             _width = width;
             _height = height;
@@ -111,9 +114,11 @@ public sealed class FrameHoldEffect : IEffect
             // A new capture has no content: degrade to Live instead of presenting uninitialized pixels.
             _holding = false;
             _releasing = false;
-            _releaseStarted = 0;
+            _releaseElapsed = 0;
+            _lastFrameTime = 0;
+            _hasLastFrameTime = false;
             _liveMix = 1f;
-            _lastRelease = _release;
+            _lastRelease = resizing && _release;
         }
 
         public void Process(in FrameContext ctx, IRenderContext render, GpuTextureRef src, GpuTextureRef dst)
@@ -121,10 +126,24 @@ public sealed class FrameHoldEffect : IEffect
             ArgumentNullException.ThrowIfNull(render);
             if (!_capture.IsValid)
             {
-                render.Blit(src, dst);
+                if (src.IsValid)
+                    render.Blit(src, dst);
+                else
+                    render.Clear(dst);
+                return;
+            }
+            if (!src.IsValid)
+            {
+                // A half-wired branch must degrade, not throw from the backend's source-slot lookup.
+                _lastRelease = _release;
+                _hasLastFrameTime = false;
+                render.Clear(dst);
                 return;
             }
 
+            double delta = _hasLastFrameTime ? Math.Max(0, ctx.TimeSeconds - _lastFrameTime) : 0;
+            _lastFrameTime = ctx.TimeSeconds;
+            _hasLastFrameTime = true;
             bool pulse = _release && !_lastRelease;
             _lastRelease = _release;
             if (pulse)
@@ -133,7 +152,7 @@ public sealed class FrameHoldEffect : IEffect
                 {
                     _holding = false;
                     _releasing = true;
-                    _releaseStarted = ctx.TimeSeconds;
+                    _releaseElapsed = 0;
                     _liveMix = 0f;
                 }
                 else
@@ -151,7 +170,8 @@ public sealed class FrameHoldEffect : IEffect
             }
             else if (_releasing)
             {
-                float t = Math.Clamp((float)((ctx.TimeSeconds - _releaseStarted) / _holdSec), 0f, 1f);
+                _releaseElapsed += (float)delta;
+                float t = Math.Clamp(_releaseElapsed / _holdSec, 0f, 1f);
                 _liveMix = t * t * (3f - 2f * t);
                 if (t >= 1f)
                     _releasing = false;

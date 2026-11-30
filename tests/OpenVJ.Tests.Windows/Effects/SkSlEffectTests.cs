@@ -502,6 +502,10 @@ internal sealed class RecordingRenderContext : IRenderContext
 
     public int BlitCount { get; private set; }
 
+    public int ClearCount { get; private set; }
+
+    public bool ThrowOnInvalidBlit { get; init; }
+
     public (int Width, int Height) LastTempSize { get; private set; }
 
     public GpuTextureRef LastTemp { get; private set; }
@@ -543,10 +547,13 @@ internal sealed class RecordingRenderContext : IRenderContext
 
     public void Clear(GpuTextureRef target)
     {
+        ClearCount++;
     }
 
     public void Blit(GpuTextureRef source, GpuTextureRef target, BlendMode blend = BlendMode.Normal)
     {
+        if (ThrowOnInvalidBlit && !source.IsValid)
+            throw new InvalidOperationException("invalid source");
         BlitCount++;
     }
 
