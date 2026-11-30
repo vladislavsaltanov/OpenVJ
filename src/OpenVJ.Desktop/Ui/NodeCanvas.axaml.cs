@@ -52,6 +52,7 @@ public sealed partial class NodeCanvas : UserControl
     private Point _panStartScreen;
     private bool _panning;
     private bool _panMoved;
+    private bool _paletteDragOver;
 
     public NodeCanvas()
     {
@@ -235,6 +236,9 @@ public sealed partial class NodeCanvas : UserControl
             model.DragCable(x, y, CardOf(e.Source)?.DataContext as NodeViewModel, NodeCard.ControlInputPinOf(e.Source));
             return;
         }
+
+        if (_paletteDragOver)
+            return; // the palette preview at 18 px owns HoveredEdge until the drop: the 10 px hover must not fight it.
 
         if (CardOf(e.Source) is null)
             model.UpdateHoverEdge(x, y, Math.Max(8.0, 10.0 / model.Zoom));
@@ -453,37 +457,62 @@ public sealed partial class NodeCanvas : UserControl
     /// <summary>[Command] Palette drag over the canvas: accept it, previewing the cable the drop would splice.</summary>
     private void OnDragOver(object? sender, DragEventArgs e)
     {
-        bool isPalette = e.DataTransfer.Contains(DataFormat.Text);
+        _paletteDragOver = false;
+        bool isPalette = e.DataTransfer.TryGetText() is { Length: > 0 };
         e.DragEffects = isPalette ? DragDropEffects.Copy : DragDropEffects.None;
         e.Handled = true;
 
         if (!isPalette || Model is not { } model)
             return;
 
+        // Cards occlude cables: the drop over a card goes standalone, so no cable may promise a splice there.
+        if (CardOf(e.Source) is not null)
+        {
+            model.UpdateHoverEdge(double.NaN, double.NaN);
+            return;
+        }
+
+        if (model.EffectById(e.DataTransfer.TryGetText()!) is null)
+        {
+            model.UpdateHoverEdge(double.NaN, double.NaN);
+            return;
+        }
+
         Point screen = e.GetPosition(Viewport);
         (double x, double y) = model.ScreenToScene(screen.X, screen.Y);
-        model.UpdateHoverEdge(x, y, PaletteSnap);
+        model.UpdateHoverEdge(x, y, PaletteSnap, videoOnly: true);
+        _paletteDragOver = true;
     }
 
     /// <summary>
-    /// [Command] Drop of a palette effect: on a cable it splits the cable, otherwise adds before output.
+    /// [Command] Drop of a palette effect: on a cable it splits the cable, otherwise appends standalone.
     /// A drop over a card never splices — cards occlude cables — so it lands standalone at the drop point.
     /// </summary>
     private void OnDrop(object? sender, DragEventArgs e)
     {
         NodeCanvasViewModel? model = Model;
-        if (model is null || e.DataTransfer.TryGetText() is not { Length: > 0 } effectId)
+        if (model is null)
             return;
+
+        if (e.DataTransfer.TryGetText() is not { Length: > 0 } effectId)
+        {
+            model.UpdateHoverEdge(double.NaN, double.NaN);
+            return;
+        }
 
         IEffect? effect = model.EffectById(effectId);
         if (effect is null)
+        {
+            model.UpdateHoverEdge(double.NaN, double.NaN);
             return;
+        }
 
         Point screen = e.GetPosition(Viewport);
         (double x, double y) = model.ScreenToScene(screen.X, screen.Y);
         if (CardOf(e.Source) is not null || !model.DropEffectOnEdge(effect, x, y))
             model.AddEffectStandalone(effect, x, y);
 
+        _paletteDragOver = false;
         model.UpdateHoverEdge(double.NaN, double.NaN);
         e.Handled = true;
     }
@@ -491,6 +520,7 @@ public sealed partial class NodeCanvas : UserControl
     /// <summary>[Command] Palette drag left the canvas (or was Esc-cancelled): clear the cable preview.</summary>
     private void OnDragLeave(object? sender, DragEventArgs e)
     {
+        _paletteDragOver = false;
         if (Model is { } model)
             model.UpdateHoverEdge(double.NaN, double.NaN);
     }

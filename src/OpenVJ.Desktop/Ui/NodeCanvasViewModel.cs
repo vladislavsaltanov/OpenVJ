@@ -840,9 +840,9 @@ public sealed class NodeCanvasViewModel : ObservableObject
     }
 
     /// <summary>[Command] Updates hovered cable feedback in scene coordinates.</summary>
-    public EdgeViewModel? UpdateHoverEdge(double x, double y, double maxDistance = 10d)
+    public EdgeViewModel? UpdateHoverEdge(double x, double y, double maxDistance = 10d, bool videoOnly = false)
     {
-        EdgeViewModel? hit = HitTestEdge(x, y, maxDistance);
+        EdgeViewModel? hit = HitTestEdge(x, y, maxDistance, videoOnly);
         if (hit is null && HoveredEdge is null)
             return null;
         if (hit is not null && hit.SameConnection(HoveredEdge))
@@ -852,8 +852,8 @@ public sealed class NodeCanvasViewModel : ObservableObject
         return hit;
     }
 
-    /// <summary>[Query] Nearest real cable within <paramref name="maxDistance"/> scene px.</summary>
-    public EdgeViewModel? HitTestEdge(double x, double y, double maxDistance = 10d)
+    /// <summary>[Query] Nearest real cable within <paramref name="maxDistance"/> scene px; palette paths pass videoOnly to skip dashed control cables.</summary>
+    public EdgeViewModel? HitTestEdge(double x, double y, double maxDistance = 10d, bool videoOnly = false)
     {
         EdgeViewModel? nearest = null;
         double best = maxDistance;
@@ -861,6 +861,8 @@ public sealed class NodeCanvasViewModel : ObservableObject
         for (int i = 0; i < edges.Count; i++)
         {
             if (edges[i].FromId.Length == 0)
+                continue;
+            if (videoOnly && edges[i].IsControl)
                 continue;
             double d = edges[i].DistanceTo(x, y);
             if (d < best)
@@ -1356,6 +1358,8 @@ public sealed class NodeCanvasViewModel : ObservableObject
         IReadOnlyList<EdgeViewModel> edges = Edges;
         for (int i = 0; i < edges.Count; i++)
         {
+            if (edges[i].IsControl)
+                continue;
             double distance = edges[i].DistanceTo(x, y);
             if (distance >= best)
                 continue;
@@ -1379,7 +1383,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
         }
 
         Load(PinMissingPositions(updated));
-        SceneChanged?.Invoke(updated);
+        SceneChanged?.Invoke(_graph);
         return true;
     }
 

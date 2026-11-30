@@ -237,4 +237,21 @@ public sealed class SceneEditTests
         Assert.False(SceneEdit.WouldCycle(graph, "n_missing", "n_out"));
         Assert.False(SceneEdit.WouldCycle(graph, "n_src1", "n_missing"));
     }
+
+    [Fact]
+    public void AppendNode_AddsAnUnwiredNodeAndKeepsEdges()
+    {
+        SceneGraph graph = Chain();
+
+        SceneGraph updated = SceneEdit.AppendNode(graph, Node("n_add", NodeKind.Effect));
+
+        Assert.Equal(graph.Nodes.Count + 1, updated.Nodes.Count);
+        Assert.Equal("n_add", updated.Nodes[^1].InstanceId);
+        Assert.Equal(graph.Edges, updated.Edges);
+        Assert.Equal(graph.ControlEdges, updated.ControlEdges);
+
+        // Identity belongs to the validator: a duplicate id dies in Create, the graph stays put.
+        Assert.Throws<SceneValidationException>(
+            () => SceneEdit.AppendNode(graph, Node("n_eff", NodeKind.Effect)));
+    }
 }

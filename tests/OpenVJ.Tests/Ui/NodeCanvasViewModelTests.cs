@@ -643,7 +643,7 @@ public sealed class NodeCanvasViewModelTests
         IEffect effect = Catalog.Single(e => e.Id == "fx.block_glitch");
         (double x, double y) = canvas.Edges[0].PointAt(0.5);
 
-        EdgeViewModel? hovered = canvas.UpdateHoverEdge(x, y, 18d);
+        EdgeViewModel? hovered = canvas.UpdateHoverEdge(x, y, 18d, videoOnly: true);
 
         Assert.NotNull(hovered);
         Assert.True(hovered!.SameConnection(canvas.Edges[0]));
@@ -661,7 +661,7 @@ public sealed class NodeCanvasViewModelTests
         foreach (EdgeViewModel edge in canvas.Edges)
             Assert.True(edge.DistanceTo(x, y) > 18d);
 
-        Assert.Null(canvas.UpdateHoverEdge(x, y, 18d));
+        Assert.Null(canvas.UpdateHoverEdge(x, y, 18d, videoOnly: true));
         Assert.Null(canvas.HoveredEdge);
     }
 
@@ -671,7 +671,7 @@ public sealed class NodeCanvasViewModelTests
         NodeCanvasViewModel canvas = Loaded();
         (double x, double y) = canvas.Edges[0].PointAt(0.5);
 
-        Assert.NotNull(canvas.UpdateHoverEdge(x, y, 18d));
+        Assert.NotNull(canvas.UpdateHoverEdge(x, y, 18d, videoOnly: true));
         Assert.NotNull(canvas.HoveredEdge);
 
         // The exact clear path OnDrop/OnDragLeave call: NaN hits nothing, so the highlight drops.
@@ -685,14 +685,89 @@ public sealed class NodeCanvasViewModelTests
         NodeCanvasViewModel canvas = Loaded();
         (double x, double y) = canvas.Edges[0].PointAt(0.5);
 
-        EdgeViewModel? first = canvas.UpdateHoverEdge(x, y, 18d);
-        EdgeViewModel? second = canvas.UpdateHoverEdge(x, y, 18d);
+        EdgeViewModel? first = canvas.UpdateHoverEdge(x, y, 18d, videoOnly: true);
+        EdgeViewModel? second = canvas.UpdateHoverEdge(x, y, 18d, videoOnly: true);
 
         Assert.NotNull(first);
         Assert.NotNull(second);
         Assert.True(first!.SameConnection(canvas.Edges[0]));
         Assert.True(second!.SameConnection(canvas.Edges[0]));
         Assert.Same(canvas.HoveredEdge, second);
+    }
+
+    [Fact]
+    public void Preview_VideoOnly_SkipsControlCableTheDropWouldReject()
+    {
+        NodeCanvasViewModel canvas = Loaded();
+        IEffect effect = Catalog.Single(e => e.Id == "fx.block_glitch");
+        canvas.Load(SceneRenderer.DefaultScene);
+        _ = canvas.AddControlNode(ControlNodeCatalog.AudioReactId, 40, 40);
+        NodeViewModel audioReact = canvas.Nodes.Single(n => n.EffectId == ControlNodeCatalog.AudioReactId);
+        NodeViewModel dither = canvas.Nodes.Single(n => n.InstanceId == "n_dither");
+
+        // Scalar envelope onto a video parameter: the only way a control cable lands on a video card.
+        canvas.BeginControlCable(audioReact, "envelope", PortKind.Scalar);
+        Assert.False(canvas.TryCompleteControlCable(dither, null, out EdgeViewModel? pending, out IReadOnlyList<ControlTargetCandidate> candidates));
+        Assert.True(canvas.CompleteControlCableToTarget(pending!, dither, candidates[0]));
+        SceneGraph wired = canvas.Graph;
+        EdgeViewModel controlCable = Assert.Single(canvas.Edges, e => e.IsControl);
+
+        // Probe the dashed cable for a point no video cable comes near, so the drop has nothing else to hit.
+        (double x, double y) = (double.NaN, double.NaN);
+        for (int s = 0; s <= 100; s++)
+        {
+            (double px, double py) = controlCable.PointAt(s / 100d);
+            bool videoNear = false;
+            foreach (EdgeViewModel edge in canvas.Edges)
+            {
+                if (!edge.IsControl && edge.DistanceTo(px, py) <= 22d)
+                {
+                    videoNear = true;
+                    break;
+                }
+            }
+
+            if (!videoNear && controlCable.DistanceTo(px, py) < 10d)
+            {
+                (x, y) = (px, py);
+                break;
+            }
+        }
+
+        Assert.True(double.IsFinite(x), "expected a control-cable point clear of every video cable");
+        Assert.True(controlCable.DistanceTo(x, y) < 18d);
+
+        // The full-radius default hover still sees the dashed cable (parity with pointer hover and right-click cut).
+        Assert.NotNull(canvas.UpdateHoverEdge(x, y, 18d));
+        Assert.True(canvas.UpdateHoverEdge(x, y, 18d)!.SameConnection(controlCable));
+
+        // The palette preview skips it exactly as the drop does: no highlighted-but-wont-splice.
+        Assert.Null(canvas.UpdateHoverEdge(x, y, 18d, videoOnly: true));
+        Assert.False(canvas.DropEffectOnEdge(effect, x, y));
+        Assert.Same(wired, canvas.Graph);
+    }
+
+    [Fact]
+    public void Splice_AnnouncesThePinnedGraphTheCanvasShows()
+    {
+        NodeCanvasViewModel canvas = Loaded();
+        IEffect effect = Catalog.Single(e => e.Id == "fx.block_glitch");
+        SceneGraph? announced = null;
+        canvas.SceneChanged += graph => announced = graph;
+
+        (double x, double y) = canvas.Edges[0].PointAt(0.5);
+        Assert.True(canvas.DropEffectOnEdge(effect, x, y));
+
+        // The announced graph is the one the canvas drew: siblings carry the layout the painter kept.
+        Assert.NotNull(announced);
+        Assert.Same(canvas.Graph, announced);
+        foreach (NodeViewModel node in canvas.Nodes)
+        {
+            SceneNode drawn = announced!.Nodes.Single(n => n.InstanceId == node.InstanceId);
+            Assert.NotNull(drawn.Position);
+            Assert.Equal(node.X, drawn.Position!.Value.X, 2);
+            Assert.Equal(node.Y, drawn.Position!.Value.Y, 2);
+        }
     }
 
     [Fact]
