@@ -16,10 +16,6 @@ public sealed partial class NodeCanvas : UserControl
 {
     private const double PanThresholdPx = 3.0;
 
-    // Must match DropEffectOnEdge's SnapDistance (NodeCanvasViewModel.cs:1351): the preview highlights
-    // exactly the cable the drop would splice.
-    private const double PaletteSnap = 18d;
-
     /// <summary>Data payload of a palette drag: the effect id travels as text so no type is shared across controls.</summary>
     public const string EffectDragFormat = "openvj.effect-id";
 
@@ -52,7 +48,6 @@ public sealed partial class NodeCanvas : UserControl
     private Point _panStartScreen;
     private bool _panning;
     private bool _panMoved;
-    private bool _paletteDragOver;
 
     public NodeCanvas()
     {
@@ -237,8 +232,8 @@ public sealed partial class NodeCanvas : UserControl
             return;
         }
 
-        if (_paletteDragOver)
-            return; // the palette preview at 18 px owns HoveredEdge until the drop: the 10 px hover must not fight it.
+        if (model.IsPaletteDragOver)
+            return; // the palette preview owns HoveredEdge until the drop: the pointer hover must not fight it.
 
         if (CardOf(e.Source) is null)
             model.UpdateHoverEdge(x, y, Math.Max(8.0, 10.0 / model.Zoom));
@@ -457,34 +452,23 @@ public sealed partial class NodeCanvas : UserControl
     /// <summary>[Command] Palette drag over the canvas: accept it, previewing the cable the drop would splice.</summary>
     private void OnDragOver(object? sender, DragEventArgs e)
     {
-        _paletteDragOver = false;
-        bool isPalette = e.DataTransfer.TryGetText() is { Length: > 0 };
+        string? effectId = e.DataTransfer.TryGetText();
+        bool isPalette = effectId is { Length: > 0 };
         e.DragEffects = isPalette ? DragDropEffects.Copy : DragDropEffects.None;
         e.Handled = true;
 
         if (!isPalette || Model is not { } model)
             return;
 
+        if (model.EffectById(effectId!) is null)
+        {
+            model.EndPaletteDrag();
+            return;
+        }
+
         Point screen = e.GetPosition(Viewport);
         (double x, double y) = model.ScreenToScene(screen.X, screen.Y);
-
-        // Cards occlude cables: the drop over a card goes standalone, so no cable may promise a splice there.
-        // The scene-position guard carries the decision (headlessly pinned); the visual-tree source is only
-        // a second signal, since drag-event source semantics are not something a test can pin.
-        if (CardOf(e.Source) is not null || model.NodeAt(x, y) is not null)
-        {
-            model.UpdateHoverEdge(double.NaN, double.NaN);
-            return;
-        }
-
-        if (model.EffectById(e.DataTransfer.TryGetText()!) is null)
-        {
-            model.UpdateHoverEdge(double.NaN, double.NaN);
-            return;
-        }
-
-        model.UpdateHoverEdge(x, y, PaletteSnap, videoOnly: true);
-        _paletteDragOver = true;
+        model.UpdatePaletteDrag(x, y, CardOf(e.Source) is not null);
     }
 
     /// <summary>
@@ -499,34 +483,27 @@ public sealed partial class NodeCanvas : UserControl
 
         if (e.DataTransfer.TryGetText() is not { Length: > 0 } effectId)
         {
-            model.UpdateHoverEdge(double.NaN, double.NaN);
+            model.EndPaletteDrag();
             return;
         }
 
         IEffect? effect = model.EffectById(effectId);
         if (effect is null)
         {
-            model.UpdateHoverEdge(double.NaN, double.NaN);
+            model.EndPaletteDrag();
             return;
         }
 
         Point screen = e.GetPosition(Viewport);
         (double x, double y) = model.ScreenToScene(screen.X, screen.Y);
-        if (CardOf(e.Source) is not null || model.NodeAt(x, y) is not null || !model.DropEffectOnEdge(effect, x, y))
-            model.AddEffectStandalone(effect, x, y);
-
-        _paletteDragOver = false;
-        model.UpdateHoverEdge(double.NaN, double.NaN);
+        model.DropPaletteEffect(effect, x, y, CardOf(e.Source) is not null);
+        model.EndPaletteDrag();
         e.Handled = true;
     }
 
     /// <summary>[Command] Palette drag left the canvas (or was Esc-cancelled): clear the cable preview.</summary>
     private void OnDragLeave(object? sender, DragEventArgs e)
-    {
-        _paletteDragOver = false;
-        if (Model is { } model)
-            model.UpdateHoverEdge(double.NaN, double.NaN);
-    }
+        => Model?.EndPaletteDrag();
 
     private static bool IsHudButton(object? source)
     {

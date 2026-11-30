@@ -606,7 +606,7 @@ public sealed class NodeCanvasViewModelTests
         const double x = 5000d;
         const double y = 5000d;
         foreach (EdgeViewModel edge in canvas.Edges)
-            Assert.True(edge.DistanceTo(x, y) > 18d);
+            Assert.True(edge.DistanceTo(x, y) > NodeCanvasViewModel.PaletteSnapDistance);
         Assert.False(canvas.DropEffectOnEdge(effect, x, y));
 
         // The standalone path leaves every cable drawn, wires nothing to the new card,
@@ -643,7 +643,7 @@ public sealed class NodeCanvasViewModelTests
         IEffect effect = Catalog.Single(e => e.Id == "fx.block_glitch");
         (double x, double y) = canvas.Edges[0].PointAt(0.5);
 
-        EdgeViewModel? hovered = canvas.UpdateHoverEdge(x, y, 18d, videoOnly: true);
+        EdgeViewModel? hovered = canvas.UpdateHoverEdge(x, y, NodeCanvasViewModel.PaletteSnapDistance, videoOnly: true);
 
         Assert.NotNull(hovered);
         Assert.True(hovered!.SameConnection(canvas.Edges[0]));
@@ -659,9 +659,9 @@ public sealed class NodeCanvasViewModelTests
         const double x = 5000d;
         const double y = 5000d;
         foreach (EdgeViewModel edge in canvas.Edges)
-            Assert.True(edge.DistanceTo(x, y) > 18d);
+            Assert.True(edge.DistanceTo(x, y) > NodeCanvasViewModel.PaletteSnapDistance);
 
-        Assert.Null(canvas.UpdateHoverEdge(x, y, 18d, videoOnly: true));
+        Assert.Null(canvas.UpdateHoverEdge(x, y, NodeCanvasViewModel.PaletteSnapDistance, videoOnly: true));
         Assert.Null(canvas.HoveredEdge);
     }
 
@@ -671,7 +671,7 @@ public sealed class NodeCanvasViewModelTests
         NodeCanvasViewModel canvas = Loaded();
         (double x, double y) = canvas.Edges[0].PointAt(0.5);
 
-        Assert.NotNull(canvas.UpdateHoverEdge(x, y, 18d, videoOnly: true));
+        Assert.NotNull(canvas.UpdateHoverEdge(x, y, NodeCanvasViewModel.PaletteSnapDistance, videoOnly: true));
         Assert.NotNull(canvas.HoveredEdge);
 
         // The exact clear path OnDrop/OnDragLeave call: NaN hits nothing, so the highlight drops.
@@ -685,8 +685,8 @@ public sealed class NodeCanvasViewModelTests
         NodeCanvasViewModel canvas = Loaded();
         (double x, double y) = canvas.Edges[0].PointAt(0.5);
 
-        EdgeViewModel? first = canvas.UpdateHoverEdge(x, y, 18d, videoOnly: true);
-        EdgeViewModel? second = canvas.UpdateHoverEdge(x, y, 18d, videoOnly: true);
+        EdgeViewModel? first = canvas.UpdateHoverEdge(x, y, NodeCanvasViewModel.PaletteSnapDistance, videoOnly: true);
+        EdgeViewModel? second = canvas.UpdateHoverEdge(x, y, NodeCanvasViewModel.PaletteSnapDistance, videoOnly: true);
 
         Assert.NotNull(first);
         Assert.NotNull(second);
@@ -735,14 +735,14 @@ public sealed class NodeCanvasViewModelTests
         }
 
         Assert.True(double.IsFinite(x), "expected a control-cable point clear of every video cable");
-        Assert.True(controlCable.DistanceTo(x, y) < 18d);
+        Assert.True(controlCable.DistanceTo(x, y) < NodeCanvasViewModel.PaletteSnapDistance);
 
         // The full-radius default hover still sees the dashed cable (parity with pointer hover and right-click cut).
-        Assert.NotNull(canvas.UpdateHoverEdge(x, y, 18d));
-        Assert.True(canvas.UpdateHoverEdge(x, y, 18d)!.SameConnection(controlCable));
+        Assert.NotNull(canvas.UpdateHoverEdge(x, y, NodeCanvasViewModel.PaletteSnapDistance));
+        Assert.True(canvas.UpdateHoverEdge(x, y, NodeCanvasViewModel.PaletteSnapDistance)!.SameConnection(controlCable));
 
         // The palette preview skips it exactly as the drop does: no highlighted-but-wont-splice.
-        Assert.Null(canvas.UpdateHoverEdge(x, y, 18d, videoOnly: true));
+        Assert.Null(canvas.UpdateHoverEdge(x, y, NodeCanvasViewModel.PaletteSnapDistance, videoOnly: true));
         Assert.False(canvas.DropEffectOnEdge(effect, x, y));
         Assert.Same(wired, canvas.Graph);
     }
@@ -795,14 +795,52 @@ public sealed class NodeCanvasViewModelTests
         double x = glitch.X + glitch.Width / 2d;
         double y = glitch.Y + glitch.Height - 1d;
 
-        // The code-behind standalone guard (NodeAt) fires here ...
+        // The VM halves: the point is covered by a card AND a video cable is inside the splice radius.
         NodeViewModel? covering = canvas.NodeAt(x, y);
         Assert.NotNull(covering);
         Assert.Equal(glitch.InstanceId, covering.InstanceId);
-        // ... even though a video cable is inside the splice radius, so the VM
-        // predicate alone would splice and only the guard keeps the drop standalone.
-        Assert.NotNull(canvas.HitTestEdge(x, y, 18d, videoOnly: true));
-        Assert.True(canvas.DropEffectOnEdge(effect, x, y));
+        Assert.NotNull(canvas.HitTestEdge(x, y, NodeCanvasViewModel.PaletteSnapDistance, videoOnly: true));
+
+        // The splice predicate alone would split that cable: prove it on a twin canvas.
+        NodeCanvasViewModel unguarded = Loaded();
+        Assert.True(unguarded.DropEffectOnEdge(effect, x, y));
+
+        // The composed preview clears over the card instead of promising that splice.
+        canvas.UpdatePaletteDrag(x, y, overCard: false);
+        Assert.True(canvas.IsPaletteDragOver);
+        Assert.Null(canvas.HoveredEdge);
+
+        // The composed drop goes standalone: no cable is split and the new card has no edges.
+        int edgesBefore = canvas.Graph.Edges.Count;
+        canvas.DropPaletteEffect(effect, x, y, overCard: false);
+        Assert.Equal(edgesBefore, canvas.Graph.Edges.Count);
+        SceneNode added = canvas.Graph.Nodes.Single(n => n.InstanceId.StartsWith("n_add_", StringComparison.Ordinal));
+        Assert.DoesNotContain(canvas.Graph.Edges, edge =>
+            edge.FromInstanceId == added.InstanceId || edge.ToInstanceId == added.InstanceId);
+
+        canvas.EndPaletteDrag();
+        Assert.False(canvas.IsPaletteDragOver);
+        Assert.Null(canvas.HoveredEdge);
+    }
+
+    [Fact]
+    public void PaletteDrag_OverCable_SetsPreviewAndTheDropSplices()
+    {
+        NodeCanvasViewModel canvas = Loaded();
+        IEffect effect = Catalog.Single(e => e.Id == "fx.block_glitch");
+        (double x, double y) = canvas.Edges[0].PointAt(0.5);
+
+        canvas.UpdatePaletteDrag(x, y, overCard: false);
+        Assert.True(canvas.IsPaletteDragOver);
+        Assert.NotNull(canvas.HoveredEdge);
+
+        int edgesBefore = canvas.Graph.Edges.Count;
+        canvas.DropPaletteEffect(effect, x, y, overCard: false);
+        Assert.Equal(edgesBefore + 1, canvas.Graph.Edges.Count);
+
+        canvas.EndPaletteDrag();
+        Assert.False(canvas.IsPaletteDragOver);
+        Assert.Null(canvas.HoveredEdge);
     }
 
     [Fact]

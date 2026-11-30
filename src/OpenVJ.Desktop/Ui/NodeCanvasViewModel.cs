@@ -23,6 +23,9 @@ public sealed class NodeCanvasViewModel : ObservableObject
 
     public const double NodeHeight = 46;
 
+    /// <summary>Palette preview/drop snap radius; one constant so the highlight promises exactly what the drop does.</summary>
+    public const double PaletteSnapDistance = 18d;
+
     public const double ColumnGap = 16;
 
     /// <summary>Vertical gap between ranks: room for the arrow head and the merge port label.</summary>
@@ -279,8 +282,8 @@ public sealed class NodeCanvasViewModel : ObservableObject
         }
 
         Load(PinMissingPositions(updated));
-        SceneChanged?.Invoke(updated);
-        return updated;
+        SceneChanged?.Invoke(_graph);
+        return _graph;
     }
 
     /// <summary>
@@ -894,6 +897,29 @@ public sealed class NodeCanvasViewModel : ObservableObject
         return null;
     }
 
+    /// <summary>True while a palette drag owns the hover highlight, so pointer-move hover must not overwrite it.</summary>
+    public bool IsPaletteDragOver { get; private set; }
+
+    /// <summary>[Command] Palette drag over the canvas: preview the splice the drop would make; a card clears it.</summary>
+    public void UpdatePaletteDrag(double x, double y, bool overCard)
+    {
+        IsPaletteDragOver = true;
+        if (overCard || NodeAt(x, y) is not null)
+        {
+            UpdateHoverEdge(double.NaN, double.NaN);
+            return;
+        }
+
+        UpdateHoverEdge(x, y, PaletteSnapDistance, videoOnly: true);
+    }
+
+    /// <summary>[Command] Palette drag left the canvas or was cancelled: clear the preview and its guard.</summary>
+    public void EndPaletteDrag()
+    {
+        IsPaletteDragOver = false;
+        UpdateHoverEdge(double.NaN, double.NaN);
+    }
+
     /// <summary>[Command] Cuts an existing video or control cable and emits the updated graph.</summary>
     public bool DisconnectEdge(EdgeViewModel edge)
     {
@@ -1371,9 +1397,8 @@ public sealed class NodeCanvasViewModel : ObservableObject
     {
         ArgumentNullException.ThrowIfNull(effect);
 
-        const double SnapDistance = 18d;
         EdgeViewModel? nearest = null;
-        double best = SnapDistance;
+        double best = PaletteSnapDistance;
         IReadOnlyList<EdgeViewModel> edges = Edges;
         for (int i = 0; i < edges.Count; i++)
         {
@@ -1404,6 +1429,19 @@ public sealed class NodeCanvasViewModel : ObservableObject
         Load(PinMissingPositions(updated));
         SceneChanged?.Invoke(_graph);
         return true;
+    }
+
+    /// <summary>
+    /// [Command] Drop a palette effect: splice a video cable unless a card covers the point; otherwise append
+    /// a disconnected node at the drop point.
+    /// </summary>
+    public SceneGraph DropPaletteEffect(IEffect effect, double x, double y, bool overCard)
+    {
+        ArgumentNullException.ThrowIfNull(effect);
+        if (!overCard && NodeAt(x, y) is null && DropEffectOnEdge(effect, x, y))
+            return _graph;
+
+        return AddEffectStandalone(effect, x, y);
     }
 
     /// <summary>
