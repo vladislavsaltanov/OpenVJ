@@ -39,7 +39,8 @@ public sealed class NodeParamsViewModel : ObservableObject
         Func<string, string>? resolveNodeTitle = null,
         Action<ControlEdge>? onControlEdgeChanged = null,
         Action<ControlEdge>? onControlEdgeDeleted = null,
-        IReadOnlyDictionary<string, ControlSourceInfo>? sources = null)
+        IReadOnlyDictionary<string, ControlSourceInfo>? sources = null,
+        IReadOnlyList<string>? monitorLabels = null)
     {
         ArgumentNullException.ThrowIfNull(node);
         _portLevels = null;
@@ -97,7 +98,13 @@ public sealed class NodeParamsViewModel : ObservableObject
         if (declaredParams is null && node.Kind == NodeKind.Output)
         {
             declaredParams = OutputNodeCatalog.Params;
-            enumLabels = OutputNodeCatalog.EnumLabels;
+            // Copy on override: the catalog's dictionary is shared and must stay untouched.
+            enumLabels = monitorLabels is null
+                ? OutputNodeCatalog.EnumLabels
+                : new Dictionary<string, string[]>(OutputNodeCatalog.EnumLabels, StringComparer.Ordinal)
+                {
+                    [OutputNodeCatalog.MonitorParamId] = [.. monitorLabels],
+                };
         }
         else if (declaredParams is null && node.Kind.IsControl()
             && ControlNodeCatalog.TryGet(node.EffectId, out ControlNodeDescriptor? control))

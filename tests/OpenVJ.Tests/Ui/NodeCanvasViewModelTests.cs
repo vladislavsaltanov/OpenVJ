@@ -133,6 +133,35 @@ public sealed class NodeCanvasViewModelTests
     }
 
     [Fact]
+    public void MonitorLabelsProvider_LabelsTheOutputMonitorChoices()
+    {
+        NodeCanvasViewModel canvas = Loaded();
+        IReadOnlyList<string> labels =
+        [
+            "Выключен",
+            "Дисплей A",
+            "Дисплей B",
+            "Дисплей C",
+            "Дисплей D",
+            "Дисплей E",
+            "Дисплей F",
+            "Дисплей G",
+            "Дисплей H",
+        ];
+        canvas.MonitorLabelsProvider = () => labels;
+
+        canvas.OpenParams(Node(canvas, "n_out"));
+
+        ParamViewModel monitor = canvas.Params!.Params.Single(param => param.Title == "Monitor");
+        Assert.Equal(labels, monitor.Options);
+        Assert.Equal("Дисплей A", monitor.Options[1]);
+        Assert.Equal("Дисплей B", monitor.Options[2]);
+
+        // The override is a copy: the catalog's own labels stay untouched.
+        Assert.Equal(["Off", "1", "2", "3", "4", "5", "6", "7", "8"], OutputNodeCatalog.MonitorLabels);
+    }
+
+    [Fact]
     public void SetCatalog_ExposesParamsOnlyWhereTheCatalogHasThem()
     {
         NodeCanvasViewModel canvas = Loaded();

@@ -134,6 +134,9 @@ public sealed class NodeCanvasViewModel : ObservableObject
     /// <summary>Wired by the shell to pick and open a video file, returning its <c>src.file:&lt;path&gt;</c> id.</summary>
     public Func<Task<string?>>? PickVideoSourceRequested { get; set; }
 
+    /// <summary>Wired by the shell to label the Output node's monitor choices with the live display list.</summary>
+    public Func<IReadOnlyList<string>>? MonitorLabelsProvider { get; set; }
+
     /// <summary>[Command] Updates active MIDI Learn badges inside an open parameter sheet.</summary>
     public void NotifyLearnState(ControlTarget? pending) => Params?.RefreshLearnState(pending, QueryLearnBinding);
 
@@ -340,7 +343,8 @@ public sealed class NodeCanvasViewModel : ObservableObject
             ResolveNodeTitle,
             UpdateControlEdge,
             DeleteControlEdge,
-            sources);
+            sources,
+            monitorLabels: MonitorLabelsProvider?.Invoke());
     }
 
     /// <summary>[Command] Opens the parameter popover for one control cable.</summary>

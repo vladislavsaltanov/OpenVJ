@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Platform;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -67,6 +68,7 @@ public sealed partial class MainWindow : Window
             }
         };
         _shell.LoadScene(SceneRenderer.DefaultScene); // default chain before the GPU session starts
+        _shell.Nodes.MonitorLabelsProvider = BuildMonitorLabels; // lazy: read when the Output params popup opens
         _shell.Nodes.PropertyChanged += OnNodesPropertyChanged;
         _shell.PropertyChanged += OnShellPropertyChanged;
 
@@ -676,6 +678,33 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>
+    /// [Query] Labels for the Output node's monitor picker: display number, name, pixel size and which screen
+    /// hosts this window. Evaluated when the popup opens, never per tick.
+    /// </summary>
+    private IReadOnlyList<string> BuildMonitorLabels()
+    {
+        IReadOnlyList<Screen> screens = Screens.All;
+        Screen? owner = Screens.ScreenFromWindow(this) ?? Screens.Primary;
+        List<MonitorLabel> labels = new(screens.Count);
+        for (int i = 0; i < screens.Count; i++)
+        {
+            Screen screen = screens[i];
+            string name = screen.DisplayName ?? string.Empty;
+            if (name.StartsWith(@"\\.\", StringComparison.Ordinal))
+                name = name[4..];
+            if (name.Length == 0)
+                name = $"Дисплей {i + 1}";
+
+            bool isOwner = ReferenceEquals(screen, owner)
+                || (screen.DisplayName is { Length: > 0 } displayName
+                    && string.Equals(displayName, owner?.DisplayName, StringComparison.Ordinal));
+            labels.Add(new MonitorLabel(name, screen.Bounds.Width, screen.Bounds.Height, isOwner));
+        }
+
+        return MonitorDisplay.BuildLabels(labels);
+    }
+
+    /// <summary>
     /// [Command] UI thread: the Output node's monitor setting decides whether one native popup exists for one
     /// display. Runs on every metrics tick, but attaches only when the desired setting changes.
     /// </summary>
@@ -706,10 +735,24 @@ public sealed partial class MainWindow : Window
         if (_monitorFailedIndex == desired)
             return;
 
+        Screen target = Screens.All[screen];
+        if (_monitorOverride == 0)
+        {
+            Screen? owner = Screens.ScreenFromWindow(this) ?? Screens.Primary;
+            if (target.DisplayName is { Length: > 0 } targetName && owner is not null
+                && string.Equals(targetName, owner.DisplayName, StringComparison.Ordinal))
+            {
+                // A topmost popup on the UI's own display would cover the editor: refuse it like a failed attach.
+                _monitorFailedIndex = desired;
+                _shell.Status.Hint = "Выберите дисплей, отличный от окна программы";
+                return;
+            }
+        }
+
         MonitorWindow window;
         try
         {
-            window = new MonitorWindow(Screens.All[screen]);
+            window = new MonitorWindow(target);
         }
         catch (Exception exception)
         {
@@ -729,6 +772,7 @@ public sealed partial class MainWindow : Window
 
         _monitorWindow = window;
         _monitorAttachedIndex = desired;
+        _shell.Status.Hint = $"Монитор: дисплей {desired} ({target.Bounds.Width}×{target.Bounds.Height})";
     }
 
     /// <summary>[Command] UI thread: detaches the GPU surface, then destroys its popup; safe when none exists.</summary>
