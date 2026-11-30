@@ -1,31 +1,29 @@
 ## Target
 
-P0-4 from `docs/effects-nodes-audit-2026-11-30.md`: stop advertising the non-functional `gen.image` and `gen.video_loop` placeholders while preserving preset compatibility.
+P0-5 from `docs/effects-nodes-audit-2026-11-30.md`: target-aware defaults for `ControlEdge.Amount`/`Bipolar`.
 
 ## Dependents
 
-- `src/OpenVJ.Plugin.Contract/IEffect.cs`: adds default-visible palette metadata.
-- `src/OpenVJ.Effects/SkSlEffect.cs`: exposes an init-only visibility override.
-- `src/OpenVJ.Effects/Catalog/GeneratorEffects.cs`: marks the two asset stubs invisible.
-- `src/OpenVJ.Desktop/Ui/EffectBrowserViewModel.cs`: filters invisible declarations on load.
-- `tests/OpenVJ.Tests/Ui/EffectBrowserViewModelTests.cs`: palette/search/category behavior.
-- `tests/OpenVJ.Tests.Windows/Effects/EffectCatalogTests.cs` and `GeneratorMaskCatalogTests.cs`: registry count, ids and default visibility.
+- `src/OpenVJ.Core/Scene/ControlEdge.cs`: record defaults and new factories.
+- `src/OpenVJ.Core/Presets/ScenePresetSerializer.cs`: partial JSON reading needs target node metadata.
+- `src/OpenVJ.Desktop/Ui/NodeCanvasViewModel.cs`: UI cable creation uses factories.
+- `tests/OpenVJ.Tests/Presets/ScenePresetTests.cs`, `Ui/NodeCanvasViewModelTests.cs`, `Scene/SceneGraphTests.cs`: behavior and regression coverage.
 
 ## Affected Stories
 
-- Phase 1 correctness: audit P0-4.
-- Effect palette UX: declarations remain engine-visible but user-hidden.
+- Phase 1 correctness: audit P0-5.
+- Control graph compatibility: old scenes and presets must keep working.
 
 ## Test Coverage
 
-- Catalog tests already pin all 26 ids and generator declarations.
-- Browser tests already cover loading/search/category/filter behavior.
-- Gap: no visibility metadata or hidden-effect regression.
+- Existing preset tests cover full round trips and migration with explicit values.
+- Existing UI tests create both signal-port and parameter cables.
+- Gap: no partial JSON target-aware default tests and no factory default assertions.
 
 ## Risk: Medium
 
-The change touches the public effect declaration and the palette loader, but engine registration and preset compilation remain unchanged. The main regression risk is accidentally filtering too much or changing the catalog count.
+Changing record defaults affects only callers that omit Amount/Bipolar. Full presets keep explicit fields; legacy migration stays explicit. Main risk is wrong target classification in serialization.
 
 ## Recommended action
 
-Proceed with the approved small TDD slice: prove palette hiding first, add default-visible metadata, then verify the full 26-entry registry and full Debug/Release suites.
+Proceed with the approved TDD plan; verify partial JSON cases and UI cable defaults before full suite.

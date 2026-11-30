@@ -189,6 +189,20 @@ public sealed class SceneGraphTests
     }
 
     [Fact]
+    public void ControlEdgeFactories_UseTargetSpecificDefaults()
+    {
+        ControlEdge port = ControlEdge.ForPort("c_in", "level", "c_math", "a");
+        ControlEdge param = ControlEdge.ForParam("c_math", "out", "e", "amount", 2);
+
+        Assert.Equal(1f, port.Amount);
+        Assert.False(port.Bipolar);
+        Assert.Equal(0, port.TargetComponent);
+        Assert.Equal(0.5f, param.Amount);
+        Assert.True(param.Bipolar);
+        Assert.Equal(2, param.TargetComponent);
+    }
+
+    [Fact]
     public void ControlNodesAndEdges_ValidateDomainsPortsAndCycles()
     {
         SceneGraph valid = SceneGraph.Create(

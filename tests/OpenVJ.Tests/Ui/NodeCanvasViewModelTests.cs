@@ -896,7 +896,9 @@ public sealed class NodeCanvasViewModelTests
         canvas.DragCable(audioReact.X, audioReact.Y, audioReact, audioReact.ControlInputs[0]);
         Assert.False(canvas.PendingEdgeInvalid);
         Assert.True(canvas.TryCompleteControlCable(audioReact, audioReact.ControlInputs[0], out _, out _));
-        Assert.Single(canvas.Graph.ControlEdges);
+        ControlEdge portEdge = Assert.Single(canvas.Graph.ControlEdges);
+        Assert.Equal(1f, portEdge.Amount);
+        Assert.False(portEdge.Bipolar);
 
         // Envelope from AudioReact dropped on Dither yields target param candidates and wires on pick.
         canvas.BeginControlCable(audioReact, "envelope", PortKind.Scalar);
@@ -905,6 +907,9 @@ public sealed class NodeCanvasViewModelTests
         Assert.NotEmpty(candidates);
         Assert.True(canvas.CompleteControlCableToTarget(pending!, dither, candidates[0]));
         Assert.Equal(2, canvas.Graph.ControlEdges.Count);
+        ControlEdge paramEdge = canvas.Graph.ControlEdges[1];
+        Assert.Equal(0.5f, paramEdge.Amount);
+        Assert.True(paramEdge.Bipolar);
         Assert.Equal(2, canvas.Edges.Count(e => e.IsControl));
 
         // Live signal level updates control-card meter width.

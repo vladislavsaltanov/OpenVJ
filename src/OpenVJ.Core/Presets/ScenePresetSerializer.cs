@@ -210,7 +210,10 @@ public static class ScenePresetSerializer
     {
         SceneNode[] nodes = ReadNodes(container, owner);
         SceneEdge[] edges = ReadEdges(container, owner);
-        ControlEdge[] controlEdges = ReadControlEdges(container, owner);
+        Dictionary<string, SceneNode> byInstanceId = new(StringComparer.Ordinal);
+        foreach (SceneNode node in nodes)
+            byInstanceId[node.InstanceId] = node;
+        ControlEdge[] controlEdges = ReadControlEdges(container, owner, byInstanceId);
 
         try
         {
@@ -397,7 +400,8 @@ public static class ScenePresetSerializer
         return new PresetTransport(bpm, beatsPerBar);
     }
 
-    private static ControlEdge[] ReadControlEdges(JsonElement container, string owner)
+    private static ControlEdge[] ReadControlEdges(JsonElement container, string owner,
+        IReadOnlyDictionary<string, SceneNode> nodes)
     {
         if (!container.TryGetProperty("controlEdges", out JsonElement edges))
             return Array.Empty<ControlEdge>();
@@ -420,16 +424,31 @@ public static class ScenePresetSerializer
             if (component is < 0 or > 3)
                 throw new ScenePresetException($"{edgeOwner} 'component' must be 0..3");
 
-            float amount = OptionalFloat(element, "amount", edgeOwner) ?? 0.5f;
-            float offset = OptionalFloat(element, "offset", edgeOwner) ?? 0f;
-            float rangeMin = OptionalFloat(element, "rangeMin", edgeOwner) ?? 0f;
-            float rangeMax = OptionalFloat(element, "rangeMax", edgeOwner) ?? 1f;
-            ModCurve curve = OptionalEnum(element, "curve", ModCurve.Linear, edgeOwner);
-            bool bipolar = OptionalBool(element, "bipolar", true, edgeOwner);
-            bool bypass = OptionalBool(element, "bypass", false, edgeOwner);
+            bool isSignalPort = nodes.TryGetValue(to, out SceneNode? target)
+                && ControlNodeCatalog.TryGet(target.EffectId, out ControlNodeDescriptor descriptor)
+                && descriptor.FindInput(toTarget) is not null;
+            ControlEdge defaults = isSignalPort
+                ? ControlEdge.ForPort(from, fromPort, to, toTarget)
+                : ControlEdge.ForParam(from, fromPort, to, toTarget, component);
+            float amount = OptionalFloat(element, "amount", edgeOwner) ?? defaults.Amount;
+            float offset = OptionalFloat(element, "offset", edgeOwner) ?? defaults.Offset;
+            float rangeMin = OptionalFloat(element, "rangeMin", edgeOwner) ?? defaults.RangeMin;
+            float rangeMax = OptionalFloat(element, "rangeMax", edgeOwner) ?? defaults.RangeMax;
+            ModCurve curve = OptionalEnum(element, "curve", defaults.Curve, edgeOwner);
+            bool bipolar = OptionalBool(element, "bipolar", defaults.Bipolar, edgeOwner);
+            bool bypass = OptionalBool(element, "bypass", defaults.Bypass, edgeOwner);
 
-            result[index] = new ControlEdge(
-                from, fromPort, to, toTarget, component, amount, offset, rangeMin, rangeMax, curve, bipolar, bypass);
+            result[index] = defaults with
+            {
+                TargetComponent = component,
+                Amount = amount,
+                Offset = offset,
+                RangeMin = rangeMin,
+                RangeMax = rangeMax,
+                Curve = curve,
+                Bipolar = bipolar,
+                Bypass = bypass,
+            };
             index++;
         }
 

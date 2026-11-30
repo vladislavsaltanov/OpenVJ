@@ -1210,16 +1210,12 @@ public sealed class NodeCanvasViewModel : ObservableObject
             return false;
 
         if (explicitControlPin is not null && !string.Equals(explicitControlPin.PortId, "__param__", StringComparison.Ordinal))
-            return CommitControlEdge(new ControlEdge(
-                pending.FromId, pending.FromPortId, to.InstanceId, explicitControlPin.PortId,
-                TargetComponent: 0, Amount: 1f, Offset: 0f, RangeMin: 0f, RangeMax: 1f,
-                Curve: ModCurve.Linear, Bipolar: false, Bypass: false));
+            return CommitControlEdge(ControlEdge.ForPort(
+                pending.FromId, pending.FromPortId, to.InstanceId, explicitControlPin.PortId));
 
         if (pending.SignalKind == PortKind.Spectrum && string.Equals(to.EffectId, ControlNodeCatalog.AudioReactId, StringComparison.Ordinal))
-            return CommitControlEdge(new ControlEdge(
-                pending.FromId, pending.FromPortId, to.InstanceId, "spectrum",
-                TargetComponent: 0, Amount: 1f, Offset: 0f, RangeMin: 0f, RangeMax: 1f,
-                Curve: ModCurve.Linear, Bipolar: false, Bypass: false));
+            return CommitControlEdge(ControlEdge.ForPort(
+                pending.FromId, pending.FromPortId, to.InstanceId, "spectrum"));
 
         candidates = BuildControlTargetCandidates(to, pending.SignalKind);
         return false;
@@ -1233,12 +1229,9 @@ public sealed class NodeCanvasViewModel : ObservableObject
         ArgumentNullException.ThrowIfNull(choice);
 
         ControlEdge edge = choice.IsSignalPort
-            ? new ControlEdge(pending.FromId, pending.FromPortId, to.InstanceId, choice.TargetId,
-                TargetComponent: 0, Amount: 1f, Offset: 0f, RangeMin: 0f, RangeMax: 1f,
-                Curve: ModCurve.Linear, Bipolar: false, Bypass: false)
-            : new ControlEdge(pending.FromId, pending.FromPortId, to.InstanceId, choice.TargetId,
-                TargetComponent: choice.Component, Amount: 0.5f, Offset: 0f, RangeMin: 0f, RangeMax: 1f,
-                Curve: ModCurve.Linear, Bipolar: true, Bypass: false);
+            ? ControlEdge.ForPort(pending.FromId, pending.FromPortId, to.InstanceId, choice.TargetId)
+            : ControlEdge.ForParam(pending.FromId, pending.FromPortId, to.InstanceId, choice.TargetId,
+                choice.Component);
 
         return CommitControlEdge(edge);
     }

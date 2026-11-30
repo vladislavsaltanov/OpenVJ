@@ -17,10 +17,20 @@ public sealed record ControlEdge(
     string ToInstanceId,
     string ToTargetId,
     int TargetComponent = 0,
-    float Amount = 0.5f,
+    float Amount = 1f,
     float Offset = 0f,
     float RangeMin = 0f,
     float RangeMax = 1f,
     ModCurve Curve = ModCurve.Linear,
-    bool Bipolar = true,
-    bool Bypass = false);
+    bool Bipolar = false,
+    bool Bypass = false)
+{
+    /// <summary>[Query] Unity/unipolar edge into an explicit control-node signal port.</summary>
+    public static ControlEdge ForPort(string fromInstanceId, string fromPortId, string toInstanceId, string toTargetId)
+        => new(fromInstanceId, fromPortId, toInstanceId, toTargetId);
+
+    /// <summary>[Query] Modulation edge into a node parameter: half depth, signed range.</summary>
+    public static ControlEdge ForParam(string fromInstanceId, string fromPortId, string toInstanceId, string toTargetId,
+        int targetComponent = 0)
+        => new(fromInstanceId, fromPortId, toInstanceId, toTargetId, targetComponent, Amount: 0.5f, Bipolar: true);
+}

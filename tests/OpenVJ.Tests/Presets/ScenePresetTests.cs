@@ -547,6 +547,52 @@ public sealed class ScenePresetTests
         Assert.Equal(2f, div.Params["constB"].X);
     }
 
+    [Fact]
+    public void PartialControlEdges_UseTargetSpecificDefaults()
+    {
+        ScenePreset preset = ScenePresetSerializer.Deserialize(EdgeDefaultsJson(string.Empty, string.Empty));
+
+        ControlEdge port = preset.Graph.ControlEdges[0];
+        ControlEdge param = preset.Graph.ControlEdges[1];
+        Assert.Equal(1f, port.Amount);
+        Assert.False(port.Bipolar);
+        Assert.Equal(0.5f, param.Amount);
+        Assert.True(param.Bipolar);
+    }
+
+    [Fact]
+    public void PartialControlEdges_KeepExplicitFieldsOverTargetDefaults()
+    {
+        ScenePreset preset = ScenePresetSerializer.Deserialize(
+            EdgeDefaultsJson(",\"amount\": 0.25", ",\"bipolar\": false"));
+
+        ControlEdge port = preset.Graph.ControlEdges[0];
+        ControlEdge param = preset.Graph.ControlEdges[1];
+        Assert.Equal(0.25f, port.Amount);
+        Assert.False(port.Bipolar);
+        Assert.Equal(0.5f, param.Amount);
+        Assert.False(param.Bipolar);
+    }
+
+    private static string EdgeDefaultsJson(string portFields, string paramFields) => $$"""
+        {
+          "schema": "scene/3",
+          "schemaVersion": 3,
+          "id": "edge-defaults",
+          "title": "Edge Defaults",
+          "nodes": [
+            { "instanceId": "c_sin", "kind": "controlSource", "effectId": "ctrl.sine", "enabled": true },
+            { "instanceId": "c_math", "kind": "controlProcessor", "effectId": "ctrl.math", "enabled": true },
+            { "instanceId": "n_fx", "kind": "effect", "effectId": "fx.rgb_shift", "enabled": true }
+          ],
+          "edges": [],
+          "controlEdges": [
+            { "from": "c_sin", "fromPort": "value", "to": "c_math", "toTarget": "a"{{portFields}} },
+            { "from": "c_math", "fromPort": "out", "to": "n_fx", "toTarget": "amount"{{paramFields}} }
+          ]
+        }
+        """;
+
     private static ScenePreset Sample() => new()
     {
         Id = "vhs-singer",
