@@ -127,7 +127,7 @@ public sealed class EffectBrowserViewModel : ObservableObject
         Refresh();
     }
 
-    // [Query] One linear pass per filter change: a 26-row palette does not need an index.
+    // [Query] One linear pass per filter change: a ~30-row palette does not need an index.
     private void Refresh()
     {
         _visible.Clear();

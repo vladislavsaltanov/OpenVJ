@@ -21,12 +21,13 @@ public sealed class EffectCatalogTests
     private static readonly GpuTextureRef SourceTexture = new(2, 1280, 720, TexturePixelFormat.Rgba8);
     private static readonly GpuTextureRef DestinationTexture = new(3, 1280, 720, TexturePixelFormat.Rgba8);
 
-    /// <summary>The MVP catalog, spelled out: a silent drop or rename must fail here, not in a preset.</summary>
+    /// <summary>The shipped catalog, spelled out: a silent drop or rename must fail here, not in a preset.</summary>
     private static readonly string[] ExpectedIds =
     [
         "fx.rgb_shift", "fx.chroma_bleed", "fx.scanlines", "fx.block_glitch", "fx.pixel_sort", "fx.vhs",
         "fx.bad_tracking",
         "fx.ascii", "fx.dither", "fx.halftone", "fx.posterize", "fx.kuwahara",
+        "fx.transform", "fx.color_grade", "fx.blur",
         "gen.plasma", "gen.noise", "gen.gradient", "gen.image", "gen.video_loop",
         "fx.trails", "fx.datamosh_lite", "fx.frame_hold", "fx.ghost", "fx.slit_scan",
         "fx.cutout", "fx.bg_replace", "fx.luma_key",
@@ -49,13 +50,13 @@ public sealed class EffectCatalogTests
     public static TheoryData<string> MaskIdsData() => Data(MaskCompositeIds);
 
     [Fact]
-    public void Catalog_ShipsTheTwentySixMvpEntries()
+    public void Catalog_ShipsTheTwentyNineEntries()
     {
         IReadOnlyList<IEffect> catalog = CreateCatalog();
         string[] actual = [.. catalog.Select(effect => effect.Id)];
 
-        Assert.Equal(26, actual.Length);
-        Assert.Equal(26, actual.Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(29, actual.Length);
+        Assert.Equal(29, actual.Distinct(StringComparer.Ordinal).Count());
         Assert.Equal(ExpectedIds.Order(StringComparer.Ordinal), actual.Order(StringComparer.Ordinal));
         Assert.All(catalog, effect => Assert.False(string.IsNullOrWhiteSpace(effect.Title), effect.Id));
     }
@@ -65,7 +66,7 @@ public sealed class EffectCatalogTests
     {
         IReadOnlyList<IEffect> catalog = CreateCatalog();
 
-        Assert.Equal(26, catalog.Count);
+        Assert.Equal(29, catalog.Count);
         Assert.False(catalog.Single(effect => effect.Id == "gen.image").IsVisible);
         Assert.False(catalog.Single(effect => effect.Id == "gen.video_loop").IsVisible);
         Assert.True(catalog.Single(effect => effect.Id == "gen.noise").IsVisible);
@@ -78,7 +79,7 @@ public sealed class EffectCatalogTests
         IReadOnlyList<IEffect> catalog = CreateCatalog();
 
         Assert.Equal(7, catalog.Count(effect => effect.Category == EffectCategory.Glitch));
-        Assert.Equal(5, catalog.Count(effect => effect.Category == EffectCategory.Stylize));
+        Assert.Equal(8, catalog.Count(effect => effect.Category == EffectCategory.Stylize));
         Assert.Equal(5, catalog.Count(effect => effect.Category == EffectCategory.Generator));
         Assert.Equal(5, catalog.Count(effect => effect.Category == EffectCategory.Feedback));
         Assert.Equal(3, catalog.Count(effect => effect.Category == EffectCategory.MaskKey));

@@ -36,9 +36,23 @@ public sealed class ResolutionContractTests
         foreach (string id in new[]
                  {
                      "fx.chroma_bleed", "fx.block_glitch", "fx.pixel_sort", "fx.datamosh_lite", "fx.kuwahara", "fx.vhs",
+                     "fx.blur",
                  })
             data.Add(id);
         return data;
+    }
+
+    [Fact]
+    public void Transform_KeepsSameNormalizedGeometryAtTwoResolutions()
+    {
+        using EffectGoldenTests.CpuSkiaRenderHarness low = new(LowWidth, LowHeight, normalizedSource: true);
+        using EffectGoldenTests.CpuSkiaRenderHarness high = new(HighWidth, HighHeight, normalizedSource: true);
+        FrameContext ctx = new(FrameIndex: 30, TimeSeconds: 0.5);
+
+        byte[] lowPixels = RenderTransform(low, in ctx);
+        byte[] highPixels = RenderTransform(high, in ctx);
+
+        AssertNormalizedClose("fx.transform", lowPixels, Downsample2x(highPixels), maxMeanDiff: 4, maxDiff: 40, border: 8);
     }
 
     [Theory]
@@ -190,6 +204,23 @@ public sealed class ResolutionContractTests
         if (stabilizeFixture && id == "fx.ascii")
             values[layout.IndexOf("cell")] = ParamValue.Of(24f);
 
+        return harness.Execute(instance, in ctx, values);
+    }
+
+    private static byte[] RenderTransform(EffectGoldenTests.CpuSkiaRenderHarness harness, in FrameContext ctx)
+    {
+        IEffect effect = EffectCatalog.CreateAll(harness).Single(candidate => candidate.Id == "fx.transform");
+        using IEffectInstance instance = effect.Create(harness);
+        instance.Initialize(new FrameInfo(harness.SourceTexture.Width, harness.SourceTexture.Height, 60,
+            ColorMatrix.Bt709, ColorRange.Full));
+
+        ParamLayout layout = new(effect.Params);
+        ParamValue[] values = layout.CreateBuffer();
+        layout.Resolve(null, in ctx, values);
+        values[layout.IndexOf("translateX")] = ParamValue.Of(0.15f);
+        values[layout.IndexOf("scale")] = ParamValue.Of(0.7f);
+        values[layout.IndexOf("rotate")] = ParamValue.Of(0.125f);
+        values[layout.IndexOf("edgeMode")] = ParamValue.Of(2f);
         return harness.Execute(instance, in ctx, values);
     }
 

@@ -86,12 +86,12 @@ public sealed class EffectGoldenTests
     }
 
     [Fact]
-    public void Catalog_HasAll25EffectsPlusMerge()
+    public void Catalog_HasAllExpectedEffectsPlusMerge()
     {
         using CpuSkiaRenderHarness harness = new(Width, Height);
         IReadOnlyList<IEffect> all = EffectCatalog.CreateAll(harness);
 
-        Assert.Equal(26, all.Count);
+        Assert.Equal(29, all.Count);
         Assert.Contains(all, e => e.Id == "core.merge");
         Assert.Contains(all, e => e.Id == "gen.plasma");
     }
