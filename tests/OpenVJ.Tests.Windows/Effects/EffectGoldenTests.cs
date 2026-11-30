@@ -98,8 +98,11 @@ public sealed class EffectGoldenTests
 
     [Theory]
     [InlineData(BlendMode.Normal)]
-    [InlineData(BlendMode.Multiply)]
+    [InlineData(BlendMode.Add)]
     [InlineData(BlendMode.Screen)]
+    [InlineData(BlendMode.Multiply)]
+    [InlineData(BlendMode.Difference)]
+    [InlineData(BlendMode.Overlay)]
     [InlineData(BlendMode.AlphaOver)]
     public void Merge_BlendsTwoDistinctInputsPerBlendMode(BlendMode mode)
     {
@@ -119,6 +122,134 @@ public sealed class EffectGoldenTests
         byte[] swapped = harness.ReadRgba(dst);
         Assert.NotEqual(pixels, swapped);
     }
+
+    [Theory]
+    [MemberData(nameof(AllCatalogEffectIds))]
+    public void Effect_MatchesCommittedReferenceFrame(string effectId)
+    {
+        using CpuSkiaRenderHarness harness = new(Width, Height);
+        IEffect effect = EffectCatalog.CreateAll(harness)
+            .Single(e => string.Equals(e.Id, effectId, StringComparison.Ordinal));
+
+        using IEffectInstance instance = effect.Create(harness);
+        instance.Initialize(new FrameInfo(Width, Height, 60.0, ColorMatrix.Bt709, ColorRange.Full));
+        ParamLayout layout = new(effect.Params);
+        ParamValue[] paramBuffer = layout.CreateBuffer();
+
+        byte[] rendered = harness.Execute(instance, layout, paramBuffer, new FrameContext(FrameIndex: 30, TimeSeconds: 0.5));
+        AssertMatchesCommittedBaseline(effectId, rendered);
+    }
+
+    [Theory]
+    [InlineData(BlendMode.Normal)]
+    [InlineData(BlendMode.Add)]
+    [InlineData(BlendMode.Screen)]
+    [InlineData(BlendMode.Multiply)]
+    [InlineData(BlendMode.Difference)]
+    [InlineData(BlendMode.Overlay)]
+    [InlineData(BlendMode.AlphaOver)]
+    public void Merge_MatchesCommittedReferenceFrame(BlendMode mode)
+    {
+        using CpuSkiaRenderHarness harness = new(Width, Height);
+        GpuTextureRef a = harness.CreateSolidSlot(200, 40, 40, 255);
+        GpuTextureRef b = harness.CreateSolidSlot(40, 120, 220, 180);
+        GpuTextureRef dst = harness.CreateTexture(Width, Height, TexturePixelFormat.Rgba8);
+
+        harness.Merge(dst, [a, b], mode, opacity: 0.75f, swapInputs: false);
+        AssertMatchesCommittedBaseline($"merge-{mode}", harness.ReadRgba(dst));
+    }
+
+    // Canonical-frame goldens: CPU raster output is deterministic per machine, so a committed PNG may be
+    // compared with a small tolerance for the premultiplied-RGBA PNG round trip.
+    private const int MaxAbsDiffTolerance = 4;
+    private const double MeanAbsDiffTolerance = 0.5;
+    private const string UpdateBaselinesVariable = "OPENVJ_UPDATE_BASELINES";
+
+    private static void AssertMatchesCommittedBaseline(string name, byte[] rendered)
+    {
+        // Mirrors the determinism test's non-blank rule: fx.cutout legitimately emits black RGB.
+        bool allowBlackRgb = name == "fx.cutout";
+        AssertNotBlank(rendered, $"rendered frame '{name}'", allowBlackRgb);
+
+        string path = BaselinePath(name);
+        if (Environment.GetEnvironmentVariable(UpdateBaselinesVariable) == "1")
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            using SKBitmap bitmap = new(new SKImageInfo(Width, Height, SKColorType.Rgba8888, SKAlphaType.Premul));
+            System.Runtime.InteropServices.Marshal.Copy(rendered, 0, bitmap.GetPixels(), rendered.Length);
+            using SKImage image = SKImage.FromBitmap(bitmap);
+            using SKData png = image.Encode(SKEncodedImageFormat.Png, 100);
+            File.WriteAllBytes(path, png.ToArray());
+            return;
+        }
+
+        Assert.True(File.Exists(path),
+            $"Missing baseline '{path}'. Regenerate it with: {BaselineRegenerationCommand()}");
+
+        SKImageInfo bounds = SKBitmap.DecodeBounds(path);
+        Assert.True(bounds.Width == Width && bounds.Height == Height,
+            $"Baseline '{path}' is {bounds.Width}x{bounds.Height}, expected {Width}x{Height} RGBA");
+        using SKBitmap? decoded = SKBitmap.Decode(
+            path, new SKImageInfo(Width, Height, SKColorType.Rgba8888, SKAlphaType.Premul));
+        Assert.True(decoded is not null, $"Baseline '{path}' could not be decoded as a {Width}x{Height} RGBA PNG");
+
+        byte[] baseline = new byte[Width * Height * 4];
+        System.Runtime.InteropServices.Marshal.Copy(decoded!.GetPixels(), baseline, 0, baseline.Length);
+        AssertNotBlank(baseline, $"baseline '{path}'", allowBlackRgb);
+
+        int maxAbsDiff = 0;
+        int maxAbsDiffIndex = 0;
+        long totalAbsDiff = 0;
+        for (int i = 0; i < rendered.Length; i++)
+        {
+            int diff = Math.Abs(rendered[i] - baseline[i]);
+            totalAbsDiff += diff;
+            if (diff > maxAbsDiff)
+            {
+                maxAbsDiff = diff;
+                maxAbsDiffIndex = i;
+            }
+        }
+
+        double meanAbsDiff = (double)totalAbsDiff / rendered.Length;
+        int worstPixel = maxAbsDiffIndex / 4;
+        Assert.True(maxAbsDiff <= MaxAbsDiffTolerance && meanAbsDiff <= MeanAbsDiffTolerance,
+            $"'{name}' drifted from '{path}': maxAbsDiff={maxAbsDiff} (limit {MaxAbsDiffTolerance}), " +
+            $"meanAbsDiff={meanAbsDiff:F3} (limit {MeanAbsDiffTolerance}); worst pixel " +
+            $"({worstPixel % Width},{worstPixel / Width}) channel {maxAbsDiffIndex % 4}: " +
+            $"rendered {rendered[maxAbsDiffIndex]} vs baseline {baseline[maxAbsDiffIndex]}. " +
+            $"Accept the change with: {BaselineRegenerationCommand()}");
+    }
+
+    private static void AssertNotBlank(byte[] rgba, string label, bool allowBlackRgb)
+    {
+        int nonZeroRgb = 0;
+        int nonZeroAlpha = 0;
+        for (int i = 0; i < rgba.Length; i += 4)
+        {
+            if (rgba[i] > 0 || rgba[i + 1] > 0 || rgba[i + 2] > 0)
+                nonZeroRgb++;
+            if (rgba[i + 3] > 0)
+                nonZeroAlpha++;
+        }
+
+        Assert.True(nonZeroAlpha > 0, $"{label} is completely transparent");
+        Assert.True(nonZeroRgb > 0 || allowBlackRgb, $"{label} has no visible RGB pixels");
+    }
+
+    private static string BaselinePath(string name)
+    {
+        for (DirectoryInfo? dir = new(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, "OpenVJ.sln")))
+                return Path.Combine(dir.FullName, "tests", "OpenVJ.Tests.Windows", "Effects", "Baselines", name + ".png");
+        }
+
+        throw new InvalidOperationException($"Could not find OpenVJ.sln above '{AppContext.BaseDirectory}'");
+    }
+
+    private static string BaselineRegenerationCommand() =>
+        $"OPENVJ_UPDATE_BASELINES=1 dotnet test tests/OpenVJ.Tests.Windows --filter \"FullyQualifiedName~EffectGolden\"";
 
     private sealed class CpuSkiaRenderHarness : IEffectHost, IRenderContext, IDisposable
     {
@@ -161,7 +292,16 @@ public sealed class EffectGoldenTests
         {
             SKRuntimeEffect effect = SKRuntimeEffect.CreateShader(source, out string errors);
             Assert.True(effect is not null && string.IsNullOrEmpty(errors), $"SkSL compile failed: {errors}");
-            return new CompiledSkShader(effect!, layout.ToArray());
+            CompiledSkShader compiled = new(effect!, layout.ToArray());
+
+            // CompiledSkShader only pushes fields that differ from its zeroed blob, while SkiaSharp's uniform
+            // buffer is uninitialized: a zero-valued uniform would never reach the shader and would render heap
+            // garbage (nondeterministic across processes). Dirty every field with a sentinel so the first Build
+            // pushes all real values. shortcut: production first-frame bug, drop once Build starts dirty.
+            foreach (UniformField field in layout.ToArray())
+                compiled.WriteField(field.Name, Enumerable.Repeat((byte)0xFF, field.ByteSize).ToArray());
+
+            return compiled;
         }
 
         public GpuTextureRef GetHistoryFrame(int framesAgo) => _history;
