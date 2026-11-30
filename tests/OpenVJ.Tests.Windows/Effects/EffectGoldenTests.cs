@@ -262,6 +262,7 @@ public sealed class EffectGoldenTests
         private readonly GpuTextureRef _mask;
         private readonly GpuTextureRef _dest;
         private readonly Dictionary<int, GpuTextureRef> _historyOverrides = new();
+        private bool _useDefaultHistory = true;
         private int _nextSlot = 1;
 
         public CpuSkiaRenderHarness(int width, int height, bool normalizedSource = false)
@@ -278,6 +279,12 @@ public sealed class EffectGoldenTests
 
         public void SetHistoryFrame(int framesAgo, byte r, byte g, byte b, byte a)
             => _historyOverrides[framesAgo] = CreateSolidSlot(r, g, b, a);
+
+        public void ClearHistory()
+        {
+            _historyOverrides.Clear();
+            _useDefaultHistory = false;
+        }
 
         public byte[] ReadSourceRgba() => ReadRgba(_source);
 
@@ -309,7 +316,7 @@ public sealed class EffectGoldenTests
         public GpuTextureRef GetHistoryFrame(int framesAgo)
             => _historyOverrides.TryGetValue(framesAgo, out GpuTextureRef frame)
                 ? frame
-                : framesAgo == 1 ? _history : default;
+                : _useDefaultHistory && framesAgo == 1 ? _history : default;
         public GpuTextureRef GetMaskTexture() => _mask;
 
         public GpuTextureRef RentTempTexture(int width, int height, TexturePixelFormat format = TexturePixelFormat.Rgba8)

@@ -82,6 +82,26 @@ public sealed class SkSlEffectTests
         }
         """;
 
+    private const string HistorySecondOnlySkSl = """
+        uniform shader srcTex;
+        uniform shader histTex2;
+        half4 main(float2 p) { return srcTex.eval(p) + histTex2.eval(p); }
+        """;
+
+    private const string HistoryTwentiethSkSl = """
+        uniform shader srcTex;
+        uniform shader histTex;
+        uniform shader histTex20;
+        half4 main(float2 p) { return srcTex.eval(p) + histTex20.eval(p); }
+        """;
+
+    private const string HistoryCommentOnlySkSl = """
+        uniform shader srcTex;
+        uniform shader histTex;
+        // uniform shader histTex2;
+        half4 main(float2 p) { return srcTex.eval(p) + histTex.eval(p); }
+        """;
+
     [Fact]
     public void Layout_DerivesOffsetsInDeclarationOrder()
     {
@@ -127,6 +147,33 @@ public sealed class SkSlEffectTests
             HistoryMissingChildSkSl);
 
         Assert.Throws<ArgumentException>(() => effect.WithHistory(8));
+    }
+
+    [Fact]
+    public void WithHistory_DoesNotAcceptHistTex2AsHistTex()
+    {
+        SkSlEffect effect = new SkSlEffect("test.history.second-only", "History Second Only", EffectCategory.Feedback,
+            HistorySecondOnlySkSl);
+
+        Assert.Throws<ArgumentException>(() => effect.WithHistory(1));
+    }
+
+    [Fact]
+    public void WithHistory_DoesNotAcceptHistTex20AsHistTex2()
+    {
+        SkSlEffect effect = new SkSlEffect("test.history.twentieth", "History Twentieth", EffectCategory.Feedback,
+            HistoryTwentiethSkSl);
+
+        Assert.Throws<ArgumentException>(() => effect.WithHistory(2));
+    }
+
+    [Fact]
+    public void WithHistory_IgnoresChildNamesThatAppearOnlyInComments()
+    {
+        SkSlEffect effect = new SkSlEffect("test.history.comment", "History Comment", EffectCategory.Feedback,
+            HistoryCommentOnlySkSl);
+
+        Assert.Throws<ArgumentException>(() => effect.WithHistory(2));
     }
 
     [Fact]
@@ -232,6 +279,35 @@ public sealed class SkSlEffectTests
         instance.Process(default, harness, source, destination);
 
         Assert.Equal(new byte[] { 32, 64, 128, 255 }, harness.ReadRgba(destination).Take(4));
+    }
+
+    [Fact]
+    public void HistoryChildEight_MissingFrameFallsBackToSource()
+    {
+        const string sksl = """
+            uniform shader srcTex;
+            uniform shader histTex;
+            uniform shader histTex2;
+            uniform shader histTex3;
+            uniform shader histTex4;
+            uniform shader histTex5;
+            uniform shader histTex6;
+            uniform shader histTex7;
+            uniform shader histTex8;
+            half4 main(float2 p) { return histTex8.eval(p); }
+            """;
+        using EffectGoldenTests.CpuSkiaRenderHarness harness = new(4, 4);
+        harness.ClearHistory();
+        SkSlEffect effect = new SkSlEffect("test.history.fallback", "History Fallback", EffectCategory.Feedback,
+            sksl).WithHistory(8);
+        using IEffectInstance instance = effect.Create(harness);
+        instance.Initialize(new FrameInfo(4, 4, 60, ColorMatrix.Bt709, ColorRange.Full));
+        GpuTextureRef source = harness.CreateSolidSlot(0, 255, 0, 255);
+        GpuTextureRef destination = harness.CreateTexture(4, 4, TexturePixelFormat.Rgba8);
+
+        instance.Process(default, harness, source, destination);
+
+        Assert.Equal(new byte[] { 0, 255, 0, 255 }, harness.ReadRgba(destination).Take(4));
     }
 
     [Fact]

@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Text.RegularExpressions;
 using OpenVJ.Plugin.Contract;
 
 namespace OpenVJ.Effects;
@@ -14,6 +15,7 @@ public sealed class SkSlEffect : IEffect
     /// <summary>Child slot every pass source declares and <c>DrawPass</c> binds.</summary>
     private const string SourceChild = "srcTex";
     private const int MaxHistoryFrames = HistoryShaderChildren.MaxFrames;
+    private static readonly Regex ShaderComments = new(@"//[^\r\n]*|/\*[\s\S]*?\*/", RegexOptions.Compiled);
 
     private readonly string[] _passes;
     private readonly UniformField[] _layout;
@@ -131,13 +133,14 @@ public sealed class SkSlEffect : IEffect
             throw new ArgumentOutOfRangeException(nameof(frames), frames, "History depth must be 1..16 frames.");
         if (_passes.Length != 1)
             throw new InvalidOperationException("History is supported on single-pass effects only.");
+        string shader = ShaderComments.Replace(_passes[0], string.Empty);
         for (int i = 1; i <= frames; i++)
         {
             string child = HistoryChildName(i);
-            if (!_passes[0].Contains(child, StringComparison.Ordinal))
+            if (!DeclaresShaderChild(shader, child))
             {
                 throw new ArgumentException(
-                    $"A {frames}-frame history effect must declare and use the '{child}' shader child: {Id}.",
+                    $"A {frames}-frame history effect must declare the '{child}' shader child: {Id}.",
                     nameof(frames));
             }
         }
@@ -151,6 +154,9 @@ public sealed class SkSlEffect : IEffect
 
     /// <summary>[Query] Stable child name for a committed history frame, where 1 is the newest frame.</summary>
     public static string HistoryChildName(int framesAgo) => HistoryShaderChildren.Name(framesAgo);
+
+    private static bool DeclaresShaderChild(string shader, string child)
+        => Regex.IsMatch(shader, $@"\buniform\s+shader\s+{Regex.Escape(child)}\s*;");
 
     /// <summary>Child slot a cutout pass reads the mask bus through; bound by every pass when declared.</summary>
     public const string MaskChild = "maskTex";

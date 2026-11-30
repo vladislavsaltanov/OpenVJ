@@ -171,6 +171,25 @@ public sealed class FeedbackCatalogTests
     }
 
     [Fact]
+    public void Ghost_NoHistory_RemainsLiveWhite()
+    {
+        byte[] pixels = RenderSolidFeedback("fx.ghost", 64, 64, harness => harness.ClearHistory(),
+            ("copies", 8f), ("spread", 0f), ("opacityCurve", 0f));
+
+        AssertPixel(pixels, 64, 32, 32, 255, 255, 255);
+    }
+
+    [Fact]
+    public void Ghost_PartialHistory_UsesSourceForMissingFrames()
+    {
+        byte[] pixels = RenderSolidFeedback("fx.ghost", 64, 64,
+            harness => harness.SetHistoryFrame(1, 255, 0, 0, 255),
+            ("copies", 3f), ("spread", 0f), ("opacityCurve", 0f));
+
+        AssertPixel(pixels, 64, 32, 32, 255, 170, 170);
+    }
+
+    [Fact]
     public void SlitScan_UsesDifferentMomentsPerBand()
     {
         byte[] pixels = RenderSolidFeedback("fx.slit_scan", 64, 64, harness =>
