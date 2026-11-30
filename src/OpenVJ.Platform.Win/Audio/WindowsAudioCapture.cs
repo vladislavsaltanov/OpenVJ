@@ -21,6 +21,12 @@ public sealed class WindowsAudioCapture : IAudioCapture
 
     public bool IsRunning => _source is { IsRunning: true };
 
+    public AudioTrackOptions? Format => _source?.Format;
+
+    public int ReadPcm(Span<byte> destination) => _source?.ReadPcm(destination) ?? 0;
+
+    public void ResetPcm() => _source?.ResetPcm();
+
     public void Start()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);

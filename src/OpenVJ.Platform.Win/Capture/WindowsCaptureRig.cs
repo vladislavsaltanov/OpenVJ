@@ -80,6 +80,9 @@ public sealed class WindowsCaptureRig : ICaptureRig
     public bool TryProbeFileSize(string path, out int width, out int height)
         => ProbeFileSize(path, out width, out height);
 
+    /// <summary>Task 5 wires the Media Foundation decoder; until then an imported file renders video only.</summary>
+    public IAudioFileSource? CreateFileAudioSource(string path) => null;
+
     /// <summary>Headless probe shared by the seam and the missing-file test: it never creates a device.</summary>
     internal static bool ProbeFileSize(string path, out int width, out int height)
     {

@@ -33,11 +33,23 @@ public interface IVideoEncoder : IDisposable
     /// <summary>How the hardware rate control was configured, or null on the CPU path.</summary>
     string? CodecConfiguration { get; }
 
-    /// <summary>Opens the take: encoder surface, hardware MFT or pinned-readback fallback. Throws when neither starts.</summary>
-    void Start(string path, int width, int height, int fps);
+    /// <summary>PCM chunks accepted for the AAC track; readable after <see cref="Stop"/> like <see cref="FramesWritten"/>.</summary>
+    long AudioSamplesWritten { get; }
+
+    /// <summary>
+    /// Opens the take: encoder surface, hardware MFT or pinned-readback fallback. Throws when neither starts.
+    /// <paramref name="audio"/> adds an AAC track in that format; null records video only.
+    /// </summary>
+    void Start(string path, int width, int height, int fps, AudioTrackOptions? audio = null);
 
     /// <summary>Draws <paramref name="composite"/> into the encoder surface and submits it at <paramref name="timestampHns"/>.</summary>
     void Encode(GpuTextureRef composite, long timestampHns);
+
+    /// <summary>
+    /// Submits one interleaved PCM block in the take's <see cref="Start"/> audio format at
+    /// <paramref name="timestampHns"/>; the encoder derives the duration from the byte count.
+    /// </summary>
+    void EncodeAudio(ReadOnlySpan<byte> pcm, long timestampHns);
 
     /// <summary>Finalizes the MP4 and releases the take's resources; the counters stay readable.</summary>
     void Stop();

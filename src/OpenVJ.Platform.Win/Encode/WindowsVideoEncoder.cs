@@ -49,6 +49,9 @@ public sealed class WindowsVideoEncoder : IVideoEncoder
 
     public long FramesWritten => _hardware?.FramesWritten ?? _writer?.FramesWritten ?? _finalWritten;
 
+    // Task 3 opens the AAC stream; until then no audio is accepted and the take stays video only.
+    public long AudioSamplesWritten => 0;
+
     public long FramesDropped => _hardware?.FramesDropped ?? 0;
 
     public long WriteFailures => _hardware?.WriteFailures ?? _writer?.WriteFailures ?? 0;
@@ -62,8 +65,9 @@ public sealed class WindowsVideoEncoder : IVideoEncoder
 
     public string? CodecConfiguration => _hardware?.CodecConfiguration;
 
-    public void Start(string path, int width, int height, int fps)
+    public void Start(string path, int width, int height, int fps, AudioTrackOptions? audio = null)
     {
+        // The audio option is accepted for the seam; Task 3 wires it into the sink writer's AAC stream.
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         if (IsRecording)
@@ -148,6 +152,11 @@ public sealed class WindowsVideoEncoder : IVideoEncoder
             return;
         _bridge.ReadbackEncoderSurface(_surface, _cpuFrameHandle.AddrOfPinnedObject(), _cpuFrameStride);
         active.WriteFrame(_cpuFrame.AsSpan(0, _cpuFrameLength), _cpuFrameStride, timestampHns);
+    }
+
+    // Task 3 routes PCM into the sink writer's AAC stream; a video-only take drops it.
+    public void EncodeAudio(ReadOnlySpan<byte> pcm, long timestampHns)
+    {
     }
 
     public void Stop()

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using OpenVJ.Audio;
+using OpenVJ.Platform.Contract;
 using Windows.Win32.Media.Audio;
 using Windows.Win32.System.Com;
 
@@ -9,9 +10,10 @@ namespace OpenVJ.Platform.Win.Audio;
 /// <summary>
 /// WASAPI loopback capture for the §13 modulation path: the default render endpoint opens a shared-mode
 /// <see cref="IAudioClient"/> with the loopback flag, its packets are downmixed to mono float and pushed into a
-/// <see cref="SpectrumAnalyzer"/>. All Core Audio work runs on one MTA thread this source owns and every interface
-/// is released on that thread, mirroring the MF camera source; the analyzer never sees a channel layout or a
-/// sample width.
+/// <see cref="SpectrumAnalyzer"/>. The same packets are converted to interleaved stereo int16 and appended to a
+/// two-second <see cref="PcmTap"/> for the record path. All Core Audio work runs on one MTA thread this source owns
+/// and every interface is released on that thread, mirroring the MF camera source; the analyzer never sees a
+/// channel layout or a sample width.
 /// Degrade, never fail: a missing endpoint, an unreadable mix format or a dead audio service is logged once and
 /// leaves <see cref="IsRunning"/> false, so the renderer keeps its last modulation values and no exception ever
 /// reaches the frame path. An idle endpoint renders nothing at all, so silence is filled against wall clock to keep
@@ -52,6 +54,9 @@ public sealed partial class WasapiLoopbackSource : IDisposable
     // Sized for one 200 ms device block; a longer block is pushed in chunks, so the ring in the analyzer sees
     // the same mono stream either way and nothing allocates after the format is known.
     private float[] _mono = [];
+    private byte[] _stereo = [];
+    private byte[] _silence = [];
+    private volatile PcmTap? _tap;
     private CancellationTokenSource? _lifecycle;
     private Thread? _thread;
     private volatile bool _running;
@@ -70,6 +75,25 @@ public sealed partial class WasapiLoopbackSource : IDisposable
     /// available": the source degrades to no signal instead of failing the start.
     /// </summary>
     public bool IsRunning => _running;
+
+    /// <summary>
+    /// [Query] Interleaved stereo int16 at the device rate while capture runs; null before the client starts and
+    /// after it stops, so a take opened then records video only.
+    /// </summary>
+    public AudioTrackOptions? Format
+    {
+        get
+        {
+            PcmTap? tap = _tap;
+            return tap is null ? null : new AudioTrackOptions(tap.SampleRate, 2, 16);
+        }
+    }
+
+    /// <summary>[Query] Copies buffered stereo PCM; bytes copied, 0 when not capturing or when empty.</summary>
+    public int ReadPcm(Span<byte> destination) => _tap?.Read(destination) ?? 0;
+
+    /// <summary>[Command] Discards buffered PCM so the next take starts at the current wall clock.</summary>
+    public void ResetPcm() => _tap?.Reset();
 
     /// <summary>
     /// [Command] Starts the MTA capture thread and returns immediately. An absent or unusable endpoint does not
@@ -163,8 +187,11 @@ public sealed partial class WasapiLoopbackSource : IDisposable
             client.Initialize(AUDCLNT_SHAREMODE.AUDCLNT_SHAREMODE_SHARED, StreamFlagLoopback, BufferDuration, 0, mixFormat, null);
             capture = GetCaptureClient(client);
             _mono = new float[Math.Max(format.SampleRate / 5, 1024)];
+            _stereo = new byte[_mono.Length * 4];
+            _silence = new byte[_mono.Length * 4]; // stays zero: silent and idle packets reuse it
             client.Start();
             started = true;
+            _tap = new PcmTap(format.SampleRate);
             _running = true;
 
             Pump(capture, format, cancellation);
@@ -176,6 +203,7 @@ public sealed partial class WasapiLoopbackSource : IDisposable
         finally
         {
             _running = false;
+            _tap = null;
             if (started)
                 StopClient(client);
 
@@ -187,6 +215,8 @@ public sealed partial class WasapiLoopbackSource : IDisposable
             ReleaseCom(device);
             ReleaseCom(enumerator);
             _mono = [];
+            _stereo = [];
+            _silence = [];
         }
     }
 
@@ -255,8 +285,8 @@ public sealed partial class WasapiLoopbackSource : IDisposable
         return pushed;
     }
 
-    // [Command] Interleaved device frames -> mono float -> analyzer. The spectral code never sees channels or
-    // sample widths, so a format change cannot leak into the analysis path.
+    // [Command] Interleaved device frames -> mono float -> analyzer, and the same frames -> stereo int16 -> tap.
+    // The spectral code never sees channels or sample widths, so a format change cannot leak into the analysis path.
     // ponytail: a mono downmix is what phase-free band energy needs; per-channel analysis (stereo width as a
     // modulation source) is the upgrade path and only touches this method.
     private unsafe int Publish(byte* data, uint frameCount, uint flags, in MixFormat format)
@@ -275,6 +305,8 @@ public sealed partial class WasapiLoopbackSource : IDisposable
         int frameBytes = channels * format.BytesPerSample;
         ReadOnlySpan<byte> source = new(data, frames * frameBytes);
         float[] mono = _mono;
+        byte[] stereo = _stereo;
+        PcmTap? tap = _tap;
 
         int read = 0;
         int remaining = frames;
@@ -288,6 +320,14 @@ public sealed partial class WasapiLoopbackSource : IDisposable
                 DownmixPcm16(slice, chunk, channels, format.ChannelScale, mono);
 
             _analyzer.Push(mono.AsSpan(0, chunk));
+
+            if (tap is not null)
+            {
+                Span<byte> pcm = stereo.AsSpan(0, chunk * 4);
+                PcmTap.Downmix(slice, chunk, format, pcm);
+                tap.Write(pcm);
+            }
+
             read += chunk;
             remaining -= chunk;
         }
@@ -328,11 +368,15 @@ public sealed partial class WasapiLoopbackSource : IDisposable
     private void PushSilence(int frames)
     {
         float[] mono = _mono;
+        byte[] silence = _silence;
+        PcmTap? tap = _tap;
         while (frames > 0)
         {
             int chunk = Math.Min(frames, mono.Length);
             mono.AsSpan(0, chunk).Clear();
             _analyzer.Push(mono.AsSpan(0, chunk));
+            if (tap is not null)
+                tap.Write(silence.AsSpan(0, chunk * 4));
             frames -= chunk;
         }
     }
@@ -470,7 +514,4 @@ public sealed partial class WasapiLoopbackSource : IDisposable
         if (com is not null)
             Marshal.ReleaseComObject(com);
     }
-
-    // [Query] Device mix format with the conversions the analyzer needs; built once per start.
-    private readonly record struct MixFormat(int SampleRate, int Channels, int BytesPerSample, bool IsFloat, float ChannelScale);
 }

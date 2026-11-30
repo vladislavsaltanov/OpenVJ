@@ -18,4 +18,10 @@ public interface ICaptureRig : IAsyncDisposable
 
     /// <summary>Probes the native frame size of a file; false for a missing or unreadable path, never throws.</summary>
     bool TryProbeFileSize(string path, out int width, out int height);
+
+    /// <summary>
+    /// Opens the audio track of <paramref name="path"/> for an offline take; null when the file has no decodable
+    /// audio, never throws for a missing track.
+    /// </summary>
+    IAudioFileSource? CreateFileAudioSource(string path);
 }
