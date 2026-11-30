@@ -168,13 +168,13 @@ public sealed class GeneratorMaskCatalogTests
     {
         Dictionary<string, string[]> expected = new(StringComparer.Ordinal)
         {
-            ["gen.noise"] = ["scale", "speed", "octaves", "palette", "uTime"],
-            ["gen.gradient"] = ["type", "stops", "animate", "uTime"],
-            ["gen.image"] = ["path", "fit", "parallax", "uTime"],
-            ["gen.video_loop"] = ["path", "speed", "seekLoop", "uTime"],
+            ["gen.noise"] = ["scale", "speed", "octaves", "palette", "uTime", "uResolution"],
+            ["gen.gradient"] = ["type", "stops", "animate", "uTime", "uResolution"],
+            ["gen.image"] = ["path", "fit", "parallax", "uTime", "uResolution"],
+            ["gen.video_loop"] = ["path", "speed", "seekLoop", "uTime", "uResolution"],
             ["fx.cutout"] = ["model", "refine", "feather", "uResolution"],
             ["fx.bg_replace"] = ["bgSource", "fit", "parallax", "uResolution"],
-            ["fx.luma_key"] = ["threshold", "softness", "invert", "spill"],
+            ["fx.luma_key"] = ["threshold", "softness", "invert", "spill", "uResolution"],
             ["core.merge"] = ["blendMode", "opacity", "swapInputs"],
         };
 

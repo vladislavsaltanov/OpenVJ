@@ -5,8 +5,7 @@ namespace OpenVJ.Effects.Catalog;
 /// <summary>
 /// Background generator pack (spec §7.4): four declaration-only SkSL generators. <c>gen.plasma</c> keeps its
 /// hand-written <see cref="GenPlasmaEffect"/>; these four go through <see cref="SkSlEffect"/>, so param ranges,
-/// the uniform layout and the packing all come from the declaration. Passes carry no resolution uniform, so
-/// pixel-space maths uses the 1280x720 reference frame the phase-0 passes share.
+/// the uniform layout and the packing all come from the declaration, including the engine-written frame size.
 /// </summary>
 public static class GeneratorEffects
 {
@@ -25,26 +24,30 @@ public static class GeneratorEffects
                 new EffectParam("speed", ParamType.Float, "Speed", 1f, 0f, 4f),
                 new EffectParam("octaves", ParamType.Float, "Octaves", 4f, 1f, 6f, 1f),
                 new EffectParam("palette", ParamType.Float, "Palette", 0.5f),
-                new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true)),
+                new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
 
             new SkSlEffect("gen.gradient", "Gradient", EffectCategory.Generator, GradientSkSl,
                 new EffectParam("type", ParamType.Enum, "Type", 0, 0f, 2f, 1f),
                 new EffectParam("stops", ParamType.Float, "Stops", 3f, 2f, 4f, 1f),
                 new EffectParam("animate", ParamType.Float, "Animate", 0.5f),
-                new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true)),
+                new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
 
             // path is an asset slot: Texture params own no uniform, so the shader sticks to the placeholder.
             new SkSlEffect("gen.image", "Image", EffectCategory.Generator, ImageSkSl,
                 new EffectParam("path", ParamType.Texture, "Image", 0f),
                 new EffectParam("fit", ParamType.Enum, "Fit", 0, 0f, 2f, 1f),
                 new EffectParam("parallax", ParamType.Float, "Parallax", 0.25f),
-                new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true)),
+                new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
 
             new SkSlEffect("gen.video_loop", "Video Loop", EffectCategory.Generator, VideoLoopSkSl,
                 new EffectParam("path", ParamType.Texture, "Video", 0f),
                 new EffectParam("speed", ParamType.Float, "Speed", 1f, 0f, 4f),
                 new EffectParam("seekLoop", ParamType.Toggle, "Loop", true, 0f, 1f, 1f),
-                new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true)),
+                new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
         ];
     }
 
@@ -59,6 +62,7 @@ public static class GeneratorEffects
         uniform float octaves;
         uniform float palette;
         uniform float uTime;
+        uniform float2 uResolution;
 
         float hash21(float2 p) {
             // Precision-safe hash: fract(sin(x)) loses every bit of detail on drivers that reduce large
@@ -86,7 +90,7 @@ public static class GeneratorEffects
             float srcTick = 1.0 - max(0.0, -float(srcTex.eval(p).a));
             float t = uTime * clamp(speed, 0.0, 4.0);
             float oct = clamp(octaves, 1.0, 6.0);
-            float2 q = (p / 720.0) * clamp(scale, 1.0, 32.0) + float2(t * 0.35, t * 0.21);
+            float2 q = (p / uResolution) * clamp(scale, 1.0, 32.0) + float2(t * 0.35, t * 0.21);
             float sum = 0.0;
             float amp = 0.5;
             float norm = 0.0;
@@ -119,6 +123,7 @@ public static class GeneratorEffects
         uniform float stops;
         uniform float animate;
         uniform float uTime;
+        uniform float2 uResolution;
 
         float3 stopColor(float i) {
             float k = i - floor(i / 4.0) * 4.0;
@@ -137,8 +142,9 @@ public static class GeneratorEffects
         half4 main(float2 p) {
             // See NoiseSkSl: srcTex is sampled only so the child survives compilation, weight exactly 1.
             float srcTick = 1.0 - max(0.0, -float(srcTex.eval(p).a));
-            float2 uv = p / float2(1280.0, 720.0);
+            float2 uv = p / uResolution;
             float2 c = uv - 0.5;
+            c.x *= uResolution.x / uResolution.y;
             float a = uTime * clamp(animate, 0.0, 1.0) * 0.4;
             float t = 0.0;
             if (type < 0.5) {
@@ -167,11 +173,12 @@ public static class GeneratorEffects
         uniform float fit;
         uniform float parallax;
         uniform float uTime;
+        uniform float2 uResolution;
 
         half4 main(float2 p) {
             // See NoiseSkSl: srcTex is sampled only so the child survives compilation, weight exactly 1.
             float srcTick = 1.0 - max(0.0, -float(srcTex.eval(p).a));
-            float2 uv = p / float2(1280.0, 720.0);
+            float2 uv = p / uResolution;
             // fit: 0 = cover (16:9 plate fills the frame), 1 = contain (4:3 plate), 2 = stretch.
             float2 plate = float2(1.0, 1.0);
             if (fit < 0.5) {
@@ -202,11 +209,12 @@ public static class GeneratorEffects
         uniform float speed;
         uniform float seekLoop;
         uniform float uTime;
+        uniform float2 uResolution;
 
         half4 main(float2 p) {
             // See NoiseSkSl: srcTex is sampled only so the child survives compilation, weight exactly 1.
             float srcTick = 1.0 - max(0.0, -float(srcTex.eval(p).a));
-            float2 uv = p / float2(1280.0, 720.0);
+            float2 uv = p / uResolution;
             float t = uTime * clamp(speed, 0.0, 4.0) * 0.25;
             // seekLoop: 1 wraps forever (loop), 0 runs once and holds the last frame (one-shot).
             float phase = mix(min(t, 1.0), fract(t), clamp(seekLoop, 0.0, 1.0));

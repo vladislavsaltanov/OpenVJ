@@ -251,7 +251,7 @@ public sealed class EffectGoldenTests
     private static string BaselineRegenerationCommand() =>
         $"OPENVJ_UPDATE_BASELINES=1 dotnet test tests/OpenVJ.Tests.Windows --filter \"FullyQualifiedName~EffectGolden\"";
 
-    private sealed class CpuSkiaRenderHarness : IEffectHost, IRenderContext, IDisposable
+    internal sealed class CpuSkiaRenderHarness : IEffectHost, IRenderContext, IDisposable
     {
         private readonly int _width;
         private readonly int _height;
@@ -263,23 +263,30 @@ public sealed class EffectGoldenTests
         private readonly GpuTextureRef _dest;
         private int _nextSlot = 1;
 
-        public CpuSkiaRenderHarness(int width, int height)
+        public CpuSkiaRenderHarness(int width, int height, bool normalizedSource = false)
         {
             _width = width;
             _height = height;
-            _source = CreateTestPatternSlot(shift: 0);
-            _history = CreateTestPatternSlot(shift: 12);
+            _source = CreateTestPatternSlot(shift: 0, normalized: normalizedSource);
+            _history = CreateTestPatternSlot(shift: 12, normalized: normalizedSource);
             _mask = CreateMaskSlot();
             _dest = CreateTexture(width, height, TexturePixelFormat.Rgba8);
         }
+
+        public GpuTextureRef SourceTexture => _source;
 
         public byte[] ReadSourceRgba() => ReadRgba(_source);
 
         public byte[] Execute(IEffectInstance instance, ParamLayout layout, ParamValue[] paramBuffer, in FrameContext ctx)
         {
-            Clear(_dest);
             layout.Resolve(null, in ctx, paramBuffer);
-            instance.SetParams(paramBuffer);
+            return Execute(instance, in ctx, paramBuffer);
+        }
+
+        public byte[] Execute(IEffectInstance instance, in FrameContext ctx, ReadOnlySpan<ParamValue> values)
+        {
+            Clear(_dest);
+            instance.SetParams(values);
             instance.Process(in ctx, this, _source, _dest);
             return ReadRgba(_dest);
         }
@@ -411,7 +418,7 @@ public sealed class EffectGoldenTests
             return data;
         }
 
-        private GpuTextureRef CreateTestPatternSlot(int shift)
+        private GpuTextureRef CreateTestPatternSlot(int shift, bool normalized = false)
         {
             GpuTextureRef tex = CreateTexture(_width, _height, TexturePixelFormat.Rgba8);
             SKCanvas canvas = _surfaces[tex.SlotId].Canvas;
@@ -423,9 +430,12 @@ public sealed class EffectGoldenTests
                     [new SKColor(220, 60, 40, 255), new SKColor(40, 200, 140, 255), new SKColor(50, 90, 240, 255)],
                     SKShaderTileMode.Clamp),
             };
-            canvas.DrawRect(SKRect.Create(4, 4, _width - 8, _height - 8), grad);
+            float margin = normalized ? Math.Max(1f, _width / 16f) : 4f;
+            canvas.DrawRect(SKRect.Create(margin, margin, _width - margin * 2, _height - margin * 2), grad);
             using SKPaint white = new() { Color = SKColors.White };
-            canvas.DrawCircle(_width / 2f + shift, _height / 2f, 12f, white);
+            float circleShift = normalized ? shift * _height / 720f : shift;
+            float radius = normalized ? _height / 6f : 12f;
+            canvas.DrawCircle(_width / 2f + circleShift, _height / 2f, radius, white);
             canvas.Flush();
             return tex;
         }

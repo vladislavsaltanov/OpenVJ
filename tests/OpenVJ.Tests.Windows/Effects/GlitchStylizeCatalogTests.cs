@@ -115,17 +115,17 @@ public sealed class GlitchStylizeCatalogTests
         Dictionary<string, string[]> expected = new(StringComparer.Ordinal)
         {
             ["fx.rgb_shift"] = ["amount", "angle", "splitMode", "uResolution"],
-            ["fx.chroma_bleed"] = ["amount", "softness"],
+            ["fx.chroma_bleed"] = ["amount", "softness", "uResolution"],
             ["fx.scanlines"] = ["thickness", "frequency", "intensity", "roll", "uTime", "uResolution"],
-            ["fx.block_glitch"] = ["blockSize", "probability", "shift", "rgbSplit", "uTime"],
-            ["fx.pixel_sort"] = ["threshold", "direction", "maxRun"],
+            ["fx.block_glitch"] = ["blockSize", "probability", "shift", "rgbSplit", "uTime", "uResolution"],
+            ["fx.pixel_sort"] = ["threshold", "direction", "maxRun", "uResolution"],
             ["fx.vhs"] = ["jitter", "bleed", "noise", "vignette", "uTime", "uResolution"],
             ["fx.bad_tracking"] = ["tearSize", "freq", "noise", "uTime", "uResolution"],
-            ["fx.ascii"] = ["cell", "charset", "colorMode"],
-            ["fx.dither"] = ["bayerLevel", "paletteSize"],
+            ["fx.ascii"] = ["cell", "charset", "colorMode", "uResolution"],
+            ["fx.dither"] = ["bayerLevel", "paletteSize", "uResolution"],
             ["fx.halftone"] = ["dotSize", "angle", "frequency", "uResolution"],
-            ["fx.posterize"] = ["levels"],
-            ["fx.kuwahara"] = ["radius"],
+            ["fx.posterize"] = ["levels", "uResolution"],
+            ["fx.kuwahara"] = ["radius", "uResolution"],
         };
 
         foreach ((string id, string[] ids) in expected)

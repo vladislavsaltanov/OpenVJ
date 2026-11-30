@@ -35,7 +35,8 @@ public static class MaskKeyEffects
                 new EffectParam("threshold", ParamType.Float, "Threshold", 0.5f),
                 new EffectParam("softness", ParamType.Float, "Softness", 0.2f),
                 new EffectParam("invert", ParamType.Toggle, "Invert", false, 0f, 1f, 1f),
-                new EffectParam("spill", ParamType.Float, "Spill", 0.3f)),
+                new EffectParam("spill", ParamType.Float, "Spill", 0.3f),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
         ];
     }
 
@@ -116,6 +117,7 @@ public static class MaskKeyEffects
         uniform float softness;
         uniform float invert;
         uniform float spill;
+        uniform float2 uResolution;
 
         half4 main(float2 p) {
             half4 c = srcTex.eval(p);

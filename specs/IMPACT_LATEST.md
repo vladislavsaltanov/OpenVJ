@@ -1,46 +1,38 @@
 ## Target
 
-Add macOS parity for the OpenVJ desktop application: `net10.0-macos` host, Metal/Skia render backend, AVFoundation capture, Core Audio/CoreMIDI adapters, CoreML inference, VideoToolbox encoding, and later CMIO virtual camera.
+P0-1 from `docs/effects-nodes-audit-2026-11-30.md`: make catalog and stress-pass shaders resolution-aware, using the existing auto-driven `uResolution` seam instead of hard-coded 1280×720/pixel constants.
 
-## Dependents (23+ Windows-coupled source files)
+## Dependents
 
-- `src/OpenVJ.Desktop/OpenVJ.Desktop.csproj`: currently `net10.0-windows`; references `OpenVJ.Platform.Win`, Vortice and SkiaSharp.Direct3D.Vortice.
-- `src/OpenVJ.Desktop/Program.cs`: Win32 rendering/composition options.
-- `src/OpenVJ.Desktop/ViewportHost.cs`: Win32 child HWND and user32 interop.
-- `src/OpenVJ.Desktop/MainWindow.axaml.cs`: Win32 power/session hooks and concrete `ViewportSession`.
-- `src/OpenVJ.Desktop/Rendering/D3D12Swapchain.cs`: DXGI/D3D12 device, queue, fence and swapchain.
-- `src/OpenVJ.Desktop/Rendering/SkiaRenderBackend.cs`: D3D12-specific `GRContext`, render targets and external texture wraps.
-- `src/OpenVJ.Desktop/Rendering/ViewportSession.cs`: constructs Windows GPU/capture/encode objects directly.
-- `src/OpenVJ.Desktop/Rendering/RenderLoop.cs`: depends on concrete `D3D12Swapchain` and `SkiaRenderBackend`.
-- `src/OpenVJ.Desktop/Rendering/RenderFrameContext.cs`, `StressChain.cs`, `SceneRenderer.cs`: concrete backend types reduce portability.
-- `src/OpenVJ.Platform.Win/**`: Media Foundation, D3D11on12, WASAPI and WinMM adapters require macOS counterparts.
-- `src/OpenVJ.Inference/OpenVJ.Inference.csproj`: DirectML-only ORT package and Windows apartment-state usage.
-- `tests/OpenVJ.Tests/OpenVJ.Tests.csproj`: `net10.0-windows` and references Windows desktop/platform projects.
-- `.github/workflows/ci.yml`: Windows-only runner.
-
-Reusable without platform rewrite: `OpenVJ.Core`, `OpenVJ.Plugin.Contract`, `OpenVJ.Effects`, `OpenVJ.Audio`, `OpenVJ.Control`, most Avalonia XAML/MVVM, presets, scene/control graph and SkSL catalog.
+- `src/OpenVJ.Effects/SkSlEffect.cs`: existing `uResolution` declaration/packing/Initialize path used by all `SkSlEffect` instances.
+- `src/OpenVJ.Effects/Catalog/GlitchEffects.cs`: chroma bleed, block glitch, pixel sort and VHS use pixel-space constants.
+- `src/OpenVJ.Effects/Catalog/StylizeEffects.cs`: ASCII cell size and Kuwahara radius/upscale use pixel-space constants.
+- `src/OpenVJ.Effects/Catalog/GeneratorEffects.cs`: noise, gradient, image and video loop normalize against fixed dimensions.
+- `src/OpenVJ.Effects/GenPlasmaEffect.cs`: already carries `iResolution`; aspect correction is missing.
+- `src/OpenVJ.Effects/PassEffects.cs`: custom one-float pass layout has no resolution uniform; warp/glitch/vignette/ripple/edge use pixel-space constants.
+- `src/OpenVJ.Desktop/Rendering/StressChain.cs`: must initialize each pass with the current frame size before processing.
+- `src/OpenVJ.Platform.Win/Rendering/SkiaRenderBackend.cs`: consumes the uniform blocks; no API change expected.
+- `tests/OpenVJ.Tests.Windows/Effects/*`: parameter-id, compile, layout and golden tests pin the current declarations/output.
+- `tests/OpenVJ.Tests.Windows/Rendering/PassEffectsTests.cs`: pins the current one-uniform pass layout.
+- `tests/OpenVJ.Tests.Windows/Effects/Baselines/*.png`: intentional output changes require reviewed regeneration.
 
 ## Affected Stories
 
-- Phase 0 cross-platform GPU/capture spike.
-- Phase 1 macOS MVP parity.
-- Phase 2 recording, audio, MIDI Clock and virtual-camera outputs.
-- CI/test matrix and release packaging.
-
-No `specs/release-plan.yaml` or epic capsules exist in this repository.
+- Phase 1 correctness: audit P0-1 and its resolution-matrix exit criterion.
+- Phase 1 stress-chain DoD: `pass.*` must remain valid above 720p.
 
 ## Test Coverage
 
-- Existing architecture tests protect core ABI quarantine.
-- Existing unit/golden tests cover graph, control, presets, effects and pure audio.
-- Gap: no macOS runner or macOS platform tests.
-- Gap: no Metal/Skia interop tests, AVFoundation capture tests, Core Audio Process Tap tests, CoreMIDI tests or CoreML FP16 divergence tests.
-- Gap: current test project cannot run cross-platform because it references Windows hosts.
+- Existing catalog tests compile every shader and verify declaration/layout equality.
+- Existing reference goldens cover every catalog effect at 64×64.
+- Existing pass tests compile all ten stress passes and validate child binding.
+- Existing `SkSlEffectTests` and feedback tests verify engine-written resolution packing.
+- Gap: no multi-resolution rendering comparison; no proof that normalized geometry stays stable.
 
 ## Risk: High
 
-The change touches shared rendering/session APIs and more than ten Windows-coupled files; the core is portable, but the imperative shell and platform layer need substantial new implementations.
+The change touches shared shader declarations, a custom pass uniform layout, the stress-chain caller and committed reference images; old presets remain compatible because auto-driven parameters are engine-owned overrides, but output intentionally changes.
 
 ## Recommended action
 
-Discuss design and add portability seams/tests first. Split shared desktop/session logic from Windows and macOS hosts, introduce platform-neutral swapchain/backend/capture/encode interfaces, then implement macOS behind those seams. Do not start by duplicating `ViewportSession` or `RenderLoop` wholesale.
+Add resolution-contract tests first, implement catalog normalization as one commit, then stress-pass normalization as a second commit. Regenerate only the affected reference baselines after reviewing the diffs.

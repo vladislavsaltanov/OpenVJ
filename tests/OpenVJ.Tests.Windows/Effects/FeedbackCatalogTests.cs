@@ -33,7 +33,7 @@ public sealed class FeedbackCatalogTests
     {
         ["fx.trails"] = ["decay", "zoom", "rotate", "blend", "uResolution"],
         ["fx.datamosh_lite"] = ["flow", "blockSize", "smear", "respawn", "uTime", "uResolution"],
-        ["fx.frame_hold"] = ["holdSec", "release", "uTime"],
+        ["fx.frame_hold"] = ["holdSec", "release", "uTime", "uResolution"],
         ["fx.ghost"] = ["copies", "spread", "opacityCurve", "uResolution"],
         ["fx.slit_scan"] = ["timeWindow", "slices", "uTime", "uResolution"],
     };

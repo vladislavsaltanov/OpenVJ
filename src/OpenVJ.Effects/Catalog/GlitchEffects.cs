@@ -4,8 +4,8 @@ namespace OpenVJ.Effects.Catalog;
 
 /// <summary>
 /// Glitch pack (spec §7.4): seven declaration-only effects. Params, ranges and technique follow the spec
-/// table; every pass declares the <c>srcTex</c> child the engine's DrawPass seam binds. Passes carry no
-/// resolution uniform, so pixel-space offsets use the 1280x720 reference frame the phase-0 passes share.
+/// table; every pass declares the <c>srcTex</c> child the engine's DrawPass seam binds and the engine-written
+/// <c>uResolution</c> uniform used to keep pixel-space offsets proportional to the frame.
 /// </summary>
 public static class GlitchEffects
 {
@@ -30,6 +30,7 @@ public static class GlitchEffects
                 [
                     new EffectParam("amount", ParamType.Float, "Amount", 0.3f),
                     new EffectParam("softness", ParamType.Float, "Softness", 0.5f),
+                    new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true),
                 ],
                 1),
 
@@ -46,12 +47,14 @@ public static class GlitchEffects
                 new EffectParam("probability", ParamType.Float, "Probability", 0.35f),
                 new EffectParam("shift", ParamType.Float, "Shift", 0.25f),
                 new EffectParam("rgbSplit", ParamType.Float, "RGB Split", 0.2f),
-                new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true)),
+                new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
 
             new SkSlEffect("fx.pixel_sort", "Pixel Sort", EffectCategory.Glitch, PixelSortSkSl,
                 new EffectParam("threshold", ParamType.Float, "Threshold", 0.5f),
                 new EffectParam("direction", ParamType.Float, "Direction", 0f),
-                new EffectParam("maxRun", ParamType.Float, "Max Run", 24f, 16f, 32f, 1f)),
+                new EffectParam("maxRun", ParamType.Float, "Max Run", 24f, 16f, 32f, 1f),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
 
             new SkSlEffect("fx.vhs", "VHS", EffectCategory.Glitch, VhsSkSl,
                 new EffectParam("jitter", ParamType.Float, "Jitter", 0.3f),
@@ -98,6 +101,7 @@ public static class GlitchEffects
         uniform shader srcTex;
         uniform float amount;
         uniform float softness;
+        uniform float2 uResolution;
 
         float luma(half4 c) {
             return dot(float3(c.r, c.g, c.b), float3(0.299, 0.587, 0.114));
@@ -107,8 +111,8 @@ public static class GlitchEffects
             half4 c = srcTex.eval(p);
             float chroma = length(float3(c.r, c.g, c.b) - float3(luma(c)));
             float weight = clamp(chroma * 3.0, 0.0, 1.0) * clamp(amount, 0.0, 1.0);
-            float d = weight * 24.0;
-            // softness tilts the bleed axis from horizontal towards the diagonal.
+            float d = weight * 24.0 * (uResolution.y / 720.0);
+            // softness rotates the diagonal bleed axis through horizontal.
             float2 offset = float2(1.0, mix(1.0, -1.0, clamp(softness, 0.0, 1.0))) * d;
             half4 left = srcTex.eval(p - offset);
             half4 right = srcTex.eval(p + offset);
@@ -122,9 +126,10 @@ public static class GlitchEffects
         uniform shader srcTex;
         uniform float amount;
         uniform float softness;
+        uniform float2 uResolution;
 
         half4 main(float2 p) {
-            float radius = 1.0 + clamp(softness, 0.0, 1.0) * 7.0;
+            float radius = (1.0 + clamp(softness, 0.0, 1.0) * 7.0) * (uResolution.y / 720.0);
             half4 c = srcTex.eval(p);
             half4 sum = c + srcTex.eval(p + float2(radius, 0.0)) + srcTex.eval(p - float2(radius, 0.0))
                 + srcTex.eval(p + float2(0.0, radius)) + srcTex.eval(p - float2(0.0, radius));
@@ -165,13 +170,14 @@ public static class GlitchEffects
         uniform float shift;
         uniform float rgbSplit;
         uniform float uTime;
+        uniform float2 uResolution;
 
         float hash21(float2 p) {
             return fract(sin(dot(p, float2(12.9898, 78.233))) * 43758.5453);
         }
 
         half4 main(float2 p) {
-            float size = max(blockSize, 1.0);
+            float size = max(blockSize, 1.0) * (uResolution.y / 720.0);
             float2 cell = floor(p / size);
             float seed = floor(uTime * 6.0);
             float roll = hash21(cell + float2(seed * 17.13, seed * 5.71));
@@ -195,6 +201,7 @@ public static class GlitchEffects
         uniform float threshold;
         uniform float direction;
         uniform float maxRun;
+        uniform float2 uResolution;
 
         float luma(half4 c) {
             return dot(float3(c.r, c.g, c.b), float3(0.299, 0.587, 0.114));
@@ -203,7 +210,7 @@ public static class GlitchEffects
         half4 main(float2 p) {
             float a = direction * 6.2831853;
             float2 dir = float2(cos(a), sin(a));
-            float run = clamp(maxRun, 16.0, 32.0);
+            float run = clamp(maxRun, 16.0, 32.0) * (uResolution.y / 720.0);
             float stride = run / 16.0;
             half4 base = srcTex.eval(p);
             float target = luma(base);
@@ -236,10 +243,11 @@ public static class GlitchEffects
 
         half4 main(float2 p) {
             float tick = floor(uTime * 24.0);
-            float line = floor(p.y);
-            float j = (hash11(line + tick * 7.13) - 0.5) * 2.0 * clamp(jitter, 0.0, 1.0) * 12.0;
+            float scale = uResolution.y / 720.0;
+            float line = floor(p.y / scale);
+            float j = (hash11(line + tick * 7.13) - 0.5) * 2.0 * clamp(jitter, 0.0, 1.0) * 12.0 * scale;
             float2 q = float2(p.x + j, p.y);
-            float d = clamp(bleed, 0.0, 1.0) * 8.0;
+            float d = clamp(bleed, 0.0, 1.0) * 8.0 * scale;
             half4 base = srcTex.eval(q);
             half4 left = srcTex.eval(q - float2(d, 0.0));
             half4 right = srcTex.eval(q + float2(d, 0.0));

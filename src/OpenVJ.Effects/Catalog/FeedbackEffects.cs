@@ -42,7 +42,8 @@ public static class FeedbackEffects
             new SkSlEffect("fx.frame_hold", "Frame Hold", EffectCategory.Feedback, FrameHoldSkSl,
                 new EffectParam("holdSec", ParamType.Float, "Hold", 0.5f, 0.05f, 4f),
                 new EffectParam("release", ParamType.Toggle, "Release", false, 0f, 1f, 1f),
-                new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true))
+                new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true))
                 .WithHistory(1),
 
             // Eight taps: the ring depth the table asks for, even though one frame is what a pass can bind.
@@ -122,7 +123,7 @@ public static class FeedbackEffects
 
         half4 main(float2 p) {
             float2 frame = max(uResolution, float2(1.0));
-            float block = clamp(blockSize, 4.0, 64.0);
+            float block = clamp(blockSize, 4.0, 64.0) * (uResolution.y / 720.0);
             float2 cell = floor(p / block);
             float tick = floor(uTime * mix(0.5, 8.0, clamp(respawn, 0.0, 1.0)));
             float r1 = hash21(cell + float2(tick, 0.0));
@@ -153,6 +154,7 @@ public static class FeedbackEffects
         uniform float holdSec;
         uniform float release;
         uniform float uTime;
+        uniform float2 uResolution;
 
         half4 main(float2 p) {
             half4 live = srcTex.eval(p);

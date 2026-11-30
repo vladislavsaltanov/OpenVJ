@@ -4,8 +4,8 @@ namespace OpenVJ.Effects.Catalog;
 
 /// <summary>
 /// Stylize pack (spec §7.4): five declaration-only effects. Every pass declares the <c>srcTex</c> child the
-/// engine's DrawPass seam binds; pixel-space maths uses the 1280x720 reference frame because passes carry no
-/// resolution uniform.
+/// engine's DrawPass seam binds and the engine-written <c>uResolution</c> uniform used to scale pixel-space
+/// controls with the frame.
 /// </summary>
 public static class StylizeEffects
 {
@@ -22,11 +22,13 @@ public static class StylizeEffects
             new SkSlEffect("fx.ascii", "ASCII", EffectCategory.Stylize, AsciiSkSl,
                 new EffectParam("cell", ParamType.Float, "Cell Size", 8f, 4f, 24f, 1f),
                 new EffectParam("charset", ParamType.Enum, "Charset", 0, 0f, 1f, 1f),
-                new EffectParam("colorMode", ParamType.Enum, "Color Mode", 0, 0f, 1f, 1f)),
+                new EffectParam("colorMode", ParamType.Enum, "Color Mode", 0, 0f, 1f, 1f),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
 
             new SkSlEffect("fx.dither", "Dither", EffectCategory.Stylize, DitherSkSl,
                 new EffectParam("bayerLevel", ParamType.Float, "Bayer Level", 4f, 2f, 8f, 1f),
-                new EffectParam("paletteSize", ParamType.Float, "Palette Size", 0.5f)),
+                new EffectParam("paletteSize", ParamType.Float, "Palette Size", 0.5f),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
 
             new SkSlEffect("fx.halftone", "Halftone", EffectCategory.Stylize, HalftoneSkSl,
                 new EffectParam("dotSize", ParamType.Float, "Dot Size", 0.5f),
@@ -35,11 +37,15 @@ public static class StylizeEffects
                 new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
 
             new SkSlEffect("fx.posterize", "Posterize", EffectCategory.Stylize, PosterizeSkSl,
-                new EffectParam("levels", ParamType.Float, "Levels", 6f, 2f, 16f, 1f)),
+                new EffectParam("levels", ParamType.Float, "Levels", 6f, 2f, 16f, 1f),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
 
             new SkSlEffect("fx.kuwahara", "Kuwahara", EffectCategory.Stylize,
                 [KuwaharaSectorsSkSl, KuwaharaUpscaleSkSl],
-                [new EffectParam("radius", ParamType.Float, "Radius", 2f, 1f, 4f, 1f)],
+                [
+                    new EffectParam("radius", ParamType.Float, "Radius", 2f, 1f, 4f, 1f),
+                    new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true),
+                ],
                 2),
         ];
     }
@@ -53,13 +59,14 @@ public static class StylizeEffects
         uniform float cell;
         uniform float charset;
         uniform float colorMode;
+        uniform float2 uResolution;
 
         float luma(half4 c) {
             return dot(float3(c.r, c.g, c.b), float3(0.299, 0.587, 0.114));
         }
 
         half4 main(float2 p) {
-            float size = clamp(cell, 4.0, 24.0);
+            float size = clamp(cell, 4.0, 24.0) * (uResolution.y / 720.0);
             float2 coord = floor(p / size);
             float2 local = fract(p / size);
             half4 c = srcTex.eval((coord + 0.5) * size);
@@ -80,6 +87,7 @@ public static class StylizeEffects
         uniform shader srcTex;
         uniform float bayerLevel;
         uniform float paletteSize;
+        uniform float2 uResolution;
 
         float bayer2(float2 a) {
             float2 f = floor(a);
@@ -140,6 +148,7 @@ public static class StylizeEffects
     private const string PosterizeSkSl = """
         uniform shader srcTex;
         uniform float levels;
+        uniform float2 uResolution;
 
         half4 main(float2 p) {
             float steps = max(levels, 2.0);
@@ -157,10 +166,11 @@ public static class StylizeEffects
     private const string KuwaharaSectorsSkSl = """
         uniform shader srcTex;
         uniform float radius;
+        uniform float2 uResolution;
 
         half4 main(float2 p) {
             float2 centre = p * 2.0;
-            float r = clamp(radius, 1.0, 4.0) * 2.0;
+            float r = clamp(radius, 1.0, 4.0) * 2.0 * (uResolution.y / 720.0);
             half4 seed = srcTex.eval(centre);
             float3 best = float3(seed.r, seed.g, seed.b);
             float bestVariance = 1000000.0;
@@ -195,10 +205,11 @@ public static class StylizeEffects
     private const string KuwaharaUpscaleSkSl = """
         uniform shader srcTex;
         uniform float radius;
+        uniform float2 uResolution;
 
         half4 main(float2 p) {
             float2 q = p * 0.5;
-            float r = clamp(radius, 1.0, 4.0) * 0.35;
+            float r = clamp(radius, 1.0, 4.0) * 0.35 * (uResolution.y / 720.0);
             half4 c = srcTex.eval(q);
             half4 sum = c + srcTex.eval(q + float2(r, 0.0)) + srcTex.eval(q - float2(r, 0.0))
                 + srcTex.eval(q + float2(0.0, r)) + srcTex.eval(q - float2(0.0, r));
