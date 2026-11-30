@@ -1,5 +1,14 @@
 # 3c — AAC track in record and offline render: implementation plan
 
+**Status:** DONE 2026-11-30 (`51204cf`, `fc7ff9b`, `9e79478`, `d78fcaf`, `06d12f0`, `d40d799`, `e943700`;
+616 tests). Live proof: video 5.0374 s / AAC 5.0560 s (18.6 ms apart, non-silent, hardware `finalize=ok`).
+Offline proof: video 6.0000 s / AAC 5.9946 s (5.4 ms apart); a video-only clip renders with no audio stream.
+
+**Extra pre-existing defects fixed by the proof:** `72a62f6` offline decode bridge matches the file's
+native geometry (a 640x360 file used to fail with `MF_E_INVALIDMEDIATYPE`); `35e3edf` offline passes use the
+frame-exact CPU writer because the async hardware MFT lost the head of a paced pass; `58588ca` the record
+sink accepts only sequential offline frame indices so a live frame cannot slip into a take.
+
 **Parent:** [`2026-11-30-monitor-audio-output.md`](2026-11-30-monitor-audio-output.md), group A item 3.
 **Decisions:** record/offline AAC first, no playback (3b skipped), same WASAPI loopback tap for live, the
 file's own audio for offline, no audio stream when no source exists, AAC-LC at the source rate, stereo,

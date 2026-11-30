@@ -723,11 +723,13 @@ Source: a four-source sweep (spec, audit, code, docs) of `docs/spec-v2.2.md` §1
 tree, with adversarial verification of the gap claims. The Windows MVP feature set is present; what remains is
 product polish, proof, two quality gates and one platform half. Work the groups in order.
 
-**Progress 2026-11-30:** group A items 1-2 are implemented, reviewed (three lenses plus a final whole-branch
-review) and committed. `dotnet test` is 592/592 (349 core + 243 Windows) and the Windows host smoke holds
-144 fps / 6.93 ms / 576 B/frame. Item 3 has a recorded plan (monitor + audio, slices 3a/3b/3c) in
-[`2026-11-30-monitor-audio-output.md`](2026-11-30-monitor-audio-output.md); the next session starts with its
-product decisions and the 3a monitor slice.
+**Progress 2026-11-30 (evening): group A is COMPLETE.** Items 1-3 are implemented, reviewed and committed;
+`dotnet test` is 616/616 (358 core + 258 Windows). Item 3 closed as 3a monitor output (live popup at
+1920x1080, 144 fps held) + 3c AAC record/offline track (live 18.6 ms A/V delta; offline 5.4 ms), with 3b
+playback skipped by decision. The proof also fixed three pre-existing offline-render defects (decode bridge
+geometry, hardware-MFT head loss, stray live frame). Next: group B, starting with item 4 (golden reference
+tests) and item 10 (spec actualization); items 5-7 need the minimum GPU / a MIDI controller. See
+[`2026-11-30-monitor-audio-output.md`](2026-11-30-monitor-audio-output.md) "Results".
 
 ### A. First priority: the lighter product backlog
 
@@ -742,10 +744,10 @@ product decisions and the 3a monitor slice.
    processors (A/B scalar inputs, `constB` when B is unwired with defaults 0/0/1/1, division by zero and
    non-finite results yield 0, bypass passes A). They complement the unchanged multi-op `ctrl.math`; ids did
    not change, so no preset migration. The R6 titles group the four before `ctrl.math` in the catalog menu.
-3. **Monitor output + audio track — PLAN RECORDED 2026-11-30.** Detailed frame:
-   [`2026-11-30-monitor-audio-output.md`](2026-11-30-monitor-audio-output.md) — current gaps, product
-   decisions, slices 3a monitor / 3b audio playback / 3c AAC record+offline, risks. No code yet; the next
-   session starts there with the product decisions and the 3a monitor slice.
+3. **Monitor output + audio track — DONE 2026-11-30.** 3a monitor output (`3136dbf..47e9675`) and 3c AAC
+   record/offline (`51204cf..e943700`, plus the offline fixes `72a62f6`, `35e3edf`, `58588ca`) are
+   implemented, reviewed and live-proven; 3b playback was skipped by decision. Details and proof numbers:
+   [`2026-11-30-monitor-audio-output.md`](2026-11-30-monitor-audio-output.md).
 
 ### B. Close the Phase-1 DoD on Windows
 

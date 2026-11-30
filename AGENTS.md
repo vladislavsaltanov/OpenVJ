@@ -7,7 +7,8 @@ sections). If this file and the spec conflict, the spec wins — fix this file.
 
 Repo state: **Windows MVP on `feat/phase1-mvp`** — scene DAG engine with the
 modular control graph, 26-effect catalog, canvas, A/B decks with crossfader,
-MIDI/audio modulation, `scene/3` presets, H.264 record and offline render.
+MIDI/audio modulation, `scene/3` presets, H.264 record with an AAC audio track,
+offline render and a second monitor output.
 macOS, Android and the vcam COM proxy are not implemented. The current gap list
 and verified defects live in [`docs/project-audit-2026-11-29.md`](docs/project-audit-2026-11-29.md);
 the spec does not yet describe the modular control graph or the Windows D3D12

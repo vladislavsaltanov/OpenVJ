@@ -1,7 +1,11 @@
 # Monitor Output + Audio Track — Phase 1 remainder, group A item 3
 
-**Status:** planning only, no code yet. Written 2026-11-30 after group A items 1-2 closed
-(`08f5af1..8229fb9`, 592/592 tests).
+**Status:** item 3 DONE 2026-11-30. 3a (monitor output) and 3c (AAC record/offline track) are implemented,
+reviewed, live-proven and committed; 3b (playback/monitor audio) was skipped by decision. `dotnet test` is
+616/616. The proof numbers and the three extra offline-render defects fixed en route are in
+[`2026-11-30-monitor-3a.md`](2026-11-30-monitor-3a.md) and
+[`2026-11-30-audio-track-3c.md`](2026-11-30-audio-track-3c.md). Written 2026-11-30 after group A items 1-2
+closed (`08f5af1..8229fb9`, 592/592 tests).
 **Source:** `docs/superpowers/plans/2026-11-29-platform-seams.md` → "Phase 1 remainder", group A item 3;
 spec §10.2 (record) and §10.3 (offline render); approved output-settings part 1
 (`C:\Users\vlads\.claude\plans\robust-seeking-glacier.md`), where monitor and audio are explicit later phases.
@@ -182,6 +186,32 @@ document is the product/architecture frame.
   monitor device loss without stopping preview/record.
 - **Audio:** a record/offline MP4 contains an AAC track synchronized with video (duration within one frame);
   if playback is chosen, monitor audio works; missing devices degrade silently (spec §2.3.2).
+
+## Results (2026-11-30)
+
+**3a monitor output — DONE.** Commits `3136dbf` (Output-node `monitor` setting), `fbcc9f9` (`IMonitorOutput`
++ shared-device swapchain), `4bce7a3` + `6970159` (render-loop/session present, guarded teardown),
+`47e9675` (Win32 monitor popup + shell reconciliation). Live: a 1920x1080 borderless topmost popup appears
+on display 1, `MonitorActive` stays true at 144 fps / 6.93 ms, a 3 s hardware take writes 426/427 frames
+with `finalize=ok`, and closing the app destroys the popup and exits. Device loss disables the output only;
+the window keeps its last frame until the setting changes (documented).
+
+**3c AAC track — DONE.** Commits `51204cf` (seams + WASAPI PCM tap), `fc7ff9b` + `9e79478` (CPU SinkWriter
+AAC + deterministic video-only degrade), `d78fcaf` (hardware MPEG-4 muxer AAC), `06d12f0` + `d40d799`
+(file audio decoder), `e943700` (session live/offline feeding). Live: 5 s take -> H.264 5.0374 s + AAC
+5.0560 s (18.6 ms apart), 477 audio chunks, tone at mean -27.0 dB, `finalize=ok`. Offline: 6 s clip ->
+video 6.0000 s + AAC 5.9946 s (5.4 ms apart, inside one 33.3 ms frame), non-silent; a video-only clip
+renders 3.0000 s with no audio stream. 3b (playback) was not implemented, so there is no monitor audio and
+no loopback feedback path.
+
+**Pre-existing offline-render defects found and fixed by the proof:** `72a62f6` offline passes decode on a
+bridge matching the file's native geometry (640x360 files failed with `MF_E_INVALIDMEDIATYPE`); `35e3edf`
+offline passes use the frame-exact CPU writer because the async hardware MFT lost the head of a paced pass;
+`58588ca` the record sink accepts only sequential offline frame indices so a live frame can no longer slip
+into a take and make the muxer drop frames around its timestamp.
+
+**Tests:** 616/616 (358 core + 258 Windows). The monitor slice added 9 headless tests (setting + index map);
+the audio slice added 7 (tap, AAC integration, file decode; the hardware proof is env-gated).
 
 ## Out of scope
 
