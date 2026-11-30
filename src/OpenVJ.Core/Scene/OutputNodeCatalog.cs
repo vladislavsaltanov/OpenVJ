@@ -13,6 +13,7 @@ public static class OutputNodeCatalog
     public const string EffectId = "core.output";
     public const string ResolutionParamId = "resolution";
     public const string FpsParamId = "fps";
+    public const string MonitorParamId = "monitor";
 
     /// <summary>Resolution choices; index 0 follows the viewport.</summary>
     public static readonly string[] ResolutionLabels = ["Auto", "720p", "1080p", "1440p", "2160p"];
@@ -20,16 +21,21 @@ public static class OutputNodeCatalog
     /// <summary>Frame-rate choices; index 0 follows the display refresh.</summary>
     public static readonly string[] FpsLabels = ["Auto", "30", "60", "120"];
 
+    /// <summary>Monitor choices; index 0 is off, index N is 1-based display N (the shell's Screens.All order).</summary>
+    public static readonly string[] MonitorLabels = ["Off", "1", "2", "3", "4", "5", "6", "7", "8"];
+
     private static readonly EffectParam[] DeclaredParams =
     [
         new(ResolutionParamId, ParamType.Enum, "Resolution", 0f, 0f, ResolutionLabels.Length - 1, 1f),
         new(FpsParamId, ParamType.Enum, "Frame Rate", 0f, 0f, FpsLabels.Length - 1, 1f),
+        new(MonitorParamId, ParamType.Enum, "Monitor", 0f, 0f, MonitorLabels.Length - 1, 1f),
     ];
 
     private static readonly Dictionary<string, string[]> Labels = new(StringComparer.Ordinal)
     {
         [ResolutionParamId] = ResolutionLabels,
         [FpsParamId] = FpsLabels,
+        [MonitorParamId] = MonitorLabels,
     };
 
     /// <summary>[Query] Inspector declarations for the Output node's settings popover.</summary>
@@ -51,7 +57,8 @@ public static class OutputNodeCatalog
 
             return new OutputSettings(
                 ReadIndex(node.Params, ResolutionParamId, ResolutionLabels.Length),
-                ReadIndex(node.Params, FpsParamId, FpsLabels.Length));
+                ReadIndex(node.Params, FpsParamId, FpsLabels.Length),
+                ReadIndex(node.Params, MonitorParamId, MonitorLabels.Length));
         }
 
         return OutputSettings.Default;
@@ -66,10 +73,13 @@ public static class OutputNodeCatalog
     }
 }
 
-/// <summary>Output-node choices as stored in a bank's graph: index 0 means "auto" for both axes.</summary>
-public readonly record struct OutputSettings(int ResolutionIndex, int FpsIndex)
+/// <summary>
+/// Output-node choices as stored in a bank's graph: index 0 means "auto" for both output axes and "off" for the
+/// monitor.
+/// </summary>
+public readonly record struct OutputSettings(int ResolutionIndex, int FpsIndex, int MonitorIndex = 0)
 {
-    public static OutputSettings Default => new(0, 0);
+    public static OutputSettings Default => new(0, 0, 0);
 
     /// <summary>Requested frame rate, or 0 for "follow the display".</summary>
     public int FpsOrZero => FpsIndex switch

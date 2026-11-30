@@ -32,8 +32,10 @@ public sealed class OutputNodeCatalogTests
         OutputSettings settings = OutputNodeCatalog.Read(graph);
 
         Assert.Equal(OutputSettings.Default, settings);
+        Assert.Equal(new OutputSettings(0, 0, 0), settings);
         Assert.Equal((1600, 900), settings.Resolve(1600, 900));
         Assert.Equal(0, settings.FpsOrZero);
+        Assert.Equal(0, settings.MonitorIndex);
     }
 
     [Fact]
@@ -66,13 +68,28 @@ public sealed class OutputNodeCatalogTests
     }
 
     [Fact]
+    public void Read_MonitorChoice_ReadsTheStoredIndexAndClampsToTheLastDisplay()
+    {
+        Assert.Equal(3, OutputNodeCatalog.Read(
+            GraphWithOutput((OutputNodeCatalog.MonitorParamId, 3f))).MonitorIndex);
+
+        Assert.Equal(8, OutputNodeCatalog.Read(
+            GraphWithOutput((OutputNodeCatalog.MonitorParamId, 99f))).MonitorIndex);
+
+        Assert.Equal(0, OutputNodeCatalog.Read(
+            GraphWithOutput((OutputNodeCatalog.MonitorParamId, float.NaN))).MonitorIndex);
+    }
+
+    [Fact]
     public void DeclarationsAndLabels_MatchTheResolveAndFpsChoices()
     {
         Assert.Equal(OutputNodeCatalog.ResolutionLabels.Length - 1, (int)OutputNodeCatalog.Params[0].Max);
         Assert.Equal(OutputNodeCatalog.FpsLabels.Length - 1, (int)OutputNodeCatalog.Params[1].Max);
+        Assert.Equal(OutputNodeCatalog.MonitorLabels.Length - 1, (int)OutputNodeCatalog.Params[2].Max);
         Assert.Same(OutputNodeCatalog.ResolutionLabels,
             OutputNodeCatalog.EnumLabels[OutputNodeCatalog.ResolutionParamId]);
         Assert.Same(OutputNodeCatalog.FpsLabels, OutputNodeCatalog.EnumLabels[OutputNodeCatalog.FpsParamId]);
+        Assert.Same(OutputNodeCatalog.MonitorLabels, OutputNodeCatalog.EnumLabels[OutputNodeCatalog.MonitorParamId]);
     }
 
     [Fact]
@@ -84,11 +101,12 @@ public sealed class OutputNodeCatalogTests
             Title = "Output settings",
             Graph = GraphWithOutput(
                 (OutputNodeCatalog.ResolutionParamId, 2f),
-                (OutputNodeCatalog.FpsParamId, 1f)),
+                (OutputNodeCatalog.FpsParamId, 1f),
+                (OutputNodeCatalog.MonitorParamId, 3f)),
         };
 
         ScenePreset loaded = ScenePresetSerializer.Deserialize(ScenePresetSerializer.Serialize(preset));
 
-        Assert.Equal(new OutputSettings(2, 1), OutputNodeCatalog.Read(loaded.Graph));
+        Assert.Equal(new OutputSettings(2, 1, 3), OutputNodeCatalog.Read(loaded.Graph));
     }
 }
