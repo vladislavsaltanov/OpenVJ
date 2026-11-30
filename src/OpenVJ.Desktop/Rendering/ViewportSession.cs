@@ -37,6 +37,7 @@ internal sealed class ViewportSession : IDisposable
     private readonly object _recordGate = new();
     private readonly IAudioCapture _audio;
     private IVideoEncoder? _encoder;
+    private IMonitorOutput? _monitor;
     private IVideoSource? _fileSource;
     private IMediaPlayback? _playback;
     private string? _filePath;
@@ -373,6 +374,47 @@ internal sealed class ViewportSession : IDisposable
         }
     }
 
+    /// <summary>
+    /// [Command] UI thread: creates the second presentation surface over <paramref name="hwnd"/> and hands it to the
+    /// render loop. A factory that throws means "unavailable" (degrade, never fail), so the shell can report it.
+    /// </summary>
+    public bool AttachMonitor(nint hwnd, int width, int height)
+    {
+        DetachMonitor();
+
+        IMonitorOutput created;
+        try
+        {
+            created = _rig.CreateMonitorOutput(hwnd, width, height);
+        }
+        catch (Exception exception)
+        {
+            Trace.WriteLine($"[monitor] create failed: {exception.GetType().Name}: {exception.Message}");
+            return false;
+        }
+
+        IMonitorOutput? previous = _loop.SetMonitorOutput(created);
+        if (previous is not null && !ReferenceEquals(previous, created))
+            previous.Dispose();
+        _monitor = created;
+        return true;
+    }
+
+    /// <summary>
+    /// [Command] UI thread: detaches and disposes the monitor surface; safe when none is attached. The loop may
+    /// already have dropped a lost output, so the two references are disposed exactly once between them.
+    /// </summary>
+    public void DetachMonitor()
+    {
+        IMonitorOutput? previous = _loop.SetMonitorOutput(null);
+        IMonitorOutput? owned = _monitor;
+        _monitor = null;
+
+        owned?.Dispose();
+        if (previous is not null && !ReferenceEquals(previous, owned))
+            previous.Dispose();
+    }
+
     /// <summary>[Query] Where a recording lands when the shell does not name a file: the user's Videos folder.</summary>
     private static string DefaultRecordingPath()
     {
@@ -559,6 +601,8 @@ internal sealed class ViewportSession : IDisposable
         }
 
         StopRecording();
+        // The monitor swapchain borrows the preview device/queue: detach it before the rig tears either down.
+        DetachMonitor();
         _midi?.Dispose();
         _audio.Dispose();
         // Instances only reference shaders the backend owns: drop them before the backend tears its cache down.

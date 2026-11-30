@@ -18,7 +18,8 @@ internal readonly record struct FrameMetrics(double Fps, double MsAvg, double Ms
     double? AudioPeak, string DegradeLabel = "", bool HasVideo = false, bool VideoPaused = false,
     double VideoPositionSeconds = 0, double VideoDurationSeconds = 0,
     IReadOnlyDictionary<string, float>? ControlLevels = null,
-    IReadOnlyDictionary<string, float>? ControlPortLevels = null);
+    IReadOnlyDictionary<string, float>? ControlPortLevels = null,
+    int MonitorIndex = 0, bool MonitorActive = false);
 
 /// <summary>
 /// Frame loop on its own MTA thread: BeginFrame -> scene DAG (or capture CONV) -> Present -> EndFrame.
@@ -63,6 +64,11 @@ internal sealed class RenderLoop : IDisposable
     private volatile Action<GpuTextureRef, long>? _recordSink;
     private int _recordFrames;
     private volatile bool _recording;
+
+    // Monitor sink: installed and cleared by the shell on the UI thread, presented on the render thread under the
+    // same gate, so once SetMonitorOutput returns no Present is in flight on the reference it handed back.
+    private IMonitorOutput? _monitor;
+    private readonly object _monitorGate = new();
     private OfflinePass? _offline;
     private readonly string _sourceSuffix;
     private readonly Action<FrameMetrics> _onMetrics;
@@ -198,6 +204,52 @@ internal sealed class RenderLoop : IDisposable
     {
         _recordSink = null;
         _recording = false;
+    }
+
+    /// <summary>
+    /// [Command] UI thread: installs (or clears) the second presentation surface and returns the reference it
+    /// replaced. The caller disposes that reference: the gate guarantees no presentation is in flight on it.
+    /// </summary>
+    public IMonitorOutput? SetMonitorOutput(IMonitorOutput? output)
+    {
+        lock (_monitorGate)
+        {
+            IMonitorOutput? previous = _monitor;
+            _monitor = output;
+            return previous;
+        }
+    }
+
+    /// <summary>
+    /// Render thread: presents the program frame on the monitor. A surface that reports lost or breaks the
+    /// never-throw promise is dropped from the loop exactly once; the session still owns and disposes it.
+    /// </summary>
+    private void PresentToMonitor(GpuTextureRef frame)
+    {
+        lock (_monitorGate)
+        {
+            IMonitorOutput? monitor = _monitor;
+            if (monitor is not { IsAvailable: true })
+                return;
+
+            bool presented;
+            try
+            {
+                presented = monitor.Present(frame);
+            }
+            catch (Exception exception)
+            {
+                Trace.WriteLine($"[monitor] present threw, detaching: {exception.GetType().Name}: {exception.Message}");
+                _monitor = null;
+                return;
+            }
+
+            if (presented)
+                return;
+
+            Trace.WriteLine("[monitor] output lost, detaching");
+            _monitor = null;
+        }
     }
 
     /// <summary>[Command] Render thread: forwards this frame's texture to the recorder, right before it is presented.</summary>
@@ -430,6 +482,7 @@ internal sealed class RenderLoop : IDisposable
 
                     renderEndTimestamp = Stopwatch.GetTimestamp();
                     _backend.Present(_frameTexture, OutputTargets.Preview);
+                    PresentToMonitor(_frameTexture);
                 }
                 finally
                 {
@@ -1107,7 +1160,9 @@ internal sealed class RenderLoop : IDisposable
             video?.PositionSeconds ?? 0d,
             video?.DurationSeconds ?? 0d,
             controlLevels,
-            portLevels);
+            portLevels,
+            CurrentOutputSettings.MonitorIndex,
+            _monitor is { IsAvailable: true });
 
         _framesInWindow = 0;
         _allocBytesInWindow = 0;
