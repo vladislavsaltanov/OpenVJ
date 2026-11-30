@@ -185,27 +185,30 @@ public sealed class ControlGraphEvaluatorTests
     }
 
     [Fact]
-    public void MathSub_UnwiredB_UsesDefaultConst()
+    public void MathSub_UnwiredB_UsesConstB()
     {
-        (float outValue, _) = RunMath(ControlNodeCatalog.MathSubId);
+        (float outValue, _) = RunMath(ControlNodeCatalog.MathSubId,
+            mathParams: new Dictionary<string, ParamValue> { ["constB"] = 0.5f });
 
-        Assert.Equal(0.6f, outValue, 4); // 0.6 - 0 (the add/sub default constB)
+        Assert.Equal(0.1f, outValue, 4); // 0.6 - 0.5; an add implementation would yield 1.1
     }
 
     [Fact]
-    public void MathMul_UnwiredB_UsesDefaultConst()
+    public void MathMul_UnwiredB_UsesConstB()
     {
-        (float outValue, _) = RunMath(ControlNodeCatalog.MathMulId);
+        (float outValue, _) = RunMath(ControlNodeCatalog.MathMulId,
+            mathParams: new Dictionary<string, ParamValue> { ["constB"] = 2f });
 
-        Assert.Equal(0.6f, outValue, 4); // 0.6 * 1 (the mul/div default constB)
+        Assert.Equal(1.2f, outValue, 4); // 0.6 * 2; add/sub/div would yield 2.6 / -1.4 / 0.3
     }
 
     [Fact]
-    public void MathDiv_UnwiredB_UsesDefaultConst()
+    public void MathDiv_UnwiredB_UsesConstB()
     {
-        (float outValue, _) = RunMath(ControlNodeCatalog.MathDivId);
+        (float outValue, _) = RunMath(ControlNodeCatalog.MathDivId,
+            mathParams: new Dictionary<string, ParamValue> { ["constB"] = 2f });
 
-        Assert.Equal(0.6f, outValue, 4); // 0.6 / 1 (the mul/div default constB)
+        Assert.Equal(0.3f, outValue, 4); // 0.6 / 2; a mul implementation would yield 1.2
     }
 
     [Fact]
@@ -235,7 +238,7 @@ public sealed class ControlGraphEvaluatorTests
 
         ControlGraphEvaluator evaluator = new(clock)
         {
-            Input = new FakeProbe { Controller = 0.6f, Bands = [0.5f, 0.5f] }, // B = peak 0.5 * gain 2 = 1.0
+            Input = new FakeProbe { Controller = 0.6f, Bands = [0.25f, 0.25f] }, // B = peak 0.25 * gain 2 = 0.5
         };
         evaluator.Compile(graph, [effect]);
 
@@ -257,8 +260,8 @@ public sealed class ControlGraphEvaluatorTests
 
         Assert.Equal(0, allocAfter - allocBefore);
         Assert.True(evaluator.TryGetPrimaryOutput("c_math", out float outValue));
-        Assert.Equal(0.6f, outValue, 4);
-        Assert.Equal(0.6f, values[0].X, 4);
+        Assert.Equal(0.3f, outValue, 4); // 0.6 * 0.5; a div implementation would yield 1.2
+        Assert.Equal(0.3f, values[0].X, 4);
     }
 
     [Fact]
@@ -291,8 +294,7 @@ public sealed class ControlGraphEvaluatorTests
         bool wireB = false,
         Dictionary<string, ParamValue>? mathParams = null,
         float controller = 0.6f,
-        float[]? bands = null,
-        int frames = 1)
+        float[]? bands = null)
     {
         FakeTimeProvider time = new();
         using TransportClock clock = new(time, bpm: 120.0);
@@ -328,14 +330,10 @@ public sealed class ControlGraphEvaluatorTests
 
         ParamLayout layout = new(effect.Params);
         ParamValue[] values = layout.CreateBuffer();
-        float outValue = 0f;
-        for (int frame = 1; frame <= frames; frame++)
-        {
-            FrameContext ctx = new(frame, frame * (1.0 / 60.0));
-            layout.Resolve(null, in ctx, values);
-            evaluator.ModulateVideoNode(nodes.Count - 2, layout, values, in ctx);
-            Assert.True(evaluator.TryGetPrimaryOutput("c_math", out outValue));
-        }
+        FrameContext ctx = new(1, 1.0 / 60.0);
+        layout.Resolve(null, in ctx, values);
+        evaluator.ModulateVideoNode(nodes.Count - 2, layout, values, in ctx);
+        Assert.True(evaluator.TryGetPrimaryOutput("c_math", out float outValue));
 
         return (outValue, values);
     }

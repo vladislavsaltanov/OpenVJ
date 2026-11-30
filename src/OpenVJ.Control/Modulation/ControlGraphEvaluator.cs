@@ -242,7 +242,7 @@ public sealed class ControlGraphEvaluator
 
         if (!step.Enabled)
         {
-            // Bypassing Math/Mix passes input 0 through; bypassing sources/audio_react mutes them.
+            // Bypassing Math/Mix/dedicated-math passes input 0 through; bypassing sources/audio_react mutes them.
             if (step.Op is ControlNodeOp.Math or ControlNodeOp.Mix
                 or ControlNodeOp.MathAdd or ControlNodeOp.MathSub or ControlNodeOp.MathMul or ControlNodeOp.MathDiv)
             {
