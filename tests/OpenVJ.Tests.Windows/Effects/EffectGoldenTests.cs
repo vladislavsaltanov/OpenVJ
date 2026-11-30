@@ -292,16 +292,7 @@ public sealed class EffectGoldenTests
         {
             SKRuntimeEffect effect = SKRuntimeEffect.CreateShader(source, out string errors);
             Assert.True(effect is not null && string.IsNullOrEmpty(errors), $"SkSL compile failed: {errors}");
-            CompiledSkShader compiled = new(effect!, layout.ToArray());
-
-            // CompiledSkShader only pushes fields that differ from its zeroed blob, while SkiaSharp's uniform
-            // buffer is uninitialized: a zero-valued uniform would never reach the shader and would render heap
-            // garbage (nondeterministic across processes). Dirty every field with a sentinel so the first Build
-            // pushes all real values. shortcut: production first-frame bug, drop once Build starts dirty.
-            foreach (UniformField field in layout.ToArray())
-                compiled.WriteField(field.Name, Enumerable.Repeat((byte)0xFF, field.ByteSize).ToArray());
-
-            return compiled;
+            return new CompiledSkShader(effect!, layout.ToArray());
         }
 
         public GpuTextureRef GetHistoryFrame(int framesAgo) => _history;

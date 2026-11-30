@@ -42,6 +42,8 @@ public sealed class CompiledSkShader : ICompiledShader, IDisposable
         _uniforms = new SKRuntimeEffectUniforms(effect);
         _blob = new byte[BlobSize(layout)];
         _dirty = new bool[layout.Length];
+        // The uniform buffer starts uninitialized, so the first Build must push every field.
+        Array.Fill(_dirty, true);
     }
 
     /// <summary>Current uniform bytes; exposed for allocation/blob assertions in tests.</summary>
