@@ -16,8 +16,12 @@ public interface IPlatformRig : IDisposable
 
     ICaptureRig Capture { get; }
 
-    /// <summary>Creates the record path for one take.</summary>
-    IVideoEncoder CreateVideoEncoder();
+    /// <summary>
+    /// Creates the record path for one take. An offline/headless pass asks for <paramref name="preferHardware"/> false:
+    /// the frame-exact CPU writer is the only path that cannot reorder or drop the head of a paced pass, because the
+    /// asynchronous hardware MFT buffers its own output.
+    /// </summary>
+    IVideoEncoder CreateVideoEncoder(bool preferHardware = true);
 
     /// <summary>Creates the loopback capture that feeds <paramref name="analyzer"/>; start it separately.</summary>
     IAudioCapture CreateAudioCapture(SpectrumAnalyzer analyzer);

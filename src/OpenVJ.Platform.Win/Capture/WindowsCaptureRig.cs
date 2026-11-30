@@ -35,10 +35,10 @@ public sealed class WindowsCaptureRig : ICaptureRig
     public IVideoSource Source => _source;
 
     /// <summary>Creates the record path on this rig's 11on12 bridge; the platform rig is the only caller.</summary>
-    internal IVideoEncoder CreateVideoEncoder(IEngineRenderBackend backend)
+    internal IVideoEncoder CreateVideoEncoder(IEngineRenderBackend backend, bool preferHardware = true)
     {
         ArgumentNullException.ThrowIfNull(backend);
-        return new WindowsVideoEncoder(_bridge, backend, _adapter);
+        return new WindowsVideoEncoder(_bridge, backend, _adapter, preferHardware);
     }
 
     public IVideoSource CreateFileSource(string path, bool offline, bool startPaused)

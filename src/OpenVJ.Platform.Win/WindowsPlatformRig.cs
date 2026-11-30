@@ -40,7 +40,8 @@ public sealed class WindowsPlatformRig : IPlatformRig
 
     public ICaptureRig Capture => _capture;
 
-    public IVideoEncoder CreateVideoEncoder() => _capture.CreateVideoEncoder(_backend);
+    public IVideoEncoder CreateVideoEncoder(bool preferHardware = true)
+        => _capture.CreateVideoEncoder(_backend, preferHardware);
 
     public IAudioCapture CreateAudioCapture(SpectrumAnalyzer analyzer) => new WindowsAudioCapture(analyzer);
 

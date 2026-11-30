@@ -312,7 +312,7 @@ internal sealed class ViewportSession : IDisposable
         // Either may be absent, and a null track degrades the take to video only (invariant 8).
         AudioTrackOptions? audio = offlineTimestamps ? _fileAudio?.Format : (_audio.IsRunning ? _audio.Format : null);
 
-        IVideoEncoder encoder = _rig.CreateVideoEncoder();
+        IVideoEncoder encoder = _rig.CreateVideoEncoder(preferHardware: !offlineTimestamps);
         try
         {
             encoder.Start(target, width, height, nominalFps, audio);
