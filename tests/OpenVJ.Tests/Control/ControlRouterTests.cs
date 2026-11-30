@@ -146,6 +146,9 @@ public sealed class ControlRouterTests
         public bool SupportsShaderLanguage(ShaderLanguage language) => language == ShaderLanguage.SkSl;
         public ICompiledShader CompileShader(string source, ShaderLanguage language, ReadOnlySpan<UniformField> layout)
             => new NoOpShader();
+
+        public GpuTextureRef CreateTexture(int width, int height, TexturePixelFormat format) => default;
+        public void ReleaseTexture(GpuTextureRef texture) { }
     }
 
     private sealed class NoOpShader : ICompiledShader

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using OpenVJ.Effects;
+using OpenVJ.Effects.Catalog;
 using OpenVJ.Plugin.Contract;
 using SkiaSharp;
 using Xunit;
@@ -92,7 +93,17 @@ public sealed class EffectCatalogTests
     [MemberData(nameof(FeedbackIdsData))]
     public void FeedbackEffects_DeclareHistoryAndRequestTheRing(string id)
     {
-        SkSlEffect body = Assert.IsType<SkSlEffect>(CreateCatalog().Single(effect => effect.Id == id));
+        IEffect effect = CreateCatalog().Single(candidate => candidate.Id == id);
+        if (id == "fx.frame_hold")
+        {
+            Assert.IsType<FrameHoldEffect>(effect);
+            using IEffectInstance captureInstance = effect.Create(new CompilingEffectHost());
+            Assert.Equal(0, captureInstance.HistoryFramesRequired);
+            Assert.False(captureInstance.RequiresPersonMask);
+            return;
+        }
+
+        SkSlEffect body = Assert.IsType<SkSlEffect>(effect);
 
         foreach (string pass in body.Passes)
         {
@@ -204,6 +215,8 @@ internal sealed class CatalogRenderContext : IRenderContext
 
     public List<CatalogDrawCall> HistoryPasses { get; } = [];
 
+    public List<int> RequestedHistoryFrames { get; } = [];
+
     public int ShaderDraws { get; private set; }
 
     public int Blits { get; private set; }
@@ -212,7 +225,11 @@ internal sealed class CatalogRenderContext : IRenderContext
 
     public int DrawCalls => Passes.Count + HistoryPasses.Count + ShaderDraws + Blits;
 
-    public GpuTextureRef GetHistoryFrame(int framesAgo) => framesAgo == 1 ? HistoryTexture : default;
+    public GpuTextureRef GetHistoryFrame(int framesAgo)
+    {
+        RequestedHistoryFrames.Add(framesAgo);
+        return framesAgo == 1 ? HistoryTexture : default;
+    }
 
     public GpuTextureRef GetMaskTexture() => default;
 

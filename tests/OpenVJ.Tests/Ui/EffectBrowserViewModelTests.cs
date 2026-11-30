@@ -161,4 +161,7 @@ internal sealed class DeclarationHost : IEffectHost
 
     public ICompiledShader CompileShader(string source, ShaderLanguage language, ReadOnlySpan<UniformField> layout)
         => throw new NotSupportedException("the palette reads declarations, it never builds an instance");
+
+    public GpuTextureRef CreateTexture(int width, int height, TexturePixelFormat format) => default;
+    public void ReleaseTexture(GpuTextureRef texture) { }
 }

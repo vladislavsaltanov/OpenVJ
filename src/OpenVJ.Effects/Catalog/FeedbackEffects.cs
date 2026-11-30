@@ -38,12 +38,7 @@ public static class FeedbackEffects
                 new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true))
                 .WithHistory(1),
 
-            new SkSlEffect("fx.frame_hold", "Frame Hold", EffectCategory.Feedback, FrameHoldSkSl,
-                new EffectParam("holdSec", ParamType.Float, "Hold", 0.5f, 0.05f, 4f),
-                new EffectParam("release", ParamType.Toggle, "Release", false, 0f, 1f, 1f),
-                new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
-                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true))
-                .WithHistory(1),
+            new FrameHoldEffect(),
 
             // Eight taps: the ring depth the table asks for, even though one frame is what a pass can bind.
             new SkSlEffect("fx.ghost", "Ghost", EffectCategory.Feedback, GhostSkSl,
@@ -138,33 +133,6 @@ public static class FeedbackEffects
                 float4(src.r, src.g, src.b, src.a),
                 float4(carried.r, carried.g, carried.b, carried.a),
                 clamp(smear, 0.0, 1.0));
-            return half4(half3(outColor.r, outColor.g, outColor.b), outColor.a);
-        }
-        """;
-
-    /// <summary>
-    /// Re-feeds the previous frame while the trigger is down. A true capture owns its own texture (phase-2 seam:
-    /// freeze one frame and crossfade back); the ring only offers the previous frame, so holding re-feeds it and
-    /// the chain freezes asymptotically. <c>holdSec</c> paces the fade-in instead of snapping on the grab.
-    /// </summary>
-    private const string FrameHoldSkSl = """
-        uniform shader srcTex;
-        uniform shader histTex;
-        uniform float holdSec;
-        uniform float release;
-        uniform float uTime;
-        uniform float2 uResolution;
-
-        half4 main(float2 p) {
-            half4 live = srcTex.eval(p);
-            half4 held = histTex.eval(p);
-            float holding = 1.0 - step(0.5, release);
-            float span = max(holdSec, 0.001);
-            float ramp = smoothstep(0.0, 0.25, fract(uTime / span));
-            float4 outColor = mix(
-                float4(live.r, live.g, live.b, live.a),
-                float4(held.r, held.g, held.b, held.a),
-                clamp(holding * ramp, 0.0, 1.0));
             return half4(half3(outColor.r, outColor.g, outColor.b), outColor.a);
         }
         """;

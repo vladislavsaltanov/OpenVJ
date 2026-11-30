@@ -39,12 +39,12 @@ public sealed class FeedbackCatalogTests
         ["fx.slit_scan"] = ["timeWindow", "slices", "uTime", "uResolution"],
     };
 
-    /// <summary>Ring depth per the table: the three fixed feedbacks take one frame, the taps take eight.</summary>
+    /// <summary>Ring depth per the table: frame-hold owns a private capture; the taps take eight.</summary>
     private static readonly Dictionary<string, int> ExpectedHistoryFrames = new(StringComparer.Ordinal)
     {
         ["fx.trails"] = 1,
         ["fx.datamosh_lite"] = 1,
-        ["fx.frame_hold"] = 1,
+        ["fx.frame_hold"] = 0,
         ["fx.ghost"] = 8,
         ["fx.slit_scan"] = 8,
     };
@@ -55,10 +55,10 @@ public sealed class FeedbackCatalogTests
     [MemberData(nameof(EffectIds))]
     public void EveryPass_CompilesAndDeclaresBothChildren(string id)
     {
-        SkSlEffect body = Effect(id);
+        string[] passes = PassesOf(Effect(id));
 
-        Assert.NotEmpty(body.Passes);
-        foreach (string pass in body.Passes)
+        Assert.NotEmpty(passes);
+        foreach (string pass in passes)
         {
             using SKRuntimeEffect shader = SKRuntimeEffect.CreateShader(pass, out string errors);
 
@@ -73,14 +73,16 @@ public sealed class FeedbackCatalogTests
     [MemberData(nameof(EffectIds))]
     public void EveryEffect_ExposesExactlyItsDeclaredUniforms(string id)
     {
-        SkSlEffect body = Effect(id);
-        using SKRuntimeEffect shader = SKRuntimeEffect.CreateShader(body.SkSl, out string errors);
+        IEffect body = Effect(id);
+        using SKRuntimeEffect shader = SKRuntimeEffect.CreateShader(PassesOf(body)[0], out string errors);
         Assert.True(shader is not null && string.IsNullOrEmpty(errors), $"{id}: {errors}");
 
-        UniformField[] layout = body.Layout.ToArray();
+        UniformField[] layout = LayoutOf(body);
         IReadOnlyList<string> uniforms = shader.Uniforms ?? [];
-        Assert.Equal(body.Params.Count(parameter => parameter.Type is not (ParamType.Texture or ParamType.Curve)),
-            layout.Length);
+        int expectedUniforms = body is FrameHoldEffect
+            ? 3 // uLiveMix + engine-written uTime/uResolution; holdSec/release live in the C# state machine.
+            : body.Params.Count(parameter => parameter.Type is not (ParamType.Texture or ParamType.Curve));
+        Assert.Equal(expectedUniforms, layout.Length);
 
         // No undeclared uniform and no stripped declaration: the packed block is exactly the layout.
         Assert.Equal(
@@ -103,10 +105,9 @@ public sealed class FeedbackCatalogTests
 
     [Theory]
     [MemberData(nameof(EffectIds))]
-    public void EveryEffect_RequiresTheHistoryRingAndNoPersonMask(string id)
+    public void EveryEffect_DeclaresExpectedHistoryDepthAndNoPersonMask(string id)
     {
-        // History is a single-pass seam (WithHistory rejects a second pass), so the whole pack is one pass.
-        Assert.Single(Effect(id).Passes);
+        Assert.Single(PassesOf(Effect(id)));
 
         using IEffectInstance instance = Effect(id).Create(new CompilingEffectHost());
 
@@ -116,27 +117,39 @@ public sealed class FeedbackCatalogTests
 
     [Theory]
     [MemberData(nameof(EffectIds))]
-    public void Process_BindsHistoryThroughDrawPass2AndRentsNoTemp(string id)
+    public void Process_BindsExpectedHistorySeamAndRentsNoTemp(string id)
     {
-        SkSlEffect body = Effect(id);
+        IEffect body = Effect(id);
         using IEffectInstance instance = body.Create(new CompilingEffectHost());
         instance.Initialize(Frame720);
         CatalogRenderContext render = new();
 
         instance.Process(default, render, SourceTexture, DestinationTexture);
 
-        // One-frame feedback keeps DrawPass2; deeper feedback uses the multi-child history seam.
-        CatalogDrawCall pass = ExpectedHistoryFrames[id] == 1
-            ? Assert.Single(render.Passes)
-            : Assert.Single(render.HistoryPasses);
-        if (ExpectedHistoryFrames[id] > 1)
+        CatalogDrawCall pass;
+        if (id == "fx.frame_hold")
+        {
             Assert.Empty(render.Passes);
+            Assert.Empty(render.RequestedHistoryFrames);
+            pass = Assert.Single(render.HistoryPasses);
+            Assert.NotEqual(default, pass.History);
+        }
+        else
+        {
+            // One-frame feedback keeps DrawPass2; deeper feedback uses the multi-child history seam.
+            pass = ExpectedHistoryFrames[id] == 1
+                ? Assert.Single(render.Passes)
+                : Assert.Single(render.HistoryPasses);
+            if (ExpectedHistoryFrames[id] > 1)
+                Assert.Empty(render.Passes);
+            Assert.Equal(CatalogRenderContext.HistoryTexture, pass.History);
+        }
+
         Assert.Equal(SourceTexture, pass.Source);
-        Assert.Equal(CatalogRenderContext.HistoryTexture, pass.History);
         Assert.Equal(DestinationTexture, pass.Destination);
         Assert.Equal(0, render.TempRentals);
 
-        int size = body.Layout.ToArray().Max(field => field.ByteOffset + field.ByteSize);
+        int size = LayoutOf(body).Max(field => field.ByteOffset + field.ByteSize);
         Assert.Equal(size, pass.Block.Length);
     }
 
@@ -145,7 +158,7 @@ public sealed class FeedbackCatalogTests
     [InlineData("fx.slit_scan")]
     public void MultiFrameEffects_DeclareAllEightHistoryChildren(string id)
     {
-        using SKRuntimeEffect shader = SKRuntimeEffect.CreateShader(Effect(id).SkSl, out string errors);
+        using SKRuntimeEffect shader = SKRuntimeEffect.CreateShader(PassesOf(Effect(id))[0], out string errors);
         Assert.True(shader is not null && string.IsNullOrEmpty(errors), errors);
 
         string[] expected = ["srcTex", "histTex", "histTex2", "histTex3", "histTex4", "histTex5", "histTex6",
@@ -287,7 +300,7 @@ public sealed class FeedbackCatalogTests
         instance.Process(default, render, SourceTexture, DestinationTexture);
 
         byte[] block = Assert.Single(render.Passes).Block;
-        int offset = Effect("fx.trails").Layout.ToArray()
+        int offset = LayoutOf(Effect("fx.trails"))
             .Single(field => field.Name == "uResolution").ByteOffset;
         Assert.Equal(1280f, BinaryPrimitives.ReadSingleLittleEndian(block.AsSpan(offset)));
         Assert.Equal(720f, BinaryPrimitives.ReadSingleLittleEndian(block.AsSpan(offset + sizeof(float))));
@@ -328,8 +341,21 @@ public sealed class FeedbackCatalogTests
 
     private static IReadOnlyList<IEffect> CreateCatalog() => FeedbackEffects.CreateAll(StubHost);
 
-    private static SkSlEffect Effect(string id)
-        => Assert.IsType<SkSlEffect>(CreateCatalog().Single(effect => effect.Id == id));
+    private static IEffect Effect(string id) => CreateCatalog().Single(effect => effect.Id == id);
+
+    private static string[] PassesOf(IEffect effect) => effect switch
+    {
+        SkSlEffect body => body.Passes.ToArray(),
+        FrameHoldEffect => [FrameHoldEffect.SkSl],
+        _ => throw new InvalidOperationException($"Unexpected feedback effect type: {effect.GetType().Name}."),
+    };
+
+    private static UniformField[] LayoutOf(IEffect effect) => effect switch
+    {
+        SkSlEffect body => body.Layout.ToArray(),
+        FrameHoldEffect => FrameHoldEffect.Layout.ToArray(),
+        _ => throw new InvalidOperationException($"Unexpected feedback effect type: {effect.GetType().Name}."),
+    };
 
     private static void AssertRange(string id, string paramId, float min, float max)
     {

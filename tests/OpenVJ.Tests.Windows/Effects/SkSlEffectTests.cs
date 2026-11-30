@@ -442,6 +442,8 @@ internal readonly record struct HistoryDrawCall(
 /// <summary>Host stub that really compiles through Skia and proves every pass declares the srcTex child.</summary>
 internal sealed class CompilingEffectHost : IEffectHost
 {
+    private int _nextTextureSlot = 10_000;
+
     public List<string> CompiledSources { get; } = [];
 
     public bool SupportsShaders { get; init; } = true;
@@ -477,6 +479,13 @@ internal sealed class CompilingEffectHost : IEffectHost
         using SKShader? built = compiled.Build(probe);
 
         return compiled;
+    }
+
+    public GpuTextureRef CreateTexture(int width, int height, TexturePixelFormat format)
+        => new(_nextTextureSlot++, width, height, format);
+
+    public void ReleaseTexture(GpuTextureRef texture)
+    {
     }
 }
 

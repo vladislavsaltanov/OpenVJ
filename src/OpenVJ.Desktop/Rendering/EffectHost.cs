@@ -22,4 +22,9 @@ internal sealed class EffectHost : IEffectHost
 
     public ICompiledShader CompileShader(string source, ShaderLanguage language, ReadOnlySpan<UniformField> layout)
         => _backend.CompileShader(source, language, layout);
+
+    public GpuTextureRef CreateTexture(int width, int height, TexturePixelFormat format)
+        => _backend.CreateTexture(width, height, format);
+
+    public void ReleaseTexture(GpuTextureRef texture) => _backend.ReleaseTexture(texture);
 }

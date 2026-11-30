@@ -14,4 +14,10 @@ public interface IEffectHost
 
     /// <summary>[Query] Compiles (or returns the backend-cached) shader for a source and uniform layout.</summary>
     ICompiledShader CompileShader(string source, ShaderLanguage language, ReadOnlySpan<UniformField> layout);
+
+    /// <summary>Creates a persistent GPU texture owned by the effect instance until released.</summary>
+    GpuTextureRef CreateTexture(int width, int height, TexturePixelFormat format);
+
+    /// <summary>Releases a persistent effect texture. Unknown/already-released refs are silent no-ops.</summary>
+    void ReleaseTexture(GpuTextureRef texture);
 }

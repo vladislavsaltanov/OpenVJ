@@ -557,6 +557,9 @@ internal sealed class FakeEffectHost : IEffectHost
 
     public ICompiledShader CompileShader(string source, ShaderLanguage language, ReadOnlySpan<UniformField> layout)
         => new StubShader();
+
+    public GpuTextureRef CreateTexture(int width, int height, TexturePixelFormat format) => default;
+    public void ReleaseTexture(GpuTextureRef texture) { }
 }
 
 internal sealed class StubShader : ICompiledShader

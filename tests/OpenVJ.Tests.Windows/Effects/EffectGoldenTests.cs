@@ -262,8 +262,11 @@ public sealed class EffectGoldenTests
         private readonly GpuTextureRef _mask;
         private readonly GpuTextureRef _dest;
         private readonly Dictionary<int, GpuTextureRef> _historyOverrides = new();
+        private readonly List<GpuTextureRef> _createdTextures = [];
+        private readonly List<GpuTextureRef> _releasedTextures = [];
         private bool _useDefaultHistory = true;
         private int _nextSlot = 1;
+        public int HistoryRequestCount { get; private set; }
 
         public CpuSkiaRenderHarness(int width, int height, bool normalizedSource = false)
         {
@@ -276,6 +279,10 @@ public sealed class EffectGoldenTests
         }
 
         public GpuTextureRef SourceTexture => _source;
+
+        public IReadOnlyList<GpuTextureRef> CreatedTextures => _createdTextures;
+
+        public IReadOnlyList<GpuTextureRef> ReleasedTextures => _releasedTextures;
 
         public void SetHistoryFrame(int framesAgo, byte r, byte g, byte b, byte a)
             => _historyOverrides[framesAgo] = CreateSolidSlot(r, g, b, a);
@@ -314,9 +321,12 @@ public sealed class EffectGoldenTests
         }
 
         public GpuTextureRef GetHistoryFrame(int framesAgo)
-            => _historyOverrides.TryGetValue(framesAgo, out GpuTextureRef frame)
+        {
+            HistoryRequestCount++;
+            return _historyOverrides.TryGetValue(framesAgo, out GpuTextureRef frame)
                 ? frame
                 : _useDefaultHistory && framesAgo == 1 ? _history : default;
+        }
         public GpuTextureRef GetMaskTexture() => _mask;
 
         public GpuTextureRef RentTempTexture(int width, int height, TexturePixelFormat format = TexturePixelFormat.Rgba8)
@@ -438,7 +448,17 @@ public sealed class EffectGoldenTests
             int slot = _nextSlot++;
             SKSurface surface = SKSurface.Create(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Premul));
             _surfaces.Add(slot, surface);
-            return new GpuTextureRef(slot, width, height, format);
+            GpuTextureRef texture = new(slot, width, height, format);
+            _createdTextures.Add(texture);
+            return texture;
+        }
+
+        public void ReleaseTexture(GpuTextureRef texture)
+        {
+            if (!texture.IsValid || !_surfaces.Remove(texture.SlotId, out SKSurface? surface))
+                return;
+            surface.Dispose();
+            _releasedTextures.Add(texture);
         }
 
         public GpuTextureRef CreateSolidSlot(byte r, byte g, byte b, byte a)
