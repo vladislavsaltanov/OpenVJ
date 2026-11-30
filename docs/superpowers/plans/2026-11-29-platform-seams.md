@@ -725,7 +725,9 @@ product polish, proof, two quality gates and one platform half. Work the groups 
 
 **Progress 2026-11-30:** group A items 1-2 are implemented, reviewed (three lenses plus a final whole-branch
 review) and committed. `dotnet test` is 592/592 (349 core + 243 Windows) and the Windows host smoke holds
-144 fps / 6.93 ms / 576 B/frame. Item 3 still needs its product-semantics plan before coding.
+144 fps / 6.93 ms / 576 B/frame. Item 3 has a recorded plan (monitor + audio, slices 3a/3b/3c) in
+[`2026-11-30-monitor-audio-output.md`](2026-11-30-monitor-audio-output.md); the next session starts with its
+product decisions and the 3a monitor slice.
 
 ### A. First priority: the lighter product backlog
 
@@ -740,10 +742,10 @@ review) and committed. `dotnet test` is 592/592 (349 core + 243 Windows) and the
    processors (A/B scalar inputs, `constB` when B is unwired with defaults 0/0/1/1, division by zero and
    non-finite results yield 0, bypass passes A). They complement the unchanged multi-op `ctrl.math`; ids did
    not change, so no preset migration. The R6 titles group the four before `ctrl.math` in the catalog menu.
-3. **Monitor output + audio track** (output-settings plan part 2; spec phase 2): monitor swapchain sharing the
-   device/queue, borderless output window placed on the chosen display, per-bank `monitor` setting; audio
-   playback and an AAC track in record/offline render. Product semantics (playback vs recording track vs both)
-   still need a plan before coding.
+3. **Monitor output + audio track — PLAN RECORDED 2026-11-30.** Detailed frame:
+   [`2026-11-30-monitor-audio-output.md`](2026-11-30-monitor-audio-output.md) — current gaps, product
+   decisions, slices 3a monitor / 3b audio playback / 3c AAC record+offline, risks. No code yet; the next
+   session starts there with the product decisions and the 3a monitor slice.
 
 ### B. Close the Phase-1 DoD on Windows
 
