@@ -40,14 +40,20 @@ public static class GeneratorEffects
                 new EffectParam("fit", ParamType.Enum, "Fit", 0, 0f, 2f, 1f),
                 new EffectParam("parallax", ParamType.Float, "Parallax", 0.25f),
                 new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
-                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true))
+            {
+                IsVisible = false, // shortcut: no asset decoder yet; keep the declaration for old presets
+            },
 
             new SkSlEffect("gen.video_loop", "Video Loop", EffectCategory.Generator, VideoLoopSkSl,
                 new EffectParam("path", ParamType.Texture, "Video", 0f),
                 new EffectParam("speed", ParamType.Float, "Speed", 1f, 0f, 4f),
                 new EffectParam("seekLoop", ParamType.Toggle, "Loop", true, 0f, 1f, 1f),
                 new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
-                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true))
+            {
+                IsVisible = false, // shortcut: no asset decoder yet; keep the declaration for old presets
+            },
         ];
     }
 

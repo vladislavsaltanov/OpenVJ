@@ -83,6 +83,8 @@ public sealed class EffectBrowserViewModel : ObservableObject
         _all.Clear();
         for (int i = 0; i < effects.Count; i++)
         {
+            if (!effects[i].IsVisible)
+                continue;
             EffectItemViewModel item = new(effects[i], OnAdd);
             item.FavouriteChanged += _ => Refresh();
             _all.Add(item);

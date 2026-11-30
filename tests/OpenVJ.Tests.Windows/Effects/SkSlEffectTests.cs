@@ -103,6 +103,14 @@ public sealed class SkSlEffectTests
         """;
 
     [Fact]
+    public void DefaultVisibility_IsTrue()
+    {
+        SkSlEffect effect = CreateVec2Effect();
+
+        Assert.True(effect.IsVisible);
+    }
+
+    [Fact]
     public void Layout_DerivesOffsetsInDeclarationOrder()
     {
         UniformField[] layout = CreateVec2Effect().Layout.ToArray();

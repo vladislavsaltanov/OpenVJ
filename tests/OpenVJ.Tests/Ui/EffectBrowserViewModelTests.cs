@@ -12,6 +12,7 @@ namespace OpenVJ.Tests.Ui;
 public sealed class EffectBrowserViewModelTests
 {
     private static readonly IReadOnlyList<IEffect> Catalog = EffectCatalog.CreateAll(new DeclarationHost());
+    private static readonly IReadOnlyList<IEffect> VisibleCatalog = Catalog.Where(effect => effect.IsVisible).ToArray();
 
     private static EffectBrowserViewModel Loaded()
     {
@@ -21,17 +22,39 @@ public sealed class EffectBrowserViewModelTests
     }
 
     [Fact]
-    public void Load_PopulatesEveryCatalogEntryWithItsRealTitle()
+    public void Load_PopulatesEveryVisibleCatalogEntryWithItsRealTitle()
     {
         EffectBrowserViewModel browser = Loaded();
 
-        Assert.Equal(Catalog.Count, browser.All.Count);
-        Assert.Equal(Catalog.Count, browser.Visible.Count);
-        for (int i = 0; i < Catalog.Count; i++)
+        Assert.Equal(VisibleCatalog.Count, browser.All.Count);
+        Assert.Equal(VisibleCatalog.Count, browser.Visible.Count);
+        for (int i = 0; i < VisibleCatalog.Count; i++)
         {
-            Assert.Equal(Catalog[i].Title, browser.Visible[i].Title);
-            Assert.Equal(Catalog[i].Id, browser.Visible[i].Id);
+            Assert.Equal(VisibleCatalog[i].Title, browser.Visible[i].Title);
+            Assert.Equal(VisibleCatalog[i].Id, browser.Visible[i].Id);
         }
+    }
+
+    [Fact]
+    public void Load_HidesNonFunctionalAssetGeneratorsFromEveryPaletteFilter()
+    {
+        EffectBrowserViewModel browser = Loaded();
+
+        Assert.Equal(24, browser.All.Count);
+        Assert.Equal(24, browser.Visible.Count);
+        Assert.DoesNotContain(browser.All, item => item.Id == "gen.image");
+        Assert.DoesNotContain(browser.All, item => item.Id == "gen.video_loop");
+
+        browser.SearchText = "Image";
+        Assert.Empty(browser.Visible);
+        browser.SearchText = "Video";
+        Assert.Empty(browser.Visible);
+        browser.SearchText = string.Empty;
+        EffectCategoryChipViewModel generators =
+            browser.Categories.Single(chip => chip.Category == EffectCategory.Generator);
+        generators.SelectCommand.Execute(null);
+
+        Assert.DoesNotContain(browser.Visible, item => item.Id is "gen.image" or "gen.video_loop");
     }
 
     [Fact]
@@ -65,7 +88,7 @@ public sealed class EffectBrowserViewModelTests
         browser.SearchText = "glitch";
         browser.SearchText = string.Empty;
 
-        Assert.Equal(Catalog.Count, browser.Visible.Count);
+        Assert.Equal(VisibleCatalog.Count, browser.Visible.Count);
     }
 
     [Fact]
@@ -89,7 +112,7 @@ public sealed class EffectBrowserViewModelTests
 
         browser.FavouritesOnly = false;
         Assert.True(browser.IsAllTab);
-        Assert.Equal(Catalog.Count, browser.Visible.Count);
+        Assert.Equal(VisibleCatalog.Count, browser.Visible.Count);
     }
 
     [Fact]
@@ -115,7 +138,7 @@ public sealed class EffectBrowserViewModelTests
 
         Assert.True(all.IsActive);
         Assert.Null(browser.Category);
-        Assert.Equal(Catalog.Count, browser.Visible.Count);
+        Assert.Equal(VisibleCatalog.Count, browser.Visible.Count);
     }
 
     [Fact]

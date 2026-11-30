@@ -105,6 +105,8 @@ public sealed class SkSlEffect : IEffect
 
     public EffectCategory Category { get; }
 
+    public bool IsVisible { get; init; } = true;
+
     public IReadOnlyList<EffectParam> Params { get; }
 
     /// <summary>First pass source; the headless catalog test compiles it with <c>SKRuntimeEffect</c>.</summary>

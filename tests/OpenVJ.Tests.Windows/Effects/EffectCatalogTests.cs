@@ -61,6 +61,18 @@ public sealed class EffectCatalogTests
     }
 
     [Fact]
+    public void Catalog_KeepsHiddenAssetStubsRegisteredForPresets()
+    {
+        IReadOnlyList<IEffect> catalog = CreateCatalog();
+
+        Assert.Equal(26, catalog.Count);
+        Assert.False(catalog.Single(effect => effect.Id == "gen.image").IsVisible);
+        Assert.False(catalog.Single(effect => effect.Id == "gen.video_loop").IsVisible);
+        Assert.True(catalog.Single(effect => effect.Id == "gen.noise").IsVisible);
+        Assert.True(catalog.Single(effect => effect.Id == "gen.gradient").IsVisible);
+    }
+
+    [Fact]
     public void Catalog_PackSizesMatchTheSpec()
     {
         IReadOnlyList<IEffect> catalog = CreateCatalog();
