@@ -839,4 +839,55 @@ public sealed class ControlGraphEvaluatorTests
         Assert.Equal(0.6f, ports["c_comb/out"], 4);
         Assert.False(ports.ContainsKey("c_comb/gate"));
     }
+
+    [Fact]
+    public void SourceNodeAudioOutputs_FeedAudioReactAndEffectParams()
+    {
+        FakeTimeProvider time = new();
+        using TransportClock clock = new(time);
+        FakeEffect effect = new("fx.a", parameters:
+        [
+            new EffectParam("amount", ParamType.Float, "Amount", 0f, 0f, 1f),
+            new EffectParam("mix", ParamType.Float, "Mix", 0f, 0f, 1f),
+        ]);
+        SceneGraph graph = SceneGraph.Create(
+            [
+                SceneFixtures.Source("s", "src.file:clip.mp4"),
+                new SceneNode("c_react", NodeKind.ControlProcessor, ControlNodeCatalog.AudioReactId, true,
+                    new Dictionary<string, ParamValue>
+                    {
+                        ["band"] = 2f,
+                        ["threshold"] = 0.2f,
+                        ["attackMs"] = 1f,
+                        ["releaseMs"] = 50f,
+                    }),
+                SceneFixtures.Effect("e", "fx.a"),
+                SceneFixtures.Output("out"),
+            ],
+            [SceneFixtures.Edge("s", "e"), SceneFixtures.Edge("e", "out")],
+            [
+                new ControlEdge("s", "spectrum", "c_react", "spectrum", Amount: 1f, Bipolar: false),
+                new ControlEdge("c_react", "envelope", "e", "amount", Amount: 1f, Bipolar: false),
+                new ControlEdge("s", "level", "e", "mix", Amount: 1f, Bipolar: false),
+            ]);
+
+        ControlGraphEvaluator evaluator = new(clock);
+        FakeProbe probe = new() { Bands = [0.2f, 0.2f, 0.8f, 0.8f, 0.8f] };
+        evaluator.Input = probe;
+        evaluator.Compile(graph, [effect]);
+
+        ParamLayout layout = new(effect.Params);
+        ParamValue[] values = layout.CreateBuffer();
+        FrameContext f1 = new(1, 0.1);
+        layout.Resolve(null, in f1, values);
+        evaluator.ModulateVideoNode(2, layout, values, in f1);
+
+        Assert.True(values[0].X > 0.5f);
+        Assert.True(values[1].X > 0.05f);
+
+        Dictionary<string, float> ports = new();
+        evaluator.SnapshotPortOutputs(ports);
+        Assert.True(ports.ContainsKey("s/level"));
+        Assert.True(ports["s/level"] > 0.05f);
+    }
 }

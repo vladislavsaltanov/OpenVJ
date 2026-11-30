@@ -14,7 +14,8 @@ public sealed class EdgeViewModel
     public EdgeViewModel(double x1, double y1, double x2, double y2, string? label = null,
         string fromId = "", string toId = "", int toPort = 0,
         bool isControl = false, string fromPortId = "", string toTargetId = "", int targetComponent = 0,
-        PortKind signalKind = PortKind.Video, bool bypass = false)
+        PortKind signalKind = PortKind.Video, bool bypass = false,
+        double labelT = LabelPosition, double labelOffsetY = 0d)
     {
         X1 = x1;
         Y1 = y1;
@@ -30,9 +31,9 @@ public sealed class EdgeViewModel
         TargetComponent = targetComponent;
         SignalKind = signalKind;
         Bypass = bypass;
-        (double lx, double ly) = PointAt(LabelPosition);
+        (double lx, double ly) = PointAt(labelT);
         LabelX = lx + (isControl ? 0 : 4);
-        LabelY = ly - 12;
+        LabelY = ly - 12 + labelOffsetY;
     }
 
     public double X1 { get; }

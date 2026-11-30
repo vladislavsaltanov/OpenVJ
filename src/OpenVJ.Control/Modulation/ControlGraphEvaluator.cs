@@ -262,6 +262,9 @@ public sealed class ControlGraphEvaluator
 
         switch (step.Op)
         {
+            case ControlNodeOp.SourceAudio:
+                EvalAudioBands(plan, ref step, dt, input, gain: 1f, smooth: 0.25f);
+                break;
             case ControlNodeOp.AudioIn:
                 EvalAudioIn(plan, ref step, dt, input);
                 break;
@@ -312,15 +315,26 @@ public sealed class ControlGraphEvaluator
 
     private static void EvalAudioIn(CompiledControlPlan plan, ref StepState step, float dt, IModulationInput? input)
     {
+        float gain = step.EvalParamBuffer[0].X;
+        float smooth = Math.Clamp(step.EvalParamBuffer[1].X, 0f, 0.95f);
+        EvalAudioBands(plan, ref step, dt, input, gain, smooth);
+    }
+
+    // Shared zero-alloc band aggregator for both ctrl.audio_in and NodeKind.Source audio outputs.
+    private static void EvalAudioBands(
+        CompiledControlPlan plan,
+        ref StepState step,
+        float dt,
+        IModulationInput? input,
+        float gain,
+        float smooth)
+    {
         if (input is null || !input.TryGetBands(out ReadOnlySpan<float> bands) || bands.Length == 0)
         {
             SetOutput(plan, ref step, 0, 0f, false); // spectrum
             SetOutput(plan, ref step, 1, 0f, false); // level
             return;
         }
-
-        float gain = step.EvalParamBuffer[0].X;
-        float smooth = Math.Clamp(step.EvalParamBuffer[1].X, 0f, 0.95f);
 
         float sum = 0f;
         for (int i = 0; i < bands.Length; i++)
@@ -1000,6 +1014,7 @@ public sealed class ControlGraphEvaluator
 
     private enum ControlNodeOp
     {
+        SourceAudio,
         AudioIn,
         AudioReact,
         Sine,
@@ -1123,16 +1138,24 @@ public sealed class ControlGraphEvaluator
             if (nodeCount == 0)
                 return Empty;
 
+            HashSet<string>? wiredSources = null;
+            foreach (ControlEdge edge in graph.ControlEdges)
+            {
+                if (!edge.Bypass)
+                    (wiredSources ??= new HashSet<string>(StringComparer.Ordinal)).Add(edge.FromInstanceId);
+            }
+
             List<int> controlNodes = new();
             Dictionary<string, int> ctrlPosById = new(StringComparer.Ordinal);
             for (int i = 0; i < nodeCount; i++)
             {
-                if (!nodes[i].Kind.IsControl())
+                SceneNode node = nodes[i];
+                if (node.Kind == NodeKind.Source && (wiredSources is null || !wiredSources.Contains(node.InstanceId)))
                     continue;
-                if (!ControlNodeCatalog.TryGet(nodes[i].EffectId, out _))
+                if (!ControlNodeCatalog.TryGetForNode(node, out _))
                     continue;
 
-                ctrlPosById[nodes[i].InstanceId] = controlNodes.Count;
+                ctrlPosById[node.InstanceId] = controlNodes.Count;
                 controlNodes.Add(i);
             }
 
@@ -1191,7 +1214,7 @@ public sealed class ControlGraphEvaluator
             {
                 int nodeIndex = controlNodes[order[s]];
                 SceneNode node = nodes[nodeIndex];
-                ControlNodeCatalog.TryGet(node.EffectId, out ControlNodeDescriptor desc);
+                ControlNodeCatalog.TryGetForNode(node, out ControlNodeDescriptor desc);
 
                 ParamLayout paramLayout = new(desc.Params);
                 ParamValue[] baseBuffer = paramLayout.CreateBuffer();
@@ -1210,7 +1233,7 @@ public sealed class ControlGraphEvaluator
                     NodeIndex = nodeIndex,
                     InstanceId = node.InstanceId,
                     EffectId = node.EffectId,
-                    Op = MapOp(node.EffectId),
+                    Op = node.Kind == NodeKind.Source ? ControlNodeOp.SourceAudio : MapOp(node.EffectId),
                     Enabled = node.Enabled,
                     ParamLayout = paramLayout,
                     BaseParamBuffer = baseBuffer,

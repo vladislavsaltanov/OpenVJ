@@ -53,6 +53,7 @@ public sealed class NodeViewModel : ObservableObject
     private double _liveSignal;
     private double _rawLiveSignal;
     private bool _hasLiveSignal;
+    private int _incomingControlCount;
 
     /// <param name="slot">Index of the node in the scene graph the engine holds; the command address.</param>
     /// <param name="hasParams">True when the catalog declares editable params for this node kind.</param>
@@ -139,6 +140,24 @@ public sealed class NodeViewModel : ObservableObject
         get => _isSelected;
         set => SetProperty(ref _isSelected, value);
     }
+
+    /// <summary>Total incoming control cables targeting this node (used for the multi-modulator socket badge).</summary>
+    public int IncomingControlCount
+    {
+        get => _incomingControlCount;
+        internal set
+        {
+            if (!SetProperty(ref _incomingControlCount, value))
+                return;
+
+            OnPropertyChanged(nameof(HasMultiControlBadge));
+            OnPropertyChanged(nameof(MultiControlBadgeText));
+        }
+    }
+
+    public bool HasMultiControlBadge => !IsControlNode && Kind is NodeKind.Effect or NodeKind.Merge && _incomingControlCount >= 2;
+
+    public string MultiControlBadgeText => _incomingControlCount.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
     public double X
     {
@@ -244,7 +263,7 @@ public sealed class NodeViewModel : ObservableObject
                 Array.Empty<ControlPortPin>());
         }
 
-        if (!node.Kind.IsControl() || !ControlNodeCatalog.TryGet(node.EffectId, out ControlNodeDescriptor? desc))
+        if (!ControlNodeCatalog.TryGetForNode(node, out ControlNodeDescriptor? desc))
             return (Array.Empty<ControlPortPin>(), Array.Empty<ControlPortPin>());
 
         ControlPortPin[] inputs = DistributePins(desc.Inputs, cardHeight, centerX: 0d);

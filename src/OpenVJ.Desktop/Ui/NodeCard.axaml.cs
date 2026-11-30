@@ -32,6 +32,12 @@ public sealed partial class NodeCard : UserControl
     public NodeCard()
     {
         InitializeComponent();
+        PointerEntered += (_, _) => Canvas?.SetHoveredNode(Node);
+        PointerExited += (_, _) =>
+        {
+            if (Canvas is { } canvas && ReferenceEquals(canvas.HoveredNode, Node))
+                canvas.SetHoveredNode(null);
+        };
         DetachedFromVisualTree += (_, _) => CancelLocalDrag();
     }
 

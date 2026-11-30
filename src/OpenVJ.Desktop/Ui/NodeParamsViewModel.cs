@@ -372,6 +372,7 @@ public sealed class ControlEdgeRouteViewModel : ObservableObject
     private double _currentDelta;
     private ControlEdge _edge;
     private bool _isSelected;
+    private bool _isExpanded = true;
     private readonly Func<ControlEdge, ControlEdge>? _normalize;
 
     public ControlEdgeRouteViewModel(
@@ -393,6 +394,12 @@ public sealed class ControlEdgeRouteViewModel : ObservableObject
         _targetMax = targetMax;
         _normalize = normalize;
         DeleteCommand = new RelayCommand(() => _onDeleted(_edge));
+        ToggleExpandCommand = new RelayCommand(() =>
+        {
+            IsSelected = true;
+            Edited?.Invoke();
+            IsExpanded = !IsExpanded;
+        });
     }
 
     public string SourceLabel { get; }
@@ -400,6 +407,26 @@ public sealed class ControlEdgeRouteViewModel : ObservableObject
     public IReadOnlyList<string> Curves => CurveNames;
 
     public ICommand DeleteCommand { get; }
+
+    /// <summary>[Command] Selects this route as the slider band target and toggles its accordion body.</summary>
+    public ICommand ToggleExpandCommand { get; }
+
+    /// <summary>Compact multiplier badge shown in the collapsed accordion header.</summary>
+    public string CompactAmountText => "×" + _edge.Amount.ToString("0.##", CultureInfo.InvariantCulture);
+
+    public string ChevronGlyph => _isExpanded ? "▾" : "▸";
+
+    public bool IsExpanded
+    {
+        get => _isExpanded;
+        set
+        {
+            if (!SetProperty(ref _isExpanded, value))
+                return;
+
+            OnPropertyChanged(nameof(ChevronGlyph));
+        }
+    }
 
     public double Amount
     {
@@ -492,7 +519,8 @@ public sealed class ControlEdgeRouteViewModel : ObservableObject
 
     /// <summary>[Query] True for an audio-domain source; the accent follows the domain, not the route.</summary>
     public bool IsAudio => _source is { } source
-        && source.EffectId.StartsWith("ctrl.audio", StringComparison.Ordinal);
+        && (source.EffectId.StartsWith("src.", StringComparison.Ordinal)
+            || source.EffectId.StartsWith("ctrl.audio", StringComparison.Ordinal));
 
     /// <summary>[Query] Domain accent for the scope trace and the source dot.</summary>
     public MediaColor Accent => IsAudio ? MediaColor.Parse("#E2B74F") : MediaColor.Parse("#4FD1C5");
@@ -639,6 +667,8 @@ public sealed class ControlEdgeRouteViewModel : ObservableObject
         }
     }
 
+    internal void SetSelectedSilently(bool selected) => SetProperty(ref _isSelected, selected, nameof(IsSelected));
+
     /// <summary>[Command] Replaces this route's depth/offset with the inverse of a desired output band.</summary>
     internal void SetBandBounds(double lo, double hi, double baseValue, double min, double max)
     {
@@ -729,10 +759,27 @@ public sealed class ParamViewModel : ObservableObject
         for (int i = 0; i < IncomingRoutes.Count; i++)
         {
             ControlEdgeRouteViewModel route = IncomingRoutes[i];
-            route.Edited += () => _selectedRoute = route;
+            route.Edited += () => SelectRoute(route);
         }
         if (IncomingRoutes.Count > 0)
-            IncomingRoutes[0].IsSelected = true;
+        {
+            ControlEdgeRouteViewModel initial = IncomingRoutes[0];
+            for (int i = 0; i < IncomingRoutes.Count; i++)
+            {
+                if (!IncomingRoutes[i].Bypass)
+                {
+                    initial = IncomingRoutes[i];
+                    break;
+                }
+            }
+
+            if (IncomingRoutes.Count > 1)
+            {
+                for (int i = 0; i < IncomingRoutes.Count; i++)
+                    IncomingRoutes[i].IsExpanded = ReferenceEquals(IncomingRoutes[i], initial);
+            }
+            SelectRoute(initial);
+        }
         BandEdgeChangedCommand = new RelayCommand<ParamSlider.BandEdgeChange>(ApplyBandEdge);
         Components = CreateComponents(nodeSlot, slot, declaration, current, send, UpdateComponent,
             incomingControlEdges, resolveNodeTitle, onControlEdgeChanged, onControlEdgeDeleted);
@@ -803,13 +850,36 @@ public sealed class ParamViewModel : ObservableObject
     public bool HasClip
     {
         get => _hasClip;
-        private set => SetProperty(ref _hasClip, value);
+        private set
+        {
+            if (SetProperty(ref _hasClip, value))
+                OnPropertyChanged(nameof(ReachText));
+        }
     }
 
     /// <summary>[Query] "lo – hi" readout under the slider; empty when no band applies.</summary>
-    public string ReachText => double.IsFinite(_bandLo) && double.IsFinite(_bandHi)
-        ? ParamFormat.Scalar(_bandLo, Step) + " – " + ParamFormat.Scalar(_bandHi, Step)
-        : string.Empty;
+    public string ReachText
+    {
+        get
+        {
+            if (!double.IsFinite(_bandLo) || !double.IsFinite(_bandHi))
+                return string.Empty;
+
+            string text = ParamFormat.Scalar(_bandLo, Step) + " – " + ParamFormat.Scalar(_bandHi, Step);
+            if (IncomingRoutes.Count > 1)
+                text = $"{IncomingRoutes.Count} мод. · {text}";
+            if (_hasClip)
+                text += " · CLIP";
+            return text;
+        }
+    }
+
+    private void SelectRoute(ControlEdgeRouteViewModel active)
+    {
+        _selectedRoute = active;
+        for (int i = 0; i < IncomingRoutes.Count; i++)
+            IncomingRoutes[i].SetSelectedSilently(ReferenceEquals(IncomingRoutes[i], active));
+    }
 
     private ControlEdge NormalizeRoute(ControlEdge edge)
     {

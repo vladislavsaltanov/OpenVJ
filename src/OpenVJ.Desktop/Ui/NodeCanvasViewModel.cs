@@ -52,6 +52,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
     private double _panY;
     private bool _hasUserViewport;
     private NodeViewModel? _selected;
+    private NodeViewModel? _hoveredNode;
     private EdgeViewModel? _selectedEdge;
     private EdgeViewModel? _hoveredEdge;
     private NodeViewModel? _dragging;
@@ -172,6 +173,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
         PendingEdge = null;
         PendingEdgeInvalid = false;
         Selected = null;
+        HoveredNode = null;
         SelectedEdge = null;
         HoveredEdge = null;
         _graph = graph;
@@ -608,6 +610,24 @@ public sealed class NodeCanvasViewModel : ObservableObject
                 label, edge.FromInstanceId, edge.ToInstanceId, edge.ToPort));
         }
 
+        Dictionary<string, int> incomingCountByNode = new(StringComparer.Ordinal);
+        Dictionary<string, int> paramFanTotal = new(StringComparer.Ordinal);
+        for (int i = 0; i < graph.ControlEdges.Count; i++)
+        {
+            ControlEdge cEdge = graph.ControlEdges[i];
+            NodeViewModel? to = FindNodeView(cEdge.ToInstanceId);
+            if (to is null)
+                continue;
+
+            incomingCountByNode[to.InstanceId] = incomingCountByNode.GetValueOrDefault(to.InstanceId) + 1;
+            if (!IsControlSignalPort(to, cEdge.ToTargetId))
+                paramFanTotal[to.InstanceId] = paramFanTotal.GetValueOrDefault(to.InstanceId) + 1;
+        }
+
+        for (int n = 0; n < Nodes.Count; n++)
+            Nodes[n].IncomingControlCount = incomingCountByNode.GetValueOrDefault(Nodes[n].InstanceId);
+
+        Dictionary<string, int> paramFanIndex = new(StringComparer.Ordinal);
         for (int i = 0; i < graph.ControlEdges.Count; i++)
         {
             ControlEdge cEdge = graph.ControlEdges[i];
@@ -619,14 +639,30 @@ public sealed class NodeCanvasViewModel : ObservableObject
             double x1 = from.X + from.Width;
             double y1 = from.ControlOutputSceneY(cEdge.FromPortId);
             double x2 = to.X;
-            bool isSignalPort = to.IsControlNode
-                && ControlNodeCatalog.TryGet(to.EffectId, out ControlNodeDescriptor? toDesc)
-                && toDesc.FindInput(cEdge.ToTargetId) is not null;
+            bool isSignalPort = IsControlSignalPort(to, cEdge.ToTargetId);
             double y2 = isSignalPort
                 ? to.ControlInputSceneY(cEdge.ToTargetId)
                 : to.ControlInputSceneY("__param__");
 
-            PortKind kind = ResolveControlOutputKind(from.EffectId, cEdge.FromPortId);
+            double labelT = 0.72;
+            double labelOffsetY = 0d;
+            if (!isSignalPort)
+            {
+                int total = paramFanTotal.GetValueOrDefault(to.InstanceId);
+                if (total > 1)
+                {
+                    int slot = paramFanIndex.GetValueOrDefault(to.InstanceId);
+                    paramFanIndex[to.InstanceId] = slot + 1;
+                    double centered = slot - (total - 1) / 2.0;
+                    double maxFan = Math.Min(12.0, (total - 1) * 4.0);
+                    double stepY = (maxFan * 2.0) / (total - 1);
+                    y2 += centered * stepY;
+                    labelT = 0.64 + (slot % 2) * 0.11;
+                    labelOffsetY = centered * 14.0;
+                }
+            }
+
+            PortKind kind = ResolveControlOutputKind(from, cEdge.FromPortId);
             string label = isSignalPort
                 ? cEdge.ToTargetId
                 : $"{cEdge.ToTargetId} ×{cEdge.Amount.ToString("0.##", CultureInfo.InvariantCulture)}";
@@ -635,11 +671,17 @@ public sealed class NodeCanvasViewModel : ObservableObject
                 x1, y1, x2, y2, label,
                 cEdge.FromInstanceId, cEdge.ToInstanceId, toPort: 0,
                 isControl: true, fromPortId: cEdge.FromPortId, toTargetId: cEdge.ToTargetId,
-                targetComponent: cEdge.TargetComponent, signalKind: kind, bypass: cEdge.Bypass));
+                targetComponent: cEdge.TargetComponent, signalKind: kind, bypass: cEdge.Bypass,
+                labelT: labelT, labelOffsetY: labelOffsetY));
         }
 
         return edges;
     }
+
+    private static bool IsControlSignalPort(NodeViewModel to, string targetId)
+        => to.IsControlNode
+            && ControlNodeCatalog.TryGet(to.EffectId, out ControlNodeDescriptor? toDesc)
+            && toDesc.FindInput(targetId) is not null;
 
     private NodeViewModel? FindNodeView(string instanceId)
     {
@@ -651,9 +693,19 @@ public sealed class NodeCanvasViewModel : ObservableObject
         return null;
     }
 
-    private static PortKind ResolveControlOutputKind(string effectId, string portId)
+    private static PortKind ResolveControlOutputKind(NodeViewModel from, string portId)
     {
-        if (ControlNodeCatalog.TryGet(effectId, out ControlNodeDescriptor? desc)
+        if (from.Kind == NodeKind.Source)
+        {
+            for (int i = 0; i < ControlNodeCatalog.SourceAudioOutputs.Count; i++)
+            {
+                if (string.Equals(ControlNodeCatalog.SourceAudioOutputs[i].Id, portId, StringComparison.Ordinal))
+                    return ControlNodeCatalog.SourceAudioOutputs[i].Kind;
+            }
+            return PortKind.Scalar;
+        }
+
+        if (ControlNodeCatalog.TryGet(from.EffectId, out ControlNodeDescriptor? desc)
             && desc.FindOutput(portId) is { } outPort)
         {
             return outPort.Kind;
@@ -691,8 +743,29 @@ public sealed class NodeCanvasViewModel : ObservableObject
     public NodeViewModel? Selected
     {
         get => _selected;
-        private set => SetProperty(ref _selected, value);
+        private set
+        {
+            if (SetProperty(ref _selected, value))
+                OnPropertyChanged(nameof(ActiveNodeId));
+        }
     }
+
+    /// <summary>[Query] Card currently under the pointer; drives cable focus highlighting.</summary>
+    public NodeViewModel? HoveredNode
+    {
+        get => _hoveredNode;
+        private set
+        {
+            if (SetProperty(ref _hoveredNode, value))
+                OnPropertyChanged(nameof(ActiveNodeId));
+        }
+    }
+
+    /// <summary>[Query] Instance id of the hovered or selected node whose cables should be highlighted.</summary>
+    public string? ActiveNodeId => _hoveredNode?.InstanceId ?? _selected?.InstanceId;
+
+    /// <summary>[Command] Updates the hovered card for multi-modulator cable focus highlighting.</summary>
+    public void SetHoveredNode(NodeViewModel? node) => HoveredNode = node;
 
     /// <summary>[Query] Cable the last click selected; Delete disconnects it.</summary>
     public EdgeViewModel? SelectedEdge
@@ -1422,18 +1495,40 @@ public sealed class NodeCanvasViewModel : ObservableObject
                     continue;
                 if (width == 1)
                 {
-                    result.Add(new ControlTargetCandidate(p.Id, 0, p.Title, IsSignalPort: false));
+                    result.Add(new ControlTargetCandidate(
+                        p.Id, 0, FormatTargetLabel(target.InstanceId, p.Id, 0, p.Title), IsSignalPort: false));
                 }
                 else
                 {
                     string[] labels = p.Type == ParamType.Color ? ["R", "G", "B", "A"] : ["X", "Y", "Z", "W"];
                     for (int c = 0; c < width; c++)
-                        result.Add(new ControlTargetCandidate(p.Id, c, $"{p.Title} · {labels[c]}", IsSignalPort: false));
+                    {
+                        string baseLabel = $"{p.Title} · {labels[c]}";
+                        result.Add(new ControlTargetCandidate(
+                            p.Id, c, FormatTargetLabel(target.InstanceId, p.Id, c, baseLabel), IsSignalPort: false));
+                    }
                 }
             }
         }
 
         return result;
+    }
+
+    private string FormatTargetLabel(string targetNodeId, string targetId, int component, string baseLabel)
+    {
+        int count = 0;
+        for (int i = 0; i < _graph.ControlEdges.Count; i++)
+        {
+            ControlEdge edge = _graph.ControlEdges[i];
+            if (string.Equals(edge.ToInstanceId, targetNodeId, StringComparison.Ordinal)
+                && string.Equals(edge.ToTargetId, targetId, StringComparison.Ordinal)
+                && edge.TargetComponent == component)
+            {
+                count++;
+            }
+        }
+
+        return count > 0 ? $"{baseLabel} (● {count})" : baseLabel;
     }
 
     private bool CommitControlEdge(ControlEdge edge)

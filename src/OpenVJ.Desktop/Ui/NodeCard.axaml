@@ -259,6 +259,27 @@
       </ItemsControl.ItemTemplate>
     </ItemsControl>
 
+    <!-- Compact count badge near the __param__ socket when >= 2 modulators target this video/merge node. -->
+    <Border IsVisible="{Binding HasMultiControlBadge}"
+            IsHitTestVisible="False"
+            HorizontalAlignment="Left"
+            VerticalAlignment="Center"
+            Margin="-7,-22,0,0"
+            Padding="3,0"
+            MinWidth="13"
+            Height="13"
+            CornerRadius="6"
+            Background="#102423"
+            BorderBrush="#4FD1C5"
+            BorderThickness="1">
+      <TextBlock Text="{Binding MultiControlBadgeText}"
+                 Foreground="#8EF2E8"
+                 FontSize="8.5"
+                 FontFamily="Consolas"
+                 HorizontalAlignment="Center"
+                 VerticalAlignment="Center" />
+    </Border>
+
     <!-- Right-edge control output pins (only on control nodes). -->
     <ItemsControl Classes="ctrlPins" ItemsSource="{Binding ControlOutputs}" ClipToBounds="False">
       <ItemsControl.ItemsPanel>

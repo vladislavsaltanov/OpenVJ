@@ -172,13 +172,13 @@ public sealed class SceneGraph
 
             SceneNode fromNode = nodeArray[from];
             SceneNode toNode = nodeArray[to];
-            if (!fromNode.Kind.IsControl())
+            if (!fromNode.Kind.IsControl() && fromNode.Kind != NodeKind.Source)
                 throw new SceneValidationException($"video node '{edge.FromInstanceId}' cannot produce control edges");
             if (toNode.Kind is NodeKind.Source or NodeKind.Output)
                 throw new SceneValidationException($"node '{edge.ToInstanceId}' cannot accept control edges");
 
             PortKind fromPortKind = PortKind.Scalar;
-            if (ControlNodeCatalog.TryGet(fromNode.EffectId, out ControlNodeDescriptor? fromDesc))
+            if (ControlNodeCatalog.TryGetForNode(fromNode, out ControlNodeDescriptor? fromDesc))
             {
                 ControlPortDescriptor? outPort = fromDesc.FindOutput(edge.FromPortId);
                 if (outPort is null)

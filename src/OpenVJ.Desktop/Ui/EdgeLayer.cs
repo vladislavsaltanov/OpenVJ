@@ -20,8 +20,11 @@ public sealed class EdgeLayer : Avalonia.Controls.Control
     private static readonly DashStyle ControlDash = new([4.0, 3.0], 0.0);
     private static readonly IPen ControlScalarPen = new Pen(new SolidColorBrush(Color.Parse("#4FD1C5")), 1.35, ControlDash);
     private static readonly IPen ControlSpectrumPen = new Pen(new SolidColorBrush(Color.Parse("#E2B74F")), 1.35, ControlDash);
+    private static readonly IPen ControlDimmedPen = new Pen(new SolidColorBrush(Color.Parse("#554FD1C5")), 1.0, ControlDash);
+    private static readonly IPen ControlSpectrumDimmedPen = new Pen(new SolidColorBrush(Color.Parse("#55E2B74F")), 1.0, ControlDash);
     private static readonly IPen ControlBypassedPen = new Pen(new SolidColorBrush(Color.Parse("#4A5656")), 1.0, ControlDash);
     private static readonly IPen ControlHoveredPen = new Pen(new SolidColorBrush(Color.Parse("#8EF2E8")), 2.1, ControlDash);
+    private static readonly IPen ControlSpectrumHoveredPen = new Pen(new SolidColorBrush(Color.Parse("#F6D46B")), 2.1, ControlDash);
     private static readonly IPen ControlSelectedPen = new Pen(new SolidColorBrush(Color.Parse("#F5E88E")), 2.25, ControlDash);
     private static readonly IPen ControlPendingPen = new Pen(new SolidColorBrush(Color.Parse("#7DE8DC")), 1.6, ControlDash);
 
@@ -42,8 +45,11 @@ public sealed class EdgeLayer : Avalonia.Controls.Control
     public static readonly StyledProperty<bool> PendingInvalidProperty =
         AvaloniaProperty.Register<EdgeLayer, bool>(nameof(PendingInvalid));
 
+    public static readonly StyledProperty<string?> ActiveNodeIdProperty =
+        AvaloniaProperty.Register<EdgeLayer, string?>(nameof(ActiveNodeId));
+
     static EdgeLayer() => AffectsRender<EdgeLayer>(
-        EdgesProperty, SelectedEdgeProperty, HoveredEdgeProperty, PendingEdgeProperty, PendingInvalidProperty);
+        EdgesProperty, SelectedEdgeProperty, HoveredEdgeProperty, PendingEdgeProperty, PendingInvalidProperty, ActiveNodeIdProperty);
 
     public IReadOnlyList<EdgeViewModel>? Edges
     {
@@ -75,18 +81,25 @@ public sealed class EdgeLayer : Avalonia.Controls.Control
         set => SetValue(PendingInvalidProperty, value);
     }
 
+    public string? ActiveNodeId
+    {
+        get => GetValue(ActiveNodeIdProperty);
+        set => SetValue(ActiveNodeIdProperty, value);
+    }
+
     public override void Render(DrawingContext context)
     {
         IReadOnlyList<EdgeViewModel>? edges = Edges;
         EdgeViewModel? selected = SelectedEdge;
         EdgeViewModel? hovered = HoveredEdge;
+        string? activeNodeId = ActiveNodeId;
 
         if (edges is not null)
         {
             for (int i = 0; i < edges.Count; i++)
             {
                 EdgeViewModel edge = edges[i];
-                IPen pen = SelectPen(edge, selected, hovered);
+                IPen pen = SelectPen(edge, selected, hovered, activeNodeId);
                 DrawCable(context, edge, pen, arrow: true);
             }
         }
@@ -100,21 +113,28 @@ public sealed class EdgeLayer : Avalonia.Controls.Control
         }
     }
 
-    private static IPen SelectPen(EdgeViewModel edge, EdgeViewModel? selected, EdgeViewModel? hovered)
+    private static IPen SelectPen(EdgeViewModel edge, EdgeViewModel? selected, EdgeViewModel? hovered, string? activeNodeId)
     {
+        bool hasActiveNode = !string.IsNullOrEmpty(activeNodeId);
+        bool touchesActive = hasActiveNode
+            && (string.Equals(edge.FromId, activeNodeId, StringComparison.Ordinal)
+                || string.Equals(edge.ToId, activeNodeId, StringComparison.Ordinal));
+
         if (!edge.IsControl)
         {
             return edge.SameConnection(selected)
                 ? SelectedPen
-                : edge.SameConnection(hovered) ? HoveredPen : EdgePen;
+                : edge.SameConnection(hovered) || touchesActive ? HoveredPen : EdgePen;
         }
 
         if (edge.SameConnection(selected))
             return ControlSelectedPen;
-        if (edge.SameConnection(hovered))
-            return ControlHoveredPen;
+        if (edge.SameConnection(hovered) || (touchesActive && !edge.Bypass))
+            return edge.SignalKind == PortKind.Spectrum ? ControlSpectrumHoveredPen : ControlHoveredPen;
         if (edge.Bypass)
             return ControlBypassedPen;
+        if (hasActiveNode && !touchesActive)
+            return edge.SignalKind == PortKind.Spectrum ? ControlSpectrumDimmedPen : ControlDimmedPen;
 
         return edge.SignalKind == PortKind.Spectrum ? ControlSpectrumPen : ControlScalarPen;
     }

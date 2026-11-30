@@ -175,10 +175,7 @@ public sealed partial class NodeCanvas : UserControl
             (double x, double y) = model.ScreenToScene(screen.X, screen.Y);
             if (model.HitTestEdge(x, y, Math.Max(8.0, 10.0 / model.Zoom)) is { } edge)
             {
-                if (edge.IsControl)
-                    OpenControlEdgeContextMenu(model, edge);
-                else
-                    model.DisconnectEdge(edge);
+                model.DisconnectEdge(edge);
                 e.Handled = true;
                 return;
             }
@@ -359,18 +356,6 @@ public sealed partial class NodeCanvas : UserControl
         }
 
         flyout.ShowAt(anchor, showAtPointer: true);
-    }
-
-    private void OpenControlEdgeContextMenu(NodeCanvasViewModel model, EdgeViewModel edge)
-    {
-        MenuItem edit = new() { Header = "Параметры связи..." };
-        edit.Click += (_, _) => model.OpenControlEdgeParams(edge);
-
-        MenuItem delete = new() { Header = "Удалить связь (Del)" };
-        delete.Click += (_, _) => model.DisconnectEdge(edge);
-
-        MenuFlyout flyout = new() { Items = { edit, delete } };
-        flyout.ShowAt(Viewport, showAtPointer: true);
     }
 
     private void OnViewportCaptureLost(object? sender, PointerCaptureLostEventArgs e)

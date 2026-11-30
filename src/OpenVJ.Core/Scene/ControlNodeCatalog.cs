@@ -105,8 +105,41 @@ public static class ControlNodeCatalog
     private static readonly ControlNodeDescriptor[] AllDescriptors = BuildCatalog();
     private static readonly Dictionary<string, ControlNodeDescriptor> ById = BuildLookup(AllDescriptors);
 
+    /// <summary>Audio control outputs exposed on video <see cref="NodeKind.Source"/> nodes.</summary>
+    public static IReadOnlyList<ControlPortDescriptor> SourceAudioOutputs { get; } =
+    [
+        new ControlPortDescriptor("spectrum", "Спектр", PortKind.Spectrum),
+        new ControlPortDescriptor("level", "Уровень", PortKind.Scalar),
+    ];
+
+    /// <summary>Virtual control descriptor backing <see cref="NodeKind.Source"/> audio outputs.</summary>
+    public static ControlNodeDescriptor SourceAudioDescriptor { get; } = new(
+        "__source_audio__",
+        "Аудио источника",
+        NodeKind.Source,
+        inputs: [],
+        outputs: [.. SourceAudioOutputs],
+        parameters: [],
+        enumLabels: new Dictionary<string, string[]>(0));
+
     /// <summary>[Query] All built-in modular control nodes in menu order.</summary>
     public static IReadOnlyList<ControlNodeDescriptor> All => AllDescriptors;
+
+    /// <summary>[Query] Resolves a control descriptor for either a modular control node or a <see cref="NodeKind.Source"/>.</summary>
+    public static bool TryGetForNode(SceneNode node, out ControlNodeDescriptor descriptor)
+    {
+        if (node.Kind == NodeKind.Source)
+        {
+            descriptor = SourceAudioDescriptor;
+            return true;
+        }
+
+        if (node.Kind.IsControl())
+            return TryGet(node.EffectId, out descriptor);
+
+        descriptor = null!;
+        return false;
+    }
 
     /// <summary>[Query] Resolves a control node descriptor by <c>EffectId</c>.</summary>
     public static bool TryGet(string effectId, out ControlNodeDescriptor descriptor)

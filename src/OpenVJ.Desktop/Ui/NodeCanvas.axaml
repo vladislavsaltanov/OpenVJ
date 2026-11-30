@@ -67,6 +67,7 @@
                     Edges="{Binding Edges}"
                     SelectedEdge="{Binding SelectedEdge}"
                     HoveredEdge="{Binding HoveredEdge}"
+                    ActiveNodeId="{Binding ActiveNodeId}"
                     PendingEdge="{Binding PendingEdge}"
                     PendingInvalid="{Binding PendingEdgeInvalid}" />
 

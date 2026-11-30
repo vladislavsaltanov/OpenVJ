@@ -18,6 +18,7 @@ public sealed class ShellViewModel : ObservableObject
     private bool _isRendering;
     private bool _isSettingsOpen;
     private bool _isOutputWindowOpen;
+    private bool _isPaletteCollapsed;
     private bool _autoDegradeEnabled = true;
     private bool _hasVideo;
     private bool _videoPaused;
@@ -62,6 +63,7 @@ public sealed class ShellViewModel : ObservableObject
         SaveMidiMapCommand = new RelayCommand(SaveMidiMapNow);
         LoadMidiMapCommand = new RelayCommand(LoadMidiMapNow);
         MultiviewCommand = new RelayCommand(() => Status.Hint = "Вид мультивхода: фаза 2 (PGM/PST)");
+        TogglePaletteCommand = new RelayCommand(() => IsPaletteCollapsed = !IsPaletteCollapsed);
 
         Effects.AddRequested += effect => Nodes.AddEffect(effect);
         Nodes.SceneChanged += graph => SceneChanged?.Invoke(graph);
@@ -175,6 +177,23 @@ public sealed class ShellViewModel : ObservableObject
     public ICommand LoadMidiMapCommand { get; }
 
     public ICommand MultiviewCommand { get; }
+
+    /// <summary>[Command] Collapses or expands the EffectBrowser palette above the node canvas.</summary>
+    public ICommand TogglePaletteCommand { get; }
+
+    public bool IsPaletteCollapsed
+    {
+        get => _isPaletteCollapsed;
+        private set
+        {
+            if (!SetProperty(ref _isPaletteCollapsed, value))
+                return;
+
+            OnPropertyChanged(nameof(PaletteToggleLabel));
+        }
+    }
+
+    public string PaletteToggleLabel => _isPaletteCollapsed ? "▸ Эффекты и узлы" : "▾ Эффекты и узлы";
 
     public Func<Task>? OpenVideoFileRequested { get; set; }
 

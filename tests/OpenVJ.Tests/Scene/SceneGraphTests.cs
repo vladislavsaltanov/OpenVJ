@@ -262,4 +262,34 @@ public sealed class SceneGraphTests
             ],
             [SceneFixtures.Edge("c_lfo", "out")]));
     }
+
+    [Fact]
+    public void ControlEdges_FromSourceAudioOutputs_ValidatePortDomains()
+    {
+        SceneNode src = SceneFixtures.Source("s", "src.file:clip.mp4");
+        SceneNode react = new("c_react", NodeKind.ControlProcessor, ControlNodeCatalog.AudioReactId, true, SceneNode.EmptyParams);
+        SceneNode fx = SceneFixtures.Effect("e", "fx.a");
+        SceneNode output = SceneFixtures.Output("out");
+
+        SceneGraph valid = SceneGraph.Create(
+            [src, react, fx, output],
+            [SceneFixtures.Edge("s", "e"), SceneFixtures.Edge("e", "out")],
+            [
+                new ControlEdge("s", "spectrum", "c_react", "spectrum"),
+                new ControlEdge("s", "level", "e", "amount"),
+            ]);
+        Assert.Equal(2, valid.ControlEdges.Count);
+
+        // Source.spectrum cannot modulate a scalar effect parameter directly.
+        Assert.Throws<SceneValidationException>(() => SceneGraph.Create(
+            [src, fx, output],
+            [SceneFixtures.Edge("s", "e"), SceneFixtures.Edge("e", "out")],
+            [new ControlEdge("s", "spectrum", "e", "amount")]));
+
+        // Source cannot accept incoming control edges.
+        Assert.Throws<SceneValidationException>(() => SceneGraph.Create(
+            [src, react, output],
+            [SceneFixtures.Edge("s", "out")],
+            [new ControlEdge("c_react", "envelope", "s", "level")]));
+    }
 }

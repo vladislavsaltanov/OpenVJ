@@ -301,6 +301,42 @@ public sealed class ParamViewModelTests
         Assert.Contains(filePath, popover.SourceDetailsText, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void MultiRouteAccordion_CollapsesExtraRoutesAndTracksExclusiveSelection()
+    {
+        EffectParam decl = new("amount", ParamType.Float, "Amount", 0.5f, 0f, 1f, 0.01f);
+        List<ControlEdge> edited = new();
+        ControlEdge[] edges =
+        [
+            new ControlEdge("c1", "value", "n_eff", "amount", Amount: 0.25f, Bipolar: false),
+            new ControlEdge("c2", "value", "n_eff", "amount", Amount: 0.35f, Bipolar: false),
+        ];
+
+        ParamViewModel param = ParamViewModel.Create(
+            0, 0, decl, SceneNode.EmptyParams, _ => { },
+            incomingControlEdges: edges,
+            resolveNodeTitle: id => id,
+            onControlEdgeChanged: e => edited.Add(e),
+            onControlEdgeDeleted: _ => { });
+
+        Assert.Equal(2, param.IncomingRoutes.Count);
+        Assert.True(param.IncomingRoutes[0].IsSelected);
+        Assert.True(param.IncomingRoutes[0].IsExpanded);
+        Assert.False(param.IncomingRoutes[1].IsSelected);
+        Assert.False(param.IncomingRoutes[1].IsExpanded);
+
+        // Clicking header of route 2 selects it exclusively and expands it.
+        param.IncomingRoutes[1].ToggleExpandCommand.Execute(null);
+        Assert.False(param.IncomingRoutes[0].IsSelected);
+        Assert.True(param.IncomingRoutes[1].IsSelected);
+        Assert.True(param.IncomingRoutes[1].IsExpanded);
+        Assert.Equal("×0.35", param.IncomingRoutes[1].CompactAmountText);
+
+        // Band edge change targets the newly selected second route.
+        param.BandEdgeChangedCommand.Execute(new ParamSlider.BandEdgeChange(IsLow: false, Value: 0.9));
+        Assert.Contains(edited, e => e.FromInstanceId == "c2");
+    }
+
     private sealed class InlineEffect : IEffect
     {
         private readonly EffectParam[] _parameters;

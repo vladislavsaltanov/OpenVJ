@@ -47,6 +47,24 @@
       <Setter Property="FontFamily" Value="Consolas" />
       <Setter Property="VerticalAlignment" Value="Center" />
     </Style>
+    <Style Selector="Border.routeCard">
+      <Setter Property="BorderBrush" Value="#223432" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Background" Value="#0C1414" />
+    </Style>
+    <Style Selector="Border.routeCard.selected">
+      <Setter Property="BorderBrush" Value="#4FD1C5" />
+      <Setter Property="Background" Value="#122120" />
+    </Style>
+    <Style Selector="Button.routeHeader">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="6,4" />
+      <Setter Property="MinWidth" Value="0" />
+      <Setter Property="HorizontalAlignment" Value="Stretch" />
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
   </UserControl.Styles>
 
   <Grid RowDefinitions="Auto,*">
@@ -361,71 +379,102 @@
                             FontSize="12"
                             Margin="0,4,0,0" />
 
-                  <!-- Incoming modular control cables bound to this parameter. -->
+                  <!-- Incoming modular control cables bound to this parameter (collapsible accordion + selection highlight). -->
                   <ItemsControl ItemsSource="{Binding IncomingRoutes}" IsVisible="{Binding HasIncomingRoutes}" Margin="0,6,0,0">
                     <ItemsControl.ItemTemplate>
                       <DataTemplate x:DataType="ui:ControlEdgeRouteViewModel">
-                        <Border BorderBrush="#223432" BorderThickness="1" Background="#0C1414" Margin="0,2,0,0">
+                        <Border Classes="routeCard" Classes.selected="{Binding IsSelected}" Margin="0,2,0,0">
                           <StackPanel>
-                            <Grid ColumnDefinitions="Auto,*,Auto,Auto" Margin="6,4,6,2">
-                              <Border Width="5" Height="5" CornerRadius="2.5"
-                                      Background="{Binding AccentBrush}"
-                                      VerticalAlignment="Center" Margin="0,0,6,0" />
-                              <TextBlock Grid.Column="1"
-                                         Text="{Binding SourceLabel}"
-                                         Foreground="{Binding AccentBrush}"
-                                         FontSize="10"
-                                         TextTrimming="CharacterEllipsis"
-                                         VerticalAlignment="Center" />
-                              <TextBlock Grid.Column="2"
-                                         Text="{Binding FrequencyText}"
-                                         Foreground="#7E7A6E"
-                                         FontFamily="Consolas"
-                                         FontSize="9"
-                                         VerticalAlignment="Center"
-                                         Margin="6,0" />
-                              <Button Grid.Column="3" Classes="close" Content="&#x2715;" Command="{Binding DeleteCommand}" ToolTip.Tip="Отключить кабель" />
-                            </Grid>
-                            <Border Background="#0A0B09"
-                                    BorderBrush="#242219"
-                                    BorderThickness="1"
-                                    Margin="7,0,7,0">
-                              <ui:RouteScope Samples="{Binding RoutedSamples}"
-                                             RawSamples="{Binding RawSamples}"
-                                             Accent="{Binding Accent}"
-                                             Muted="{Binding Bypass}" />
-                            </Border>
-                            <StackPanel Spacing="5" Margin="7,6,7,7">
-                              <Grid ColumnDefinitions="52,*,Auto">
-                                <TextBlock Classes="lane" Text="Сила"
-                                           ToolTip.Tip="Насколько сильно маршрут меняет параметр: 0 — не трогает, 1 — на всю доступную амплитуду." />
-                                <Slider Grid.Column="1" Classes="param" Minimum="-2" Maximum="2" Value="{Binding Amount, Mode=TwoWay}" TickFrequency="0.01" />
-                                <TextBlock Grid.Column="2" Classes="value" Text="{Binding AmountText}" Width="38" />
-                              </Grid>
-                              <Grid ColumnDefinitions="52,*,Auto">
-                                <TextBlock Classes="lane" Text="Сдвиг"
-                                           ToolTip.Tip="Сдвигает весь размах маршрута вниз или вверх по шкале параметра." />
-                                <Slider Grid.Column="1" Classes="param" Minimum="-1" Maximum="1" Value="{Binding Offset, Mode=TwoWay}" TickFrequency="0.01" />
-                                <TextBlock Grid.Column="2" Classes="value" Text="{Binding OffsetText}" Width="38" />
-                              </Grid>
-                              <Grid ColumnDefinitions="52,*,Auto">
-                                <TextBlock Classes="lane" Text="Диапазон"
-                                           ToolTip.Tip="Какая часть сигнала источника участвует: ниже «от» значения прижимаются к нижнему краю, выше «до» — к верхнему. «весь сигнал» — окно выключено." />
-                                <Grid Grid.Column="1" ColumnDefinitions="*,70">
-                                  <Slider Classes="param" Minimum="0" Maximum="1" Value="{Binding RangeMin, Mode=TwoWay}" TickFrequency="0.01" />
-                                  <Slider Grid.Column="1" Classes="param" Minimum="0" Maximum="1" Margin="4,2,0,0" Value="{Binding RangeMax, Mode=TwoWay}" TickFrequency="0.01" />
+                            <Grid ColumnDefinitions="*,Auto,Auto">
+                              <Button Classes="routeHeader"
+                                      Command="{Binding ToggleExpandCommand}"
+                                      ToolTip.Tip="Клик: выбрать маршрут для границ слайдера и свернуть/развернуть">
+                                <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto">
+                                  <TextBlock Text="{Binding ChevronGlyph}"
+                                             Foreground="#7E9B98"
+                                             FontSize="10"
+                                             VerticalAlignment="Center"
+                                             Margin="0,0,5,0" />
+                                  <Border Grid.Column="1" Width="5" Height="5" CornerRadius="2.5"
+                                          Background="{Binding AccentBrush}"
+                                          VerticalAlignment="Center" Margin="0,0,5,0" />
+                                  <TextBlock Grid.Column="2"
+                                             Text="{Binding SourceLabel}"
+                                             Foreground="{Binding AccentBrush}"
+                                             FontSize="10"
+                                             TextTrimming="CharacterEllipsis"
+                                             VerticalAlignment="Center" />
+                                  <TextBlock Grid.Column="3"
+                                             Text="{Binding CompactAmountText}"
+                                             Foreground="#B8C8C6"
+                                             FontFamily="Consolas"
+                                             FontSize="9.5"
+                                             VerticalAlignment="Center"
+                                             Margin="6,0,0,0" />
+                                  <TextBlock Grid.Column="4"
+                                             Text="{Binding FrequencyText}"
+                                             Foreground="#7E7A6E"
+                                             FontFamily="Consolas"
+                                             FontSize="9"
+                                             VerticalAlignment="Center"
+                                             Margin="5,0,0,0" />
                                 </Grid>
-                                <TextBlock Grid.Column="2" Classes="value" Text="{Binding WindowText}" Width="64" />
-                              </Grid>
-                              <Grid ColumnDefinitions="52,*,Auto">
-                                <TextBlock Classes="lane" Text="Кривая"
-                                           ToolTip.Tip="Как сигнал перераспределяется внутри диапазона: линия — равномерно, экспонента — ближе к низу, логарифм — ближе к верху, S-кривая — мягкие края." />
-                                <ComboBox Grid.Column="1" ItemsSource="{Binding Curves}" SelectedIndex="{Binding CurveIndex, Mode=TwoWay}" FontSize="10" Padding="4,1" MinHeight="20" HorizontalAlignment="Stretch" />
-                                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4">
-                                  <CheckBox Content="Mute" IsChecked="{Binding Bypass, Mode=TwoWay}" FontSize="10" Margin="0" />
-                                  <CheckBox Content="±" IsChecked="{Binding Bipolar, Mode=TwoWay}" FontSize="10" Margin="0" ToolTip.Tip="Биполярно" />
-                                </StackPanel>
-                              </Grid>
+                              </Button>
+                              <CheckBox Grid.Column="1"
+                                        Content="M"
+                                        IsChecked="{Binding Bypass, Mode=TwoWay}"
+                                        FontSize="9.5"
+                                        Margin="2,0,2,0"
+                                        Padding="2,0,0,0"
+                                        MinWidth="0"
+                                        VerticalAlignment="Center"
+                                        ToolTip.Tip="Mute — временно отключить этот модулятор" />
+                              <Button Grid.Column="2"
+                                      Classes="close"
+                                      Content="&#x2715;"
+                                      Margin="0,0,4,0"
+                                      Command="{Binding DeleteCommand}"
+                                      ToolTip.Tip="Отключить кабель" />
+                            </Grid>
+                            <StackPanel IsVisible="{Binding IsExpanded}">
+                              <Border Background="#0A0B09"
+                                      BorderBrush="#242219"
+                                      BorderThickness="1"
+                                      Margin="7,0,7,0">
+                                <ui:RouteScope Samples="{Binding RoutedSamples}"
+                                               RawSamples="{Binding RawSamples}"
+                                               Accent="{Binding Accent}"
+                                               Muted="{Binding Bypass}" />
+                              </Border>
+                              <StackPanel Spacing="5" Margin="7,6,7,7">
+                                <Grid ColumnDefinitions="52,*,Auto">
+                                  <TextBlock Classes="lane" Text="Сила"
+                                             ToolTip.Tip="Насколько сильно маршрут меняет параметр: 0 — не трогает, 1 — на всю доступную амплитуду." />
+                                  <Slider Grid.Column="1" Classes="param" Minimum="-2" Maximum="2" Value="{Binding Amount, Mode=TwoWay}" TickFrequency="0.01" />
+                                  <TextBlock Grid.Column="2" Classes="value" Text="{Binding AmountText}" Width="38" />
+                                </Grid>
+                                <Grid ColumnDefinitions="52,*,Auto">
+                                  <TextBlock Classes="lane" Text="Сдвиг"
+                                             ToolTip.Tip="Сдвигает весь размах маршрута вниз или вверх по шкале параметра." />
+                                  <Slider Grid.Column="1" Classes="param" Minimum="-1" Maximum="1" Value="{Binding Offset, Mode=TwoWay}" TickFrequency="0.01" />
+                                  <TextBlock Grid.Column="2" Classes="value" Text="{Binding OffsetText}" Width="38" />
+                                </Grid>
+                                <Grid ColumnDefinitions="52,*,Auto">
+                                  <TextBlock Classes="lane" Text="Диапазон"
+                                             ToolTip.Tip="Какая часть сигнала источника участвует: ниже «от» значения прижимаются к нижнему краю, выше «до» — к верхнему. «весь сигнал» — окно выключено." />
+                                  <Grid Grid.Column="1" ColumnDefinitions="*,70">
+                                    <Slider Classes="param" Minimum="0" Maximum="1" Value="{Binding RangeMin, Mode=TwoWay}" TickFrequency="0.01" />
+                                    <Slider Grid.Column="1" Classes="param" Minimum="0" Maximum="1" Margin="4,2,0,0" Value="{Binding RangeMax, Mode=TwoWay}" TickFrequency="0.01" />
+                                  </Grid>
+                                  <TextBlock Grid.Column="2" Classes="value" Text="{Binding WindowText}" Width="64" />
+                                </Grid>
+                                <Grid ColumnDefinitions="52,*,Auto">
+                                  <TextBlock Classes="lane" Text="Кривая"
+                                             ToolTip.Tip="Как сигнал перераспределяется внутри диапазона: линия — равномерно, экспонента — ближе к низу, логарифм — ближе к верху, S-кривая — мягкие края." />
+                                  <ComboBox Grid.Column="1" ItemsSource="{Binding Curves}" SelectedIndex="{Binding CurveIndex, Mode=TwoWay}" FontSize="10" Padding="4,1" MinHeight="20" HorizontalAlignment="Stretch" />
+                                  <CheckBox Grid.Column="2" Content="±" IsChecked="{Binding Bipolar, Mode=TwoWay}" FontSize="10" Margin="6,0,0,0" ToolTip.Tip="Биполярно" />
+                                </Grid>
+                              </StackPanel>
                             </StackPanel>
                           </StackPanel>
                         </Border>

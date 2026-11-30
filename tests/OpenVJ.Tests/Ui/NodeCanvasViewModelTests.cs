@@ -972,4 +972,84 @@ public sealed class NodeCanvasViewModelTests
         Assert.Same(ditherLatest, snappedVideo);
         Assert.Equal(0, snappedPort);
     }
+
+    [Fact]
+    public void SourceNode_ExposesAudioControlPinsAndWiresToAudioReactAndParams()
+    {
+        NodeCanvasViewModel canvas = new(_ => { });
+        canvas.SetCatalog(Catalog);
+        canvas.Load(SceneRenderer.DefaultScene);
+
+        NodeViewModel cam = Node(canvas, "n_cam1");
+        Assert.Equal(2, cam.ControlOutputs.Count);
+        Assert.Equal("spectrum", cam.ControlOutputs[0].PortId);
+        Assert.Equal(PortKind.Spectrum, cam.ControlOutputs[0].Kind);
+        Assert.Equal("level", cam.ControlOutputs[1].PortId);
+        Assert.Equal(PortKind.Scalar, cam.ControlOutputs[1].Kind);
+
+        canvas.AddControlNode(ControlNodeCatalog.AudioReactId, 320, 120);
+        NodeViewModel audioReact = canvas.Nodes.Single(n => n.EffectId == ControlNodeCatalog.AudioReactId);
+        NodeViewModel dither = Node(canvas, "n_dither");
+
+        // Source.spectrum cannot drop onto effect scalar param, but snaps/wires to ctrl.audio_react.spectrum.
+        canvas.BeginControlCable(cam, "spectrum", PortKind.Spectrum);
+        canvas.DragCable(dither.X, dither.Y, dither);
+        Assert.True(canvas.PendingEdgeInvalid);
+        Assert.True(canvas.TryCompleteControlCable(audioReact, audioReact.ControlInputs[0], out _, out _));
+
+        // Source.level wires directly to an effect parameter.
+        canvas.BeginControlCable(cam, "level", PortKind.Scalar);
+        Assert.False(canvas.TryCompleteControlCable(dither, null, out EdgeViewModel? pending, out IReadOnlyList<ControlTargetCandidate> candidates));
+        Assert.True(canvas.CompleteControlCableToTarget(pending!, dither, candidates[0]));
+
+        Assert.Equal(2, canvas.Graph.ControlEdges.Count);
+        EdgeViewModel spectrumEdge = canvas.Edges.Single(e => e.IsControl && e.FromId == cam.InstanceId && e.FromPortId == "spectrum");
+        Assert.Equal(PortKind.Spectrum, spectrumEdge.SignalKind);
+    }
+
+    [Fact]
+    public void MultiModulatorsIntoOneNode_SetBadgeFanEndpointsStaggerLabelsAndAnnotatePicker()
+    {
+        NodeCanvasViewModel canvas = new(_ => { });
+        canvas.SetCatalog(Catalog);
+        canvas.Load(SceneRenderer.DefaultScene);
+
+        canvas.AddControlNode(ControlNodeCatalog.SineId, 40, 80);
+        canvas.AddControlNode(ControlNodeCatalog.RandomId, 40, 160);
+
+        NodeViewModel sine = canvas.Nodes.Single(n => n.EffectId == ControlNodeCatalog.SineId);
+        NodeViewModel random = canvas.Nodes.Single(n => n.EffectId == ControlNodeCatalog.RandomId);
+        NodeViewModel dither = Node(canvas, "n_dither");
+
+        canvas.BeginControlCable(sine, "value", PortKind.Scalar);
+        Assert.False(canvas.TryCompleteControlCable(dither, null, out EdgeViewModel? p1, out IReadOnlyList<ControlTargetCandidate> c1));
+        Assert.True(canvas.CompleteControlCableToTarget(p1!, dither, c1[0]));
+
+        // Picker annotates the already-modulated target parameter when wiring a second modulator.
+        NodeViewModel ditherRefreshed = Node(canvas, "n_dither");
+        NodeViewModel randomRefreshed = canvas.Nodes.Single(n => n.EffectId == ControlNodeCatalog.RandomId);
+        canvas.BeginControlCable(randomRefreshed, "value", PortKind.Scalar);
+        Assert.False(canvas.TryCompleteControlCable(ditherRefreshed, null, out EdgeViewModel? p2, out IReadOnlyList<ControlTargetCandidate> c2));
+        Assert.Contains("(● 1)", c2[0].Label, StringComparison.Ordinal);
+        Assert.True(canvas.CompleteControlCableToTarget(p2!, ditherRefreshed, c2[0]));
+
+        NodeViewModel ditherFinal = Node(canvas, "n_dither");
+        Assert.Equal(2, ditherFinal.IncomingControlCount);
+        Assert.True(ditherFinal.HasMultiControlBadge);
+        Assert.Equal("2", ditherFinal.MultiControlBadgeText);
+
+        EdgeViewModel[] controlEdges = canvas.Edges.Where(e => e.IsControl && e.ToId == ditherFinal.InstanceId).ToArray();
+        Assert.Equal(2, controlEdges.Length);
+        Assert.NotEqual(controlEdges[0].Y2, controlEdges[1].Y2);
+        Assert.True(Math.Abs(controlEdges[0].LabelY - controlEdges[1].LabelY) >= 12.0);
+
+        // Hovered node takes focus priority over Selected for cable highlighting.
+        canvas.Select(ditherFinal);
+        Assert.Equal(ditherFinal.InstanceId, canvas.ActiveNodeId);
+        NodeViewModel sineFinal = canvas.Nodes.Single(n => n.EffectId == ControlNodeCatalog.SineId);
+        canvas.SetHoveredNode(sineFinal);
+        Assert.Equal(sineFinal.InstanceId, canvas.ActiveNodeId);
+        canvas.SetHoveredNode(null);
+        Assert.Equal(ditherFinal.InstanceId, canvas.ActiveNodeId);
+    }
 }
