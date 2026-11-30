@@ -723,15 +723,23 @@ Source: a four-source sweep (spec, audit, code, docs) of `docs/spec-v2.2.md` §1
 tree, with adversarial verification of the gap claims. The Windows MVP feature set is present; what remains is
 product polish, proof, two quality gates and one platform half. Work the groups in order.
 
+**Progress 2026-11-30:** group A items 1-2 are implemented, reviewed (three lenses plus a final whole-branch
+review) and committed. `dotnet test` is 592/592 (349 core + 243 Windows) and the Windows host smoke holds
+144 fps / 6.93 ms / 576 B/frame. Item 3 still needs its product-semantics plan before coding.
+
 ### A. First priority: the lighter product backlog
 
-1. **Canvas drop semantics.** A palette drop on empty canvas must create a standalone node; only a drop on a
-   cable splices it (`NodeCanvas.OnDrop` currently falls back to `NodeCanvasViewModel.AddEffect` →
-   `SceneEdit.InsertBeforeOutput`). The palette click (no coordinates) keeps the convenience insert-before-output
-   — decide it separately. Add a cable drop preview and a regression test for both paths.
-2. **Math nodes:** four dedicated `ctrl.math.add/.sub/.mul/.div` nodes (A/B inputs, constant when B is unwired,
-   zero-division policy, finite/clamp rules, port titles, defaults, palette grouping), replacing or complementing
-   the multi-op `ctrl.math`; include preset migration if ids change.
+1. **Canvas drop semantics — DONE 2026-11-30 (`08f5af1..8229fb9`).** A palette drop off a cable now appends
+   a standalone node; only a drop on a video cable splices it; a drop over a card goes standalone; the drag
+   preview highlights the cable the drop would splice via the existing hover state and clears on drop/leave.
+   The palette click keeps insert-before-output. New API: `SceneEdit.AppendNode` + `AddEffectStandalone`, with
+   the VM owning the drop/preview composition (`DropPaletteEffect`, `UpdatePaletteDrag`, `EndPaletteDrag`,
+   one `PaletteSnapDistance`). Covered by VM and SceneEdit tests; the manual drag gesture itself is the only
+   unverified surface.
+2. **Math nodes — DONE 2026-11-30 (`dc2dbd4..8229fb9`).** Four additive `ctrl.math.add/.sub/.mul/.div` control
+   processors (A/B scalar inputs, `constB` when B is unwired with defaults 0/0/1/1, division by zero and
+   non-finite results yield 0, bypass passes A). They complement the unchanged multi-op `ctrl.math`; ids did
+   not change, so no preset migration. The R6 titles group the four before `ctrl.math` in the catalog menu.
 3. **Monitor output + audio track** (output-settings plan part 2; spec phase 2): monitor swapchain sharing the
    device/queue, borderless output window placed on the chosen display, per-bank `monitor` setting; audio
    playback and an AAC track in record/offline render. Product semantics (playback vs recording track vs both)
