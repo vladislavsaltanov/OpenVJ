@@ -10,6 +10,8 @@ namespace OpenVJ.Desktop;
 /// </summary>
 internal sealed class OutputWindow : Window
 {
+    private bool _programmaticClose;
+
     public OutputWindow()
     {
         Title = "OpenVJ Output"; // stable, so a capture source can be configured once
@@ -29,8 +31,17 @@ internal sealed class OutputWindow : Window
         Content = viewport;
 
         // Detach while the child HWND is still alive; the window then closes normally, never cancelled or hidden.
-        Closing += (_, _) => DetachRequested?.Invoke();
-        Closed += (_, _) => ClosedByUser?.Invoke();
+        Closing += (_, e) =>
+        {
+            _programmaticClose = e.IsProgrammatic;
+            DetachRequested?.Invoke();
+        };
+        Closed += (_, _) =>
+        {
+            // Only the user's X/Alt+F4 reports a user close; the owner's Close() already reset its own state.
+            if (!_programmaticClose)
+                ClosedByUser?.Invoke();
+        };
     }
 
     /// <summary>Raised on the UI thread once the child window exists; size is in physical pixels.</summary>

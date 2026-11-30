@@ -830,26 +830,39 @@ public sealed partial class MainWindow : Window
         if (_outputWindow is not null)
             return;
 
-        OutputWindow window = new();
-        window.Ready += AttachOutput;
-        window.Resized += (width, height) =>
+        try
         {
-            if (_attachedOutput)
-                _session?.ResizeOutputWindow(width, height);
-        };
-        window.DetachRequested += () =>
-        {
-            _session?.DetachOutputWindow();
-            _attachedOutput = false;
-        };
-        window.ClosedByUser += () =>
-        {
-            _outputWindow = null;
-            _shell.SetOutputWindowOpen(false);
-        };
+            OutputWindow window = new();
+            window.Ready += AttachOutput;
+            window.Resized += (width, height) =>
+            {
+                if (_attachedOutput)
+                    _session?.ResizeOutputWindow(width, height);
+            };
+            window.DetachRequested += () =>
+            {
+                _session?.DetachOutputWindow();
+                _attachedOutput = false;
+            };
+            window.ClosedByUser += () =>
+            {
+                // A stale window must never clear the state of a live one.
+                if (!ReferenceEquals(window, _outputWindow))
+                    return;
 
-        _outputWindow = window;
-        window.Show(this);
+                _outputWindow = null;
+                _shell.SetOutputWindowOpen(false);
+            };
+
+            _outputWindow = window;
+            window.Show(this);
+        }
+        catch (Exception exception)
+        {
+            System.Diagnostics.Trace.WriteLine($"[output] window creation failed: {exception}");
+            CloseOutputWindow();
+            _shell.Status.Hint = "Окно вывода недоступно";
+        }
     }
 
     private void AttachOutput(nint hwnd, int width, int height)
@@ -869,13 +882,18 @@ public sealed partial class MainWindow : Window
         _shell.Status.Hint = "Окно вывода открыто: источник для захвата окна";
     }
 
-    /// <summary>[Command] UI thread: detaches the GPU surface, then destroys the window; safe when none exists.</summary>
+    /// <summary>
+    /// [Command] UI thread: the one path that closes the window and resets its state; safe when none exists. State
+    /// is cleared before the close so a stale close can never leave the shell showing an open window that is gone.
+    /// </summary>
     private void CloseOutputWindow()
     {
         _session?.DetachOutputWindow();
         _attachedOutput = false;
-        _outputWindow?.Close();
+        OutputWindow? window = _outputWindow;
         _outputWindow = null;
+        _shell.SetOutputWindowOpen(false);
+        window?.Close();
     }
 
     /// <summary>
