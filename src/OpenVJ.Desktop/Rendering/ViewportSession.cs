@@ -335,6 +335,7 @@ internal sealed class ViewportSession : IDisposable
         ReadOnlyMemory<byte> pending = default;
         long pendingTs = 0;
         bool hasPending = false;
+        long offlineFrame = 0;
 
         // Timestamps come from the wall clock, not the declared 60 fps: the loop runs faster than the encoder's
         // nominal rate, and stamping per presented frame would stretch a 5 s take into a longer movie.
@@ -345,9 +346,13 @@ internal sealed class ViewportSession : IDisposable
             lock (_recordGate)
             {
                 // A pass that is armed but not yet started must not record the live source's frame: the sink is the
-                // frame boundary here, so it is where "not my frame" is decided.
-                if (offlineTimestamps && !_offlineArmed)
+                // frame boundary here, so it is where "not my frame" is decided. The offline pass numbers its frames
+                // from 0 with no gaps, so the sequential check also rejects the live frame that can slip in between
+                // arming and the pass.
+                if (offlineTimestamps && (!_offlineArmed || frame != offlineFrame))
                     return;
+                if (offlineTimestamps)
+                    offlineFrame++;
 
                 Interlocked.Increment(ref _sinkCalls);
 
