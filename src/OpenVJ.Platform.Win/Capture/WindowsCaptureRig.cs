@@ -45,9 +45,9 @@ public sealed class WindowsCaptureRig : ICaptureRig
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
-        // An offline pass decodes into the session's default bridge: the pass is frame-exact and single-reader, so
-        // the per-geometry cache the live import uses would only strand a second pool.
-        D3D11On12Bridge decodeBridge = offline ? _bridge : GetOrCreateFileBridge(path);
+        // The decoder configures its NV12 output type at the bridge geometry, so the bridge must match the file's
+        // native size; the geometry cache bounds the extra pool.
+        D3D11On12Bridge decodeBridge = GetOrCreateFileBridge(path);
         MfVideoFileSource source = new(decodeBridge, path, offline: offline, startPaused: startPaused);
         try
         {
