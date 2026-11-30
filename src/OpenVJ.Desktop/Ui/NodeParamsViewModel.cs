@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Globalization;
 using System.Windows.Input;
 using MediaBrush = Avalonia.Media.IBrush;
@@ -351,6 +352,7 @@ public sealed class ControlEdgeRouteViewModel : ObservableObject
     private int _count;
     private double _currentDelta;
     private ControlEdge _edge;
+    private bool _isSelected;
 
     public ControlEdgeRouteViewModel(
         ControlEdge edge,
@@ -595,9 +597,24 @@ public sealed class ControlEdgeRouteViewModel : ObservableObject
         RawSamples = null;
     }
 
+    /// <summary>[Query] Route currently edited by a band-edge drag; any slider edit selects its route.</summary>
+    public bool IsSelected
+    {
+        get => _isSelected;
+        set => SetProperty(ref _isSelected, value);
+    }
+
+    /// <summary>[Command] Replaces this route's depth/offset with the inverse of a desired output band.</summary>
+    internal void SetBandBounds(double lo, double hi, double baseValue, double min, double max)
+    {
+        (float amount, float offset) = ModulationMath.InvertBand(baseValue, min, max, lo, hi, _edge.Bipolar);
+        Update(_edge with { Amount = amount, Offset = offset });
+    }
+
     private void Update(ControlEdge updated)
     {
         _edge = updated;
+        IsSelected = true;
         OnPropertyChanged(string.Empty);
         _onChanged(updated);
     }
@@ -631,6 +648,7 @@ public sealed class ParamViewModel : ObservableObject
     private double _bandHi = double.NaN;
     private double _liveValue = double.NaN;
     private bool _hasClip;
+    private ControlEdgeRouteViewModel? _selectedRoute;
 
     private ParamViewModel(int nodeSlot, int slot, EffectParam declaration, ParamValue current,
         Action<FrameCommand> send,
@@ -670,6 +688,11 @@ public sealed class ParamViewModel : ObservableObject
 
         IncomingRoutes = BuildRoutes(declaration.Id, 0, incomingControlEdges, resolveNodeTitle,
             onControlEdgeChanged, onControlEdgeDeleted, sources, _min, _max);
+        for (int i = 0; i < IncomingRoutes.Count; i++)
+            IncomingRoutes[i].PropertyChanged += RouteOnPropertyChanged;
+        if (IncomingRoutes.Count > 0)
+            IncomingRoutes[0].IsSelected = true;
+        BandEdgeChangedCommand = new RelayCommand<ParamSlider.BandEdgeChange>(ApplyBandEdge);
         Components = CreateComponents(nodeSlot, slot, declaration, current, send, UpdateComponent,
             incomingControlEdges, resolveNodeTitle, onControlEdgeChanged, onControlEdgeDeleted);
     }
@@ -702,6 +725,9 @@ public sealed class ParamViewModel : ObservableObject
 
     /// <summary>[Query] True when at least one incoming cable can move this value.</summary>
     public bool HasModulation => IncomingRoutes.Count > 0;
+
+    /// <summary>[Command] Applies a dragged band edge to the selected incoming route.</summary>
+    public ICommand BandEdgeChangedCommand { get; }
 
     /// <summary>[Query] Lower reachable value of the active routes, in declaration units (NaN when none).</summary>
     public double BandLo
@@ -743,6 +769,42 @@ public sealed class ParamViewModel : ObservableObject
     public string ReachText => double.IsFinite(_bandLo) && double.IsFinite(_bandHi)
         ? ParamFormat.Scalar(_bandLo, Step) + " – " + ParamFormat.Scalar(_bandHi, Step)
         : string.Empty;
+
+    private void RouteOnPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(ControlEdgeRouteViewModel.IsSelected)
+            && sender is ControlEdgeRouteViewModel route && route.IsSelected)
+        {
+            _selectedRoute = route;
+        }
+    }
+
+    private void ApplyBandEdge(ParamSlider.BandEdgeChange change)
+    {
+        if (IncomingRoutes.Count == 0)
+            return;
+
+        ControlEdgeRouteViewModel? route = _selectedRoute is { Bypass: false } ? _selectedRoute : null;
+        if (route is null)
+        {
+            for (int i = 0; i < IncomingRoutes.Count; i++)
+            {
+                if (!IncomingRoutes[i].Bypass)
+                {
+                    route = IncomingRoutes[i];
+                    break;
+                }
+            }
+        }
+        route ??= IncomingRoutes[0];
+
+        double otherBound = change.IsLow
+            ? (double.IsFinite(_bandHi) ? _bandHi : _value)
+            : (double.IsFinite(_bandLo) ? _bandLo : _value);
+        double lo = change.IsLow ? change.Value : otherBound;
+        double hi = change.IsLow ? otherBound : change.Value;
+        route.SetBandBounds(lo, hi, _value, _min, _max);
+    }
 
     /// <summary>[Command] UI tick: refresh every route and recompute the band, marker and clip flag.</summary>
     internal void Tick(double timeSeconds, double bpm, IReadOnlyDictionary<string, float>? portLevels)

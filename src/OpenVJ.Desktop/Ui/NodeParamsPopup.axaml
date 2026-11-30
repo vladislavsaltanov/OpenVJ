@@ -208,7 +208,9 @@
                                   BandHi="{Binding BandHi}"
                                   LiveValue="{Binding LiveValue}"
                                   ClipHigh="{Binding HasClip}"
-                                  IsVisible="{Binding ShowSlider}" />
+                                  BandEdgeChangedCommand="{Binding BandEdgeChangedCommand}"
+                                  IsVisible="{Binding ShowSlider}"
+                                  ToolTip.Tip="Тяните края зелёной полосы, чтобы задать нижнюю и верхнюю границу значения; «Сила» и «Сдвиг» маршрута пересчитаются." />
                   <TextBlock Text="{Binding ReachText}"
                              IsVisible="{Binding HasModulation}"
                              HorizontalAlignment="Right"
@@ -270,6 +272,12 @@
                                            ToolTip.Tip="Насколько сильно маршрут меняет параметр: 0 — не трогает, 1 — на всю доступную амплитуду." />
                                 <Slider Grid.Column="1" Classes="param" Minimum="-2" Maximum="2" Value="{Binding Amount, Mode=TwoWay}" TickFrequency="0.01" />
                                 <TextBlock Grid.Column="2" Classes="value" Text="{Binding AmountText}" Width="38" />
+                              </Grid>
+                              <Grid ColumnDefinitions="52,*,Auto">
+                                <TextBlock Classes="lane" Text="Сдвиг"
+                                           ToolTip.Tip="Сдвигает весь размах маршрута вниз или вверх по шкале параметра." />
+                                <Slider Grid.Column="1" Classes="param" Minimum="-1" Maximum="1" Value="{Binding Offset, Mode=TwoWay}" TickFrequency="0.01" />
+                                <TextBlock Grid.Column="2" Classes="value" Text="{Binding OffsetText}" Width="38" />
                               </Grid>
                               <Grid ColumnDefinitions="52,*,Auto">
                                 <TextBlock Classes="lane" Text="Диапазон"

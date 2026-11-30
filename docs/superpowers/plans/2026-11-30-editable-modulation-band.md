@@ -37,7 +37,7 @@
 - Consumes: `ModMap.Scale`, `ModMap.Signed`, `ControlEdge` fields.
 - Produces: `internal static (float Amount, float Offset) InvertBand(double baseValue, double declaredMin, double declaredMax, double lo, double hi, bool bipolar)`; amounts clamped to 0..2, offsets to -1..1.
 
-- [ ] **Step 1: Write failing tests** in `ModulationMathTests.cs`:
+- [x] **Step 1: Write failing tests** in `ModulationMathTests.cs`:
 
 ```csharp
 [Fact]
@@ -64,10 +64,10 @@ public void InvertBand_ClampsToDeclaration() {
 }
 ```
 
-- [ ] **Step 2: Run tests, expect compile failure** (`InvertBand` missing).
-- [ ] **Step 3: Implement `InvertBand`** next to `DeltaRange`: clamp `lo`/`hi` into `[declaredMin, declaredMax]`, swap if inverted, `span = max - min`; unipolar `Offset = (lo - base) / span`, `Amount = (hi - lo) / span`; bipolar `Offset = ((lo + hi) / 2 - base) / span`, `Amount = (hi - lo) / span`; clamp results.
-- [ ] **Step 4: Run targeted tests — expect PASS.**
-- [ ] **Step 5: Commit** with message `feat(ui): invert modulation band into route depth and offset`.
+- [x] **Step 2: Run tests, expect compile failure** (`InvertBand` missing).
+- [x] **Step 3: Implement `InvertBand`** next to `DeltaRange`: clamp `lo`/`hi` into `[declaredMin, declaredMax]`, swap if inverted, `span = max - min`; unipolar `Offset = (lo - base) / span`, `Amount = (hi - lo) / span`; bipolar `Offset = ((lo + hi) / 2 - base) / span`, `Amount = (hi - lo) / span`; clamp results.
+- [x] **Step 4: Run targeted tests — expect PASS.**
+- [x] **Step 5: Commit** with message `feat(ui): invert modulation band into route depth and offset`.
 
 ### Task 2: Slider edge hit-test and drag command
 
@@ -80,7 +80,7 @@ public void InvertBand_ClampsToDeclaration() {
 - Consumes: `ValueToX`, `XToValue`.
 - Produces: `internal static int HitBandEdge(double x, double loX, double hiX, double tolerance = 6)` returning `-1` (low), `+1` (high), `0` (none); `public readonly record struct BandEdgeChange(bool IsLow, double Value)`; `ParamSlider.BandEdgeChangedCommand` of type `ICommand?`.
 
-- [ ] **Step 1: Write failing tests** in `ParamSliderGeometryTests.cs`:
+- [x] **Step 1: Write failing tests** in `ParamSliderGeometryTests.cs`:
 
 ```csharp
 [Fact]
@@ -92,10 +92,10 @@ public void BandEdgesAreHitOnlyNearTheTicks() {
 }
 ```
 
-- [ ] **Step 2: Run tests, expect compile failure.**
-- [ ] **Step 3: Implement** `HitBandEdge`, `BandEdgeChange`, the styled `ICommand? BandEdgeChangedCommand` property, and pointer handling: on press near a finite band edge capture the pointer and suppress `Value` editing; on move execute the command with `XToValue` of the pointer; on release/capture-lost stop. Non-edge presses keep current behaviour.
-- [ ] **Step 4: Run targeted tests — expect PASS.**
-- [ ] **Step 5: Commit** with message `feat(ui): drag band edges on the parameter slider`.
+- [x] **Step 2: Run tests, expect compile failure.**
+- [x] **Step 3: Implement** `HitBandEdge`, `BandEdgeChange`, the styled `ICommand? BandEdgeChangedCommand` property, and pointer handling: on press near a finite band edge capture the pointer and suppress `Value` editing; on move execute the command with `XToValue` of the pointer; on release/capture-lost stop. Non-edge presses keep current behaviour.
+- [x] **Step 4: Run targeted tests — expect PASS.**
+- [x] **Step 5: Commit** with message `feat(ui): drag band edges on the parameter slider`.
 
 ### Task 3: Wire the band to the route editor
 
@@ -108,7 +108,7 @@ public void BandEdgesAreHitOnlyNearTheTicks() {
 - Consumes: `ModulationMath.InvertBand`, `ParamSlider.BandEdgeChange`, `RelayCommand<T>`.
 - Produces: `ParamViewModel.BandEdgeChangedCommand` (`ICommand`), `ControlEdgeRouteViewModel.IsSelected` (bool), `ControlEdgeRouteViewModel.SetBandBounds(double lo, double hi)` (internal).
 
-- [ ] **Step 1: Write failing tests** in `ModulationViewModelTests.cs`:
+- [x] **Step 1: Write failing tests** in `ModulationViewModelTests.cs`:
 
 ```csharp
 [Fact]
@@ -132,11 +132,15 @@ public void DraggingBandLowOnBipolarKeepsCentre() {
 }
 ```
 
-- [ ] **Step 2: Run tests, expect compile failure.**
-- [ ] **Step 3: Implement** route selection (`IsSelected`, set from every route setter; first route selected at construction), `SetBandBounds` using `InvertBand` + `Update`, and `ParamViewModel.BandEdgeChangedCommand` applying the change to the selected route (fall back to the first route). Bind the command and a tooltip on `ui:ParamSlider`, and add a `Сдвиг` slider row to the parameter-card route template next to `Сила`.
-- [ ] **Step 4: Run targeted tests — expect PASS.**
-- [ ] **Step 5: Run full Debug and Release suites; commit** with message `feat(ui): link band edges with strength and offset`.
+- [x] **Step 2: Run tests, expect compile failure.**
+- [x] **Step 3: Implement** route selection (`IsSelected`, set from every route setter; first route selected at construction), `SetBandBounds` using `InvertBand` + `Update`, and `ParamViewModel.BandEdgeChangedCommand` applying the change to the selected route (fall back to the first route). Bind the command and a tooltip on `ui:ParamSlider`, and add a `Сдвиг` slider row to the parameter-card route template next to `Сила`.
+- [x] **Step 4: Run targeted tests — expect PASS.**
+- [x] **Step 5: Run full Debug and Release suites; commit** with message `feat(ui): link band edges with strength and offset`.
 
 ## Execution
 
 Native inline execution in this session (owner said "да, делай" after the TDD proposal). Each task ends with a commit; a fresh reviewer checks the whole slice at the end.
+
+Verification: targeted 14/14 + 6/6 + 15/15; full Debug and Release 740/740 (378 core + 362 Windows).
+Deviation: `ControlEdgeRouteViewModel.SetBandBounds` takes `(lo, hi, baseValue, min, max)` so the
+view model can supply the declaration; plan's shorter signature was incomplete.

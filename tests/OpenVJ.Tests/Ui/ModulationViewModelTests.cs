@@ -103,6 +103,46 @@ public sealed class ModulationViewModelTests
     }
 
     [Fact]
+    public void DraggingBandHighUpdatesStrengthAndBand()
+    {
+        ParamViewModel param = Param(0.5f, SineEdge("value", amount: 0.5f), SineSource(1f));
+
+        param.BandEdgeChangedCommand.Execute(new ParamSlider.BandEdgeChange(false, 0.8));
+
+        Assert.Equal(0.3, param.IncomingRoutes[0].Amount, 3);
+        Assert.Equal(0.0, param.IncomingRoutes[0].Offset, 3);
+        param.Tick(0.25, 120, null);
+        Assert.Equal(0.8, param.BandHi, 3);
+    }
+
+    [Fact]
+    public void DraggingBandLowOnBipolarKeepsCentre()
+    {
+        ParamViewModel param = Param(0.5f, SineEdge("value", amount: 0.5f), SineSource(1f));
+        param.IncomingRoutes[0].Bipolar = true;
+        param.Tick(0.25, 120, null);
+
+        param.BandEdgeChangedCommand.Execute(new ParamSlider.BandEdgeChange(true, 0.25));
+
+        Assert.Equal(0.5, param.IncomingRoutes[0].Amount, 3);
+        Assert.Equal(0f, param.IncomingRoutes[0].Offset, 3);
+    }
+
+    [Fact]
+    public void DraggingBandEdgeEditsOnlyTheSelectedRoute()
+    {
+        ParamViewModel param = Param(0.5f,
+            SineEdge("value", amount: 0.5f), SineSource(1f),
+            TelemetryEdge("envelope", amount: 0.5f), AudioSource());
+        param.IncomingRoutes[1].IsSelected = true;
+
+        param.BandEdgeChangedCommand.Execute(new ParamSlider.BandEdgeChange(false, 0.8));
+
+        Assert.Equal(0.5, param.IncomingRoutes[0].Amount, 3);
+        Assert.Equal(0.3, param.IncomingRoutes[1].Amount, 3);
+    }
+
+    [Fact]
     public void WindowHandlesNeverCross()
     {
         ParamViewModel param = Param(0.5f, SineEdge("value", amount: 0.5f), SineSource(rateHz: 1f));
