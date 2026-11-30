@@ -7,6 +7,7 @@
         Height="900"
         MinWidth="1200"
         MinHeight="700"
+        WindowStartupLocation="CenterScreen"
         ClosingBehavior="OwnerWindowOnly"
         Background="#0A0A0A">
   <ui:Shell x:Name="ShellRoot" />
