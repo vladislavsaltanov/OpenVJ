@@ -37,6 +37,7 @@ public sealed partial class MfH264SinkWriter : IDisposable
     private readonly int _bitrate;
     private readonly long _frameDurationHns;
     private readonly AudioTrackOptions? _audio;
+    private readonly bool _forceAudioInputTypeFailure;
 
     private IMFSinkWriter? _writer;
     private uint _streamIndex;
@@ -52,6 +53,16 @@ public sealed partial class MfH264SinkWriter : IDisposable
     /// <param name="audio">Adds an AAC track fed with interleaved PCM in this format; null records video only.</param>
     public MfH264SinkWriter(string path, int width, int height, int fps = 60, int bitrate = 12_000_000,
         AudioTrackOptions? audio = null)
+        : this(path, width, height, fps, bitrate, audio, forceAudioInputTypeFailure: false)
+    {
+    }
+
+    /// <param name="forceAudioInputTypeFailure">
+    /// Test seam: rejects the audio input type once the stream was added, which is the missing-AAC-encoder path.
+    /// It verifies the video-only rebuild; production always passes false.
+    /// </param>
+    internal MfH264SinkWriter(string path, int width, int height, int fps, int bitrate,
+        AudioTrackOptions? audio, bool forceAudioInputTypeFailure)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(width);
@@ -68,6 +79,7 @@ public sealed partial class MfH264SinkWriter : IDisposable
         _bitrate = bitrate;
         _frameDurationHns = TimestampHns(1, fps);
         _audio = audio;
+        _forceAudioInputTypeFailure = forceAudioInputTypeFailure;
     }
 
     /// <summary>[Query] Samples the SinkWriter accepted; a dropped frame never increments it.</summary>
@@ -123,20 +135,7 @@ public sealed partial class MfH264SinkWriter : IDisposable
             PInvoke.MFStartup(MfVersion, 0);
             mediaFoundationStarted = true;
 
-            // No MF_SINK_WRITER_D3D_MANAGER and no MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS: with a device attached
-            // Media Foundation picks a GPU encoder that never drains the software samples this writer feeds it —
-            // WriteSample succeeds, nothing reaches the muxer and Finalize blocks forever (measured). The plain
-            // software chain writes the file. Hardware encode needs a D3D surface path that this device accepts first.
-            //
-            // Throttling stays ON: disabling it lets the writer accept samples faster than the encoder drains them and
-            // the muxer then drops most of the file (measured: 174 of 240 frames kept). Back-pressure is what makes the
-            // offline pass write every frame it renders.
-            PInvoke.MFCreateSinkWriterFromURL(_path, null, null, out IMFSinkWriter created);
-            writer = created;
-            if (writer is null)
-                throw new COMException($"Media Foundation could not open '{_path}' for H.264 encoding.");
-
-            ConfigureStreams(writer);
+            writer = CreateConfiguredWriter();
             writer.BeginWriting();
 
             _writer = writer;
@@ -155,6 +154,60 @@ public sealed partial class MfH264SinkWriter : IDisposable
                 else
                     PInvoke.MFShutdown();
             }
+        }
+    }
+
+    // [Command] Opens the SinkWriter and configures the video stream. A rejected audio configuration leaves the
+    // stream registered with no input type, and BeginWriting rejects that writer, so this rebuilds it video-only
+    // over the same path (the URL factory opens the file delete-if-exist).
+    private IMFSinkWriter CreateConfiguredWriter()
+    {
+        IMFSinkWriter? writer = null;
+        try
+        {
+            // No MF_SINK_WRITER_D3D_MANAGER and no MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS: with a device attached
+            // Media Foundation picks a GPU encoder that never drains the software samples this writer feeds it —
+            // WriteSample succeeds, nothing reaches the muxer and Finalize blocks forever (measured). The plain
+            // software chain writes the file. Hardware encode needs a D3D surface path that this device accepts first.
+            //
+            // Throttling stays ON: disabling it lets the writer accept samples faster than the encoder drains them and
+            // the muxer then drops most of the file (measured: 174 of 240 frames kept). Back-pressure is what makes the
+            // offline pass write every frame it renders.
+            PInvoke.MFCreateSinkWriterFromURL(_path, null, null, out writer);
+            if (writer is null)
+                throw new COMException($"Media Foundation could not open '{_path}' for H.264 encoding.");
+
+            ConfigureVideoStreams(writer);
+
+            if (_audio is { } audio)
+            {
+                try
+                {
+                    ConfigureAudioStreams(writer, audio);
+                }
+                catch (Exception failure)
+                {
+                    // Degrade, never fail (invariant 8): a missing AAC encoder or converter leaves the take video only.
+                    AudioConfigurationFailure = $"{failure.GetType().Name}: {failure.Message}";
+                    _audioStreamIndex = null;
+                    Trace.WriteLine($"[encode] AAC track unavailable, rebuilding video only: {AudioConfigurationFailure}");
+
+                    ReleaseCom(writer);
+                    writer = null;
+                    PInvoke.MFCreateSinkWriterFromURL(_path, null, null, out writer);
+                    if (writer is null)
+                        throw new COMException($"Media Foundation could not reopen '{_path}' for H.264 encoding.");
+                    ConfigureVideoStreams(writer);
+                }
+            }
+
+            IMFSinkWriter configured = writer;
+            writer = null; // ownership moves to the caller
+            return configured;
+        }
+        finally
+        {
+            ReleaseCom(writer);
         }
     }
 
@@ -215,11 +268,11 @@ public sealed partial class MfH264SinkWriter : IDisposable
     /// </summary>
     public void WriteAudio(ReadOnlySpan<byte> pcm, long timestampHns)
     {
-        if (pcm.IsEmpty)
-            return;
+        if (pcm.IsEmpty || _audio is not { } audio)
+            return; // a video-only take drops audio silently: the caller asked for no track
 
         IMFSinkWriter? writer = _writer;
-        if (writer is null || _audioStreamIndex is not { } audioStream || _audio is not { } audio)
+        if (writer is null || _audioStreamIndex is not { } audioStream)
         {
             long failed = Interlocked.Increment(ref _audioWriteFailures);
             Trace.WriteLine($"[encode] audio chunk {failed} dropped: no AAC stream is open.");
@@ -334,7 +387,7 @@ public sealed partial class MfH264SinkWriter : IDisposable
 
     // [Command] Output type describes the file, input type describes the textures handed over. The SinkWriter
     // negotiates the conversion between them itself (that is what the hardware-transform flag enables).
-    private unsafe void ConfigureStreams(IMFSinkWriter writer)
+    private unsafe void ConfigureVideoStreams(IMFSinkWriter writer)
     {
         PInvoke.MFCreateMediaType(out IMFMediaType outputType);
         try
@@ -364,21 +417,6 @@ public sealed partial class MfH264SinkWriter : IDisposable
         {
             ReleaseCom(inputType);
         }
-
-        if (_audio is not { } audio)
-            return;
-
-        try
-        {
-            ConfigureAudioStreams(writer, audio);
-        }
-        catch (Exception failure)
-        {
-            // Degrade, never fail (invariant 8): a missing AAC encoder or converter leaves the take video only.
-            AudioConfigurationFailure = $"{failure.GetType().Name}: {failure.Message}";
-            _audioStreamIndex = null;
-            Trace.WriteLine($"[encode] AAC track unavailable, recording video only: {AudioConfigurationFailure}");
-        }
     }
 
     // [Command] Output type describes the stored AAC-LC track, input type the PCM the render loop hands over; the
@@ -405,6 +443,10 @@ public sealed partial class MfH264SinkWriter : IDisposable
 
             writer.AddStream(outputType, out uint audioStream);
             _audioStreamIndex = audioStream;
+
+            // Test seam: AddStream already registered this track, the state the failing encoder is rejected from.
+            if (_forceAudioInputTypeFailure)
+                throw new InvalidOperationException("forced audio input-type failure (test seam)");
         }
         finally
         {

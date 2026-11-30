@@ -82,9 +82,11 @@ public sealed class SinkWriterAudioTests
             writer = new MfH264SinkWriter(path, Width, Height, Fps);
             writer.Start();
             WriteVideo(writer);
+            writer.WriteAudio(new byte[AudioChunkBytes], 0); // a video-only take ignores PCM silently
             writer.Stop();
 
             Assert.Equal(0, writer.AudioSamplesWritten);
+            Assert.Equal(0, writer.AudioWriteFailures);
             Assert.Null(writer.FinalizeFailure);
 
             (bool HasVideo, bool HasAudio, double VideoSeconds, double AudioSeconds) probe = MfMp4Probe.Probe(path);
@@ -93,6 +95,43 @@ public sealed class SinkWriterAudioTests
 
             Assert.True(probe.HasVideo, "the MP4 carries no video stream");
             Assert.False(probe.HasAudio, "a video-only take wrote an audio stream");
+        }
+        finally
+        {
+            writer?.Dispose();
+            if (File.Exists(path))
+                File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void SinkWriter_AudioInputTypeRejected_DegradesToVideoOnly()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        string path = TempPath("openvj-sink-degrade-");
+        MfH264SinkWriter? writer = null;
+        try
+        {
+            writer = new MfH264SinkWriter(path, Width, Height, Fps, 12_000_000, AudioTrackOptions.Default,
+                forceAudioInputTypeFailure: true);
+            writer.Start(); // the rejected audio stream must rebuild the writer, never fail the take
+            WriteVideo(writer);
+            writer.Stop();
+
+            Assert.NotNull(writer.AudioConfigurationFailure);
+            Assert.Equal(Frames, writer.FramesWritten);
+            Assert.Equal(0, writer.WriteFailures);
+            Assert.Null(writer.FinalizeFailure);
+            Assert.Equal(0, writer.AudioSamplesWritten);
+
+            (bool HasVideo, bool HasAudio, double VideoSeconds, double AudioSeconds) probe = MfMp4Probe.Probe(path);
+            _output.WriteLine(
+                $"[audio] degrade probe: video={probe.HasVideo} {probe.VideoSeconds:F4}s, audio={probe.HasAudio} {probe.AudioSeconds:F4}s");
+
+            Assert.True(probe.HasVideo, "the rebuilt MP4 carries no video stream");
+            Assert.False(probe.HasAudio, "the degraded take kept an audio stream");
         }
         finally
         {

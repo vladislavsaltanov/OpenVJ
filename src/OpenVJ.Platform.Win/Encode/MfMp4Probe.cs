@@ -15,9 +15,6 @@ internal static class MfMp4Probe
 {
     private const uint MfVersion = 0x00020070; // MF_VERSION: SDK 2, API 0x70 (mfapi.h)
 
-    // MF_SOURCE_READER_FIRST_VIDEO_STREAM (mfreadwrite.h). The audio selector comes from the projected enum.
-    private const uint FirstVideoStream = 0xFFFFFFFC;
-
     internal static (bool HasVideo, bool HasAudio, double VideoSeconds, double AudioSeconds) Probe(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
@@ -37,7 +34,8 @@ internal static class MfMp4Probe
 
             // One reader per stream: draining the whole source once would advance the media source to EOS and starve
             // the second stream's read.
-            double videoSeconds = ProbeStream(path, FirstVideoStream, out bool hasVideo);
+            double videoSeconds = ProbeStream(
+                path, unchecked((uint)MF_SOURCE_READER_CONSTANTS.MF_SOURCE_READER_FIRST_VIDEO_STREAM), out bool hasVideo);
             double audioSeconds = ProbeStream(
                 path, unchecked((uint)MF_SOURCE_READER_CONSTANTS.MF_SOURCE_READER_FIRST_AUDIO_STREAM), out bool hasAudio);
             return (hasVideo, hasAudio, videoSeconds, audioSeconds);
