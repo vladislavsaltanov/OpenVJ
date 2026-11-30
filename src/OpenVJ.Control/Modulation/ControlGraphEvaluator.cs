@@ -245,7 +245,7 @@ public sealed class ControlGraphEvaluator
             // Bypassing processors passes input 0 through (silencing extra outputs); bypassing sources mutes them.
             if (step.Op is ControlNodeOp.Math or ControlNodeOp.Mix
                 or ControlNodeOp.MathAdd or ControlNodeOp.MathSub or ControlNodeOp.MathMul or ControlNodeOp.MathDiv
-                or ControlNodeOp.Smooth or ControlNodeOp.Gate or ControlNodeOp.Switch)
+                or ControlNodeOp.Smooth or ControlNodeOp.Gate or ControlNodeOp.Switch or ControlNodeOp.Combine)
             {
                 bool hasIn0 = TryReadInput(plan, ref step, 0, out float passthrough);
                 SetOutput(plan, ref step, 0, hasIn0 ? passthrough : 0f, hasIn0);
@@ -303,6 +303,9 @@ public sealed class ControlGraphEvaluator
                 break;
             case ControlNodeOp.Switch:
                 EvalSwitch(plan, ref step);
+                break;
+            case ControlNodeOp.Combine:
+                EvalCombine(plan, ref step, dt);
                 break;
         }
     }
@@ -772,6 +775,81 @@ public sealed class ControlGraphEvaluator
         SetOutput(plan, ref step, 0, valid ? chosen : 0f, valid);
     }
 
+    private static void EvalCombine(CompiledControlPlan plan, ref StepState step, float dt)
+    {
+        int op = Math.Clamp((int)MathF.Round(step.EvalParamBuffer[0].X), 0, 5);
+        float sum = 0f;
+        float product = 1f;
+        float minVal = float.MaxValue;
+        float maxVal = float.MinValue;
+        float sub = 0f;
+        int count = 0;
+
+        for (int i = 0; i < 4; i++)
+        {
+            if (!TryReadInput(plan, ref step, i, out float raw))
+                continue;
+
+            float weighted = raw * step.EvalParamBuffer[1 + i].X;
+            sum += weighted;
+            product *= weighted;
+            if (weighted < minVal)
+                minVal = weighted;
+            if (weighted > maxVal)
+                maxVal = weighted;
+            sub = count == 0 ? weighted : sub - weighted;
+            count++;
+        }
+
+        if (count == 0)
+        {
+            step.HasAccumulator = false;
+            step.StateA = 0f;
+            SetOutput(plan, ref step, 0, 0f, false);
+            SetOutput(plan, ref step, 1, 0f, false);
+            return;
+        }
+
+        float combined = op switch
+        {
+            1 => sum / count,
+            2 => product,
+            3 => minVal,
+            4 => maxVal,
+            5 => sub,
+            _ => sum,
+        };
+        float target = combined + step.EvalParamBuffer[5].X; // bias
+        if (!float.IsFinite(target))
+            target = 0f;
+
+        float smoothSec = Math.Max(0f, step.EvalParamBuffer[6].X) * 0.001f;
+        if (!step.HasAccumulator || smoothSec <= 0.0005f)
+        {
+            step.HasAccumulator = true;
+            step.StateA = target;
+        }
+        else
+        {
+            float alpha = 1f - MathF.Exp(-dt / smoothSec);
+            step.StateA += (target - step.StateA) * alpha;
+        }
+
+        float result = step.StateA;
+        if (step.EvalParamBuffer[10].X >= 0.5f) // invert
+            result = 1f - result;
+        if (step.EvalParamBuffer[7].X >= 0.5f) // clamp
+        {
+            float lo = MathF.Min(step.EvalParamBuffer[8].X, step.EvalParamBuffer[9].X);
+            float hi = MathF.Max(step.EvalParamBuffer[8].X, step.EvalParamBuffer[9].X);
+            result = Math.Clamp(result, lo, hi);
+        }
+
+        float gateThreshold = step.EvalParamBuffer[11].X;
+        SetOutput(plan, ref step, 0, result, true);
+        SetOutput(plan, ref step, 1, result >= gateThreshold ? 1f : 0f, true);
+    }
+
     private static bool TryReadInput(CompiledControlPlan plan, ref StepState step, int inputIndex, out float value)
     {
         if ((uint)inputIndex >= (uint)step.InputSlots.Length)
@@ -896,6 +974,7 @@ public sealed class ControlGraphEvaluator
         Smooth,
         Gate,
         Switch,
+        Combine,
     }
 
     private readonly record struct ControlInputScale(
@@ -1231,6 +1310,7 @@ public sealed class ControlGraphEvaluator
             ControlNodeCatalog.SmoothId => ControlNodeOp.Smooth,
             ControlNodeCatalog.GateId => ControlNodeOp.Gate,
             ControlNodeCatalog.SwitchId => ControlNodeOp.Switch,
+            ControlNodeCatalog.CombineId => ControlNodeOp.Combine,
             _ => ControlNodeOp.Sine,
         };
 

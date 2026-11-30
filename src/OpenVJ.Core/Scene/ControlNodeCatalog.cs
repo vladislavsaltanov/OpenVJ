@@ -87,6 +87,7 @@ public static class ControlNodeCatalog
     public const string SmoothId = "ctrl.smooth";
     public const string GateId = "ctrl.gate";
     public const string SwitchId = "ctrl.switch";
+    public const string CombineId = "ctrl.combine";
 
     private static readonly ControlNodeDescriptor[] AllDescriptors = BuildCatalog();
     private static readonly Dictionary<string, ControlNodeDescriptor> ById = BuildLookup(AllDescriptors);
@@ -489,6 +490,42 @@ public static class ControlNodeCatalog
                 enumLabels: new Dictionary<string, string[]>(StringComparer.Ordinal)
                 {
                     ["mode"] = ["Gate (>=0.5 -> B)", "Toggle (триггер)"],
+                }),
+
+            new ControlNodeDescriptor(
+                CombineId,
+                "Комбайн сигналов",
+                NodeKind.ControlProcessor,
+                inputs:
+                [
+                    new ControlPortDescriptor("in0", "Вход 1", PortKind.Scalar),
+                    new ControlPortDescriptor("in1", "Вход 2", PortKind.Scalar),
+                    new ControlPortDescriptor("in2", "Вход 3", PortKind.Scalar),
+                    new ControlPortDescriptor("in3", "Вход 4", PortKind.Scalar),
+                ],
+                outputs:
+                [
+                    new ControlPortDescriptor("out", "Выход", PortKind.Scalar),
+                    new ControlPortDescriptor("gate", "Gate", PortKind.Trigger),
+                ],
+                parameters:
+                [
+                    new EffectParam("op", ParamType.Enum, "Операция", 0, 0f, 5f, 1f),
+                    new EffectParam("gain0", ParamType.Float, "Множ. 1", 1f, -2f, 2f, 0.05f),
+                    new EffectParam("gain1", ParamType.Float, "Множ. 2", 1f, -2f, 2f, 0.05f),
+                    new EffectParam("gain2", ParamType.Float, "Множ. 3", 1f, -2f, 2f, 0.05f),
+                    new EffectParam("gain3", ParamType.Float, "Множ. 4", 1f, -2f, 2f, 0.05f),
+                    new EffectParam("bias", ParamType.Float, "Сдвиг", 0f, -2f, 2f, 0.01f),
+                    new EffectParam("smoothMs", ParamType.Float, "Сглаживание (мс)", 0f, 0f, 1000f, 5f),
+                    new EffectParam("clamp", ParamType.Toggle, "Ограничить", false),
+                    new EffectParam("outMin", ParamType.Float, "Мин", 0f, -4f, 4f, 0.05f),
+                    new EffectParam("outMax", ParamType.Float, "Макс", 1f, -4f, 4f, 0.05f),
+                    new EffectParam("invert", ParamType.Toggle, "Инверсия", false),
+                    new EffectParam("gateThreshold", ParamType.Float, "Порог Gate", 0.5f, 0f, 1f, 0.01f),
+                ],
+                enumLabels: new Dictionary<string, string[]>(StringComparer.Ordinal)
+                {
+                    ["op"] = ["Sum", "Average", "Multiply", "Min", "Max", "Subtract (1-2)"],
                 }),
         ];
     }

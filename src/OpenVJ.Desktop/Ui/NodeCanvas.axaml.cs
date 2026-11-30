@@ -41,24 +41,52 @@ public sealed partial class NodeCanvas : UserControl
 
     private Panel? _viewport;
     private Grid? _surface;
+    private Grid? _quickSearchOverlay;
+    private Border? _quickSearchCard;
+    private TextBox? _quickSearchBox;
+    private ListBox? _quickSearchList;
+    private TextBlock? _quickSearchEmpty;
+    private readonly NodeQuickSearchViewModel _quickSearch = new();
     private NodeCanvasViewModel? _attachedModel;
     private IPointer? _panPointer;
     private MouseButton _panButton;
     private Point _panLastScreen;
     private Point _panStartScreen;
+    private Point _lastPointerScreen;
+    private bool _hasPointerScreen;
     private bool _panning;
     private bool _panMoved;
 
     public NodeCanvas()
     {
         InitializeComponent();
+        WireQuickSearch();
         DataContextChanged += OnDataContextChanged;
         Loaded += (_, _) => TryFitInitialViewport();
         DetachedFromVisualTree += (_, _) =>
         {
             CancelPan();
+            CloseQuickSearch();
             DetachModel();
         };
+    }
+
+    private void WireQuickSearch()
+    {
+        _quickSearchOverlay = this.FindControl<Grid>("QuickSearchOverlay");
+        _quickSearchCard = this.FindControl<Border>("QuickSearchCard");
+        _quickSearchBox = this.FindControl<TextBox>("QuickSearchBox");
+        _quickSearchList = this.FindControl<ListBox>("QuickSearchList");
+        _quickSearchEmpty = this.FindControl<TextBlock>("QuickSearchEmpty");
+
+        if (_quickSearchList is not null)
+            _quickSearchList.ItemsSource = _quickSearch.Results;
+        if (_quickSearchBox is not null)
+            _quickSearchBox.TextChanged += (_, _) =>
+            {
+                _quickSearch.Query = _quickSearchBox.Text ?? string.Empty;
+                SyncQuickSearchSelection();
+            };
     }
 
     private NodeCanvasViewModel? Model => DataContext as NodeCanvasViewModel;
@@ -142,6 +170,8 @@ public sealed partial class NodeCanvas : UserControl
         if (props.IsRightButtonPressed && CardOf(e.Source) is null && !IsHudButton(e.Source) && Model is { } model)
         {
             Point screen = e.GetPosition(Viewport);
+            _lastPointerScreen = screen;
+            _hasPointerScreen = true;
             (double x, double y) = model.ScreenToScene(screen.X, screen.Y);
             if (model.HitTestEdge(x, y, Math.Max(8.0, 10.0 / model.Zoom)) is { } edge)
             {
@@ -153,7 +183,7 @@ public sealed partial class NodeCanvas : UserControl
                 return;
             }
 
-            OpenAddNodeMenu(Viewport, x, y, showAtPointer: true);
+            OpenAddNodeMenu(Viewport, x, y, showAtPointer: true, screenHint: screen);
             e.Handled = true;
             return;
         }
@@ -219,6 +249,8 @@ public sealed partial class NodeCanvas : UserControl
         }
 
         Point screen = e.GetPosition(Viewport);
+        _lastPointerScreen = screen;
+        _hasPointerScreen = true;
         (double x, double y) = model.ScreenToScene(screen.X, screen.Y);
         if (model.PendingEdge is not null)
         {
@@ -354,60 +386,278 @@ public sealed partial class NodeCanvas : UserControl
         if (Model is not { } model || sender is not Avalonia.Controls.Control anchor)
             return;
 
-        (double cx, double cy) = model.ScreenToScene(Viewport.Bounds.Width * 0.5, Viewport.Bounds.Height * 0.35);
-        OpenAddNodeMenu(anchor, cx, cy, showAtPointer: false);
+        Point screen = new(Viewport.Bounds.Width * 0.5, Viewport.Bounds.Height * 0.35);
+        (double cx, double cy) = model.ScreenToScene(screen.X, screen.Y);
+        OpenAddNodeMenu(anchor, cx, cy, showAtPointer: false, screenHint: screen);
     }
 
-    private void OpenAddNodeMenu(Avalonia.Controls.Control target, double sceneX, double sceneY, bool showAtPointer)
+    private void OnQuickSearchClicked(object? sender, RoutedEventArgs e)
     {
         if (Model is not { } model)
             return;
 
-        MenuItem cam1 = new() { Header = "Медиа: Камера 1" };
-        cam1.Click += (_, _) => model.AddSourceNode("src.camera.1", sceneX, sceneY);
+        Point screen = new(Math.Max(12, Viewport.Bounds.Width * 0.5 - 150), 40);
+        (double cx, double cy) = model.ScreenToScene(Viewport.Bounds.Width * 0.5, Viewport.Bounds.Height * 0.35);
+        OpenQuickSearch(cx, cy, screen);
+    }
 
-        MenuItem cam2 = new() { Header = "Медиа: Камера 2 (фон)" };
-        cam2.Click += (_, _) => model.AddSourceNode("src.camera.bg", sceneX, sceneY);
+    private void OpenAddNodeMenu(
+        Avalonia.Controls.Control target,
+        double sceneX,
+        double sceneY,
+        bool showAtPointer,
+        Point? screenHint = null)
+    {
+        if (Model is not { } model)
+            return;
 
-        MenuItem video = new() { Header = "Медиа: Видеофайл..." };
-        video.Click += async (_, _) =>
+        IReadOnlyList<NodePaletteEntry> entries = NodeQuickSearchViewModel.BuildEntries(model.Catalog);
+
+        MenuItem quickSearchItem = new() { Header = "Быстрый поиск... (Tab)" };
+        quickSearchItem.Click += (_, _) => OpenQuickSearch(sceneX, sceneY, screenHint);
+
+        MenuItem mediaMenu = new() { Header = "Медиа" };
+        MenuItem effectsMenu = new() { Header = "Эффекты" };
+        MenuItem compositeMenu = new() { Header = "Композитинг и выход" };
+        MenuItem signalsMenu = new() { Header = "Сигналы" };
+
+        Dictionary<EffectCategory, MenuItem> effectCategories = new();
+        MenuItem signalSourcesMenu = new() { Header = "Источники" };
+        MenuItem signalProcessorsMenu = new() { Header = "Обработка" };
+        MenuItem signalMathMenu = new() { Header = "Математика" };
+        List<NodePaletteEntry> legacyMath = new();
+
+        for (int i = 0; i < entries.Count; i++)
         {
-            if (model.PickVideoSourceRequested is null)
-                return;
-            string? sourceId = await model.PickVideoSourceRequested().ConfigureAwait(true);
-            if (!string.IsNullOrEmpty(sourceId))
-                model.AddSourceNode(sourceId, sceneX, sceneY);
-        };
+            NodePaletteEntry entry = entries[i];
+            switch (entry.Kind)
+            {
+                case NodePaletteKind.Source:
+                case NodePaletteKind.PickVideo:
+                    mediaMenu.Items.Add(MakeEntryItem(entry, sceneX, sceneY));
+                    break;
 
-        MenuItem merge = new() { Header = "Композитинг: Объединение (Merge)" };
-        merge.Click += (_, _) => model.AddMergeNode(sceneX, sceneY);
+                case NodePaletteKind.Merge:
+                case NodePaletteKind.Output:
+                    compositeMenu.Items.Add(MakeEntryItem(entry, sceneX, sceneY));
+                    break;
 
-        MenuItem output = new() { Header = "Выход: Output" };
-        output.Click += (_, _) => model.AddOutputNode(sceneX, sceneY);
+                case NodePaletteKind.Effect when entry.EffectCategory is { } category:
+                    if (!effectCategories.TryGetValue(category, out MenuItem? catMenu))
+                    {
+                        catMenu = new MenuItem { Header = NodeQuickSearchViewModel.CategoryLabel(category) };
+                        effectCategories[category] = catMenu;
+                        effectsMenu.Items.Add(catMenu);
+                    }
+                    catMenu.Items.Add(MakeEntryItem(entry, sceneX, sceneY));
+                    break;
+
+                case NodePaletteKind.Control:
+                    switch (entry.ControlGroup)
+                    {
+                        case ControlMenuGroup.Featured:
+                            signalsMenu.Items.Add(MakeEntryItem(entry, sceneX, sceneY));
+                            break;
+                        case ControlMenuGroup.Sources:
+                            signalSourcesMenu.Items.Add(MakeEntryItem(entry, sceneX, sceneY));
+                            break;
+                        case ControlMenuGroup.Processors:
+                            signalProcessorsMenu.Items.Add(MakeEntryItem(entry, sceneX, sceneY));
+                            break;
+                        case ControlMenuGroup.Math:
+                            signalMathMenu.Items.Add(MakeEntryItem(entry, sceneX, sceneY));
+                            break;
+                        case ControlMenuGroup.MathLegacy:
+                            legacyMath.Add(entry);
+                            break;
+                    }
+                    break;
+            }
+        }
+
+        if (legacyMath.Count > 0)
+        {
+            signalMathMenu.Items.Add(new Separator());
+            for (int i = 0; i < legacyMath.Count; i++)
+                signalMathMenu.Items.Add(MakeEntryItem(legacyMath[i], sceneX, sceneY));
+        }
+
+        if (signalsMenu.Items.Count > 0)
+            signalsMenu.Items.Add(new Separator());
+        signalsMenu.Items.Add(signalSourcesMenu);
+        signalsMenu.Items.Add(signalProcessorsMenu);
+        signalsMenu.Items.Add(signalMathMenu);
 
         MenuFlyout flyout = new()
         {
             Items =
             {
-                cam1,
-                cam2,
-                video,
+                quickSearchItem,
                 new Separator(),
-                merge,
-                output,
-                new Separator(),
+                mediaMenu,
+                effectsMenu,
+                compositeMenu,
+                signalsMenu,
             },
         };
 
-        for (int i = 0; i < ControlNodeCatalog.All.Count; i++)
+        flyout.ShowAt(target, showAtPointer);
+    }
+
+    private MenuItem MakeEntryItem(NodePaletteEntry entry, double sceneX, double sceneY)
+    {
+        MenuItem item = new() { Header = entry.Title };
+        item.Click += (_, _) => ExecutePaletteEntry(entry, sceneX, sceneY);
+        return item;
+    }
+
+    private void OpenQuickSearch(double sceneX, double sceneY, Point? screenHint)
+    {
+        if (Model is not { } model || _quickSearchOverlay is null || _quickSearchCard is null || _quickSearchBox is null)
+            return;
+
+        _quickSearch.Open(model.Catalog, sceneX, sceneY);
+
+        double maxX = Math.Max(8, Viewport.Bounds.Width - 308);
+        double maxY = Math.Max(8, Viewport.Bounds.Height - 320);
+        Point pos = screenHint ?? new Point(Viewport.Bounds.Width * 0.5 - 150, Viewport.Bounds.Height * 0.25);
+        double x = Math.Clamp(pos.X, 8, maxX);
+        double y = Math.Clamp(pos.Y, 8, maxY);
+        _quickSearchCard.Margin = new Thickness(x, y, 0, 0);
+
+        _quickSearchBox.Text = string.Empty;
+        _quickSearchOverlay.IsVisible = true;
+        SyncQuickSearchSelection();
+
+        Avalonia.Threading.Dispatcher.UIThread.Post(
+            () => _quickSearchBox.Focus(),
+            Avalonia.Threading.DispatcherPriority.Input);
+    }
+
+    private void CloseQuickSearch()
+    {
+        _quickSearch.Close();
+        if (_quickSearchOverlay is not null)
+            _quickSearchOverlay.IsVisible = false;
+        Viewport.Focus();
+    }
+
+    private void SyncQuickSearchSelection()
+    {
+        if (_quickSearchList is not null)
         {
-            ControlNodeDescriptor descriptor = ControlNodeCatalog.All[i];
-            MenuItem ctrlItem = new() { Header = $"Сигнал: {descriptor.Title}" };
-            ctrlItem.Click += (_, _) => model.AddControlNode(descriptor.Id, sceneX, sceneY);
-            flyout.Items.Add(ctrlItem);
+            _quickSearchList.SelectedIndex = _quickSearch.SelectedIndex;
+            if (_quickSearch.SelectedEntry is { } selected)
+                _quickSearchList.ScrollIntoView(selected);
         }
 
-        flyout.ShowAt(target, showAtPointer);
+        if (_quickSearchEmpty is not null)
+            _quickSearchEmpty.IsVisible = _quickSearch.IsEmpty;
+    }
+
+    private void CommitQuickSearchSelection()
+    {
+        if (_quickSearch.SelectedEntry is not { } entry)
+            return;
+
+        double x = _quickSearch.TargetSceneX;
+        double y = _quickSearch.TargetSceneY;
+        CloseQuickSearch();
+        ExecutePaletteEntry(entry, x, y);
+    }
+
+    private async void ExecutePaletteEntry(NodePaletteEntry entry, double sceneX, double sceneY)
+    {
+        if (Model is not { } model)
+            return;
+
+        switch (entry.Kind)
+        {
+            case NodePaletteKind.Source:
+                model.AddSourceNode(entry.Id, sceneX, sceneY);
+                break;
+
+            case NodePaletteKind.PickVideo:
+                if (model.PickVideoSourceRequested is null)
+                    return;
+                string? sourceId = await model.PickVideoSourceRequested().ConfigureAwait(true);
+                if (!string.IsNullOrEmpty(sourceId))
+                    model.AddSourceNode(sourceId, sceneX, sceneY);
+                break;
+
+            case NodePaletteKind.Merge:
+                model.AddMergeNode(sceneX, sceneY);
+                break;
+
+            case NodePaletteKind.Output:
+                model.AddOutputNode(sceneX, sceneY);
+                break;
+
+            case NodePaletteKind.Control:
+                model.AddControlNode(entry.Id, sceneX, sceneY);
+                break;
+
+            case NodePaletteKind.Effect:
+                if (model.EffectById(entry.Id) is { } effect)
+                    model.DropPaletteEffect(effect, sceneX, sceneY, overCard: true);
+                break;
+        }
+    }
+
+    private void OnQuickSearchBackdropPressed(object? sender, PointerPressedEventArgs e)
+    {
+        CloseQuickSearch();
+        e.Handled = true;
+    }
+
+    private void OnQuickSearchCardPressed(object? sender, PointerPressedEventArgs e)
+        => e.Handled = true;
+
+    private void OnQuickSearchKeyDown(object? sender, KeyEventArgs e)
+    {
+        switch (e.Key)
+        {
+            case Key.Down:
+                _quickSearch.MoveSelection(1);
+                SyncQuickSearchSelection();
+                e.Handled = true;
+                break;
+
+            case Key.Up:
+                _quickSearch.MoveSelection(-1);
+                SyncQuickSearchSelection();
+                e.Handled = true;
+                break;
+
+            case Key.Enter:
+                CommitQuickSearchSelection();
+                e.Handled = true;
+                break;
+
+            case Key.Escape:
+                CloseQuickSearch();
+                e.Handled = true;
+                break;
+        }
+    }
+
+    private void OnQuickSearchListReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (e.InitialPressMouseButton != MouseButton.Left)
+            return;
+
+        Visual? visual = e.Source as Visual;
+        while (visual is not null && !ReferenceEquals(visual, _quickSearchList))
+        {
+            if (visual is ListBoxItem item && item.DataContext is NodePaletteEntry entry)
+            {
+                _quickSearch.SelectedIndex = _quickSearch.Results.IndexOf(entry);
+                CommitQuickSearchSelection();
+                e.Handled = true;
+                return;
+            }
+            visual = visual.GetVisualParent();
+        }
     }
 
     private void OnFitClicked(object? sender, RoutedEventArgs e)
@@ -424,11 +674,32 @@ public sealed partial class NodeCanvas : UserControl
     private void OnResetZoomClicked(object? sender, RoutedEventArgs e)
         => Model?.ZoomAt(1.0, Viewport.Bounds.Width / 2.0, Viewport.Bounds.Height / 2.0);
 
-    /// <summary>[Command] H frames all nodes; Delete cuts selected card; Escape cancels cable or selection.</summary>
+    /// <summary>[Command] Tab opens quick search; H frames all nodes; Delete cuts selected card; Escape cancels cable or selection.</summary>
     private void OnKeyDown(object? sender, KeyEventArgs e)
     {
         if (Model is not { } model)
             return;
+
+        if (_quickSearch.IsOpen)
+        {
+            if (e.Key == Key.Escape)
+            {
+                CloseQuickSearch();
+                e.Handled = true;
+            }
+            return;
+        }
+
+        if (e.Key == Key.Tab)
+        {
+            Point screen = _hasPointerScreen
+                ? _lastPointerScreen
+                : new Point(Viewport.Bounds.Width * 0.5, Viewport.Bounds.Height * 0.35);
+            (double sx, double sy) = model.ScreenToScene(screen.X, screen.Y);
+            OpenQuickSearch(sx, sy, screen);
+            e.Handled = true;
+            return;
+        }
 
         if (e.Key == Key.H)
         {
@@ -467,6 +738,8 @@ public sealed partial class NodeCanvas : UserControl
         }
 
         Point screen = e.GetPosition(Viewport);
+        _lastPointerScreen = screen;
+        _hasPointerScreen = true;
         (double x, double y) = model.ScreenToScene(screen.X, screen.Y);
         model.UpdatePaletteDrag(x, y, CardOf(e.Source) is not null);
     }
@@ -495,6 +768,8 @@ public sealed partial class NodeCanvas : UserControl
         }
 
         Point screen = e.GetPosition(Viewport);
+        _lastPointerScreen = screen;
+        _hasPointerScreen = true;
         (double x, double y) = model.ScreenToScene(screen.X, screen.Y);
         model.DropPaletteEffect(effect, x, y, CardOf(e.Source) is not null);
         model.EndPaletteDrag();

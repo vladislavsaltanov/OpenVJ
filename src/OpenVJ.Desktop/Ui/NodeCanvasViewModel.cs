@@ -149,6 +149,9 @@ public sealed class NodeCanvasViewModel : ObservableObject
     /// <summary>True once the user manually panned or zoomed, preventing unexpected auto-recenter.</summary>
     public bool HasCustomViewport => _hasUserViewport;
 
+    /// <summary>Catalog effects registered with the canvas.</summary>
+    public IReadOnlyList<IEffect> Catalog => _catalog;
+
     /// <summary>[Command] Takes the catalog the session registered, so gears appear once the effects are known.</summary>
     public void SetCatalog(IReadOnlyList<IEffect> effects)
     {

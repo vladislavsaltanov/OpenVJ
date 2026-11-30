@@ -73,6 +73,7 @@ public sealed class ControlNodeCatalogTests
     [InlineData(ControlNodeCatalog.SmoothId, NodeKind.ControlProcessor, 1, 1)]
     [InlineData(ControlNodeCatalog.GateId, NodeKind.ControlProcessor, 1, 2)]
     [InlineData(ControlNodeCatalog.SwitchId, NodeKind.ControlProcessor, 3, 1)]
+    [InlineData(ControlNodeCatalog.CombineId, NodeKind.ControlProcessor, 4, 2)]
     public void Stage2ControlNodes_ExposeExpectedKindAndPortCounts(
         string id, NodeKind kind, int inputs, int outputs)
     {

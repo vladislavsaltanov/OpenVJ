@@ -759,4 +759,85 @@ public sealed class ControlGraphEvaluatorTests
         }
         return SceneGraph.Create(nodes, graph.Edges.ToArray(), graph.ControlEdges.ToArray());
     }
+
+    [Fact]
+    public void CombineNode_CombinesWeightedInputsWithBiasSmoothInvertClampAndGate()
+    {
+        FakeTimeProvider time = new();
+        using TransportClock clock = new(time);
+        SceneGraph graph = SceneGraph.Create(
+            [
+                new SceneNode("c_1", NodeKind.ControlSource, ControlNodeCatalog.ValueId, true,
+                    new Dictionary<string, ParamValue> { ["value"] = 0.6f }),
+                new SceneNode("c_2", NodeKind.ControlSource, ControlNodeCatalog.ValueId, true,
+                    new Dictionary<string, ParamValue> { ["value"] = 0.4f }),
+                new SceneNode("c_comb", NodeKind.ControlProcessor, ControlNodeCatalog.CombineId, true,
+                    new Dictionary<string, ParamValue>
+                    {
+                        ["op"] = 0f, // Sum
+                        ["gain0"] = 1f,
+                        ["gain1"] = 0.5f,
+                        ["bias"] = 0.1f, // 0.6 + 0.4*0.5 + 0.1 = 0.9
+                        ["smoothMs"] = 0f,
+                        ["clamp"] = 1f,
+                        ["outMin"] = 0f,
+                        ["outMax"] = 0.8f, // clamped to 0.8
+                        ["invert"] = 0f,
+                        ["gateThreshold"] = 0.75f,
+                    }),
+                SceneFixtures.Output("out"),
+            ],
+            [],
+            [
+                new ControlEdge("c_1", "out", "c_comb", "in0", Amount: 1f, Bipolar: false),
+                new ControlEdge("c_2", "out", "c_comb", "in1", Amount: 1f, Bipolar: false),
+            ]);
+
+        ControlGraphEvaluator evaluator = new(clock);
+        evaluator.Compile(graph, []);
+        Dictionary<string, float> ports = new();
+
+        evaluator.Evaluate(new FrameContext(1, 0.0));
+        evaluator.SnapshotPortOutputs(ports);
+        Assert.Equal(0.8f, ports["c_comb/out"], 4);
+        Assert.Equal(1f, ports["c_comb/gate"], 4);
+
+        // Invert (1 - 0.9 = 0.1), clamp off -> 0.1 < 0.75 -> gate=0.
+        SceneGraph inverted = ReplaceNode(graph, graph.Nodes[2] with
+        {
+            Params = new Dictionary<string, ParamValue>
+            {
+                ["op"] = 0f, ["gain0"] = 1f, ["gain1"] = 0.5f, ["bias"] = 0.1f,
+                ["smoothMs"] = 0f, ["clamp"] = 0f, ["invert"] = 1f, ["gateThreshold"] = 0.75f,
+            },
+        });
+        evaluator.UpdateNodeParams(inverted);
+        evaluator.Evaluate(new FrameContext(2, 0.1));
+        evaluator.SnapshotPortOutputs(ports);
+        Assert.Equal(0.1f, ports["c_comb/out"], 4);
+        Assert.Equal(0f, ports["c_comb/gate"], 4);
+
+        // Average (0.6 + 0.4) / 2 = 0.5.
+        SceneGraph averaged = ReplaceNode(graph, graph.Nodes[2] with
+        {
+            Params = new Dictionary<string, ParamValue>
+            {
+                ["op"] = 1f, ["gain0"] = 1f, ["gain1"] = 1f, ["bias"] = 0f,
+                ["smoothMs"] = 0f, ["clamp"] = 0f, ["invert"] = 0f, ["gateThreshold"] = 0.6f,
+            },
+        });
+        evaluator.UpdateNodeParams(averaged);
+        evaluator.Evaluate(new FrameContext(3, 0.2));
+        evaluator.SnapshotPortOutputs(ports);
+        Assert.Equal(0.5f, ports["c_comb/out"], 4);
+        Assert.Equal(0f, ports["c_comb/gate"], 4);
+
+        // Bypass passes in0 (0.6) directly to out and clears gate.
+        SceneGraph bypassed = ReplaceNode(averaged, averaged.Nodes[2] with { Enabled = false });
+        evaluator.UpdateNodeParams(bypassed);
+        evaluator.Evaluate(new FrameContext(4, 0.3));
+        evaluator.SnapshotPortOutputs(ports);
+        Assert.Equal(0.6f, ports["c_comb/out"], 4);
+        Assert.False(ports.ContainsKey("c_comb/gate"));
+    }
 }
