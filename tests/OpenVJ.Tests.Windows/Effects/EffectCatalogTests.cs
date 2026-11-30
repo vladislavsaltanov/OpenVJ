@@ -202,13 +202,15 @@ internal sealed class CatalogRenderContext : IRenderContext
 
     public List<CatalogDrawCall> Passes { get; } = [];
 
+    public List<CatalogDrawCall> HistoryPasses { get; } = [];
+
     public int ShaderDraws { get; private set; }
 
     public int Blits { get; private set; }
 
     public int TempRentals { get; private set; }
 
-    public int DrawCalls => Passes.Count + ShaderDraws + Blits;
+    public int DrawCalls => Passes.Count + HistoryPasses.Count + ShaderDraws + Blits;
 
     public GpuTextureRef GetHistoryFrame(int framesAgo) => framesAgo == 1 ? HistoryTexture : default;
 
@@ -230,6 +232,10 @@ internal sealed class CatalogRenderContext : IRenderContext
     public void DrawPass2(ICompiledShader shader, GpuTextureRef source, GpuTextureRef history,
         GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock)
         => Passes.Add(new CatalogDrawCall(shader, source, history, destination, uniformBlock.ToArray()));
+
+    public void DrawPassHistory(ICompiledShader shader, GpuTextureRef source,
+        ReadOnlySpan<GpuTextureRef> history, GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock)
+        => HistoryPasses.Add(new CatalogDrawCall(shader, source, history[0], destination, uniformBlock.ToArray()));
 
     public void Clear(GpuTextureRef target)
     {

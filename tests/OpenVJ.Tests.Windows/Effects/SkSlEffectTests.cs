@@ -40,6 +40,48 @@ public sealed class SkSlEffectTests
         }
         """;
 
+    private const string HistoryOneSkSl = """
+        uniform shader srcTex;
+        uniform shader histTex;
+
+        half4 main(float2 p) {
+            return (srcTex.eval(p) + histTex.eval(p)) * 0.5;
+        }
+        """;
+
+    private const string HistoryEightSkSl = """
+        uniform shader srcTex;
+        uniform shader histTex;
+        uniform shader histTex2;
+        uniform shader histTex3;
+        uniform shader histTex4;
+        uniform shader histTex5;
+        uniform shader histTex6;
+        uniform shader histTex7;
+        uniform shader histTex8;
+
+        half4 main(float2 p) {
+            half4 c = srcTex.eval(p) + histTex.eval(p) + histTex2.eval(p) + histTex3.eval(p)
+                + histTex4.eval(p) + histTex5.eval(p) + histTex6.eval(p) + histTex7.eval(p) + histTex8.eval(p);
+            return c * (1.0 / 9.0);
+        }
+        """;
+
+    private const string HistoryMissingChildSkSl = """
+        uniform shader srcTex;
+        uniform shader histTex;
+        uniform shader histTex2;
+        uniform shader histTex3;
+        uniform shader histTex4;
+        uniform shader histTex5;
+        uniform shader histTex6;
+        uniform shader histTex7;
+
+        half4 main(float2 p) {
+            return srcTex.eval(p) + histTex7.eval(p);
+        }
+        """;
+
     [Fact]
     public void Layout_DerivesOffsetsInDeclarationOrder()
     {
@@ -76,6 +118,74 @@ public sealed class SkSlEffectTests
         Assert.Equal(0.25f, Read(block, 0));
         Assert.Equal(-0.5f, Read(block, 4));
         Assert.Equal(0.75f, Read(block, 8));
+    }
+
+    [Fact]
+    public void WithHistory_RequiresEveryChildUpToTheDeclaredDepth()
+    {
+        SkSlEffect effect = new SkSlEffect("test.history.missing", "History Missing", EffectCategory.Feedback,
+            HistoryMissingChildSkSl);
+
+        Assert.Throws<ArgumentException>(() => effect.WithHistory(8));
+    }
+
+    [Fact]
+    public void Process_EightFrameHistory_RequestsFramesOneThroughEightAndUsesDrawPassHistory()
+    {
+        SkSlEffect effect = new SkSlEffect("test.history.eight", "History Eight", EffectCategory.Feedback,
+            HistoryEightSkSl).WithHistory(8);
+        using IEffectInstance instance = effect.Create(new CompilingEffectHost());
+        instance.Initialize(Frame720);
+        RecordingRenderContext render = new();
+
+        instance.Process(default, render, SourceTexture, DestinationTexture);
+
+        Assert.Equal(Enumerable.Range(1, 8), render.RequestedHistoryFrames);
+        HistoryDrawCall pass = Assert.Single(render.HistoryPasses);
+        Assert.Equal(SourceTexture, pass.Source);
+        Assert.Equal(DestinationTexture, pass.Destination);
+        Assert.Equal(Enumerable.Range(1, 8).Select(frame => new GpuTextureRef(100 + frame, 1280, 720,
+            TexturePixelFormat.Rgba8)), pass.History);
+        Assert.Equal(0, render.TempRentals);
+    }
+
+    [Fact]
+    public void Process_OneFrameHistory_KeepsDrawPass2()
+    {
+        SkSlEffect effect = new SkSlEffect("test.history.one", "History One", EffectCategory.Feedback,
+            HistoryOneSkSl).WithHistory(1);
+        using IEffectInstance instance = effect.Create(new CompilingEffectHost());
+        instance.Initialize(Frame720);
+        RecordingRenderContext render = new();
+
+        instance.Process(default, render, SourceTexture, DestinationTexture);
+
+        Assert.Equal([1], render.RequestedHistoryFrames);
+        Assert.Single(render.Passes);
+        Assert.Empty(render.HistoryPasses);
+        Assert.Equal(0, render.TempRentals);
+    }
+
+    [Fact]
+    public void Process_EightFrameHistory_SteadyStateDoesNotAllocate()
+    {
+        SkSlEffect effect = new SkSlEffect("test.history.alloc", "History Alloc", EffectCategory.Feedback,
+            HistoryEightSkSl).WithHistory(8);
+        using IEffectInstance instance = effect.Create(new CompilingEffectHost());
+        instance.Initialize(Frame720);
+        CountingRenderContext render = new();
+        instance.Process(default, render, SourceTexture, DestinationTexture); // warm-up
+        int drawsBefore = render.HistoryDrawCount;
+        int requestsBefore = render.HistoryRequestCount;
+
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 100; i++)
+            instance.Process(default, render, SourceTexture, DestinationTexture);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(drawsBefore + 100, render.HistoryDrawCount);
+        Assert.Equal(requestsBefore + 800, render.HistoryRequestCount);
+        Assert.True(allocated < 512, $"100 steady multi-history frames allocated {allocated} bytes.");
     }
 
     [Fact]
@@ -204,6 +314,9 @@ public sealed class SkSlEffectTests
 internal readonly record struct DrawPassCall(
     ICompiledShader Shader, GpuTextureRef Source, GpuTextureRef Destination, byte[] Block);
 
+internal readonly record struct HistoryDrawCall(
+    ICompiledShader Shader, GpuTextureRef Source, GpuTextureRef[] History, GpuTextureRef Destination, byte[] Block);
+
 /// <summary>Host stub that really compiles through Skia and proves every pass declares the srcTex child.</summary>
 internal sealed class CompilingEffectHost : IEffectHost
 {
@@ -250,6 +363,10 @@ internal sealed class RecordingRenderContext : IRenderContext
 {
     public List<DrawPassCall> Passes { get; } = [];
 
+    public List<HistoryDrawCall> HistoryPasses { get; } = [];
+
+    public List<int> RequestedHistoryFrames { get; } = [];
+
     public int TempRentals { get; private set; }
 
     public int BlitCount { get; private set; }
@@ -260,7 +377,11 @@ internal sealed class RecordingRenderContext : IRenderContext
 
     public bool RentValidTemps { get; init; } = true;
 
-    public GpuTextureRef GetHistoryFrame(int framesAgo) => default;
+    public GpuTextureRef GetHistoryFrame(int framesAgo)
+    {
+        RequestedHistoryFrames.Add(framesAgo);
+        return new GpuTextureRef(100 + framesAgo, 1280, 720, TexturePixelFormat.Rgba8);
+    }
 
     public GpuTextureRef GetMaskTexture() => default;
 
@@ -284,6 +405,11 @@ internal sealed class RecordingRenderContext : IRenderContext
         GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock)
         => DrawPass(shader, source, destination, uniformBlock);
 
+    public void DrawPassHistory(ICompiledShader shader, GpuTextureRef source,
+        ReadOnlySpan<GpuTextureRef> history, GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock)
+        => HistoryPasses.Add(new HistoryDrawCall(shader, source, history.ToArray(), destination,
+            uniformBlock.ToArray()));
+
     public void Clear(GpuTextureRef target)
     {
     }
@@ -304,7 +430,15 @@ internal sealed class CountingRenderContext : IRenderContext
 {
     public int DrawPassCount { get; private set; }
 
-    public GpuTextureRef GetHistoryFrame(int framesAgo) => default;
+    public int HistoryDrawCount { get; private set; }
+
+    public int HistoryRequestCount { get; private set; }
+
+    public GpuTextureRef GetHistoryFrame(int framesAgo)
+    {
+        HistoryRequestCount++;
+        return default;
+    }
 
     public GpuTextureRef GetMaskTexture() => default;
 
@@ -322,6 +456,10 @@ internal sealed class CountingRenderContext : IRenderContext
     public void DrawPass2(ICompiledShader shader, GpuTextureRef source, GpuTextureRef history,
         GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock)
         => DrawPassCount++;
+
+    public void DrawPassHistory(ICompiledShader shader, GpuTextureRef source,
+        ReadOnlySpan<GpuTextureRef> history, GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock)
+        => HistoryDrawCount++;
 
     public void Blit(GpuTextureRef source, GpuTextureRef target, BlendMode blend = BlendMode.Normal)
     {

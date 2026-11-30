@@ -610,6 +610,10 @@ internal sealed class FakeRenderContext : IRenderContext
     public void DrawPass2(ICompiledShader shader, GpuTextureRef source, GpuTextureRef history,
         GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock) => PassCount++;
 
+    public void DrawPassHistory(ICompiledShader shader, GpuTextureRef source,
+        ReadOnlySpan<GpuTextureRef> history, GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock)
+        => PassCount++;
+
     public void Clear(GpuTextureRef target) => Cleared.Add(target.SlotId);
 
     public void Blit(GpuTextureRef source, GpuTextureRef target, BlendMode blend = BlendMode.Normal)

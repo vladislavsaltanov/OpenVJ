@@ -429,6 +429,11 @@ public sealed class DeckPairTests
         {
         }
 
+        public void DrawPassHistory(ICompiledShader shader, GpuTextureRef source,
+            ReadOnlySpan<GpuTextureRef> history, GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock)
+        {
+        }
+
         public void Blit(GpuTextureRef source, GpuTextureRef target, BlendMode blend = BlendMode.Normal)
         {
         }

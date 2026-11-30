@@ -13,6 +13,7 @@ public sealed class SkSlEffect : IEffect
 {
     /// <summary>Child slot every pass source declares and <c>DrawPass</c> binds.</summary>
     private const string SourceChild = "srcTex";
+    private const int MaxHistoryFrames = HistoryShaderChildren.MaxFrames;
 
     private readonly string[] _passes;
     private readonly UniformField[] _layout;
@@ -121,19 +122,24 @@ public sealed class SkSlEffect : IEffect
 
     /// <summary>
     /// [Command] Declares that this effect reads the history ring (spec §7.4 feedback pack), so the engine
-    /// keeps <paramref name="frames"/> frames alive and <c>DrawPass2</c> binds <c>histTex</c>. Call it at
-    /// declaration time, before the first <see cref="Create"/>; the instance reads it once at construction.
+    /// keeps <paramref name="frames"/> frames alive and the draw seam binds <c>histTex</c> .. <c>histTexN</c>.
+    /// Call it at declaration time, before the first <see cref="Create"/>; the instance reads it once at construction.
     /// </summary>
     public SkSlEffect WithHistory(int frames)
     {
-        if (frames is < 1 or > 16)
+        if (frames is < 1 or > MaxHistoryFrames)
             throw new ArgumentOutOfRangeException(nameof(frames), frames, "History depth must be 1..16 frames.");
         if (_passes.Length != 1)
             throw new InvalidOperationException("History is supported on single-pass effects only.");
-        if (!_passes[0].Contains(HistoryChild, StringComparison.Ordinal))
+        for (int i = 1; i <= frames; i++)
         {
-            throw new ArgumentException(
-                $"A history effect must declare and use the '{HistoryChild}' shader child: {Id}.", nameof(frames));
+            string child = HistoryChildName(i);
+            if (!_passes[0].Contains(child, StringComparison.Ordinal))
+            {
+                throw new ArgumentException(
+                    $"A {frames}-frame history effect must declare and use the '{child}' shader child: {Id}.",
+                    nameof(frames));
+            }
         }
 
         _historyFrames = frames;
@@ -142,6 +148,9 @@ public sealed class SkSlEffect : IEffect
 
     /// <summary>Child slot a feedback pass reads its previous frame through; bound by <c>DrawPass2</c>.</summary>
     public const string HistoryChild = "histTex";
+
+    /// <summary>[Query] Stable child name for a committed history frame, where 1 is the newest frame.</summary>
+    public static string HistoryChildName(int framesAgo) => HistoryShaderChildren.Name(framesAgo);
 
     /// <summary>Child slot a cutout pass reads the mask bus through; bound by every pass when declared.</summary>
     public const string MaskChild = "maskTex";
@@ -294,7 +303,16 @@ public sealed class SkSlEffect : IEffect
                 {
                     // The engine owns the ring; an unusable ref is bound as the source by the backend, so a
                     // feedback node's first frame renders its input instead of failing.
-                    render.DrawPass2(_shaders[0], src, render.GetHistoryFrame(1), dst, _block);
+                    if (_owner._historyFrames == 1)
+                    {
+                        render.DrawPass2(_shaders[0], src, render.GetHistoryFrame(1), dst, _block);
+                        return;
+                    }
+
+                    Span<GpuTextureRef> history = stackalloc GpuTextureRef[MaxHistoryFrames];
+                    for (int i = 0; i < _owner._historyFrames; i++)
+                        history[i] = render.GetHistoryFrame(i + 1);
+                    render.DrawPassHistory(_shaders[0], src, history[.._owner._historyFrames], dst, _block);
                     return;
                 }
 

@@ -124,8 +124,12 @@ public sealed class FeedbackCatalogTests
 
         instance.Process(default, render, SourceTexture, DestinationTexture);
 
-        // Feedback is a single-pass seam: the ring arrives as the histTex child, never as a temp.
-        CatalogDrawCall pass = Assert.Single(render.Passes);
+        // One-frame feedback keeps DrawPass2; deeper feedback uses the multi-child history seam.
+        CatalogDrawCall pass = ExpectedHistoryFrames[id] == 1
+            ? Assert.Single(render.Passes)
+            : Assert.Single(render.HistoryPasses);
+        if (ExpectedHistoryFrames[id] > 1)
+            Assert.Empty(render.Passes);
         Assert.Equal(SourceTexture, pass.Source);
         Assert.Equal(CatalogRenderContext.HistoryTexture, pass.History);
         Assert.Equal(DestinationTexture, pass.Destination);

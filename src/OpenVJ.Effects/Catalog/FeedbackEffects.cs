@@ -178,6 +178,13 @@ public static class FeedbackEffects
     private const string GhostSkSl = """
         uniform shader srcTex;
         uniform shader histTex;
+        uniform shader histTex2;
+        uniform shader histTex3;
+        uniform shader histTex4;
+        uniform shader histTex5;
+        uniform shader histTex6;
+        uniform shader histTex7;
+        uniform shader histTex8;
         uniform float copies;
         uniform float spread;
         uniform float opacityCurve;
@@ -213,6 +220,13 @@ public static class FeedbackEffects
     private const string SlitScanSkSl = """
         uniform shader srcTex;
         uniform shader histTex;
+        uniform shader histTex2;
+        uniform shader histTex3;
+        uniform shader histTex4;
+        uniform shader histTex5;
+        uniform shader histTex6;
+        uniform shader histTex7;
+        uniform shader histTex8;
         uniform float timeWindow;
         uniform float slices;
         uniform float uTime;

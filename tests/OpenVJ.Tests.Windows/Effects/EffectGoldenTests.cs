@@ -261,6 +261,7 @@ public sealed class EffectGoldenTests
         private readonly GpuTextureRef _history;
         private readonly GpuTextureRef _mask;
         private readonly GpuTextureRef _dest;
+        private readonly Dictionary<int, GpuTextureRef> _historyOverrides = new();
         private int _nextSlot = 1;
 
         public CpuSkiaRenderHarness(int width, int height, bool normalizedSource = false)
@@ -274,6 +275,9 @@ public sealed class EffectGoldenTests
         }
 
         public GpuTextureRef SourceTexture => _source;
+
+        public void SetHistoryFrame(int framesAgo, byte r, byte g, byte b, byte a)
+            => _historyOverrides[framesAgo] = CreateSolidSlot(r, g, b, a);
 
         public byte[] ReadSourceRgba() => ReadRgba(_source);
 
@@ -302,7 +306,10 @@ public sealed class EffectGoldenTests
             return new CompiledSkShader(effect!, layout.ToArray());
         }
 
-        public GpuTextureRef GetHistoryFrame(int framesAgo) => _history;
+        public GpuTextureRef GetHistoryFrame(int framesAgo)
+            => _historyOverrides.TryGetValue(framesAgo, out GpuTextureRef frame)
+                ? frame
+                : framesAgo == 1 ? _history : default;
         public GpuTextureRef GetMaskTexture() => _mask;
 
         public GpuTextureRef RentTempTexture(int width, int height, TexturePixelFormat format = TexturePixelFormat.Rgba8)
@@ -322,34 +329,59 @@ public sealed class EffectGoldenTests
         public void DrawPass2(ICompiledShader shader, GpuTextureRef source, GpuTextureRef history,
             GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock)
         {
+            Span<GpuTextureRef> frames = stackalloc GpuTextureRef[1];
+            frames[0] = history;
+            DrawPassHistory(shader, source, frames, destination, uniformBlock);
+        }
+
+        public void DrawPassHistory(ICompiledShader shader, GpuTextureRef source,
+            ReadOnlySpan<GpuTextureRef> history, GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock)
+        {
             CompiledSkShader compiled = (CompiledSkShader)shader;
             SKSurface srcSurface = _surfaces[source.IsValid ? source.SlotId : _source.SlotId];
-            SKSurface histSurface = _surfaces[history.IsValid ? history.SlotId : _history.SlotId];
             SKSurface maskSurface = _surfaces[_mask.SlotId];
             SKSurface dstSurface = _surfaces[destination.SlotId];
+            SKImage[] historyImages = new SKImage[history.Length];
+            SKShader[] historyShaders = new SKShader[history.Length];
 
             using SKImage srcImg = srcSurface.Snapshot();
-            using SKImage histImg = histSurface.Snapshot();
             using SKImage maskImg = maskSurface.Snapshot();
             using SKShader srcShader = srcImg.ToShader();
-            using SKShader histShader = histImg.ToShader();
             using SKShader maskShader = maskImg.ToShader();
 
             compiled.UnbindChildren();
-            if (compiled.DeclaresChild("srcTex"))
-                compiled.BindChild("srcTex", srcShader);
-            if (compiled.DeclaresChild("histTex"))
-                compiled.BindChild("histTex", histShader);
-            if (compiled.DeclaresChild("maskTex"))
-                compiled.BindChild("maskTex", maskShader);
+            try
+            {
+                if (compiled.DeclaresChild("srcTex"))
+                    compiled.BindChild("srcTex", srcShader);
+                if (compiled.DeclaresChild("maskTex"))
+                    compiled.BindChild("maskTex", maskShader);
 
-            using SKShader? built = compiled.Build(uniformBlock);
-            Assert.NotNull(built);
+                for (int i = 0; i < history.Length; i++)
+                {
+                    GpuTextureRef frame = history[i];
+                    SKSurface historySurface = _surfaces[frame.IsValid ? frame.SlotId : source.SlotId];
+                    historyImages[i] = historySurface.Snapshot();
+                    historyShaders[i] = historyImages[i].ToShader();
+                    string child = SkSlEffect.HistoryChildName(i + 1);
+                    if (compiled.DeclaresChild(child))
+                        compiled.BindChild(child, historyShaders[i]);
+                }
 
-            using SKPaint paint = new() { Shader = built, IsAntialias = false };
-            dstSurface.Canvas.DrawRect(SKRect.Create(destination.Width, destination.Height), paint);
-            dstSurface.Canvas.Flush();
-            compiled.UnbindChildren();
+                using SKShader? built = compiled.Build(uniformBlock);
+                Assert.NotNull(built);
+                using SKPaint paint = new() { Shader = built, IsAntialias = false };
+                dstSurface.Canvas.DrawRect(SKRect.Create(destination.Width, destination.Height), paint);
+                dstSurface.Canvas.Flush();
+            }
+            finally
+            {
+                for (int i = 0; i < historyShaders.Length; i++)
+                    historyShaders[i]?.Dispose();
+                for (int i = 0; i < historyImages.Length; i++)
+                    historyImages[i]?.Dispose();
+                compiled.UnbindChildren();
+            }
         }
 
         public void Clear(GpuTextureRef target)

@@ -26,6 +26,13 @@ public interface IRenderContext
     void DrawPass2(ICompiledShader shader, GpuTextureRef source, GpuTextureRef history,
         GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock);
 
+    /// <summary>
+    /// Multi-child feedback pass: binds <paramref name="source"/> to <c>srcTex</c> and history span order to
+    /// <c>histTex</c>, <c>histTex2</c> .. <c>histTex16</c>. Missing history entries bind the source.
+    /// </summary>
+    void DrawPassHistory(ICompiledShader shader, GpuTextureRef source, ReadOnlySpan<GpuTextureRef> history,
+        GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock);
+
     void Blit(GpuTextureRef source, GpuTextureRef target, BlendMode blend = BlendMode.Normal);
 
     /// <summary>

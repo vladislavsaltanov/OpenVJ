@@ -58,5 +58,8 @@ public interface IEngineRenderBackend : IRenderBackend
     void DrawPass2(ICompiledShader shader, GpuTextureRef source, GpuTextureRef history,
         GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock);
 
+    void DrawPassHistory(ICompiledShader shader, GpuTextureRef source, ReadOnlySpan<GpuTextureRef> history,
+        GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock);
+
     void BlitExternal(GpuTextureRef source, GpuTextureRef destination);
 }

@@ -1,38 +1,34 @@
 ## Target
 
-P0-1 from `docs/effects-nodes-audit-2026-11-30.md`: make catalog and stress-pass shaders resolution-aware, using the existing auto-driven `uResolution` seam instead of hard-coded 1280×720/pixel constants.
+P0-2 from `docs/effects-nodes-audit-2026-11-30.md`: expose committed history frames to SkSL and make `fx.ghost` / `fx.slit_scan` consume distinct real frames.
 
 ## Dependents
 
-- `src/OpenVJ.Effects/SkSlEffect.cs`: existing `uResolution` declaration/packing/Initialize path used by all `SkSlEffect` instances.
-- `src/OpenVJ.Effects/Catalog/GlitchEffects.cs`: chroma bleed, block glitch, pixel sort and VHS use pixel-space constants.
-- `src/OpenVJ.Effects/Catalog/StylizeEffects.cs`: ASCII cell size and Kuwahara radius/upscale use pixel-space constants.
-- `src/OpenVJ.Effects/Catalog/GeneratorEffects.cs`: noise, gradient, image and video loop normalize against fixed dimensions.
-- `src/OpenVJ.Effects/GenPlasmaEffect.cs`: already carries `iResolution`; aspect correction is missing.
-- `src/OpenVJ.Effects/PassEffects.cs`: custom one-float pass layout has no resolution uniform; warp/glitch/vignette/ripple/edge use pixel-space constants.
-- `src/OpenVJ.Desktop/Rendering/StressChain.cs`: must initialize each pass with the current frame size before processing.
-- `src/OpenVJ.Platform.Win/Rendering/SkiaRenderBackend.cs`: consumes the uniform blocks; no API change expected.
-- `tests/OpenVJ.Tests.Windows/Effects/*`: parameter-id, compile, layout and golden tests pin the current declarations/output.
-- `tests/OpenVJ.Tests.Windows/Rendering/PassEffectsTests.cs`: pins the current one-uniform pass layout.
-- `tests/OpenVJ.Tests.Windows/Effects/Baselines/*.png`: intentional output changes require reviewed regeneration.
+- `src/OpenVJ.Plugin.Contract/IRenderContext.cs`: public effect/render seam; adds `DrawPassHistory`.
+- `src/OpenVJ.Platform.Contract/IEngineRenderBackend.cs`: shell/backend seam; adds the matching multi-history draw.
+- `src/OpenVJ.Platform.Win/Rendering/RenderFrameContext.cs`: forwards the new call to the active deck backend.
+- `src/OpenVJ.Platform.Win/Rendering/SkiaRenderBackend.cs`: binds `histTex` .. `histTex16`, preserves invalid-history fallback and slot ownership.
+- `src/OpenVJ.Effects/SkSlEffect.cs`: validates child declarations, requests frames 1..N, selects one- vs multi-history draw without allocations.
+- `src/OpenVJ.Effects/Catalog/FeedbackEffects.cs`: ghost/slit-scan shaders gain real multi-frame children and semantics.
+- Six test `IRenderContext` implementations across `SkSlEffectTests`, `EffectCatalogTests`, `EffectGoldenTests`, `DeckPairTests` and `GraphSchedulerTests`.
+- `tests/OpenVJ.Tests.Windows/Effects/Baselines/fx.ghost.png` and `fx.slit_scan.png`: intentional output changes.
 
 ## Affected Stories
 
-- Phase 1 correctness: audit P0-1 and its resolution-matrix exit criterion.
-- Phase 1 stress-chain DoD: `pass.*` must remain valid above 720p.
+- Phase 1 correctness: audit P0-2 and feedback reference-golden coverage.
+- Phase 1 feedback architecture: creates the seam later needed by P0-3 `frame_hold`.
 
 ## Test Coverage
 
-- Existing catalog tests compile every shader and verify declaration/layout equality.
-- Existing reference goldens cover every catalog effect at 64×64.
-- Existing pass tests compile all ten stress passes and validate child binding.
-- Existing `SkSlEffectTests` and feedback tests verify engine-written resolution packing.
-- Gap: no multi-resolution rendering comparison; no proof that normalized geometry stays stable.
+- `HistoryRingTests` already prove frame indexing, wrap-around and resize invalidation.
+- Catalog tests prove one-frame history binding and declared depth.
+- CPU-Skia golden tests render every effect, but only with one history texture.
+- Gap: no multi-child binding test, no distinct-history render proof, no multi-history allocation assertion.
 
 ## Risk: High
 
-The change touches shared shader declarations, a custom pass uniform layout, the stress-chain caller and committed reference images; old presets remain compatible because auto-driven parameters are engine-owned overrides, but output intentionally changes.
+The change extends two public interfaces and touches every in-repo render-context implementation plus native child binding. The GPU ring already exists, so video memory does not grow, but an ordering/name mismatch can silently bind the wrong frame.
 
 ## Recommended action
 
-Add resolution-contract tests first, implement catalog normalization as one commit, then stress-pass normalization as a second commit. Regenerate only the affected reference baselines after reviewing the diffs.
+Proceed with the approved two-task TDD plan: land and verify the generic seam first, then change ghost/slit-scan and refresh only their two baselines.

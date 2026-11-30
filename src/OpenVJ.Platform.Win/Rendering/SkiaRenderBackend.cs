@@ -24,7 +24,6 @@ public sealed class SkiaRenderBackend : IEngineRenderBackend
     private const string PassSourceChild = "srcTex";
 
     /// <summary>History child slot a feedback pass reads its previous frame through (spec §7.4).</summary>
-    private const string HistoryChild = "histTex";
 
     /// <summary>Mask child slot a cutout/replace pass reads the mask bus through (spec §7.4, §8).</summary>
     private const string MaskChild = "maskTex";
@@ -839,27 +838,41 @@ public sealed class SkiaRenderBackend : IEngineRenderBackend
     public void DrawPass2(ICompiledShader shader, GpuTextureRef source, GpuTextureRef history,
         GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock)
     {
+        Span<GpuTextureRef> frames = stackalloc GpuTextureRef[1];
+        frames[0] = history;
+        DrawPassHistory(shader, source, frames, destination, uniformBlock);
+    }
+
+    /// <summary>
+    /// [Command] Multi-child feedback pass. Span order is newest to oldest: index 0 binds <c>histTex</c>, index 1
+    /// binds <c>histTex2</c>, and so on. Missing frames bind the source, preserving first-frame degrade behavior.
+    /// </summary>
+    public void DrawPassHistory(ICompiledShader shader, GpuTextureRef source,
+        ReadOnlySpan<GpuTextureRef> history, GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock)
+    {
         ThrowIfDisposed();
         if (shader is not CompiledSkShader compiled)
             throw new ArgumentException("The shader was not compiled by this backend.", nameof(shader));
+        if (history.Length is < 1 or > 16)
+            throw new ArgumentException("A history pass needs 1..16 frames.", nameof(history));
 
         TextureSlot sourceSlot = source.IsValid
             ? RequireSlot(source, nameof(source))
             : _slots[_emptyTexture.SlotId];
         TextureSlot targetSlot = RequireSlot(destination, nameof(destination));
-        TextureSlot historySlot = history.IsValid ? RequireSlot(history, nameof(history)) : sourceSlot;
 
-        // Both children are the slots' cached samplers. A history bound to the source shares one wrapper under
-        // two child names: the container indexes children by name, and both sample the same cached image.
         SKShader sourceChild = SlotShader(sourceSlot)
             ?? throw new InvalidOperationException("SKShader.CreateImage returned null for a pass source texture.");
-
         compiled.BindChild(PassSourceChild, sourceChild); // the slots own the wrappers: never dispose them here
 
-        SKShader historyChild = SlotShader(historySlot)
-            ?? throw new InvalidOperationException("SKShader.CreateImage returned null for a history texture.");
+        for (int i = 0; i < history.Length; i++)
+        {
+            TextureSlot historySlot = history[i].IsValid ? RequireSlot(history[i], nameof(history)) : sourceSlot;
+            SKShader historyChild = SlotShader(historySlot)
+                ?? throw new InvalidOperationException("SKShader.CreateImage returned null for a history texture.");
+            compiled.BindChild(HistoryShaderChildren.Name(i + 1), historyChild);
+        }
 
-        compiled.BindChild(HistoryChild, historyChild);
         BindMaskChildIfDeclared(compiled);
         using SKShader? pass = compiled.Build(uniformBlock);
         if (pass is null)
