@@ -177,7 +177,7 @@ public sealed partial class NodeCard : UserControl
             Canvas?.CancelDrag();
     }
 
-    /// <summary>[Query] True when an event started on a nested button or bypass box inside the card.</summary>
+    /// <summary>[Query] True when an event started on a nested button, bypass box, or port socket inside the card.</summary>
     private static bool IsInteractiveChild(object? source)
     {
         Visual? visual = source as Visual;
@@ -185,10 +185,9 @@ public sealed partial class NodeCard : UserControl
         {
             if (visual is Button)
                 return true;
-            if (visual is Border border && border.Classes.Contains("bypass"))
-                return true;
-            if (visual is Avalonia.Controls.Shapes.Ellipse ellipse
-                && (ellipse.Classes.Contains("port") || ellipse.Classes.Contains("ctrlPort")))
+            if (visual is Border border && (border.Classes.Contains("bypass")
+                || border.Classes.Contains("portSocket")
+                || border.Classes.Contains("ctrlSocket")))
                 return true;
             if (visual is NodeCard)
                 return false;
@@ -198,15 +197,15 @@ public sealed partial class NodeCard : UserControl
         return false;
     }
 
-    /// <summary>[Query] Returns the explicit input port index (0..3) when a pointer sits on an input pin ellipse.</summary>
+    /// <summary>[Query] Returns the explicit input port index (0..3) when a pointer sits on an input pin socket.</summary>
     internal static int? InputPortOf(object? source)
     {
         Visual? visual = source as Visual;
         while (visual is not null)
         {
-            if (visual is Avalonia.Controls.Shapes.Ellipse ellipse
-                && ellipse.Classes.Contains("port")
-                && ellipse.Tag is string tag
+            if (visual is Border border
+                && border.Classes.Contains("portSocket")
+                && border.Tag is string tag
                 && int.TryParse(tag, out int port))
             {
                 return port;
@@ -220,15 +219,15 @@ public sealed partial class NodeCard : UserControl
         return null;
     }
 
-    /// <summary>[Query] Returns the control input pin descriptor when a pointer sits on a left-edge control pin.</summary>
+    /// <summary>[Query] Returns the control input pin descriptor when a pointer sits on a left-edge control socket.</summary>
     internal static ControlPortPin? ControlInputPinOf(object? source)
     {
         Visual? visual = source as Visual;
         while (visual is not null)
         {
-            if (visual is Avalonia.Controls.Shapes.Ellipse ellipse
-                && ellipse.Classes.Contains("ctrlPort")
-                && ellipse.Tag is ControlPortPin pin)
+            if (visual is Border border
+                && border.Classes.Contains("ctrlSocket")
+                && border.Tag is ControlPortPin pin)
             {
                 return pin;
             }
@@ -278,14 +277,14 @@ public sealed partial class NodeCard : UserControl
         e.Handled = true;
     }
 
-    /// <summary>[Command] Press on a right-edge control output dot starts a control cable.</summary>
+    /// <summary>[Command] Press on a right-edge control output socket starts a control cable.</summary>
     private void OnControlOutputDotPressed(object? sender, PointerPressedEventArgs e)
     {
         if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
             return;
         if (Node is not { } node || Canvas is not { } canvas)
             return;
-        if (sender is not Avalonia.Controls.Shapes.Ellipse ellipse || ellipse.Tag is not ControlPortPin pin)
+        if (sender is not Border socket || socket.Tag is not ControlPortPin pin)
             return;
 
         canvas.BeginControlCable(node, pin.PortId, pin.Kind);

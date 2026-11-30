@@ -8,13 +8,16 @@ namespace OpenVJ.Desktop.Ui;
 /// <summary>Visual pin descriptor rendered on the left or right edge of a node card.</summary>
 public sealed class ControlPortPin
 {
-    public ControlPortPin(string portId, string title, PortKind kind, double centerY)
+    public const double HitRadius = 11d;
+
+    public ControlPortPin(string portId, string title, PortKind kind, double centerY, double centerX = 0d)
     {
         PortId = portId;
         Title = title;
         Kind = kind;
         CenterY = centerY;
-        CanvasTop = centerY - 4.5;
+        CanvasLeft = centerX - HitRadius;
+        CanvasTop = centerY - HitRadius;
         ToolTip = $"{title} ({kind})";
     }
 
@@ -25,6 +28,8 @@ public sealed class ControlPortPin
     public PortKind Kind { get; }
 
     public double CenterY { get; }
+
+    public double CanvasLeft { get; }
 
     public double CanvasTop { get; }
 
@@ -70,7 +75,8 @@ public sealed class NodeViewModel : ObservableObject
         _onBypassChanged = onBypassChanged;
         EditParamsCommand = new RelayCommand(() => openParams(this));
 
-        (ControlInputs, ControlOutputs) = BuildControlPins(node);
+        Height = ComputeHeight(node);
+        (ControlInputs, ControlOutputs) = BuildControlPins(node, Width, Height);
     }
 
     public int Slot { get; }
@@ -169,8 +175,8 @@ public sealed class NodeViewModel : ObservableObject
         }
     }
 
-    /// <summary>Pixel width (0..118) of the live signal bar rendered inside control cards.</summary>
-    public double LiveMeterWidth => _liveSignal * (Width - 14.0);
+    /// <summary>Pixel width (0..Width-20) of the live signal bar rendered inside control cards.</summary>
+    public double LiveMeterWidth => _liveSignal * Math.Max(0d, Width - 20.0);
 
     /// <summary>Unclamped live numeric readout rendered on control cards.</summary>
     public string LiveSignalText => _hasLiveSignal
@@ -216,24 +222,38 @@ public sealed class NodeViewModel : ObservableObject
         }
     }
 
-    private static (IReadOnlyList<ControlPortPin> Inputs, IReadOnlyList<ControlPortPin> Outputs) BuildControlPins(SceneNode node)
+    private static double ComputeHeight(SceneNode node)
+    {
+        double height = NodeCanvasViewModel.NodeHeight;
+        if (node.Kind.IsControl() && ControlNodeCatalog.TryGet(node.EffectId, out ControlNodeDescriptor? desc))
+        {
+            int maxSidePorts = Math.Max(desc.Inputs.Count, desc.Outputs.Count);
+            if (maxSidePorts > 2)
+                height = Math.Max(height, maxSidePorts * 16d + 14d);
+        }
+        return height;
+    }
+
+    private static (IReadOnlyList<ControlPortPin> Inputs, IReadOnlyList<ControlPortPin> Outputs) BuildControlPins(
+        SceneNode node, double cardWidth, double cardHeight)
     {
         if (node.Kind is NodeKind.Effect or NodeKind.Merge)
         {
             return (
-                [new ControlPortPin("__param__", "Модуляция параметров", PortKind.Scalar, NodeCanvasViewModel.NodeHeight / 2d)],
+                [new ControlPortPin("__param__", "Модуляция параметров", PortKind.Scalar, cardHeight / 2d, centerX: 0d)],
                 Array.Empty<ControlPortPin>());
         }
 
         if (!node.Kind.IsControl() || !ControlNodeCatalog.TryGet(node.EffectId, out ControlNodeDescriptor? desc))
             return (Array.Empty<ControlPortPin>(), Array.Empty<ControlPortPin>());
 
-        ControlPortPin[] inputs = DistributePins(desc.Inputs, NodeCanvasViewModel.NodeHeight);
-        ControlPortPin[] outputs = DistributePins(desc.Outputs, NodeCanvasViewModel.NodeHeight);
+        ControlPortPin[] inputs = DistributePins(desc.Inputs, cardHeight, centerX: 0d);
+        ControlPortPin[] outputs = DistributePins(desc.Outputs, cardHeight, centerX: cardWidth);
         return (inputs, outputs);
     }
 
-    private static ControlPortPin[] DistributePins(IReadOnlyList<ControlPortDescriptor> ports, double cardHeight)
+    private static ControlPortPin[] DistributePins(
+        IReadOnlyList<ControlPortDescriptor> ports, double cardHeight, double centerX)
     {
         if (ports.Count == 0)
             return Array.Empty<ControlPortPin>();
@@ -242,7 +262,7 @@ public sealed class NodeViewModel : ObservableObject
         for (int i = 0; i < ports.Count; i++)
         {
             double y = (i + 1.0) / (ports.Count + 1.0) * cardHeight;
-            result[i] = new ControlPortPin(ports[i].Id, ports[i].Title, ports[i].Kind, y);
+            result[i] = new ControlPortPin(ports[i].Id, ports[i].Title, ports[i].Kind, y, centerX);
         }
         return result;
     }

@@ -1140,21 +1140,155 @@ public sealed class NodeCanvasViewModel : ObservableObject
             fromId: pending.FromId, isControl: pending.IsControl,
             fromPortId: pending.FromPortId, signalKind: pending.SignalKind);
 
-        if (hover is null)
+        if (!pending.IsControl)
+        {
+            NodeViewModel? videoTarget = hover;
+            int snappedPort = -1;
+            if (videoTarget is null)
+                videoTarget = FindNearestVideoDropTarget(x, y, pending.FromId, out snappedPort);
+
+            if (videoTarget is null)
+            {
+                PendingEdgeInvalid = false;
+                return;
+            }
+
+            if (hover is null && snappedPort >= 0)
+            {
+                double portX = videoTarget.Kind == NodeKind.Merge
+                    ? videoTarget.X + ((snappedPort + 1) / 5.0) * videoTarget.Width
+                    : videoTarget.X + videoTarget.Width / 2d;
+                PendingEdge = new EdgeViewModel(pending.X1, pending.Y1, portX, videoTarget.Y,
+                    fromId: pending.FromId, isControl: false);
+            }
+
+            PendingEdgeInvalid = videoTarget.IsControlNode
+                || videoTarget.Kind == NodeKind.Source
+                || SceneEdit.WouldCycle(_graph, pending.FromId, videoTarget.InstanceId);
+            return;
+        }
+
+        NodeViewModel? target = hover;
+        ControlPortPin? targetPin = hoverControlPin;
+        if (targetPin is null)
+        {
+            NodeViewModel? snapped = FindNearestControlDropTarget(x, y, pending.SignalKind, pending.FromId, out ControlPortPin? snappedPin);
+            if (snapped is not null && (target is null || ReferenceEquals(target, snapped)))
+            {
+                target = snapped;
+                targetPin = snappedPin;
+            }
+        }
+
+        if (target is null)
         {
             PendingEdgeInvalid = false;
             return;
         }
 
-        if (!pending.IsControl)
+        bool valid = CanControlConnect(pending, target, targetPin);
+        if (valid && targetPin is not null)
         {
-            PendingEdgeInvalid = hover.IsControlNode
-                || hover.Kind == NodeKind.Source
-                || SceneEdit.WouldCycle(_graph, pending.FromId, hover.InstanceId);
-            return;
+            PendingEdge = new EdgeViewModel(pending.X1, pending.Y1, target.X, target.Y + targetPin.CenterY,
+                fromId: pending.FromId, isControl: true, fromPortId: pending.FromPortId, signalKind: pending.SignalKind);
         }
 
-        PendingEdgeInvalid = !CanControlConnect(pending, hover, hoverControlPin);
+        PendingEdgeInvalid = !valid;
+    }
+
+    /// <summary>
+    /// [Query] Finds the closest compatible control input pin within <paramref name="maxRadius"/> scene pixels
+    /// for magnetic grab/drop snapping.
+    /// </summary>
+    public NodeViewModel? FindNearestControlDropTarget(
+        double sceneX,
+        double sceneY,
+        PortKind signalKind,
+        string fromInstanceId,
+        out ControlPortPin? bestPin,
+        double maxRadius = 22.0)
+    {
+        bestPin = null;
+        NodeViewModel? bestNode = null;
+        double bestDistSq = maxRadius * maxRadius;
+
+        for (int i = 0; i < Nodes.Count; i++)
+        {
+            NodeViewModel candidate = Nodes[i];
+            if (candidate.Kind is NodeKind.Source or NodeKind.Output)
+                continue;
+            if (string.Equals(candidate.InstanceId, fromInstanceId, StringComparison.Ordinal))
+                continue;
+            if (SceneEdit.WouldControlCycle(_graph, fromInstanceId, candidate.InstanceId))
+                continue;
+
+            for (int p = 0; p < candidate.ControlInputs.Count; p++)
+            {
+                ControlPortPin pin = candidate.ControlInputs[p];
+                bool compatible = string.Equals(pin.PortId, "__param__", StringComparison.Ordinal)
+                    ? signalKind != PortKind.Spectrum && BuildControlTargetCandidates(candidate, signalKind).Count > 0
+                    : ControlNodeCatalog.ArePortsCompatible(signalKind, pin.Kind);
+                if (!compatible)
+                    continue;
+
+                double dx = sceneX - candidate.X;
+                double dy = sceneY - (candidate.Y + pin.CenterY);
+                double distSq = dx * dx + dy * dy;
+                if (distSq <= bestDistSq)
+                {
+                    bestDistSq = distSq;
+                    bestNode = candidate;
+                    bestPin = pin;
+                }
+            }
+        }
+
+        return bestNode;
+    }
+
+    /// <summary>
+    /// [Query] Finds the closest compatible video input port within <paramref name="maxRadius"/> scene pixels.
+    /// </summary>
+    public NodeViewModel? FindNearestVideoDropTarget(
+        double sceneX,
+        double sceneY,
+        string fromInstanceId,
+        out int bestPort,
+        double maxRadius = 22.0)
+    {
+        bestPort = -1;
+        NodeViewModel? bestNode = null;
+        double bestDistSq = maxRadius * maxRadius;
+
+        for (int i = 0; i < Nodes.Count; i++)
+        {
+            NodeViewModel candidate = Nodes[i];
+            if (candidate.IsControlNode || candidate.Kind == NodeKind.Source)
+                continue;
+            if (string.Equals(candidate.InstanceId, fromInstanceId, StringComparison.Ordinal))
+                continue;
+            if (SceneEdit.WouldCycle(_graph, fromInstanceId, candidate.InstanceId))
+                continue;
+
+            int portCount = candidate.Kind == NodeKind.Merge ? 4 : 1;
+            for (int p = 0; p < portCount; p++)
+            {
+                double px = candidate.Kind == NodeKind.Merge
+                    ? candidate.X + ((p + 1) / 5.0) * candidate.Width
+                    : candidate.X + candidate.Width / 2d;
+                double dx = sceneX - px;
+                double dy = sceneY - candidate.Y;
+                double distSq = dx * dx + dy * dy;
+                if (distSq <= bestDistSq)
+                {
+                    bestDistSq = distSq;
+                    bestNode = candidate;
+                    bestPort = p;
+                }
+            }
+        }
+
+        return bestNode;
     }
 
     /// <summary>

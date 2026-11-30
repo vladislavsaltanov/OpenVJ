@@ -290,25 +290,46 @@ public sealed partial class NodeCanvas : UserControl
 
         NodeCard? card = CardOf(e.Source);
         NodeViewModel? consumer = card?.DataContext as NodeViewModel;
+        Point releaseScreen = e.GetPosition(Viewport);
+        (double rx, double ry) = model.ScreenToScene(releaseScreen.X, releaseScreen.Y);
+
         if (model.PendingEdge.IsControl)
         {
+            ControlPortPin? explicitControlPin = NodeCard.ControlInputPinOf(e.Source);
+            if (explicitControlPin is null)
+            {
+                NodeViewModel? snapped = model.FindNearestControlDropTarget(
+                    rx, ry, model.PendingEdge.SignalKind, model.PendingEdge.FromId, out ControlPortPin? snappedPin);
+                if (snapped is not null && (consumer is null || ReferenceEquals(consumer, snapped)))
+                {
+                    consumer = snapped;
+                    explicitControlPin = snappedPin;
+                }
+            }
+
             if (consumer is null)
             {
                 model.CancelCable();
                 return;
             }
 
-            ControlPortPin? explicitControlPin = NodeCard.ControlInputPinOf(e.Source);
             if (!model.TryCompleteControlCable(consumer, explicitControlPin,
                     out EdgeViewModel? pending, out IReadOnlyList<ControlTargetCandidate> candidates)
-                && pending is not null && candidates.Count > 0 && card is not null)
+                && pending is not null && candidates.Count > 0)
             {
-                OpenControlTargetPicker(model, pending, consumer, card, candidates);
+                OpenControlTargetPicker(model, pending, consumer, card ?? (Avalonia.Controls.Control)Viewport, candidates);
             }
             return;
         }
 
         int explicitPort = NodeCard.InputPortOf(e.Source) ?? -1;
+        if (consumer is null)
+        {
+            consumer = model.FindNearestVideoDropTarget(rx, ry, model.PendingEdge.FromId, out int snappedPort);
+            if (consumer is not null && explicitPort < 0)
+                explicitPort = snappedPort;
+        }
+
         int port = consumer is null
             ? -1
             : (explicitPort >= 0 ? explicitPort : model.NextFreePort(consumer));
@@ -325,7 +346,7 @@ public sealed partial class NodeCanvas : UserControl
         NodeCanvasViewModel model,
         EdgeViewModel pending,
         NodeViewModel target,
-        NodeCard anchor,
+        Avalonia.Controls.Control anchor,
         IReadOnlyList<ControlTargetCandidate> candidates)
     {
         MenuFlyout flyout = new();

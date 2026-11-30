@@ -924,4 +924,52 @@ public sealed class NodeCanvasViewModelTests
         Assert.Single(canvas.Graph.ControlEdges);
         Assert.Equal(2, canvas.Graph.Edges.Count);
     }
+
+    [Fact]
+    public void ControlPins_PlaceLeftAndRightSocketsCleanlyAndSnapNearbyDrops()
+    {
+        NodeCanvasViewModel canvas = new(_ => { });
+        canvas.Load(SceneRenderer.DefaultScene);
+
+        canvas.AddControlNode(ControlNodeCatalog.RandomId, 100, 100);
+        canvas.AddControlNode(ControlNodeCatalog.CombineId, 320, 100);
+
+        NodeViewModel random = canvas.Nodes.Single(n => n.EffectId == ControlNodeCatalog.RandomId);
+        NodeViewModel combine = canvas.Nodes.Single(n => n.EffectId == ControlNodeCatalog.CombineId);
+        NodeViewModel dither = Node(canvas, "n_dither");
+
+        // Left-edge pins center at x=0 (-11 socket), right-edge output pins center at x=Width (Width-11 socket).
+        Assert.Equal(-ControlPortPin.HitRadius, combine.ControlInputs[0].CanvasLeft);
+        Assert.Equal(combine.Width - ControlPortPin.HitRadius, combine.ControlOutputs[0].CanvasLeft);
+
+        // 4-input combine card grows taller than default NodeHeight so adjacent pins do not overlap.
+        Assert.True(combine.Height > NodeCanvasViewModel.NodeHeight);
+        Assert.True(combine.ControlInputs[1].CenterY - combine.ControlInputs[0].CenterY >= 14d);
+
+        // Dropping near Combine's in1 pin (14 px outside the left card edge) snaps magnetically and wires directly.
+        double nearX = combine.X - 14;
+        double nearY = combine.Y + combine.ControlInputs[1].CenterY + 3;
+        canvas.BeginControlCable(random, "value", PortKind.Scalar);
+        canvas.DragCable(nearX, nearY, hover: null);
+        Assert.False(canvas.PendingEdgeInvalid);
+        Assert.Equal(combine.X, canvas.PendingEdge!.X2, 2);
+        Assert.Equal(combine.Y + combine.ControlInputs[1].CenterY, canvas.PendingEdge.Y2, 2);
+
+        NodeViewModel? snapped = canvas.FindNearestControlDropTarget(
+            nearX, nearY, PortKind.Scalar, random.InstanceId, out ControlPortPin? snappedPin);
+        Assert.Same(combine, snapped);
+        Assert.Equal("in1", snappedPin?.PortId);
+        Assert.True(canvas.TryCompleteControlCable(snapped!, snappedPin, out _, out _));
+        Assert.Contains(canvas.Graph.ControlEdges,
+            e => e.FromInstanceId == random.InstanceId && e.ToInstanceId == combine.InstanceId && e.ToTargetId == "in1");
+
+        // Video port snap within 20 px above Dither's top edge connects without hovering directly inside the card.
+        NodeViewModel cam = Node(canvas, "n_cam1");
+        NodeViewModel ditherLatest = Node(canvas, "n_dither");
+        canvas.BeginCable(cam);
+        NodeViewModel? snappedVideo = canvas.FindNearestVideoDropTarget(
+            ditherLatest.X + ditherLatest.Width / 2d + 5, ditherLatest.Y - 12, cam.InstanceId, out int snappedPort);
+        Assert.Same(ditherLatest, snappedVideo);
+        Assert.Equal(0, snappedPort);
+    }
 }
