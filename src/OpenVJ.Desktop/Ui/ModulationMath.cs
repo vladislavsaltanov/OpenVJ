@@ -40,7 +40,7 @@ internal static class ModulationMath
 
     /// <summary>[Query] Inverse of one route's depth/offset for a desired reachable output band.</summary>
     internal static (float Amount, float Offset) InvertBand(double baseValue, double declaredMin, double declaredMax,
-        double lo, double hi, bool bipolar)
+        double lo, double hi, bool bipolar, bool negativeAmount = false)
     {
         float span = (float)(declaredMax - declaredMin);
         if (!(span > 0) || !double.IsFinite(lo) || !double.IsFinite(hi))
@@ -51,6 +51,13 @@ internal static class ModulationMath
         float center = bipolar ? (low + high) * 0.5f : low;
         float offset = Math.Clamp((center - (float)baseValue) / span, -1f, 1f);
         float amount = Math.Clamp((high - low) / span, 0f, 2f);
+        if (negativeAmount)
+        {
+            // A negative depth sweeps downwards: its high bound is the offset, not the low bound.
+            amount = -amount;
+            if (!bipolar)
+                offset = Math.Clamp(((float)high - (float)baseValue) / span, -1f, 1f);
+        }
         return (amount, offset);
     }
 

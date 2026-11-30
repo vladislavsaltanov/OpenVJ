@@ -199,6 +199,22 @@ public sealed class ModulationViewModelTests
     }
 
     [Fact]
+    public void IncreasingStrengthClampsTheRouteIntoTheDeclaration()
+    {
+        ParamViewModel param = Param(0.5f, SineEdge("value", amount: 0.5f) with { Offset = -0.8f }, SineSource(1f));
+        param.Tick(0, 120, null);
+        Assert.Equal(0.2, param.BandHi, 3);
+
+        param.IncomingRoutes[0].Amount = 1.0;
+
+        Assert.Equal(0.7, param.IncomingRoutes[0].Amount, 3);
+        Assert.Equal(-0.5, param.IncomingRoutes[0].Offset, 3);
+        param.Tick(0, 120, null);
+        Assert.Equal(0.0, param.BandLo, 3);
+        Assert.Equal(0.7, param.BandHi, 3);
+    }
+
+    [Fact]
     public void DraggingBandHighKeepsNegativeAmountDirection()
     {
         ParamViewModel param = Param(0.5f, SineEdge("value", amount: -0.5f), SineSource(1f));

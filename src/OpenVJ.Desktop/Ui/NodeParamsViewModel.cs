@@ -352,6 +352,7 @@ public sealed class ControlEdgeRouteViewModel : ObservableObject
     private double _currentDelta;
     private ControlEdge _edge;
     private bool _isSelected;
+    private readonly Func<ControlEdge, ControlEdge>? _normalize;
 
     public ControlEdgeRouteViewModel(
         ControlEdge edge,
@@ -360,7 +361,8 @@ public sealed class ControlEdgeRouteViewModel : ObservableObject
         Action<ControlEdge> onDeleted,
         ControlSourceInfo? source = null,
         float? targetMin = null,
-        float? targetMax = null)
+        float? targetMax = null,
+        Func<ControlEdge, ControlEdge>? normalize = null)
     {
         _edge = edge ?? throw new ArgumentNullException(nameof(edge));
         SourceLabel = sourceLabel;
@@ -369,6 +371,7 @@ public sealed class ControlEdgeRouteViewModel : ObservableObject
         _source = source;
         _targetMin = targetMin;
         _targetMax = targetMax;
+        _normalize = normalize;
         DeleteCommand = new RelayCommand(() => _onDeleted(_edge));
     }
 
@@ -619,25 +622,19 @@ public sealed class ControlEdgeRouteViewModel : ObservableObject
     /// <summary>[Command] Replaces this route's depth/offset with the inverse of a desired output band.</summary>
     internal void SetBandBounds(double lo, double hi, double baseValue, double min, double max)
     {
-        (float magnitude, float offset) = ModulationMath.InvertBand(baseValue, min, max, lo, hi, _edge.Bipolar);
-        float amount = magnitude;
-        if (_edge.Amount < 0f)
-        {
-            // A negative depth sweeps downwards: its high bound is the offset, not the low bound.
-            amount = -magnitude;
-            if (!_edge.Bipolar && max > min)
-                offset = Math.Clamp(((float)hi - (float)baseValue) / (float)(max - min), -1f, 1f);
-        }
+        (float amount, float offset) = ModulationMath.InvertBand(baseValue, min, max, lo, hi,
+            _edge.Bipolar, _edge.Amount < 0f);
         Update(_edge with { Amount = amount, Offset = offset });
     }
 
     private void Update(ControlEdge updated)
     {
-        _edge = updated;
+        ControlEdge normalized = _normalize?.Invoke(updated) ?? updated;
+        _edge = normalized;
         IsSelected = true;
         Edited?.Invoke(); // re-selecting an already selected route must still become the active target
         OnPropertyChanged(string.Empty);
-        _onChanged(updated);
+        _onChanged(normalized);
     }
 }
 
@@ -708,7 +705,7 @@ public sealed class ParamViewModel : ObservableObject
             : Array.Empty<string>();
 
         IncomingRoutes = BuildRoutes(declaration.Id, 0, incomingControlEdges, resolveNodeTitle,
-            onControlEdgeChanged, onControlEdgeDeleted, sources, _min, _max);
+            onControlEdgeChanged, onControlEdgeDeleted, sources, _min, _max, NormalizeRoute);
         for (int i = 0; i < IncomingRoutes.Count; i++)
         {
             ControlEdgeRouteViewModel route = IncomingRoutes[i];
@@ -793,6 +790,24 @@ public sealed class ParamViewModel : ObservableObject
     public string ReachText => double.IsFinite(_bandLo) && double.IsFinite(_bandHi)
         ? ParamFormat.Scalar(_bandLo, Step) + " – " + ParamFormat.Scalar(_bandHi, Step)
         : string.Empty;
+
+    private ControlEdge NormalizeRoute(ControlEdge edge)
+    {
+        if (_max <= _min)
+            return edge;
+
+        (float deltaMin, float deltaMax) = ModulationMath.DeltaRange(edge, _min, _max);
+        double rawLo = _value + deltaMin;
+        double rawHi = _value + deltaMax;
+        double lo = Math.Clamp(rawLo, _min, _max);
+        double hi = Math.Clamp(rawHi, _min, _max);
+        if (Math.Abs(rawLo - lo) < 1e-5 && Math.Abs(rawHi - hi) < 1e-5)
+            return edge; // already inside the declaration; keep strength and shift untouched
+
+        (float amount, float offset) = ModulationMath.InvertBand(_value, _min, _max, lo, hi,
+            edge.Bipolar, edge.Amount < 0f);
+        return edge with { Amount = amount, Offset = offset };
+    }
 
     private void ApplyBandEdge(ParamSlider.BandEdgeChange change)
     {
@@ -1025,7 +1040,8 @@ public sealed class ParamViewModel : ObservableObject
         string paramId, int component, IReadOnlyList<ControlEdge>? edges,
         Func<string, string>? resolveTitle, Action<ControlEdge>? onChanged, Action<ControlEdge>? onDeleted,
         IReadOnlyDictionary<string, ControlSourceInfo>? sources = null,
-        float? declaredMin = null, float? declaredMax = null)
+        float? declaredMin = null, float? declaredMax = null,
+        Func<ControlEdge, ControlEdge>? normalize = null)
     {
         ObservableCollection<ControlEdgeRouteViewModel> list = new();
         if (edges is null || onChanged is null || onDeleted is null)
@@ -1047,7 +1063,7 @@ public sealed class ParamViewModel : ObservableObject
                 if (vm is not null)
                     list.Remove(vm);
                 onDeleted(deleted);
-            }, source, declaredMin, declaredMax);
+            }, source, declaredMin, declaredMax, normalize);
             list.Add(vm);
         }
 

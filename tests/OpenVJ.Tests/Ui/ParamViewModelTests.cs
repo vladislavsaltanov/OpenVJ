@@ -213,7 +213,8 @@ public sealed class ParamViewModelTests
         Assert.True(amount.HasIncomingRoutes);
         ControlEdgeRouteViewModel amountRoute = Assert.Single(amount.IncomingRoutes);
         amountRoute.Amount = 0.85;
-        Assert.Equal(0.85f, updated[^1].Amount, 3);
+        // The declared 0..1 window caps the strength: base 0.5 leaves only 0.5 of upward travel.
+        Assert.Equal(0.5f, updated[^1].Amount, 3);
 
         ParamViewModel offset = popover.Params[1];
         Assert.False(offset.HasIncomingRoutes);

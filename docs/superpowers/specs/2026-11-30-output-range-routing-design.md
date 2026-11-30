@@ -50,9 +50,11 @@ window, curve or bipolar flag changes the band. No new output-range field in the
   route edit, `Tick()` recomputes the band, so `Сила`/`Сдвиг` and the band always move together.
 - Multi-route rule (my call): the edge edits the selected route; other routes keep contributing, so the
   displayed union band may remain wider. No hidden rebalancing of other routes.
+- Any route edit that pushes the reachable band outside the declaration rewrites `Amount`/`Offset` from
+  the clamped bounds (`NormalizeRoute`), so `0` and `1` become real bounds instead of a display-only clip.
 - Tests: inversion round-trips (unipolar/bipolar, clamped declaration), slider hit-test vs value press,
   and a view-model test that a band drag updates `Amount`/`Offset` and that changing `Amount` moves the
-  band.
+  band and clamps it into the declaration.
 
 ## Decisions made here
 
