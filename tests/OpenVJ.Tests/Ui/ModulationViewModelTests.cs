@@ -143,6 +143,77 @@ public sealed class ModulationViewModelTests
     }
 
     [Fact]
+    public void ReselectingAlreadySelectedRouteEditsIt()
+    {
+        ParamViewModel param = Param(0.5f,
+            SineEdge("value", amount: 0.5f), SineSource(1f),
+            TelemetryEdge("envelope", amount: 0.5f), AudioSource());
+        param.IncomingRoutes[1].IsSelected = true;
+        param.IncomingRoutes[0].Amount = 0.4;
+
+        param.BandEdgeChangedCommand.Execute(new ParamSlider.BandEdgeChange(false, 0.8));
+
+        Assert.Equal(0.3, param.IncomingRoutes[0].Amount, 3);
+        Assert.Equal(0.5, param.IncomingRoutes[1].Amount, 3);
+    }
+
+    [Fact]
+    public void BandDragSeedsTheSelectedRoutesOwnLowBound()
+    {
+        ParamViewModel param = Param(0.5f,
+            SineEdge("value", amount: 0.2f) with { Offset = -0.4f }, SineSource(1f),
+            TelemetryEdge("envelope", amount: 0.1f) with { Offset = 0.1f }, AudioSource());
+        param.IncomingRoutes[1].IsSelected = true;
+
+        param.BandEdgeChangedCommand.Execute(new ParamSlider.BandEdgeChange(false, 0.9));
+
+        Assert.Equal(0.3, param.IncomingRoutes[1].Amount, 3);
+        Assert.Equal(0.1, param.IncomingRoutes[1].Offset, 3); // own low 0.6, not the union low 0.1
+    }
+
+    [Fact]
+    public void DeletedSelectedRouteIsNotEditedByBandDrag()
+    {
+        List<ControlEdge> changed = new();
+        EffectParam declaration = new("amount", ParamType.Float, "Amount", 0.5f, 0f, 1f, 0.01f);
+        ParamViewModel param = ParamViewModel.Create(0, 0, declaration,
+            new Dictionary<string, ParamValue> { ["amount"] = 0.5f },
+            _ => { },
+            incomingControlEdges: [SineEdge("value", amount: 0.5f), TelemetryEdge("envelope", amount: 0.5f)],
+            resolveNodeTitle: id => id,
+            onControlEdgeChanged: changed.Add,
+            onControlEdgeDeleted: _ => { },
+            sources: new Dictionary<string, ControlSourceInfo>
+            {
+                ["c_sin"] = SineSource(1f),
+                ["c_aud"] = AudioSource(),
+            });
+        ControlEdgeRouteViewModel first = param.IncomingRoutes[0];
+        first.IsSelected = true;
+        param.IncomingRoutes.Remove(first);
+
+        param.BandEdgeChangedCommand.Execute(new ParamSlider.BandEdgeChange(false, 0.8));
+
+        Assert.Equal(0.3, param.IncomingRoutes[0].Amount, 3);
+        Assert.DoesNotContain(changed, edge => edge.FromInstanceId == "c_sin");
+    }
+
+    [Fact]
+    public void DraggingBandHighKeepsNegativeAmountDirection()
+    {
+        ParamViewModel param = Param(0.5f, SineEdge("value", amount: -0.5f), SineSource(1f));
+        param.Tick(0.25, 120, null);
+
+        param.BandEdgeChangedCommand.Execute(new ParamSlider.BandEdgeChange(false, 0.7));
+
+        Assert.Equal(-0.7, param.IncomingRoutes[0].Amount, 3);
+        Assert.Equal(0.2, param.IncomingRoutes[0].Offset, 3);
+        param.Tick(0.25, 120, null);
+        Assert.Equal(0.7, param.BandHi, 3);
+        Assert.Equal(0.0, param.BandLo, 3);
+    }
+
+    [Fact]
     public void WindowHandlesNeverCross()
     {
         ParamViewModel param = Param(0.5f, SineEdge("value", amount: 0.5f), SineSource(rateHz: 1f));

@@ -27,6 +27,14 @@ public sealed class ParamSliderGeometryTests
     }
 
     [Fact]
+    public void ThumbWinsOverBandEdgeAtTheSamePixel()
+    {
+        Assert.True(ParamSlider.PrefersValue(100, 100, 6));
+        Assert.True(ParamSlider.PrefersValue(105, 100, 6));
+        Assert.False(ParamSlider.PrefersValue(60, 100, 6));
+    }
+
+    [Fact]
     public void ValueAndPositionRoundTrip()
     {
         foreach (double value in new[] { 0.0, 0.25, 0.5, 0.75, 1.0 })

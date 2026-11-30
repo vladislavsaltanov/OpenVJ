@@ -141,6 +141,6 @@ public void DraggingBandLowOnBipolarKeepsCentre() {
 
 Native inline execution in this session (owner said "да, делай" after the TDD proposal). Each task ends with a commit; a fresh reviewer checks the whole slice at the end.
 
-Verification: targeted 14/14 + 6/6 + 15/15; full Debug and Release 740/740 (378 core + 362 Windows).
+Verification: targeted 14/14 + 6/6 + 15/15, then review fixes 40/40; full Debug and Release 745/745 (383 core + 362 Windows).
 Deviation: `ControlEdgeRouteViewModel.SetBandBounds` takes `(lo, hi, baseValue, min, max)` so the
 view model can supply the declaration; plan's shorter signature was incomplete.

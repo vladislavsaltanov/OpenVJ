@@ -158,6 +158,8 @@ public sealed class ParamSlider : Avalonia.Controls.Control
         int edge = BandEdgeChangedCommand is null ? 0 : HitBandEdge(x,
             ValueToX(BandLo, Minimum, Maximum, Bounds.Width),
             ValueToX(BandHi, Minimum, Maximum, Bounds.Width));
+        if (edge != 0 && PrefersValue(x, ValueToX(Value, Minimum, Maximum, Bounds.Width)))
+            edge = 0; // the thumb is the primary gesture; the band tick is not clickable under it
         if (edge != 0)
         {
             _draggingBandEdge = edge;
@@ -232,6 +234,10 @@ public sealed class ParamSlider : Avalonia.Controls.Control
 
     private void SetValueFromX(double x)
         => SetCurrentValue(ValueProperty, Math.Clamp(XToValue(x, Minimum, Maximum, Bounds.Width), Minimum, Maximum));
+
+    /// <summary>[Query] True when the pointer is on the parameter thumb rather than a band tick.</summary>
+    internal static bool PrefersValue(double x, double valueX, double halfWidth = 6)
+        => double.IsFinite(valueX) && Math.Abs(x - valueX) <= halfWidth;
 
     /// <summary>[Query] -1 for the low band tick, +1 for the high tick, 0 when the pointer misses both.</summary>
     internal static int HitBandEdge(double x, double loX, double hiX, double tolerance = 6)

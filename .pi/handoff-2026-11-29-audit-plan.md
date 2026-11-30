@@ -4,7 +4,7 @@
 > review found and fixed a freeze-after-pickup defect; Debug/Release suites 733/733 (371 core + 362 Windows),
 > plan/design/ledger updated; next item is P0-7 startup catalog validation/per-node passthrough,
 > then `fx.transform` / `fx.color_grade` / `fx.blur`. UI band edges are now draggable and linked to
-> `Сила`/`Сдвиг` (UI-only inversion, no engine/preset changes); full Debug/Release suite 740/740.
+> `Сила`/`Сдвиг` (UI-only inversion, no engine/preset changes); fresh review fixes landed; full Debug/Release suite 745/745.
 > P0-7 approach (2) prewarm + per-node passthrough was proposed to the owner; implementation waits for approval.
 > Previous state: last commit `2219626`, branch
 > `feat/phase1-mvp`, tree had uncommitted P0-6 RED tests (see `TASK_STATE.md`). The original effects/nodes audit

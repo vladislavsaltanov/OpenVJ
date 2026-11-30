@@ -1,5 +1,4 @@
 using System.Collections.ObjectModel;
-using System.ComponentModel;
 using System.Globalization;
 using System.Windows.Input;
 using MediaBrush = Avalonia.Media.IBrush;
@@ -528,6 +527,12 @@ public sealed class ControlEdgeRouteViewModel : ObservableObject
     internal (float Min, float Max)? DeltaRange
         => HasTargetSpan ? ModulationMath.DeltaRange(_edge, _targetMin!.Value, _targetMax!.Value) : null;
 
+    /// <summary>[Query] This route's own reachable band, independent of other routes on the parameter.</summary>
+    internal (double Lo, double Hi)? OwnBand(double baseValue, double min, double max)
+        => DeltaRange is { } delta
+            ? (Math.Clamp(baseValue + delta.Min, min, max), Math.Clamp(baseValue + delta.Max, min, max))
+            : null;
+
     /// <summary>[Command] UI tick: sample the source and append to the scope history.</summary>
     internal void Tick(double timeSeconds, double bpm, IReadOnlyDictionary<string, float>? portLevels)
     {
@@ -597,17 +602,32 @@ public sealed class ControlEdgeRouteViewModel : ObservableObject
         RawSamples = null;
     }
 
+    /// <summary>Fires whenever this route becomes the edit target, even if it was already selected.</summary>
+    internal event Action? Edited;
+
     /// <summary>[Query] Route currently edited by a band-edge drag; any slider edit selects its route.</summary>
     public bool IsSelected
     {
         get => _isSelected;
-        set => SetProperty(ref _isSelected, value);
+        set
+        {
+            if (SetProperty(ref _isSelected, value) && value)
+                Edited?.Invoke();
+        }
     }
 
     /// <summary>[Command] Replaces this route's depth/offset with the inverse of a desired output band.</summary>
     internal void SetBandBounds(double lo, double hi, double baseValue, double min, double max)
     {
-        (float amount, float offset) = ModulationMath.InvertBand(baseValue, min, max, lo, hi, _edge.Bipolar);
+        (float magnitude, float offset) = ModulationMath.InvertBand(baseValue, min, max, lo, hi, _edge.Bipolar);
+        float amount = magnitude;
+        if (_edge.Amount < 0f)
+        {
+            // A negative depth sweeps downwards: its high bound is the offset, not the low bound.
+            amount = -magnitude;
+            if (!_edge.Bipolar && max > min)
+                offset = Math.Clamp(((float)hi - (float)baseValue) / (float)(max - min), -1f, 1f);
+        }
         Update(_edge with { Amount = amount, Offset = offset });
     }
 
@@ -615,6 +635,7 @@ public sealed class ControlEdgeRouteViewModel : ObservableObject
     {
         _edge = updated;
         IsSelected = true;
+        Edited?.Invoke(); // re-selecting an already selected route must still become the active target
         OnPropertyChanged(string.Empty);
         _onChanged(updated);
     }
@@ -689,7 +710,10 @@ public sealed class ParamViewModel : ObservableObject
         IncomingRoutes = BuildRoutes(declaration.Id, 0, incomingControlEdges, resolveNodeTitle,
             onControlEdgeChanged, onControlEdgeDeleted, sources, _min, _max);
         for (int i = 0; i < IncomingRoutes.Count; i++)
-            IncomingRoutes[i].PropertyChanged += RouteOnPropertyChanged;
+        {
+            ControlEdgeRouteViewModel route = IncomingRoutes[i];
+            route.Edited += () => _selectedRoute = route;
+        }
         if (IncomingRoutes.Count > 0)
             IncomingRoutes[0].IsSelected = true;
         BandEdgeChangedCommand = new RelayCommand<ParamSlider.BandEdgeChange>(ApplyBandEdge);
@@ -770,19 +794,12 @@ public sealed class ParamViewModel : ObservableObject
         ? ParamFormat.Scalar(_bandLo, Step) + " – " + ParamFormat.Scalar(_bandHi, Step)
         : string.Empty;
 
-    private void RouteOnPropertyChanged(object? sender, PropertyChangedEventArgs e)
-    {
-        if (e.PropertyName == nameof(ControlEdgeRouteViewModel.IsSelected)
-            && sender is ControlEdgeRouteViewModel route && route.IsSelected)
-        {
-            _selectedRoute = route;
-        }
-    }
-
     private void ApplyBandEdge(ParamSlider.BandEdgeChange change)
     {
         if (IncomingRoutes.Count == 0)
             return;
+        if (_selectedRoute is not null && !IncomingRoutes.Contains(_selectedRoute))
+            _selectedRoute = null;
 
         ControlEdgeRouteViewModel? route = _selectedRoute is { Bypass: false } ? _selectedRoute : null;
         if (route is null)
@@ -798,11 +815,10 @@ public sealed class ParamViewModel : ObservableObject
         }
         route ??= IncomingRoutes[0];
 
-        double otherBound = change.IsLow
-            ? (double.IsFinite(_bandHi) ? _bandHi : _value)
-            : (double.IsFinite(_bandLo) ? _bandLo : _value);
-        double lo = change.IsLow ? change.Value : otherBound;
-        double hi = change.IsLow ? otherBound : change.Value;
+        (double lowBound, double highBound) = route.OwnBand(_value, _min, _max)
+            ?? (double.IsFinite(_bandLo) ? _bandLo : _value, double.IsFinite(_bandHi) ? _bandHi : _value);
+        double lo = change.IsLow ? change.Value : lowBound;
+        double hi = change.IsLow ? highBound : change.Value;
         route.SetBandBounds(lo, hi, _value, _min, _max);
     }
 
