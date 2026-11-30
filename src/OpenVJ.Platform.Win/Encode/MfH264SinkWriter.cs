@@ -561,7 +561,8 @@ public sealed partial class MfH264SinkWriter : IDisposable
 
     // [Command] Copies one PCM chunk into a fresh system-memory buffer: the SinkWriter may hold the sample while
     // the AAC encoder drains it on another thread, so a shared buffer would be overwritten under the encoder.
-    private unsafe IMFMediaBuffer CreatePcmBuffer(ReadOnlySpan<byte> pcm)
+    // The hardware encoder's audio queue shares this buffer path (internal, same assembly).
+    internal static unsafe IMFMediaBuffer CreatePcmBuffer(ReadOnlySpan<byte> pcm)
     {
         uint size = (uint)pcm.Length;
         nint bufferPointer = 0;

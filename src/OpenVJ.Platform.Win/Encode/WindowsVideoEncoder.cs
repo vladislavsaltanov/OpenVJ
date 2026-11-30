@@ -50,9 +50,10 @@ public sealed class WindowsVideoEncoder : IVideoEncoder
 
     public long FramesWritten => _hardware?.FramesWritten ?? _writer?.FramesWritten ?? _finalWritten;
 
-    // The hardware MPEG-4 sink's AAC track arrives in Task 4; the CPU writer carries it today. Like FramesWritten
-    // the last take's count stays readable after Stop.
-    public long AudioSamplesWritten => _writer?.AudioSamplesWritten ?? _finalAudioWritten;
+    // Both paths can own the AAC track; like FramesWritten the last take's count stays readable after Stop.
+    public long AudioSamplesWritten => Math.Max(
+        _hardware?.AudioSamplesWritten ?? 0,
+        Math.Max(_writer?.AudioSamplesWritten ?? 0, _finalAudioWritten));
 
     public long FramesDropped => _hardware?.FramesDropped ?? 0;
 
@@ -79,11 +80,9 @@ public sealed class WindowsVideoEncoder : IVideoEncoder
 
         // Prefer the zero-copy hardware MFT; the pinned-readback writer is the documented fallback.
         H264HardwareEncoder? hardware = H264HardwareEncoder.TryCreate(
-            _adapter, _bridge.Device11Pointer, path, width, height, fps, Bitrate, out string? reason);
+            _adapter, _bridge.Device11Pointer, path, width, height, fps, Bitrate, audio, out string? reason);
         if (hardware is null)
             Trace.WriteLine($"[record] zero-copy hardware encode unavailable, recording via CPU readback: {reason}");
-        else if (audio is not null)
-            Trace.WriteLine("[record] hardware encoder selected; its AAC track is not implemented yet (Task 4), the take is video only.");
 
         MfH264SinkWriter? writer = null;
         if (hardware is null)
@@ -158,11 +157,12 @@ public sealed class WindowsVideoEncoder : IVideoEncoder
         active.WriteFrame(_cpuFrame.AsSpan(0, _cpuFrameLength), _cpuFrameStride, timestampHns);
     }
 
-    // The CPU fallback owns the AAC stream today; the hardware MPEG-4 sink's audio queue lands in Task 4.
+    // The active take owns one AAC path: the hardware muxer's queue or the CPU writer's stream.
     public void EncodeAudio(ReadOnlySpan<byte> pcm, long timestampHns)
     {
-        MfH264SinkWriter? writer = _writer;
-        if (writer is not null)
+        if (_hardware is { } hardware)
+            hardware.SubmitAudio(pcm, timestampHns);
+        else if (_writer is { } writer)
             writer.WriteAudio(pcm, timestampHns);
     }
 
@@ -178,6 +178,7 @@ public sealed class WindowsVideoEncoder : IVideoEncoder
         if (_hardware is { } hardware)
         {
             written = hardware.FramesWritten;
+            audioWritten = hardware.AudioSamplesWritten;
             try
             {
                 hardware.Stop();
@@ -189,6 +190,7 @@ public sealed class WindowsVideoEncoder : IVideoEncoder
                 Trace.WriteLine($"[record] hardware stop failed: {failure}");
             }
             written = Math.Max(written, hardware.FramesWritten);
+            audioWritten = Math.Max(audioWritten, hardware.AudioSamplesWritten);
             hardware.Dispose();
             _hardware = null;
         }

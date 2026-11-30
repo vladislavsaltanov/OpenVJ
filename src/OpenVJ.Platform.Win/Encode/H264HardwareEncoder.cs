@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using OpenVJ.Platform.Contract;
 using SharpGen.Runtime;
 using Vortice;
 using Vortice.Direct3D;
@@ -29,6 +30,9 @@ public sealed partial class H264HardwareEncoder : IDisposable
     // until the encoder released it. A producer that cannot acquire a free slot drops the frame (newest wins).
     private const int SlotCount = 8;
 
+    // ~10 s of 20 ms PCM chunks: enough to bridge the encoder warm-up before the first output creates the muxer.
+    private const int AudioQueueCapacity = 512;
+
     private const uint MfVersion = 0x00020070;
     private const uint InterlaceProgressive = 2;
     private const int EUnexpected = unchecked((int)0x8000FFFF);
@@ -41,6 +45,7 @@ public sealed partial class H264HardwareEncoder : IDisposable
     private readonly int _fps;
     private readonly int _bitrate;
     private readonly long _frameDurationHns;
+    private readonly AudioTrackOptions? _audio;
 
     private readonly ID3D11Device _device;
     private readonly ID3D11DeviceContext _context;
@@ -72,6 +77,14 @@ public sealed partial class H264HardwareEncoder : IDisposable
     private int _jobCount;
     private bool _workerStop;
 
+    // PCM chunks wait here until the muxer exists and the submit worker has no encoded frame to write. The same
+    // gate guards both queues; the worker is the only muxer writer.
+    private readonly Queue<AudioJob> _audioQueue = new();
+    private volatile bool _audioUnavailable;
+    private long _audioSamplesWritten;
+    private long _audioWriteFailures;
+    private long _audioDropped;
+
     private IMFByteStream? _muxStream;
     private IMFMediaSink? _muxSink;
     private IMFSinkWriter? _muxWriter;
@@ -83,7 +96,7 @@ public sealed partial class H264HardwareEncoder : IDisposable
     private long _writeFailures;
 
     private H264HardwareEncoder(
-        string path, int width, int height, int fps, int bitrate,
+        string path, int width, int height, int fps, int bitrate, AudioTrackOptions? audio,
         ID3D11Device device, ID3D11DeviceContext context,
         IMFDXGIDeviceManager deviceManager, ID3D11VideoDevice videoDevice, ID3D11VideoContext videoContext,
         ID3D11VideoProcessorEnumerator enumerator, ID3D11VideoProcessor processor,
@@ -96,6 +109,7 @@ public sealed partial class H264HardwareEncoder : IDisposable
         _fps = fps;
         _bitrate = bitrate;
         _frameDurationHns = MfH264SinkWriter.TimestampHns(1, fps);
+        _audio = audio;
         _device = device;
         _context = context;
         _deviceManager = deviceManager;
@@ -118,6 +132,15 @@ public sealed partial class H264HardwareEncoder : IDisposable
     /// <summary>[Query] Encoded samples the muxer rejected, or null.</summary>
     public long WriteFailures => Volatile.Read(ref _writeFailures);
 
+    /// <summary>[Query] PCM chunks the AAC stream accepted; readable after <see cref="Stop"/>.</summary>
+    public long AudioSamplesWritten => Volatile.Read(ref _audioSamplesWritten);
+
+    /// <summary>[Query] PCM chunks lost to a full queue or a rejected write (diagnostics).</summary>
+    internal long AudioChunksLost => Volatile.Read(ref _audioWriteFailures) + Volatile.Read(ref _audioDropped);
+
+    /// <summary>[Query] Why the AAC track was dropped and the take records video only, or null.</summary>
+    internal string? AudioConfigurationFailure { get; private set; }
+
     /// <summary>[Query] Hardware encoder MFT in use (diagnostics).</summary>
     public string EncoderName => _encoderName;
 
@@ -134,9 +157,11 @@ public sealed partial class H264HardwareEncoder : IDisposable
     /// [Command] Creates the encoder stack on the render thread: a native D3D11 device on the render adapter, the
     /// hardware MFT, the shared-texture ring and the NV12 conversion. Returns null with a reason when this machine
     /// cannot do the zero-copy path, and the caller records through the CPU fallback instead.
+    /// <paramref name="audio"/> adds an AAC track to the MP4; null records video only.
     /// </summary>
     public static H264HardwareEncoder? TryCreate(
-        nint adapter, nint renderDevice11, string path, int width, int height, int fps, int bitrate, out string? reason)
+        nint adapter, nint renderDevice11, string path, int width, int height, int fps, int bitrate,
+        AudioTrackOptions? audio, out string? reason)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         if (adapter == 0 || renderDevice11 == 0)
@@ -152,7 +177,7 @@ public sealed partial class H264HardwareEncoder : IDisposable
             string? mtaReason = null;
             Thread worker = new(() =>
             {
-                onMta = TryCreate(adapter, renderDevice11, path, width, height, fps, bitrate, out mtaReason);
+                onMta = TryCreate(adapter, renderDevice11, path, width, height, fps, bitrate, audio, out mtaReason);
             })
             {
                 IsBackground = true,
@@ -275,7 +300,7 @@ public sealed partial class H264HardwareEncoder : IDisposable
             }
 
             H264HardwareEncoder encoder = new(
-                path, width, height, fps, bitrate,
+                path, width, height, fps, bitrate, audio,
                 device, context, manager, videoDevice, videoContext, enumerator, processor,
                 outputViews, slots, nv12Textures, sharedViews);
             try
@@ -432,26 +457,103 @@ public sealed partial class H264HardwareEncoder : IDisposable
         }
     }
 
-    // Worker side: one queued slot at a time, in submission order, so H.264 timestamps stay monotonic.
+    /// <summary>
+    /// [Command] Producer side: copies one interleaved PCM chunk into the muxer queue and returns immediately, so
+    /// the record sink's render thread never waits on the AAC encoder behind the SinkWriter.
+    /// </summary>
+    public void SubmitAudio(ReadOnlySpan<byte> pcm, long timestampHns)
+    {
+        if (pcm.IsEmpty || _audio is not { } audio || _audioUnavailable || _disposed)
+            return;
+
+        AudioJob job = new(
+            pcm.ToArray(),
+            timestampHns,
+            MfH264SinkWriter.TimestampHns(pcm.Length / audio.BlockAlign, audio.SampleRate));
+
+        lock (_jobGate)
+        {
+            if (_audioQueue.Count == AudioQueueCapacity)
+            {
+                Interlocked.Increment(ref _audioDropped);
+                return;
+            }
+
+            _audioQueue.Enqueue(job);
+            Monitor.Pulse(_jobGate);
+        }
+    }
+
+    // Worker side: one queued slot or PCM chunk at a time. Video jobs go first and H.264 timestamps stay monotonic;
+    // audio is written in the gaps, and only once the muxer exists (it is created by the first encoded frame).
     private void SubmitLoop()
     {
         while (true)
         {
             int slot;
             long timestampHns;
+            AudioJob? audio;
             lock (_jobGate)
             {
-                while (_jobCount == 0 && !_workerStop)
+                while (!_workerStop && _jobCount == 0 && (_audioQueue.Count == 0 || _muxWriter is null))
                     Monitor.Wait(_jobGate);
-                if (_jobCount == 0)
-                    return; // stopped after the last job
-                slot = _jobSlots[_jobHead];
-                timestampHns = _jobTimes[_jobHead];
-                _jobHead = (_jobHead + 1) % _jobSlots.Length;
-                _jobCount--;
+
+                if (_jobCount > 0)
+                {
+                    slot = _jobSlots[_jobHead];
+                    timestampHns = _jobTimes[_jobHead];
+                    _jobHead = (_jobHead + 1) % _jobSlots.Length;
+                    _jobCount--;
+                    audio = null;
+                }
+                else if (_muxWriter is not null && _audioQueue.Count > 0)
+                {
+                    slot = -1;
+                    timestampHns = 0;
+                    audio = _audioQueue.Dequeue();
+                }
+                else
+                {
+                    return; // stopped after the last job; StopCore flushes what remains
+                }
             }
 
-            SubmitCore(slot, timestampHns);
+            if (audio is { } job)
+                WriteAudioJob(job);
+            else
+                SubmitCore(slot, timestampHns);
+        }
+    }
+
+    private unsafe void WriteAudioJob(AudioJob job)
+    {
+        IMFSinkWriter? writer = _muxWriter;
+        if (writer is null)
+            return;
+
+        IMFMediaBuffer? buffer = null;
+        IMFSample? sample = null;
+        try
+        {
+            buffer = MfH264SinkWriter.CreatePcmBuffer(job.Pcm);
+            PInvoke.MFCreateSample(out IMFSample created);
+            sample = created;
+            sample.AddBuffer(buffer);
+            sample.SetSampleTime(job.TimestampHns);
+            sample.SetSampleDuration(job.DurationHns);
+            writer.WriteSample(1, sample);
+            Interlocked.Increment(ref _audioSamplesWritten);
+        }
+        catch (Exception failure)
+        {
+            // Degrade, never fail (invariant 8): the take keeps its video and the counter explains the gap.
+            Interlocked.Increment(ref _audioWriteFailures);
+            Trace.WriteLine($"[encode] hardware audio chunk rejected: {failure.GetType().Name}: {failure.Message}");
+        }
+        finally
+        {
+            ReleaseCom(sample);
+            ReleaseCom(buffer);
         }
     }
 
@@ -550,6 +652,10 @@ public sealed partial class H264HardwareEncoder : IDisposable
                 DrainOutput(allowErrors: true);
             }
 
+            // Every encoded frame is in the muxer now; the queued audio goes last, so the AAC track keeps
+            // whatever the take already queued even when the render loop stopped feeding it first.
+            FlushPendingAudio();
+
             try
             {
                 _muxWriter?.Finalize();
@@ -561,12 +667,7 @@ public sealed partial class H264HardwareEncoder : IDisposable
             }
             finally
             {
-                ReleaseCom(_muxWriter);
-                _muxWriter = null;
-                ReleaseCom(_muxSink);
-                _muxSink = null;
-                ReleaseCom(_muxStream);
-                _muxStream = null;
+                CloseMuxer();
                 ReleaseCom(_transform);
                 _transform = null;
                 if (_mediaFoundationStarted)
@@ -842,6 +943,8 @@ public sealed partial class H264HardwareEncoder : IDisposable
     }
 
     // [Command] The MP4 muxer needs SPS/PPS before the first sample, so it is created from the first encoded output.
+    // With an audio option the sink also gets the AAC stream and its SinkWriter converts the queued PCM into it; any
+    // audio step that fails rebuilds the same file video-only, so a take never fails because of its track.
     private unsafe void EnsureMuxer(IMFSample sample)
     {
         if (_muxWriter is not null)
@@ -851,6 +954,40 @@ public sealed partial class H264HardwareEncoder : IDisposable
         if (sequenceHeader.Length == 0)
             throw new InvalidOperationException("The hardware encoder's first sample carries no SPS/PPS.");
 
+        if (_audio is { } audio && !_audioUnavailable)
+        {
+            try
+            {
+                CreateMuxer(sequenceHeader, audio);
+                FlushPendingAudio(); // chunks queued while the muxer did not exist, in timestamp order
+                return;
+            }
+            catch (Exception failure)
+            {
+                // Degrade, never fail (invariant 8): a missing AAC encoder or converter leaves the take video only.
+                AudioConfigurationFailure = $"{failure.GetType().Name}: {failure.Message}";
+                _audioUnavailable = true;
+                Trace.WriteLine($"[encode] hardware AAC track unavailable, rebuilding video only: {AudioConfigurationFailure}");
+                CloseMuxer();
+                DropPendingAudio();
+            }
+        }
+
+        try
+        {
+            CreateMuxer(sequenceHeader, audio: null);
+        }
+        catch
+        {
+            CloseMuxer();
+            throw;
+        }
+    }
+
+    // [Command] Creates the MPEG-4 sink and the SinkWriter over the take's file. The video-only chain keeps the
+    // exact attributes it had before; with audio the converters stay enabled so the SinkWriter inserts the AAC encoder.
+    private unsafe void CreateMuxer(byte[] sequenceHeader, AudioTrackOptions? audio)
+    {
         HRESULT opened = PInvoke.MFCreateFile(
             MF_FILE_ACCESSMODE.MF_ACCESSMODE_READWRITE,
             MF_FILE_OPENMODE.MF_OPENMODE_DELETE_IF_EXIST,
@@ -861,13 +998,21 @@ public sealed partial class H264HardwareEncoder : IDisposable
         _muxStream = stream;
 
         PInvoke.MFCreateMediaType(out IMFMediaType videoType);
+        IMFMediaType? audioType = null;
+        IMFMediaType? pcmType = null;
         try
         {
             ConfigureVideoType(videoType, PInvoke.MFVideoFormat_H264, includeBitrate: true);
             Guid sequenceKey = PInvoke.MF_MT_MPEG_SEQUENCE_HEADER;
             videoType.SetBlob(&sequenceKey, sequenceHeader, (uint)sequenceHeader.Length);
 
-            HRESULT sinkResult = PInvoke.MFCreateMPEG4MediaSink(stream, videoType, null, out IMFMediaSink sink);
+            if (audio is { } options)
+            {
+                audioType = CreateAacOutputType(options);
+                pcmType = CreatePcmInputType(options);
+            }
+
+            HRESULT sinkResult = PInvoke.MFCreateMPEG4MediaSink(stream, videoType, audioType!, out IMFMediaSink sink);
             if (sinkResult.Failed)
                 throw new COMException($"MFCreateMPEG4MediaSink failed: {Describe(sinkResult)}");
             _muxSink = sink;
@@ -875,8 +1020,12 @@ public sealed partial class H264HardwareEncoder : IDisposable
             PInvoke.MFCreateAttributes(out IMFAttributes attributes, 2);
             try
             {
-                Guid disableKey = PInvoke.MF_READWRITE_DISABLE_CONVERTERS;
-                attributes.SetUINT32(&disableKey, 1);
+                if (audio is null)
+                {
+                    Guid disableKey = PInvoke.MF_READWRITE_DISABLE_CONVERTERS;
+                    attributes.SetUINT32(&disableKey, 1);
+                }
+
                 HRESULT writerResult = PInvoke.MFCreateSinkWriterFromMediaSink(sink, attributes, out IMFSinkWriter writer);
                 if (writerResult.Failed)
                     throw new COMException($"MFCreateSinkWriterFromMediaSink failed: {Describe(writerResult)}");
@@ -888,13 +1037,113 @@ public sealed partial class H264HardwareEncoder : IDisposable
             }
 
             _muxWriter.SetInputMediaType(0, videoType, null);
+            if (pcmType is not null)
+                _muxWriter.SetInputMediaType(1, pcmType, null);
             _muxWriter.BeginWriting();
         }
         finally
         {
+            ReleaseCom(pcmType);
+            ReleaseCom(audioType);
             ReleaseCom(videoType);
         }
     }
+
+    private void CloseMuxer()
+    {
+        ReleaseCom(_muxWriter);
+        _muxWriter = null;
+        ReleaseCom(_muxSink);
+        _muxSink = null;
+        ReleaseCom(_muxStream);
+        _muxStream = null;
+    }
+
+    // [Command] Writes the queued PCM chunks now, on the thread that owns the muxer (the worker, or StopCore after it).
+    private void FlushPendingAudio()
+    {
+        if (_muxWriter is null || _audioUnavailable)
+            return;
+
+        while (true)
+        {
+            AudioJob job;
+            lock (_jobGate)
+            {
+                if (_audioQueue.Count == 0)
+                    return;
+                job = _audioQueue.Dequeue();
+            }
+
+            WriteAudioJob(job);
+        }
+    }
+
+    private void DropPendingAudio()
+    {
+        lock (_jobGate)
+        {
+            Interlocked.Add(ref _audioDropped, _audioQueue.Count);
+            _audioQueue.Clear();
+        }
+    }
+
+    // [Command] Output type of the stored AAC-LC track, the same shape the CPU writer proved; the MPEG-4 sink
+    // writes it into the file and the SinkWriter derives the encoder's media type from it.
+    private static unsafe IMFMediaType CreateAacOutputType(AudioTrackOptions audio)
+    {
+        PInvoke.MFCreateMediaType(out IMFMediaType type);
+        try
+        {
+            Guid majorKey = PInvoke.MF_MT_MAJOR_TYPE;
+            Guid audioMajor = PInvoke.MFMediaType_Audio;
+            type.SetGUID(&majorKey, &audioMajor);
+            Guid subtypeKey = PInvoke.MF_MT_SUBTYPE;
+            Guid aac = PInvoke.MFAudioFormat_AAC;
+            type.SetGUID(&subtypeKey, &aac);
+            SetUint32(type, PInvoke.MF_MT_AUDIO_SAMPLES_PER_SECOND, (uint)audio.SampleRate);
+            SetUint32(type, PInvoke.MF_MT_AUDIO_NUM_CHANNELS, (uint)audio.Channels);
+            SetUint32(type, PInvoke.MF_MT_AUDIO_BITS_PER_SAMPLE, (uint)audio.BitsPerSample);
+            SetUint32(type, PInvoke.MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 24_000); // ~192 kbps
+            SetUint32(type, PInvoke.MF_MT_AAC_PAYLOAD_TYPE, 0); // raw AAC, what the MP4 sink stores
+            SetUint32(type, PInvoke.MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, 0x29); // AAC-LC
+            return type;
+        }
+        catch
+        {
+            ReleaseCom(type);
+            throw;
+        }
+    }
+
+    // [Command] Input type of the render loop's PCM; the SinkWriter converts it to the AAC output type.
+    private static unsafe IMFMediaType CreatePcmInputType(AudioTrackOptions audio)
+    {
+        PInvoke.MFCreateMediaType(out IMFMediaType type);
+        try
+        {
+            Guid majorKey = PInvoke.MF_MT_MAJOR_TYPE;
+            Guid audioMajor = PInvoke.MFMediaType_Audio;
+            type.SetGUID(&majorKey, &audioMajor);
+            Guid subtypeKey = PInvoke.MF_MT_SUBTYPE;
+            Guid pcm = PInvoke.MFAudioFormat_PCM;
+            type.SetGUID(&subtypeKey, &pcm);
+            SetUint32(type, PInvoke.MF_MT_AUDIO_SAMPLES_PER_SECOND, (uint)audio.SampleRate);
+            SetUint32(type, PInvoke.MF_MT_AUDIO_NUM_CHANNELS, (uint)audio.Channels);
+            SetUint32(type, PInvoke.MF_MT_AUDIO_BITS_PER_SAMPLE, (uint)audio.BitsPerSample);
+            SetUint32(type, PInvoke.MF_MT_AUDIO_BLOCK_ALIGNMENT, (uint)audio.BlockAlign);
+            SetUint32(type, PInvoke.MF_MT_AUDIO_AVG_BYTES_PER_SECOND, (uint)audio.AverageBytesPerSecond);
+            return type;
+        }
+        catch
+        {
+            ReleaseCom(type);
+            throw;
+        }
+    }
+
+    private static unsafe void SetUint32(IMFMediaType mediaType, Guid key, uint value)
+        => mediaType.SetUINT32(&key, value);
 
     private IMFSample CreateTextureSample(ID3D11Texture2D texture, long timestampHns)
     {
@@ -1035,6 +1284,9 @@ public sealed partial class H264HardwareEncoder : IDisposable
         if (com is not null)
             Marshal.ReleaseComObject(com);
     }
+
+    // One copied PCM chunk waiting for the muxer; the caller's timestamp and the duration its byte count implies.
+    private readonly record struct AudioJob(byte[] Pcm, long TimestampHns, long DurationHns);
 
     private sealed class SharedSlot : IDisposable
     {
