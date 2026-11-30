@@ -17,6 +17,7 @@ public sealed class ShellViewModel : ObservableObject
     private bool _isRecording;
     private bool _isRendering;
     private bool _isSettingsOpen;
+    private bool _isOutputWindowOpen;
     private bool _autoDegradeEnabled = true;
     private bool _hasVideo;
     private bool _videoPaused;
@@ -53,6 +54,7 @@ public sealed class ShellViewModel : ObservableObject
         LoadPresetCommand = new RelayCommand(LoadPresetNow);
         SettingsCommand = new RelayCommand(ToggleSettings);
         CloseSettingsCommand = new RelayCommand(() => IsSettingsOpen = false);
+        OutputWindowCommand = new RelayCommand(ToggleOutputWindow);
         OpenVideoFileCommand = new RelayCommand(OpenVideoFileNow);
         CloseVideoFileCommand = new RelayCommand(CloseVideoFileNow);
         ToggleVideoPlayPauseCommand = new RelayCommand(ToggleVideoPlayPauseNow);
@@ -140,6 +142,29 @@ public sealed class ShellViewModel : ObservableObject
     public ICommand SettingsCommand { get; }
 
     public ICommand CloseSettingsCommand { get; }
+
+    /// <summary>[Command] Opens or closes the clean output window (program picture only, for external capture).</summary>
+    public ICommand OutputWindowCommand { get; }
+
+    public string OutputWindowLabel => _isOutputWindowOpen ? "Закрыть окно" : "Окно вывода";
+
+    public bool IsOutputWindowOpen
+    {
+        get => _isOutputWindowOpen;
+        private set
+        {
+            if (!SetProperty(ref _isOutputWindowOpen, value))
+                return;
+
+            OnPropertyChanged(nameof(OutputWindowLabel));
+        }
+    }
+
+    /// <summary>Raised when the user toggles the output window; the window opens or closes it.</summary>
+    public Action<bool>? OutputWindowRequested { get; set; }
+
+    /// <summary>[Command] Mirrors the output window's real state without invoking the request again.</summary>
+    public void SetOutputWindowOpen(bool open) => IsOutputWindowOpen = open;
 
     public ICommand OpenVideoFileCommand { get; }
 
@@ -459,6 +484,12 @@ public sealed class ShellViewModel : ObservableObject
         IsSettingsOpen = !IsSettingsOpen;
         if (IsSettingsOpen)
             RefreshSettingsRequested?.Invoke();
+    }
+
+    private void ToggleOutputWindow()
+    {
+        IsOutputWindowOpen = !IsOutputWindowOpen;
+        OutputWindowRequested?.Invoke(IsOutputWindowOpen);
     }
 
     private async void OpenVideoFileNow()

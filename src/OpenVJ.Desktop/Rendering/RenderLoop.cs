@@ -68,6 +68,10 @@ internal sealed class RenderLoop : IDisposable
     // Monitor sink: installed and cleared by the shell on the UI thread, presented on the render thread under the
     // same gate, so once SetMonitorOutput returns no Present is in flight on the reference it handed back.
     private IMonitorOutput? _monitor;
+
+    // Clean output window sink: a second optional surface (a normal window OBS can capture). It shares the monitor
+    // gate, so a swap never leaves a Present in flight on the reference handed back.
+    private IMonitorOutput? _outputWindow;
     private readonly object _monitorGate = new();
     private OfflinePass? _offline;
     private readonly string _sourceSuffix;
@@ -249,6 +253,73 @@ internal sealed class RenderLoop : IDisposable
 
             Trace.WriteLine("[monitor] output lost, detaching");
             _monitor = null;
+        }
+    }
+
+    /// <summary>
+    /// [Command] UI thread: installs (or clears) the clean output-window surface and returns the reference it
+    /// replaced. The caller disposes that reference: the gate guarantees no presentation is in flight on it.
+    /// </summary>
+    public IMonitorOutput? SetOutputWindow(IMonitorOutput? output)
+    {
+        lock (_monitorGate)
+        {
+            IMonitorOutput? previous = _outputWindow;
+            _outputWindow = output;
+            return previous;
+        }
+    }
+
+    /// <summary>
+    /// Render thread: presents the program frame in the output window. A surface that reports lost or breaks the
+    /// never-throw promise is dropped from the loop exactly once; the session still owns and disposes it.
+    /// </summary>
+    private void PresentToOutputWindow(GpuTextureRef frame)
+    {
+        lock (_monitorGate)
+        {
+            IMonitorOutput? output = _outputWindow;
+            if (output is not { IsAvailable: true })
+                return;
+
+            bool presented;
+            try
+            {
+                presented = output.Present(frame);
+            }
+            catch (Exception exception)
+            {
+                Trace.WriteLine($"[output] present threw, detaching: {exception.GetType().Name}: {exception.Message}");
+                _outputWindow = null;
+                return;
+            }
+
+            if (presented)
+                return;
+
+            Trace.WriteLine("[output] output lost, detaching");
+            _outputWindow = null;
+        }
+    }
+
+    /// <summary>[Command] UI thread: resizes the output-window surface; a failure drops it without reaching the UI.</summary>
+    public void ResizeOutputWindow(int width, int height)
+    {
+        lock (_monitorGate)
+        {
+            IMonitorOutput? output = _outputWindow;
+            if (output is null)
+                return;
+
+            try
+            {
+                output.Resize(width, height);
+            }
+            catch (Exception exception)
+            {
+                Trace.WriteLine($"[output] resize failed, detaching: {exception.GetType().Name}: {exception.Message}");
+                _outputWindow = null;
+            }
         }
     }
 
@@ -483,6 +554,7 @@ internal sealed class RenderLoop : IDisposable
                     renderEndTimestamp = Stopwatch.GetTimestamp();
                     _backend.Present(_frameTexture, OutputTargets.Preview);
                     PresentToMonitor(_frameTexture);
+                    PresentToOutputWindow(_frameTexture);
                 }
                 finally
                 {

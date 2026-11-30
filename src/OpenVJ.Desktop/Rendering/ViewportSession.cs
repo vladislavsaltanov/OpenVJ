@@ -38,6 +38,7 @@ internal sealed class ViewportSession : IDisposable
     private readonly IAudioCapture _audio;
     private IVideoEncoder? _encoder;
     private IMonitorOutput? _monitor;
+    private IMonitorOutput? _outputWindow;
     private IVideoSource? _fileSource;
     private IAudioFileSource? _fileAudio;
     private IMediaPlayback? _playback;
@@ -481,6 +482,68 @@ internal sealed class ViewportSession : IDisposable
         }
     }
 
+    /// <summary>
+    /// [Command] UI thread: creates a second presentation surface over <paramref name="hwnd"/> (the clean output
+    /// window) and hands it to the render loop. A factory that throws means "unavailable" (degrade, never fail).
+    /// </summary>
+    public bool AttachOutputWindow(nint hwnd, int width, int height)
+    {
+        DetachOutputWindow();
+
+        IMonitorOutput created;
+        try
+        {
+            created = _rig.CreateMonitorOutput(hwnd, width, height);
+        }
+        catch (Exception exception)
+        {
+            Trace.WriteLine($"[output] create failed: {exception.GetType().Name}: {exception.Message}");
+            return false;
+        }
+
+        IMonitorOutput? previous = _loop.SetOutputWindow(created);
+        if (previous is not null && !ReferenceEquals(previous, created))
+            previous.Dispose();
+        _outputWindow = created;
+        return true;
+    }
+
+    /// <summary>
+    /// [Command] UI thread: detaches and disposes the output-window surface; safe when none is attached. The loop
+    /// may already have dropped a lost output, so the two references are disposed exactly once between them.
+    /// </summary>
+    public void DetachOutputWindow()
+    {
+        IMonitorOutput? previous = _loop.SetOutputWindow(null);
+        IMonitorOutput? owned = _outputWindow;
+        _outputWindow = null;
+
+        try
+        {
+            owned?.Dispose();
+        }
+        catch (Exception exception)
+        {
+            // Teardown must continue: the rig still has to release the device the surface borrowed.
+            Trace.WriteLine($"[output] teardown failed: {exception.Message}");
+        }
+
+        if (previous is null || ReferenceEquals(previous, owned))
+            return;
+
+        try
+        {
+            previous.Dispose();
+        }
+        catch (Exception exception)
+        {
+            Trace.WriteLine($"[output] teardown failed: {exception.Message}");
+        }
+    }
+
+    /// <summary>[Command] UI thread: forwards the output window's client size to the render thread.</summary>
+    public void ResizeOutputWindow(int width, int height) => _loop.ResizeOutputWindow(width, height);
+
     /// <summary>[Query] Where a recording lands when the shell does not name a file: the user's Videos folder.</summary>
     private static string DefaultRecordingPath()
     {
@@ -675,8 +738,9 @@ internal sealed class ViewportSession : IDisposable
         }
 
         StopRecording();
-        // The monitor swapchain borrows the preview device/queue: detach it before the rig tears either down.
+        // Both presentation swapchains borrow the preview device/queue: detach them before the rig tears either down.
         DetachMonitor();
+        DetachOutputWindow();
         _midi?.Dispose();
         _audio.Dispose();
         // Instances only reference shaders the backend owns: drop them before the backend tears its cache down.

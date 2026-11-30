@@ -31,6 +31,8 @@ public sealed partial class MainWindow : Window
     private bool _isMinimized;
     private bool _displaySuspended;
     private MonitorWindow? _monitorWindow;
+    private OutputWindow? _outputWindow;
+    private bool _attachedOutput;
     private int _monitorAttachedIndex;
     private int _monitorFailedIndex;
     private int _monitorOverride;
@@ -71,6 +73,13 @@ public sealed partial class MainWindow : Window
         _shell.Nodes.MonitorLabelsProvider = BuildMonitorLabels; // lazy: read when the Output params popup opens
         _shell.Nodes.PropertyChanged += OnNodesPropertyChanged;
         _shell.PropertyChanged += OnShellPropertyChanged;
+        _shell.OutputWindowRequested = open =>
+        {
+            if (open)
+                OpenOutputWindow();
+            else
+                CloseOutputWindow();
+        };
 
         KeyDown += OnKeyDown;
         AddHandler(KeyDownEvent, OnWindowKeyDownTunnel, Avalonia.Interactivity.RoutingStrategies.Tunnel);
@@ -787,6 +796,70 @@ public sealed partial class MainWindow : Window
         _monitorAttachedIndex = 0;
     }
 
+    /// <summary>
+    /// [Command] UI thread: opens the clean output window (a plain Window around a second viewport) and attaches
+    /// the GPU surface as soon as its child HWND exists. The session owns the surface; the window carries the HWND.
+    /// </summary>
+    private void OpenOutputWindow()
+    {
+        if (_session is null)
+        {
+            _shell.Status.Hint = "GPU-сессия ещё не готова";
+            _shell.SetOutputWindowOpen(false);
+            return;
+        }
+
+        if (_outputWindow is not null)
+            return;
+
+        OutputWindow window = new();
+        window.Ready += AttachOutput;
+        window.Resized += (width, height) =>
+        {
+            if (_attachedOutput)
+                _session?.ResizeOutputWindow(width, height);
+        };
+        window.DetachRequested += () =>
+        {
+            _session?.DetachOutputWindow();
+            _attachedOutput = false;
+        };
+        window.ClosedByUser += () =>
+        {
+            _outputWindow = null;
+            _shell.SetOutputWindowOpen(false);
+        };
+
+        _outputWindow = window;
+        window.Show(this);
+    }
+
+    private void AttachOutput(nint hwnd, int width, int height)
+    {
+        if (_session is null || _outputWindow is null)
+            return;
+
+        if (!_session.AttachOutputWindow(hwnd, width, height))
+        {
+            _shell.Status.Hint = "Окно вывода недоступно";
+            // Attach runs inside the window's own show: close after it returns instead of aborting it midway.
+            Dispatcher.UIThread.Post(CloseOutputWindow);
+            return;
+        }
+
+        _attachedOutput = true;
+        _shell.Status.Hint = "Окно вывода открыто: источник для захвата окна";
+    }
+
+    /// <summary>[Command] UI thread: detaches the GPU surface, then destroys the window; safe when none exists.</summary>
+    private void CloseOutputWindow()
+    {
+        _session?.DetachOutputWindow();
+        _attachedOutput = false;
+        _outputWindow?.Close();
+        _outputWindow = null;
+    }
+
     // A display appeared or vanished: re-run the last setting against the new screen list (a removed display
     // closes the monitor, no primary fallback). Posted so the reconcile always runs on the UI thread.
     private void OnScreensChanged(object? sender, EventArgs e)
@@ -827,8 +900,9 @@ public sealed partial class MainWindow : Window
         Volatile.Write(ref _displaySuspended, true);
         Screens.Changed -= OnScreensChanged;
 
-        // The monitor swapchain borrows the preview device/queue: it must be gone before the session tears down.
+        // Both presentation surfaces borrow the preview device/queue: they must be gone before the session tears down.
         CloseMonitor();
+        CloseOutputWindow();
 
         ViewportSession? session = _session;
         _session = null;

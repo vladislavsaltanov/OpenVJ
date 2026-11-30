@@ -50,7 +50,7 @@
     </Grid.ColumnDefinitions>
     <!-- LEFT: the native GPU viewport with the mockup chrome above and below it. -->
     <Grid Grid.Column="0" RowDefinitions="Auto,*,Auto" Margin="24,20,24,20">
-      <Grid ColumnDefinitions="*,*">
+      <Grid ColumnDefinitions="200,*,200">
         <Button Classes="chrome"
                 Content="Настройки"
                 Width="200"
@@ -58,6 +58,13 @@
                 Command="{Binding SettingsCommand}"
                 ToolTip.Tip="Настройки качества, видеофайла, MIDI-карты и диагностики" />
         <Button Grid.Column="1"
+                Classes="chrome"
+                Content="{Binding OutputWindowLabel}"
+                Width="200"
+                HorizontalAlignment="Center"
+                Command="{Binding OutputWindowCommand}"
+                ToolTip.Tip="Чистое окно вывода для OBS (без интерфейса)" />
+        <Button Grid.Column="2"
                 Classes="chrome"
                 Content="Вид мультивхода"
                 Width="200"
