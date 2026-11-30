@@ -46,6 +46,8 @@ public sealed class NodeViewModel : ObservableObject
     private double _x;
     private double _y;
     private double _liveSignal;
+    private double _rawLiveSignal;
+    private bool _hasLiveSignal;
 
     /// <param name="slot">Index of the node in the scene graph the engine holds; the command address.</param>
     /// <param name="hasParams">True when the catalog declares editable params for this node kind.</param>
@@ -154,14 +156,26 @@ public sealed class NodeViewModel : ObservableObject
         get => _liveSignal;
         set
         {
-            double clamped = double.IsFinite(value) ? Math.Clamp(value, 0d, 1d) : 0d;
+            double raw = double.IsFinite(value) ? value : 0d;
+            bool rawChanged = !_hasLiveSignal || Math.Abs(_rawLiveSignal - raw) > 1e-4;
+            _hasLiveSignal = true;
+            _rawLiveSignal = raw;
+
+            double clamped = Math.Clamp(raw, 0d, 1d);
             if (SetProperty(ref _liveSignal, clamped))
                 OnPropertyChanged(nameof(LiveMeterWidth));
+            if (rawChanged)
+                OnPropertyChanged(nameof(LiveSignalText));
         }
     }
 
     /// <summary>Pixel width (0..118) of the live signal bar rendered inside control cards.</summary>
     public double LiveMeterWidth => _liveSignal * (Width - 14.0);
+
+    /// <summary>Unclamped live numeric readout rendered on control cards.</summary>
+    public string LiveSignalText => _hasLiveSignal
+        ? _rawLiveSignal.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)
+        : "—";
 
     /// <summary>[Query] Scene Y-coordinate of a right-edge control output pin.</summary>
     public double ControlOutputSceneY(string portId)

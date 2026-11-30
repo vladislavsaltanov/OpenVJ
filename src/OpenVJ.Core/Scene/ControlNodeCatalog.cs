@@ -5,6 +5,19 @@ namespace OpenVJ.Core.Scene;
 /// <summary>Port declaration on a control-domain node.</summary>
 public sealed record ControlPortDescriptor(string Id, string Title, PortKind Kind);
 
+/// <summary>Per-step signal processing operation inside <c>ctrl.combine</c>.</summary>
+public enum CombineStepOp
+{
+    Multiply = 0,
+    Add = 1,
+    Subtract = 2,
+    Divide = 3,
+    Smooth = 4,
+    Clamp = 5,
+    Invert = 6,
+    Gate = 7,
+}
+
 /// <summary>Authoritative metadata descriptor for one modular control node type (TZ §4).</summary>
 public sealed class ControlNodeDescriptor
 {
@@ -510,18 +523,14 @@ public static class ControlNodeCatalog
                 ],
                 parameters:
                 [
-                    new EffectParam("op", ParamType.Enum, "Операция", 0, 0f, 5f, 1f),
-                    new EffectParam("gain0", ParamType.Float, "Множ. 1", 1f, -2f, 2f, 0.05f),
-                    new EffectParam("gain1", ParamType.Float, "Множ. 2", 1f, -2f, 2f, 0.05f),
-                    new EffectParam("gain2", ParamType.Float, "Множ. 3", 1f, -2f, 2f, 0.05f),
-                    new EffectParam("gain3", ParamType.Float, "Множ. 4", 1f, -2f, 2f, 0.05f),
-                    new EffectParam("bias", ParamType.Float, "Сдвиг", 0f, -2f, 2f, 0.01f),
-                    new EffectParam("smoothMs", ParamType.Float, "Сглаживание (мс)", 0f, 0f, 1000f, 5f),
-                    new EffectParam("clamp", ParamType.Toggle, "Ограничить", false),
-                    new EffectParam("outMin", ParamType.Float, "Мин", 0f, -4f, 4f, 0.05f),
-                    new EffectParam("outMax", ParamType.Float, "Макс", 1f, -4f, 4f, 0.05f),
-                    new EffectParam("invert", ParamType.Toggle, "Инверсия", false),
-                    new EffectParam("gateThreshold", ParamType.Float, "Порог Gate", 0.5f, 0f, 1f, 0.01f),
+                    new EffectParam("op", ParamType.Enum, "Режим входов", 0, 0f, 5f, 1f),
+                    new EffectParam("stepCount", ParamType.Float, "Шаги", 0f, 0f, 6f, 1f),
+                    new EffectParam("step0", ParamType.Color, "Шаг 1", new ParamValue(0f, 1f, 1f, 1f), -10f, 2000f, 0.01f),
+                    new EffectParam("step1", ParamType.Color, "Шаг 2", new ParamValue(0f, 1f, 1f, 1f), -10f, 2000f, 0.01f),
+                    new EffectParam("step2", ParamType.Color, "Шаг 3", new ParamValue(0f, 1f, 1f, 1f), -10f, 2000f, 0.01f),
+                    new EffectParam("step3", ParamType.Color, "Шаг 4", new ParamValue(0f, 1f, 1f, 1f), -10f, 2000f, 0.01f),
+                    new EffectParam("step4", ParamType.Color, "Шаг 5", new ParamValue(0f, 1f, 1f, 1f), -10f, 2000f, 0.01f),
+                    new EffectParam("step5", ParamType.Color, "Шаг 6", new ParamValue(0f, 1f, 1f, 1f), -10f, 2000f, 0.01f),
                 ],
                 enumLabels: new Dictionary<string, string[]>(StringComparer.Ordinal)
                 {

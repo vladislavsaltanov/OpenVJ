@@ -168,6 +168,135 @@
           </Border>
         </StackPanel>
 
+        <!-- Dynamic operation stack for ctrl.combine ("Комбайн сигналов"). -->
+        <StackPanel IsVisible="{Binding IsCombineNode}" Margin="12,4,12,8">
+          <StackPanel DataContext="{Binding CombineRack}"
+                      x:DataType="ui:CombineRackViewModel"
+                      Spacing="8">
+          <Border Background="#0C1414" BorderBrush="#223534" BorderThickness="1" Padding="8,6">
+            <StackPanel Spacing="4">
+              <TextBlock Text="{Binding InputSummaryText}"
+                         Foreground="#9FB3B1"
+                         FontSize="10.5"
+                         FontFamily="Consolas"
+                         TextWrapping="Wrap" />
+              <Grid ColumnDefinitions="Auto,*,Auto">
+                <TextBlock Text="Выход:" Foreground="#7A8F8D" FontSize="11" VerticalAlignment="Center" Margin="0,0,6,0" />
+                <TextBlock Grid.Column="1"
+                           Text="{Binding OutputValueText}"
+                           Foreground="#4FD1C5"
+                           FontSize="14"
+                           FontFamily="Consolas"
+                           FontWeight="SemiBold"
+                           VerticalAlignment="Center" />
+                <Border Grid.Column="2" Background="#132222" BorderBrush="#2D6D68" BorderThickness="1" Padding="6,1" VerticalAlignment="Center">
+                  <TextBlock Text="{Binding GateText}" Foreground="#A8DCD6" FontSize="10" FontFamily="Consolas" />
+                </Border>
+              </Grid>
+            </StackPanel>
+          </Border>
+
+          <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+            <TextBlock Classes="lane" Text="Входы" VerticalAlignment="Center" />
+            <ComboBox Grid.Column="1"
+                      ItemsSource="{Binding CombineModeOptions}"
+                      SelectedIndex="{Binding CombineModeIndex, Mode=TwoWay}"
+                      FontSize="11"
+                      Padding="6,3"
+                      HorizontalAlignment="Stretch" />
+          </Grid>
+
+          <TextBlock Text="Операций пока нет — нажмите «+ Операция», чтобы умножить, сгладить или ограничить сигнал."
+                     IsVisible="{Binding HasNoSteps}"
+                     Foreground="#777777"
+                     FontSize="11"
+                     TextWrapping="Wrap" />
+
+          <ItemsControl ItemsSource="{Binding Steps}" IsVisible="{Binding HasSteps}">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate x:DataType="ui:CombineStepViewModel">
+                <Border Background="#101515" BorderBrush="#243231" BorderThickness="1" Padding="8,6" Margin="0,0,0,6">
+                  <StackPanel Spacing="4">
+                    <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto,Auto" ColumnSpacing="4">
+                      <TextBlock Text="{Binding Header}"
+                                 Foreground="#E6E6E6"
+                                 FontSize="11.5"
+                                 VerticalAlignment="Center"
+                                 TextTrimming="CharacterEllipsis" />
+                      <TextBlock Grid.Column="1"
+                                 Text="{Binding LiveResultText}"
+                                 Foreground="#7DE8DC"
+                                 FontSize="11"
+                                 FontFamily="Consolas"
+                                 VerticalAlignment="Center"
+                                 Margin="4,0" />
+                      <CheckBox Grid.Column="2"
+                                IsChecked="{Binding Enabled, Mode=TwoWay}"
+                                Margin="0"
+                                ToolTip.Tip="Включить / выключить шаг" />
+                      <Button Grid.Column="3"
+                              Classes="close"
+                              Content="&#x2191;"
+                              FontSize="10"
+                              Command="{Binding MoveUpCommand}"
+                              ToolTip.Tip="Поднять шаг выше" />
+                      <Button Grid.Column="4"
+                              Classes="close"
+                              Content="&#x2193;"
+                              FontSize="10"
+                              Command="{Binding MoveDownCommand}"
+                              ToolTip.Tip="Опустить шаг ниже" />
+                      <Button Grid.Column="5"
+                              Classes="close"
+                              Content="&#x2715;"
+                              FontSize="10"
+                              Command="{Binding RemoveCommand}"
+                              ToolTip.Tip="Удалить операцию" />
+                    </Grid>
+
+                    <Grid ColumnDefinitions="72,*,Auto" IsVisible="{Binding ShowArg1}" ColumnSpacing="6">
+                      <TextBlock Classes="lane" Text="{Binding Arg1Label}" />
+                      <Slider Grid.Column="1"
+                              Classes="param"
+                              Minimum="{Binding Arg1Min}"
+                              Maximum="{Binding Arg1Max}"
+                              Value="{Binding Arg1, Mode=TwoWay}"
+                              TickFrequency="{Binding Arg1Step}" />
+                      <TextBlock Grid.Column="2" Classes="value" Text="{Binding Arg1Text}" Width="44" TextAlignment="Right" />
+                    </Grid>
+
+                    <Grid ColumnDefinitions="72,*,Auto" IsVisible="{Binding ShowArg2}" ColumnSpacing="6">
+                      <TextBlock Classes="lane" Text="{Binding Arg2Label}" />
+                      <Slider Grid.Column="1"
+                              Classes="param"
+                              Minimum="{Binding Arg2Min}"
+                              Maximum="{Binding Arg2Max}"
+                              Value="{Binding Arg2, Mode=TwoWay}"
+                              TickFrequency="{Binding Arg2Step}" />
+                      <TextBlock Grid.Column="2" Classes="value" Text="{Binding Arg2Text}" Width="44" TextAlignment="Right" />
+                    </Grid>
+                  </StackPanel>
+                </Border>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+
+          <Border BorderBrush="#2D6D68" BorderThickness="1" Background="#0D1919">
+            <Button Background="Transparent"
+                    BorderThickness="0"
+                    Foreground="#7DE8DC"
+                    FontSize="11.5"
+                    Padding="8,5"
+                    HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Center"
+                    Content="+ Операция"
+                    IsEnabled="{Binding CanAddStep}"
+                    Click="OnAddCombineStepClicked"
+                    ToolTip.Tip="Добавить шаг обработки сигнала (до 6 шагов)" />
+          </Border>
+          </StackPanel>
+        </StackPanel>
+
         <ItemsControl ItemsSource="{Binding Params}">
           <ItemsControl.ItemTemplate>
             <DataTemplate x:DataType="ui:ParamViewModel">

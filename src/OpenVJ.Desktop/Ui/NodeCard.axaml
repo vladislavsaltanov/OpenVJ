@@ -142,6 +142,15 @@
                   Command="{Binding EditParamsCommand}"
                   IsVisible="{Binding CanInspect}"
                   ToolTip.Tip="Параметры / источник узла (или двойной клик)" />
+          <TextBlock Grid.Column="1"
+                     Text="{Binding LiveSignalText}"
+                     IsVisible="{Binding IsControlNode}"
+                     Foreground="#7DE8DC"
+                     FontSize="10"
+                     FontFamily="Consolas"
+                     HorizontalAlignment="Center"
+                     VerticalAlignment="Center"
+                     IsHitTestVisible="False" />
           <Border Grid.Column="2"
                   Classes="bypass"
                   Classes.on="{Binding Enabled}"

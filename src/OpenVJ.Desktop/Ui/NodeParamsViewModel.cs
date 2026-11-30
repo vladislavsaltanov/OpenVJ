@@ -93,6 +93,17 @@ public sealed class NodeParamsViewModel : ObservableObject
             }
         });
 
+        if (string.Equals(node.EffectId, ControlNodeCatalog.CombineId, StringComparison.Ordinal))
+        {
+            CombineRack = new CombineRackViewModel(node, send, onParamChanged, incomingControlEdges);
+            Params = Array.Empty<ParamViewModel>();
+            HasParams = false;
+            DirectEdges = Array.Empty<ControlEdgeRouteViewModel>();
+            Hint = string.Empty;
+            RefreshLearnState(getPendingLearn?.Invoke(), queryBinding);
+            return;
+        }
+
         IReadOnlyList<EffectParam>? declaredParams = effect?.Params;
         IReadOnlyDictionary<string, string[]>? enumLabels = null;
         if (declaredParams is null && node.Kind == NodeKind.Output)
@@ -201,6 +212,7 @@ public sealed class NodeParamsViewModel : ObservableObject
     /// <summary>[Command] UI tick: advance every route preview (called by the inspector window's timer).</summary>
     public void Tick(double timeSeconds, double bpm)
     {
+        CombineRack?.Tick(_portLevels);
         for (int i = 0; i < Params.Count; i++)
             Params[i].Tick(timeSeconds, bpm, _portLevels);
         for (int i = 0; i < DirectEdges.Count; i++)
@@ -208,7 +220,15 @@ public sealed class NodeParamsViewModel : ObservableObject
     }
 
     /// <summary>[Command] Latest per-port control telemetry, read by the next tick.</summary>
-    public void UpdatePortLevels(IReadOnlyDictionary<string, float>? levels) => _portLevels = levels;
+    public void UpdatePortLevels(IReadOnlyDictionary<string, float>? levels)
+    {
+        _portLevels = levels;
+        CombineRack?.Tick(levels);
+    }
+
+    public CombineRackViewModel? CombineRack { get; }
+
+    public bool IsCombineNode => CombineRack is not null;
 
     public bool HasDirectEdges => DirectEdges.Count > 0;
 

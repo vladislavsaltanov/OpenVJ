@@ -790,27 +790,25 @@ public sealed class ControlGraphEvaluator
             if (!TryReadInput(plan, ref step, i, out float raw))
                 continue;
 
-            float weighted = raw * step.EvalParamBuffer[1 + i].X;
-            sum += weighted;
-            product *= weighted;
-            if (weighted < minVal)
-                minVal = weighted;
-            if (weighted > maxVal)
-                maxVal = weighted;
-            sub = count == 0 ? weighted : sub - weighted;
+            sum += raw;
+            product *= raw;
+            if (raw < minVal)
+                minVal = raw;
+            if (raw > maxVal)
+                maxVal = raw;
+            sub = count == 0 ? raw : sub - raw;
             count++;
         }
 
         if (count == 0)
         {
-            step.HasAccumulator = false;
-            step.StateA = 0f;
+            step.CombineSmoothMask = 0;
             SetOutput(plan, ref step, 0, 0f, false);
             SetOutput(plan, ref step, 1, 0f, false);
             return;
         }
 
-        float combined = op switch
+        float x = op switch
         {
             1 => sum / count,
             2 => product,
@@ -819,35 +817,79 @@ public sealed class ControlGraphEvaluator
             5 => sub,
             _ => sum,
         };
-        float target = combined + step.EvalParamBuffer[5].X; // bias
-        if (!float.IsFinite(target))
-            target = 0f;
+        if (!float.IsFinite(x))
+            x = 0f;
 
-        float smoothSec = Math.Max(0f, step.EvalParamBuffer[6].X) * 0.001f;
-        if (!step.HasAccumulator || smoothSec <= 0.0005f)
+        int stepCount = Math.Clamp((int)MathF.Round(step.EvalParamBuffer[1].X), 0, 6);
+        bool hasGateStep = false;
+        float gateVal = 0f;
+
+        for (int i = 0; i < stepCount; i++)
         {
-            step.HasAccumulator = true;
-            step.StateA = target;
-        }
-        else
-        {
-            float alpha = 1f - MathF.Exp(-dt / smoothSec);
-            step.StateA += (target - step.StateA) * alpha;
+            ParamValue cfg = step.EvalParamBuffer[2 + i];
+            byte bit = (byte)(1 << i);
+            if (cfg.W < 0.5f)
+            {
+                step.CombineSmoothMask &= (byte)~bit;
+                continue;
+            }
+
+            CombineStepOp stepOp = (CombineStepOp)Math.Clamp((int)MathF.Round(cfg.X), 0, (int)CombineStepOp.Gate);
+            if (stepOp != CombineStepOp.Smooth)
+                step.CombineSmoothMask &= (byte)~bit;
+
+            switch (stepOp)
+            {
+                case CombineStepOp.Multiply:
+                    x *= cfg.Y;
+                    break;
+                case CombineStepOp.Add:
+                    x += cfg.Y;
+                    break;
+                case CombineStepOp.Subtract:
+                    x -= cfg.Y;
+                    break;
+                case CombineStepOp.Divide:
+                    x = MathF.Abs(cfg.Y) < 1e-6f ? 0f : x / cfg.Y;
+                    break;
+                case CombineStepOp.Smooth:
+                {
+                    float tau = Math.Max(0f, cfg.Y) * 0.001f;
+                    if ((step.CombineSmoothMask & bit) == 0 || tau <= 0.0005f)
+                    {
+                        step.CombineSmoothMask |= bit;
+                        step.CombineSmoothValues[i] = x;
+                    }
+                    else
+                    {
+                        float alpha = 1f - MathF.Exp(-dt / tau);
+                        step.CombineSmoothValues[i] += (x - step.CombineSmoothValues[i]) * alpha;
+                    }
+                    x = step.CombineSmoothValues[i];
+                    break;
+                }
+                case CombineStepOp.Clamp:
+                    x = Math.Clamp(x, MathF.Min(cfg.Y, cfg.Z), MathF.Max(cfg.Y, cfg.Z));
+                    break;
+                case CombineStepOp.Invert:
+                    x = 1f - x;
+                    break;
+                case CombineStepOp.Gate:
+                    gateVal = x >= cfg.Y ? 1f : 0f;
+                    hasGateStep = true;
+                    x = gateVal;
+                    break;
+            }
+
+            if (!float.IsFinite(x))
+                x = 0f;
         }
 
-        float result = step.StateA;
-        if (step.EvalParamBuffer[10].X >= 0.5f) // invert
-            result = 1f - result;
-        if (step.EvalParamBuffer[7].X >= 0.5f) // clamp
-        {
-            float lo = MathF.Min(step.EvalParamBuffer[8].X, step.EvalParamBuffer[9].X);
-            float hi = MathF.Max(step.EvalParamBuffer[8].X, step.EvalParamBuffer[9].X);
-            result = Math.Clamp(result, lo, hi);
-        }
+        // Clear stale smooth history on removed steps so re-adding a step snaps cleanly.
+        step.CombineSmoothMask &= (byte)((1 << stepCount) - 1);
 
-        float gateThreshold = step.EvalParamBuffer[11].X;
-        SetOutput(plan, ref step, 0, result, true);
-        SetOutput(plan, ref step, 1, result >= gateThreshold ? 1f : 0f, true);
+        SetOutput(plan, ref step, 0, x, true);
+        SetOutput(plan, ref step, 1, hasGateStep ? gateVal : (x >= 0.5f ? 1f : 0f), true);
     }
 
     private static bool TryReadInput(CompiledControlPlan plan, ref StepState step, int inputIndex, out float value)
@@ -1033,6 +1075,14 @@ public sealed class ControlGraphEvaluator
         public bool TakeoverInitialized;
         public bool TakeoverPickedUp;
         public long CycleCounter;
+        public byte CombineSmoothMask;
+        public CombineSmoothBuffer CombineSmoothValues;
+    }
+
+    [System.Runtime.CompilerServices.InlineArray(6)]
+    private struct CombineSmoothBuffer
+    {
+        private float _element0;
     }
 
     private sealed class CompiledControlPlan
