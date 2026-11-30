@@ -100,7 +100,7 @@ git commit -m "feat(effects): expose multi-frame history to shaders" -m "Co-Auth
 
 Add `Ghost_DeclaresAllEightHistoryChildren` and `SlitScan_DeclaresAllEightHistoryChildren`: compiled children must contain `srcTex` plus `histTex` .. `histTex8`.
 
-Add `Ghost_UsesDistinctHistoryFrames`: solid white source, frame 1 red, frame 2 green, `copies=3`, `spread=0`, `opacityCurve=0`; assert center output is approximately `(182,170,170,255)`, not the one-frame result.
+Add `Ghost_UsesDistinctHistoryFrames`: solid white source, frame 1 red, frame 2 green, `copies=3`, `spread=0`, `opacityCurve=0`; assert center output is approximately `(182,170,97,255)`, not the one-frame result.
 
 Add `SlitScan_UsesDifferentMomentsPerBand`: solid white source, eight distinct solid history frames, `slices=8`, `timeWindow=1`, `uTime=0`; assert the top band matches frame 1 and the bottom band matches frame 8.
 

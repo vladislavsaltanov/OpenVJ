@@ -4,10 +4,9 @@ namespace OpenVJ.Effects.Catalog;
 
 /// <summary>
 /// Feedback pack (spec §7.4): five history-ring effects. Every pass declares the <c>srcTex</c> child the
-/// <c>DrawPass</c> seam binds plus the <c>histTex</c> child <c>DrawPass2</c> binds, and <see
-/// cref="SkSlEffect.WithHistory"/> is what makes the engine keep that ring alive. The ring hands a pass one
-/// history frame, so a technique the spec describes as "N frames back" is approximated with offsets into that
-/// single frame; each such simplification is commented where it bites.
+/// <c>DrawPass</c> seam binds plus the history children exposed by <c>DrawPass2</c> / <c>DrawPassHistory</c>, and
+/// <see cref="SkSlEffect.WithHistory"/> makes the engine keep that ring alive. One-frame techniques keep their
+/// local approximations; ghost and slit-scan read distinct committed frames.
 /// </summary>
 public static class FeedbackEffects
 {
@@ -170,12 +169,7 @@ public static class FeedbackEffects
         }
         """;
 
-    /// <summary>
-    /// Copies 2..8 of the frame with a decaying weight. All copies come from the same bound history frame, so the
-    /// multiplicity is faked with per-copy angular offsets: <c>spread</c> scales them, <c>opacityCurve</c> bends
-    /// the fade from linear towards hold-then-drop.
-    /// </summary>
-    private const string GhostSkSl = """
+    private const string HistoryChildrenSkSl = """
         uniform shader srcTex;
         uniform shader histTex;
         uniform shader histTex2;
@@ -185,6 +179,24 @@ public static class FeedbackEffects
         uniform shader histTex6;
         uniform shader histTex7;
         uniform shader histTex8;
+
+        half4 historyFrame(float2 p, float index) {
+            if (index < 0.5) return histTex.eval(p);
+            if (index < 1.5) return histTex2.eval(p);
+            if (index < 2.5) return histTex3.eval(p);
+            if (index < 3.5) return histTex4.eval(p);
+            if (index < 4.5) return histTex5.eval(p);
+            if (index < 5.5) return histTex6.eval(p);
+            if (index < 6.5) return histTex7.eval(p);
+            return histTex8.eval(p);
+        }
+        """;
+
+    /// <summary>
+    /// Copies 2..8 of the frame with a decaying weight. Copy <c>i</c> reads committed frame <c>i</c>; angular
+    /// offsets come from <c>spread</c>, and <c>opacityCurve</c> bends the fade from linear towards hold-then-drop.
+    /// </summary>
+    private const string GhostSkSl = HistoryChildrenSkSl + """
         uniform float copies;
         uniform float spread;
         uniform float opacityCurve;
@@ -203,7 +215,7 @@ public static class FeedbackEffects
                 float t = float(i) / 8.0;
                 float w = pow(1.0 - t, mix(1.0, 0.35, clamp(opacityCurve, 0.0, 1.0))) * on;
                 float2 dir = float2(cos(t * 6.2831853), sin(t * 6.2831853));
-                half4 tap = histTex.eval(p + dir * (spread * size.x * 0.05 * float(i)));
+                half4 tap = historyFrame(p + dir * (spread * size.x * 0.05 * float(i)), float(i - 1));
                 acc = acc + float4(tap.r, tap.g, tap.b, tap.a) * w;
                 weightSum = weightSum + w;
             }
@@ -213,20 +225,10 @@ public static class FeedbackEffects
         """;
 
     /// <summary>
-    /// Horizontal bands, each showing a different moment. One history frame is bound per pass, so a band's own
-    /// moment is approximated by how far into the history frame it samples: the further down the band, the larger
-    /// the offset and the stronger its share of history. Bands slide with <c>uTime</c> so the pattern is alive.
+    /// Horizontal bands, each showing a different committed moment. <c>timeWindow</c> narrows the accessible
+    /// history range; zero is a true live bypass. Bands slide with <c>uTime</c> so the pattern stays alive.
     /// </summary>
-    private const string SlitScanSkSl = """
-        uniform shader srcTex;
-        uniform shader histTex;
-        uniform shader histTex2;
-        uniform shader histTex3;
-        uniform shader histTex4;
-        uniform shader histTex5;
-        uniform shader histTex6;
-        uniform shader histTex7;
-        uniform shader histTex8;
+    private const string SlitScanSkSl = HistoryChildrenSkSl + """
         uniform float timeWindow;
         uniform float slices;
         uniform float uTime;
@@ -238,13 +240,15 @@ public static class FeedbackEffects
             float band = floor(clamp(p.y / size.y, 0.0, 0.999) * count);
             float phase = fract(band / count + uTime * 0.05);
             float window = clamp(timeWindow, 0.0, 1.0);
-            float2 q = p + float2(0.0, phase * window * size.y * 0.35);
-            half4 past = histTex.eval(q);
+            float moment = phase * mix(1.0, 8.0, window);
+            float index = floor(moment);
+            float next = min(index + 1.0, 7.0);
+            half4 past = mix(historyFrame(p, index), historyFrame(p, next), fract(moment) * window);
             half4 live = srcTex.eval(p);
             float4 outColor = mix(
                 float4(live.r, live.g, live.b, live.a),
                 float4(past.r, past.g, past.b, past.a),
-                clamp(phase * mix(0.35, 1.0, window), 0.0, 1.0));
+                step(0.0001, window));
             return half4(half3(outColor.r, outColor.g, outColor.b), outColor.a);
         }
         """;

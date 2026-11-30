@@ -189,6 +189,52 @@ public sealed class SkSlEffectTests
     }
 
     [Fact]
+    public void HistorySelector_MapsIndexSevenToTheEighthCommittedFrame()
+    {
+        const string sksl = """
+            uniform shader srcTex;
+            uniform shader histTex;
+            uniform shader histTex2;
+            uniform shader histTex3;
+            uniform shader histTex4;
+            uniform shader histTex5;
+            uniform shader histTex6;
+            uniform shader histTex7;
+            uniform shader histTex8;
+            half4 historyFrame(float2 p, float index) {
+                if (index < 0.5) return histTex.eval(p);
+                if (index < 1.5) return histTex2.eval(p);
+                if (index < 2.5) return histTex3.eval(p);
+                if (index < 3.5) return histTex4.eval(p);
+                if (index < 4.5) return histTex5.eval(p);
+                if (index < 5.5) return histTex6.eval(p);
+                if (index < 6.5) return histTex7.eval(p);
+                return histTex8.eval(p);
+            }
+            half4 main(float2 p) { return historyFrame(p, 7.0); }
+            """;
+        using EffectGoldenTests.CpuSkiaRenderHarness harness = new(4, 4);
+        harness.SetHistoryFrame(1, 255, 0, 0, 255);
+        harness.SetHistoryFrame(2, 0, 255, 0, 255);
+        harness.SetHistoryFrame(3, 0, 0, 255, 255);
+        harness.SetHistoryFrame(4, 255, 255, 0, 255);
+        harness.SetHistoryFrame(5, 0, 255, 255, 255);
+        harness.SetHistoryFrame(6, 255, 0, 255, 255);
+        harness.SetHistoryFrame(7, 64, 64, 64, 255);
+        harness.SetHistoryFrame(8, 32, 64, 128, 255);
+        SkSlEffect effect = new SkSlEffect("test.history.child8", "History Child 8", EffectCategory.Feedback,
+            sksl).WithHistory(8);
+        using IEffectInstance instance = effect.Create(harness);
+        instance.Initialize(new FrameInfo(4, 4, 60, ColorMatrix.Bt709, ColorRange.Full));
+        GpuTextureRef source = harness.CreateSolidSlot(255, 255, 255, 255);
+        GpuTextureRef destination = harness.CreateTexture(4, 4, TexturePixelFormat.Rgba8);
+
+        instance.Process(default, harness, source, destination);
+
+        Assert.Equal(new byte[] { 32, 64, 128, 255 }, harness.ReadRgba(destination).Take(4));
+    }
+
+    [Fact]
     public void SetParams_PacksAVec2AtItsDeclaredOffsets()
     {
         using IEffectInstance instance = CreateVec2Effect().Create(new CompilingEffectHost());

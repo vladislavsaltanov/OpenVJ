@@ -2,6 +2,7 @@ using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Linq;
+using OpenVJ.Core.Scene;
 using OpenVJ.Effects;
 using OpenVJ.Effects.Catalog;
 using OpenVJ.Plugin.Contract;
@@ -139,6 +140,66 @@ public sealed class FeedbackCatalogTests
         Assert.Equal(size, pass.Block.Length);
     }
 
+    [Theory]
+    [InlineData("fx.ghost")]
+    [InlineData("fx.slit_scan")]
+    public void MultiFrameEffects_DeclareAllEightHistoryChildren(string id)
+    {
+        using SKRuntimeEffect shader = SKRuntimeEffect.CreateShader(Effect(id).SkSl, out string errors);
+        Assert.True(shader is not null && string.IsNullOrEmpty(errors), errors);
+
+        string[] expected = ["srcTex", "histTex", "histTex2", "histTex3", "histTex4", "histTex5", "histTex6",
+            "histTex7", "histTex8"];
+        Assert.Equal(expected.Order(StringComparer.Ordinal), (shader.Children ?? []).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void Ghost_UsesDistinctHistoryFrames()
+    {
+        byte[] pixels = RenderSolidFeedback("fx.ghost", 64, 64, harness =>
+        {
+            harness.SetHistoryFrame(1, 255, 0, 0, 255);
+            harness.SetHistoryFrame(2, 0, 255, 0, 255);
+        }, ("copies", 3f), ("spread", 0f), ("opacityCurve", 0f));
+
+        int center = (32 * 64 + 32) * 4;
+        Assert.True(pixels[center] is >= 180 and <= 184
+                    && pixels[center + 1] is >= 168 and <= 172
+                    && pixels[center + 2] is >= 95 and <= 99
+                    && pixels[center + 3] is >= 254 and <= 255,
+            $"ghost center pixel was ({pixels[center]},{pixels[center + 1]},{pixels[center + 2]},{pixels[center + 3]}).");
+    }
+
+    [Fact]
+    public void SlitScan_UsesDifferentMomentsPerBand()
+    {
+        byte[] pixels = RenderSolidFeedback("fx.slit_scan", 64, 64, harness =>
+        {
+            harness.SetHistoryFrame(1, 255, 0, 0, 255);
+            harness.SetHistoryFrame(2, 0, 255, 0, 255);
+            harness.SetHistoryFrame(3, 0, 0, 255, 255);
+            harness.SetHistoryFrame(4, 255, 255, 0, 255);
+            harness.SetHistoryFrame(5, 0, 255, 255, 255);
+            harness.SetHistoryFrame(6, 255, 0, 255, 255);
+            harness.SetHistoryFrame(7, 64, 64, 64, 255);
+            harness.SetHistoryFrame(8, 32, 64, 128, 255);
+        }, ("slices", 8f), ("timeWindow", 1f));
+
+        AssertPixel(pixels, 64, 32, 4, 255, 0, 0);
+        AssertPixel(pixels, 64, 32, 63, 32, 64, 128);
+    }
+
+    [Fact]
+    public void SlitScan_TimeWindowZero_IsLiveBypass()
+    {
+        byte[] pixels = RenderSolidFeedback("fx.slit_scan", 64, 64,
+            harness => harness.SetHistoryFrame(1, 255, 0, 0, 255),
+            ("slices", 8f), ("timeWindow", 0f));
+
+        AssertPixel(pixels, 64, 32, 4, 255, 255, 255);
+        AssertPixel(pixels, 64, 32, 60, 255, 255, 255);
+    }
+
     [Fact]
     public void Catalog_ShipsFiveFeedbackEffects()
     {
@@ -211,6 +272,39 @@ public sealed class FeedbackCatalogTests
             .Single(field => field.Name == "uResolution").ByteOffset;
         Assert.Equal(1280f, BinaryPrimitives.ReadSingleLittleEndian(block.AsSpan(offset)));
         Assert.Equal(720f, BinaryPrimitives.ReadSingleLittleEndian(block.AsSpan(offset + sizeof(float))));
+    }
+
+    private static byte[] RenderSolidFeedback(string id, int width, int height,
+        Action<EffectGoldenTests.CpuSkiaRenderHarness> configureHistory,
+        params (string Id, float Value)[] overrides)
+    {
+        using EffectGoldenTests.CpuSkiaRenderHarness harness = new(width, height);
+        configureHistory(harness);
+        using IEffectInstance instance = Effect(id).Create(harness);
+        instance.Initialize(new FrameInfo(width, height, 60, ColorMatrix.Bt709, ColorRange.Full));
+        ParamLayout layout = new(Effect(id).Params);
+        ParamValue[] values = layout.CreateBuffer();
+        FrameContext ctx = new(FrameIndex: 0, TimeSeconds: 0);
+        layout.Resolve(null, in ctx, values);
+        foreach ((string paramId, float value) in overrides)
+            values[layout.IndexOf(paramId)] = ParamValue.Of(value);
+
+        GpuTextureRef source = harness.CreateSolidSlot(255, 255, 255, 255);
+        GpuTextureRef destination = harness.CreateTexture(width, height, TexturePixelFormat.Rgba8);
+        instance.SetParams(values);
+        instance.Process(in ctx, harness, source, destination);
+        return harness.ReadRgba(destination);
+    }
+
+    private static void AssertPixel(byte[] pixels, int width, int x, int y, byte r, byte g, byte b)
+    {
+        int index = (y * width + x) * 4;
+        Assert.True(pixels[index] >= Math.Max(0, r - 2) && pixels[index] <= Math.Min(255, r + 2)
+                    && pixels[index + 1] >= Math.Max(0, g - 2) && pixels[index + 1] <= Math.Min(255, g + 2)
+                    && pixels[index + 2] >= Math.Max(0, b - 2) && pixels[index + 2] <= Math.Min(255, b + 2)
+                    && pixels[index + 3] >= 254,
+            $"pixel ({x},{y}) was ({pixels[index]},{pixels[index + 1]},{pixels[index + 2]},{pixels[index + 3]}), " +
+            $"expected ({r},{g},{b},255).");
     }
 
     private static IReadOnlyList<IEffect> CreateCatalog() => FeedbackEffects.CreateAll(StubHost);
