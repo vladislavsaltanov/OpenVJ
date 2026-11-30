@@ -11,8 +11,8 @@ namespace OpenVJ.Platform.Win.Decode;
 /// Media Foundation audio-file decoder behind <see cref="IAudioFileSource"/>: converts a file's own audio track to
 /// interleaved 16-bit stereo PCM at the track's native sample rate, so an offline pass can mux the clip's sound next
 /// to its decoded video. A file with no decodable track returns false, never an exception, and the pass degrades to
-/// video only (invariant 8). The reader is created on the MTA thread the render pass later reads it from, even when
-/// import starts on the STA UI thread.
+/// video only (invariant 8). Reader creation hops to an MTA thread and never runs on the STA UI thread; the offline
+/// render pass reads the instance from its MTA render thread (Task 6 wiring).
 /// </summary>
 public sealed class MfAudioFileSource : IAudioFileSource
 {
@@ -21,10 +21,11 @@ public sealed class MfAudioFileSource : IAudioFileSource
     private const uint AudioStream = unchecked((uint)MF_SOURCE_READER_CONSTANTS.MF_SOURCE_READER_FIRST_AUDIO_STREAM);
     private const uint StreamFlagError = (uint)MF_SOURCE_READER_FLAG.MF_SOURCE_READERF_ERROR;
     private const uint StreamFlagEndOfStream = (uint)MF_SOURCE_READER_FLAG.MF_SOURCE_READERF_ENDOFSTREAM;
+    private const int MaxStreamEvents = 16;
 
     private IMFSourceReader? _reader;
     private bool _failed;
-    private bool _disposed;
+    private int _disposed;
 
     private MfAudioFileSource(IMFSourceReader reader, AudioTrackOptions format)
     {
@@ -52,17 +53,22 @@ public sealed class MfAudioFileSource : IAudioFileSource
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// A decode failure traces once and returns false for every later call; calls after <see cref="Dispose"/> also
+    /// return false instead of throwing, matching the seam's degrade contract.
+    /// </remarks>
     public bool TryRead(out ReadOnlyMemory<byte> pcm, out long timestampHns)
     {
         pcm = default;
         timestampHns = 0;
 
-        IMFSourceReader? reader = _reader;
+        IMFSourceReader? reader = Volatile.Read(ref _reader);
         if (reader is null || _failed)
             return false;
 
         try
         {
+            int events = 0; // bounded so a driver quirk cannot spin the render thread
             while (true)
             {
                 reader.ReadSample(AudioStream, 0, out _, out uint flags, out long timestamp, out IMFSample? sample);
@@ -76,7 +82,14 @@ public sealed class MfAudioFileSource : IAudioFileSource
                         return false;
                     }
                     if (sample is null)
+                    {
+                        if (++events > MaxStreamEvents)
+                        {
+                            Fail("the source reader kept returning stream events without media data");
+                            return false;
+                        }
                         continue; // a stream event, not media data
+                    }
 
                     pcm = CopyPcm(sample);
                     timestampHns = timestamp;
@@ -95,15 +108,13 @@ public sealed class MfAudioFileSource : IAudioFileSource
         }
     }
 
-    /// <summary>Releases the reader and balances the MFStartup of the open. Idempotent.</summary>
+    /// <summary>Releases the reader and balances the MFStartup of the open. Idempotent, including a concurrent double call.</summary>
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
-        _disposed = true;
 
-        IMFSourceReader? reader = _reader;
-        _reader = null;
+        IMFSourceReader? reader = Interlocked.Exchange(ref _reader, null);
         try
         {
             ReleaseCom(reader);

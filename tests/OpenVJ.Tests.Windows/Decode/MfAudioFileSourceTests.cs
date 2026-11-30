@@ -1,5 +1,6 @@
 using OpenVJ.Platform.Contract;
 using OpenVJ.Platform.Win.Decode;
+using OpenVJ.Platform.Win.Encode;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -7,14 +8,18 @@ namespace OpenVJ.Tests.Decode;
 
 /// <summary>
 /// File audio decode guard (plan Task 5): a 48 kHz/16-bit/stereo WAV must come back as one second of PCM-16 stereo
-/// with non-decreasing timestamps, and a file Media Foundation cannot read must return false, never throw, so an
-/// import degrades to video only instead of failing.
+/// with non-decreasing timestamps, and a file with no audio track (a real video-only MP4 or plain garbage) must
+/// return false, never throw, so an import degrades to video only instead of failing.
 /// </summary>
 public sealed class MfAudioFileSourceTests
 {
     private const int SampleRate = 48_000;
     private const int ByteRate = SampleRate * 4; // stereo 16-bit
     private const int Block20Ms = ByteRate / 50;
+    private const int VideoWidth = 64;
+    private const int VideoHeight = 64;
+    private const int VideoFps = 30;
+    private const int VideoFrames = 10;
 
     private readonly ITestOutputHelper _output;
 
@@ -60,6 +65,38 @@ public sealed class MfAudioFileSourceTests
         finally
         {
             source?.Dispose();
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void TryOpen_VideoOnlyMp4_ReturnsFalseWithoutThrowing()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        string path = TempPath(".mp4");
+        MfH264SinkWriter? writer = null;
+        try
+        {
+            writer = new MfH264SinkWriter(path, VideoWidth, VideoHeight, VideoFps);
+            writer.Start();
+            byte[] frame = new byte[VideoWidth * VideoHeight * 4];
+            for (int offset = 3; offset < frame.Length; offset += 4)
+                frame[offset] = 0xFF; // opaque black RGB32
+            for (int i = 0; i < VideoFrames; i++)
+                writer.WriteFrame(frame, VideoWidth * 4, MfH264SinkWriter.TimestampHns(i, VideoFps));
+            writer.Stop();
+
+            Assert.Equal(VideoFrames, writer.FramesWritten);
+            Assert.Null(writer.FinalizeFailure);
+
+            Assert.False(MfAudioFileSource.TryOpen(path, out MfAudioFileSource? source));
+            Assert.Null(source);
+        }
+        finally
+        {
+            writer?.Dispose();
             File.Delete(path);
         }
     }
