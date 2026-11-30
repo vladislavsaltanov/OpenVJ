@@ -87,6 +87,35 @@ public sealed class ModulationMathTests
     }
 
     [Fact]
+    public void InvertBand_UnipolarRoundTrips()
+    {
+        (float amount, float offset) = ModulationMath.InvertBand(0.5f, 0f, 1f, 0.5, 1.0, false);
+
+        Assert.Equal(0.5f, amount, 4);
+        Assert.Equal(0f, offset, 4);
+        ControlEdge edge = Edge(amount, bipolar: false) with { Offset = offset };
+        Assert.Equal((0f, 0.5f), ModulationMath.DeltaRange(edge, 0f, 1f));
+    }
+
+    [Fact]
+    public void InvertBand_BipolarKeepsCentre()
+    {
+        (float amount, float offset) = ModulationMath.InvertBand(0.5f, 0f, 1f, 0.25, 0.75, true);
+
+        Assert.Equal(0.5f, amount, 4);
+        Assert.Equal(0f, offset, 4);
+    }
+
+    [Fact]
+    public void InvertBand_ClampsToDeclaration()
+    {
+        (float amount, float offset) = ModulationMath.InvertBand(0.9f, 0f, 1f, 1.4, 1.8, false);
+
+        Assert.Equal(0f, amount, 4);
+        Assert.Equal(0.1f, offset, 4);
+    }
+
+    [Fact]
     public void SineSourceAdvancesAtItsRateAndRespectsPhase()
     {
         ControlSourceInfo source = Sine(rateHz: 1f, phase: 0f, tempoSynced: false, bipolar: false);

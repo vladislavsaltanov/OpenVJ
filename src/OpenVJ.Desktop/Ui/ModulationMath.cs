@@ -38,6 +38,22 @@ internal static class ModulationMath
         return ModMap.Signed(curved, edge.Bipolar) * scale + offset;
     }
 
+    /// <summary>[Query] Inverse of one route's depth/offset for a desired reachable output band.</summary>
+    internal static (float Amount, float Offset) InvertBand(double baseValue, double declaredMin, double declaredMax,
+        double lo, double hi, bool bipolar)
+    {
+        float span = (float)(declaredMax - declaredMin);
+        if (!(span > 0) || !double.IsFinite(lo) || !double.IsFinite(hi))
+            return (0f, 0f);
+
+        float low = (float)Math.Clamp(Math.Min(lo, hi), declaredMin, declaredMax);
+        float high = (float)Math.Clamp(Math.Max(lo, hi), declaredMin, declaredMax);
+        float center = bipolar ? (low + high) * 0.5f : low;
+        float offset = Math.Clamp((center - (float)baseValue) / span, -1f, 1f);
+        float amount = Math.Clamp((high - low) / span, 0f, 2f);
+        return (amount, offset);
+    }
+
     /// <summary>
     /// [Query] Union of the reachable parameter values across routes, clamped to the declaration. Empty
     /// routes produce NaN so the slider draws no band.
