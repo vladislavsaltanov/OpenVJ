@@ -39,6 +39,7 @@ internal sealed class ViewportSession : IDisposable
     private IVideoEncoder? _encoder;
     private IMonitorOutput? _monitor;
     private IVideoSource? _fileSource;
+    private IAudioFileSource? _fileAudio;
     private IMediaPlayback? _playback;
     private string? _filePath;
     private long _sinkCalls;
@@ -129,6 +130,7 @@ internal sealed class ViewportSession : IDisposable
                         IVideoEncoder? active = _encoder;
                         Console.WriteLine($"[record] t={clock.Elapsed.TotalSeconds:F1}s pulled={_loop.RecordedFrames}"
                             + $" written={active?.FramesWritten ?? 0}"
+                            + $" audio={active?.AudioSamplesWritten ?? 0}"
                             + $" failed={active?.WriteFailures ?? 0}"
                             + $" isRecording={IsRecording}"
                             + $" first={active?.FirstFailure ?? "none"}");
@@ -138,10 +140,11 @@ internal sealed class ViewportSession : IDisposable
                     long failed = _encoder?.WriteFailures ?? 0;
                     string? finalize = _encoder?.FinalizeFailure;
                     long written = _encoder?.FramesWritten ?? 0;
+                    long audioWritten = _encoder?.AudioSamplesWritten ?? 0;
                     Console.WriteLine("[record] finalizing...");
                     StopRecording();
                     Console.WriteLine($"[record] stopped after {frames} frames,"
-                        + $" written={written} failed={failed}"
+                        + $" written={written} audio={audioWritten} failed={failed}"
                         + $" finalize={finalize ?? "ok"}");
                 }
                 catch (Exception exception)
@@ -305,10 +308,14 @@ internal sealed class ViewportSession : IDisposable
             throw new InvalidOperationException("Выход ещё не готов: запись можно начать после первого кадра.");
         int nominalFps = fps > 0 ? fps : _loop.OutputFps > 0 ? _loop.OutputFps : 60;
 
+        // The track travels with the take: live muxes the loopback tap, an offline pass the source file's own track.
+        // Either may be absent, and a null track degrades the take to video only (invariant 8).
+        AudioTrackOptions? audio = offlineTimestamps ? _fileAudio?.Format : (_audio.IsRunning ? _audio.Format : null);
+
         IVideoEncoder encoder = _rig.CreateVideoEncoder();
         try
         {
-            encoder.Start(target, width, height, nominalFps);
+            encoder.Start(target, width, height, nominalFps, audio);
         }
         catch
         {
@@ -318,6 +325,17 @@ internal sealed class ViewportSession : IDisposable
 
         _encoder = encoder;
         _target = target;
+        // A live take starts at the current wall clock: loopback buffered before Start belongs to the previous one.
+        if (audio is not null && !offlineTimestamps)
+            _audio.ResetPcm();
+
+        // One PCM buffer per take and one pending offline block: the sink must not allocate per frame.
+        long audioFrames = 0;
+        byte[] pcmBuffer = new byte[32 * 1024];
+        ReadOnlyMemory<byte> pending = default;
+        long pendingTs = 0;
+        bool hasPending = false;
+
         // Timestamps come from the wall clock, not the declared 60 fps: the loop runs faster than the encoder's
         // nominal rate, and stamping per presented frame would stretch a 5 s take into a longer movie.
         Stopwatch recordClock = Stopwatch.StartNew();
@@ -340,6 +358,31 @@ internal sealed class ViewportSession : IDisposable
                     : (long)(recordClock.Elapsed.TotalSeconds * 10_000_000);
 
                 _encoder?.Encode(frameTexture, timestampHns);
+
+                if (!offlineTimestamps && audio is { } live)
+                {
+                    // The cursor advances by whole frames, so every chunk lands at the time it was captured.
+                    int read;
+                    while ((read = _audio.ReadPcm(pcmBuffer)) > 0)
+                    {
+                        long audioTs = audioFrames * 10_000_000L / live.SampleRate;
+                        _encoder?.EncodeAudio(pcmBuffer.AsSpan(0, read), audioTs);
+                        audioFrames += read / live.BlockAlign;
+                    }
+                }
+                else if (offlineTimestamps && audio is not null && _fileAudio is { } fileAudio)
+                {
+                    // Drain up to half a frame past the current video frame; a later block waits for its frame, and
+                    // nothing is drained past the last frame's window, so the MP4 is exactly as long as the video.
+                    long limit = timestampHns + 10_000_000L / (2L * Math.Max(1, fps));
+                    if (!hasPending)
+                        hasPending = fileAudio.TryRead(out pending, out pendingTs);
+                    while (hasPending && pendingTs <= limit)
+                    {
+                        _encoder?.EncodeAudio(pending.Span, pendingTs);
+                        hasPending = fileAudio.TryRead(out pending, out pendingTs);
+                    }
+                }
             }
         });
 
@@ -492,9 +535,13 @@ internal sealed class ViewportSession : IDisposable
         int fps = (int)Math.Round(fresh.Info.Fps > 0 ? fresh.Info.Fps : 30);
         string target = outputPath ?? DefaultRenderPath(path);
 
-        StartRecording(target, fps, offlineTimestamps: true);
+        // The pass muxes the source's own audio track; a file without one (or a rig without a decoder) is video only.
+        IAudioFileSource? audioSource = _capture.CreateFileAudioSource(path);
+        _fileAudio = audioSource;
+
         try
         {
+            StartRecording(target, fps, offlineTimestamps: true);
             // Arm before starting the offline pass so frame 0 is never skipped by the sink gate.
             _offlineArmed = true;
             _loop.BeginOfflinePass(fps, fresh, SceneRenderer.FileSourceId(path));
@@ -506,6 +553,8 @@ internal sealed class ViewportSession : IDisposable
         {
             StopRecording();
             _capture.ReleaseFileSource(fresh);
+            audioSource?.Dispose();
+            _fileAudio = null;
             throw;
         }
 
@@ -536,6 +585,8 @@ internal sealed class ViewportSession : IDisposable
             StopRecording();
             fresh.SetOffline(false);
             _loop.EndOfflinePass();
+            audioSource?.Dispose();
+            _fileAudio = null;
         }
     }
 
