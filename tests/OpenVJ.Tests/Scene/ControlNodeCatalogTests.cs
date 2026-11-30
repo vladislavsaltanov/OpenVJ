@@ -66,4 +66,20 @@ public sealed class ControlNodeCatalogTests
             },
             ids[(math - 4)..math]);
     }
+
+    [Theory]
+    [InlineData(ControlNodeCatalog.ValueId, NodeKind.ControlSource, 0, 1)]
+    [InlineData(ControlNodeCatalog.BeatId, NodeKind.ControlSource, 0, 3)]
+    [InlineData(ControlNodeCatalog.SmoothId, NodeKind.ControlProcessor, 1, 1)]
+    [InlineData(ControlNodeCatalog.GateId, NodeKind.ControlProcessor, 1, 2)]
+    [InlineData(ControlNodeCatalog.SwitchId, NodeKind.ControlProcessor, 3, 1)]
+    public void Stage2ControlNodes_ExposeExpectedKindAndPortCounts(
+        string id, NodeKind kind, int inputs, int outputs)
+    {
+        Assert.True(ControlNodeCatalog.TryGet(id, out ControlNodeDescriptor descriptor));
+        Assert.Equal(kind, descriptor.Kind);
+        Assert.Equal(inputs, descriptor.Inputs.Count);
+        Assert.Equal(outputs, descriptor.Outputs.Count);
+        Assert.NotEmpty(descriptor.Params);
+    }
 }

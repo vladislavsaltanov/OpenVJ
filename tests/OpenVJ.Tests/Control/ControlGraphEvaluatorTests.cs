@@ -487,4 +487,276 @@ public sealed class ControlGraphEvaluatorTests
 
         return (outValue, values);
     }
+
+    [Fact]
+    public void ValueNode_OutputsConfiguredConstantAndMutesWhenBypassed()
+    {
+        FakeTimeProvider time = new();
+        using TransportClock clock = new(time);
+        SceneGraph graph = SceneGraph.Create(
+            [
+                new SceneNode("c_val", NodeKind.ControlSource, ControlNodeCatalog.ValueId, true,
+                    new Dictionary<string, ParamValue> { ["value"] = 1.75f }),
+                SceneFixtures.Output("out"),
+            ],
+            [],
+            []);
+
+        ControlGraphEvaluator evaluator = new(clock);
+        evaluator.Compile(graph, []);
+        evaluator.Evaluate(new FrameContext(1, 0.1));
+        Assert.True(evaluator.TryGetPrimaryOutput("c_val", out float value));
+        Assert.Equal(1.75f, value, 4);
+
+        SceneGraph bypassed = ReplaceNode(graph, graph.Nodes[0] with { Enabled = false });
+        evaluator.UpdateNodeParams(bypassed);
+        evaluator.Evaluate(new FrameContext(2, 0.2));
+        Assert.True(evaluator.TryGetPrimaryOutput("c_val", out float muted));
+        Assert.Equal(0f, muted, 4);
+    }
+
+    [Fact]
+    public void BeatNode_EmitsDividedBeatTriggerAndPhasesFromTransport()
+    {
+        FakeTimeProvider time = new();
+        using TransportClock clock = new(time, bpm: 120.0); // 1 beat = 0.5 s, 1 bar (4 beats) = 2.0 s
+        SceneGraph graph = SceneGraph.Create(
+            [
+                new SceneNode("c_beat", NodeKind.ControlSource, ControlNodeCatalog.BeatId, true,
+                    new Dictionary<string, ParamValue> { ["divider"] = 3f, ["offset"] = 0f }), // period = 2 beats = 1.0 s
+                SceneFixtures.Output("out"),
+            ],
+            [],
+            []);
+
+        ControlGraphEvaluator evaluator = new(clock);
+        evaluator.Compile(graph, []);
+        Dictionary<string, float> ports = new();
+
+        // Frame 1 at t=0.25s (0.5 beats): beatPhase=0.25, barPhase=0.125, no trigger on initial seed
+        time.Advance(TimeSpan.FromSeconds(0.25));
+        clock.Poll();
+        evaluator.Evaluate(new FrameContext(1, 0.25));
+        evaluator.SnapshotPortOutputs(ports);
+        Assert.Equal(0f, ports["c_beat/beat"], 4);
+        Assert.Equal(0.25f, ports["c_beat/beatPhase"], 3);
+        Assert.Equal(0.125f, ports["c_beat/barPhase"], 3);
+
+        // Frame 2 at t=0.75s (1.5 beats): still tick 0 -> beatPhase=0.75, no trigger
+        time.Advance(TimeSpan.FromSeconds(0.50));
+        clock.Poll();
+        evaluator.Evaluate(new FrameContext(2, 0.75));
+        evaluator.SnapshotPortOutputs(ports);
+        Assert.Equal(0f, ports["c_beat/beat"], 4);
+        Assert.Equal(0.75f, ports["c_beat/beatPhase"], 3);
+
+        // Frame 3 at t=1.10s (2.2 beats): crossed 2-beat boundary -> 1-frame trigger pulse, beatPhase=0.1
+        time.Advance(TimeSpan.FromSeconds(0.35));
+        clock.Poll();
+        evaluator.Evaluate(new FrameContext(3, 1.10));
+        evaluator.SnapshotPortOutputs(ports);
+        Assert.Equal(1f, ports["c_beat/beat"], 4);
+        Assert.Equal(0.1f, ports["c_beat/beatPhase"], 2);
+        Assert.Equal(0.55f, ports["c_beat/barPhase"], 2);
+    }
+
+    [Fact]
+    public void SmoothNode_FollowsAttackReleaseAndPassesThroughOnBypass()
+    {
+        FakeTimeProvider time = new();
+        using TransportClock clock = new(time);
+        SceneGraph graph = SceneGraph.Create(
+            [
+                new SceneNode("c_midi", NodeKind.ControlSource, ControlNodeCatalog.MidiInId, true,
+                    new Dictionary<string, ParamValue> { ["channel"] = 0f, ["controller"] = 74f, ["mode"] = 0f, ["softTakeover"] = 0f }),
+                new SceneNode("c_smooth", NodeKind.ControlProcessor, ControlNodeCatalog.SmoothId, true,
+                    new Dictionary<string, ParamValue> { ["attackMs"] = 50f, ["releaseMs"] = 500f }),
+                SceneFixtures.Output("out"),
+            ],
+            [],
+            [
+                new ControlEdge("c_midi", "value", "c_smooth", "in", Amount: 1f, Bipolar: false),
+            ]);
+
+        ControlGraphEvaluator evaluator = new(clock);
+        FakeProbe probe = new() { Controller = 0.2f };
+        evaluator.Input = probe;
+        evaluator.Compile(graph, []);
+
+        // First sample snaps directly without jumping from 0.
+        evaluator.Evaluate(new FrameContext(1, 0.0));
+        Assert.True(evaluator.TryGetPrimaryOutput("c_smooth", out float initial));
+        Assert.Equal(0.2f, initial, 4);
+
+        // Fast attack (50ms) moves most of the way over 0.1s.
+        probe.Controller = 1.0f;
+        evaluator.Evaluate(new FrameContext(2, 0.1));
+        Assert.True(evaluator.TryGetPrimaryOutput("c_smooth", out float afterAttack));
+        Assert.InRange(afterAttack, 0.7f, 0.99f);
+
+        // Slow release (500ms) decays more slowly over 0.1s than attack did.
+        probe.Controller = 0.0f;
+        evaluator.Evaluate(new FrameContext(3, 0.2));
+        Assert.True(evaluator.TryGetPrimaryOutput("c_smooth", out float afterRelease));
+        Assert.True(afterRelease > 0.6f, $"Release decayed too fast: {afterRelease}");
+
+        // Bypass passes input directly.
+        SceneGraph bypassed = ReplaceNode(graph, graph.Nodes[1] with { Enabled = false });
+        evaluator.UpdateNodeParams(bypassed);
+        probe.Controller = 0.42f;
+        evaluator.Evaluate(new FrameContext(4, 0.3));
+        Assert.True(evaluator.TryGetPrimaryOutput("c_smooth", out float passthrough));
+        Assert.Equal(0.42f, passthrough, 4);
+    }
+
+    [Fact]
+    public void GateNode_AppliesHysteresisRisingTriggerAndInvert()
+    {
+        FakeTimeProvider time = new();
+        using TransportClock clock = new(time);
+        SceneGraph graph = SceneGraph.Create(
+            [
+                new SceneNode("c_midi", NodeKind.ControlSource, ControlNodeCatalog.MidiInId, true,
+                    new Dictionary<string, ParamValue> { ["channel"] = 0f, ["controller"] = 74f, ["mode"] = 0f, ["softTakeover"] = 0f }),
+                new SceneNode("c_gate", NodeKind.ControlProcessor, ControlNodeCatalog.GateId, true,
+                    new Dictionary<string, ParamValue> { ["threshold"] = 0.5f, ["hysteresis"] = 0.2f, ["invert"] = 0f }),
+                SceneFixtures.Output("out"),
+            ],
+            [],
+            [
+                new ControlEdge("c_midi", "value", "c_gate", "in", Amount: 1f, Bipolar: false),
+            ]);
+
+        ControlGraphEvaluator evaluator = new(clock);
+        FakeProbe probe = new() { Controller = 0.55f }; // high = 0.6, low = 0.4 -> stays closed
+        evaluator.Input = probe;
+        evaluator.Compile(graph, []);
+        Dictionary<string, float> ports = new();
+
+        evaluator.Evaluate(new FrameContext(1, 0.0));
+        evaluator.SnapshotPortOutputs(ports);
+        Assert.Equal(0f, ports["c_gate/gate"]);
+        Assert.Equal(0f, ports["c_gate/trigger"]);
+
+        // Cross upper bound (0.65 >= 0.6) -> gate opens & trigger pulses for 1 frame.
+        probe.Controller = 0.65f;
+        evaluator.Evaluate(new FrameContext(2, 0.1));
+        evaluator.SnapshotPortOutputs(ports);
+        Assert.Equal(1f, ports["c_gate/gate"]);
+        Assert.Equal(1f, ports["c_gate/trigger"]);
+
+        // Drop into deadband (0.45 >= 0.4) -> gate stays open, trigger returns to 0.
+        probe.Controller = 0.45f;
+        evaluator.Evaluate(new FrameContext(3, 0.2));
+        evaluator.SnapshotPortOutputs(ports);
+        Assert.Equal(1f, ports["c_gate/gate"]);
+        Assert.Equal(0f, ports["c_gate/trigger"]);
+
+        // Drop below lower bound (0.35 < 0.4) -> gate closes.
+        probe.Controller = 0.35f;
+        evaluator.Evaluate(new FrameContext(4, 0.3));
+        evaluator.SnapshotPortOutputs(ports);
+        Assert.Equal(0f, ports["c_gate/gate"]);
+
+        // Invert flips open/closed polarity.
+        SceneGraph inverted = ReplaceNode(graph, graph.Nodes[1] with
+        {
+            Params = new Dictionary<string, ParamValue> { ["threshold"] = 0.5f, ["hysteresis"] = 0.2f, ["invert"] = 1f },
+        });
+        evaluator.UpdateNodeParams(inverted);
+        evaluator.Evaluate(new FrameContext(5, 0.4));
+        evaluator.SnapshotPortOutputs(ports);
+        Assert.Equal(1f, ports["c_gate/gate"]);
+    }
+
+    [Fact]
+    public void SwitchNode_RoutesABInGateAndToggleModesAndPassesAOnBypass()
+    {
+        FakeTimeProvider time = new();
+        using TransportClock clock = new(time);
+        SceneGraph graph = SceneGraph.Create(
+            [
+                new SceneNode("c_a", NodeKind.ControlSource, ControlNodeCatalog.ValueId, true,
+                    new Dictionary<string, ParamValue> { ["value"] = 0.2f }),
+                new SceneNode("c_b", NodeKind.ControlSource, ControlNodeCatalog.ValueId, true,
+                    new Dictionary<string, ParamValue> { ["value"] = 0.9f }),
+                new SceneNode("c_sel", NodeKind.ControlSource, ControlNodeCatalog.MidiInId, true,
+                    new Dictionary<string, ParamValue> { ["channel"] = 0f, ["controller"] = 74f, ["mode"] = 0f, ["softTakeover"] = 0f }),
+                new SceneNode("c_sw", NodeKind.ControlProcessor, ControlNodeCatalog.SwitchId, true,
+                    new Dictionary<string, ParamValue> { ["mode"] = 0f, ["state"] = 0f }),
+                SceneFixtures.Output("out"),
+            ],
+            [],
+            [
+                new ControlEdge("c_a", "out", "c_sw", "a", Amount: 1f, Bipolar: false),
+                new ControlEdge("c_b", "out", "c_sw", "b", Amount: 1f, Bipolar: false),
+                new ControlEdge("c_sel", "value", "c_sw", "select", Amount: 1f, Bipolar: false),
+            ]);
+
+        ControlGraphEvaluator evaluator = new(clock);
+        FakeProbe probe = new() { Controller = 0.1f };
+        evaluator.Input = probe;
+        evaluator.Compile(graph, []);
+
+        // Gate mode: sel < 0.5 selects A (0.2), sel >= 0.5 selects B (0.9).
+        evaluator.Evaluate(new FrameContext(1, 0.0));
+        Assert.True(evaluator.TryGetPrimaryOutput("c_sw", out float selA));
+        Assert.Equal(0.2f, selA, 4);
+
+        probe.Controller = 0.8f;
+        evaluator.Evaluate(new FrameContext(2, 0.1));
+        Assert.True(evaluator.TryGetPrimaryOutput("c_sw", out float selB));
+        Assert.Equal(0.9f, selB, 4);
+
+        // Toggle mode: rising edge flips A -> B, stays B when select returns low, flips back on next rising edge.
+        SceneGraph toggleGraph = ReplaceNode(graph, graph.Nodes[3] with
+        {
+            Params = new Dictionary<string, ParamValue> { ["mode"] = 1f, ["state"] = 0f },
+        });
+        evaluator.Compile(toggleGraph, []);
+        probe.Controller = 0f;
+        evaluator.Evaluate(new FrameContext(3, 0.2));
+        Assert.True(evaluator.TryGetPrimaryOutput("c_sw", out float t0));
+        Assert.Equal(0.2f, t0, 4);
+
+        probe.Controller = 1f;
+        evaluator.Evaluate(new FrameContext(4, 0.3));
+        Assert.True(evaluator.TryGetPrimaryOutput("c_sw", out float t1));
+        Assert.Equal(0.9f, t1, 4);
+
+        probe.Controller = 0f;
+        evaluator.Evaluate(new FrameContext(5, 0.4));
+        Assert.True(evaluator.TryGetPrimaryOutput("c_sw", out float t2));
+        Assert.Equal(0.9f, t2, 4);
+
+        probe.Controller = 1f;
+        evaluator.Evaluate(new FrameContext(6, 0.5));
+        Assert.True(evaluator.TryGetPrimaryOutput("c_sw", out float t3));
+        Assert.Equal(0.2f, t3, 4);
+
+        // Bypass passes input A through even when B was active.
+        probe.Controller = 0f;
+        evaluator.Evaluate(new FrameContext(7, 0.6));
+        probe.Controller = 1f;
+        evaluator.Evaluate(new FrameContext(8, 0.7)); // now latched to B (0.9)
+        SceneGraph bypassed = ReplaceNode(toggleGraph, toggleGraph.Nodes[3] with { Enabled = false });
+        evaluator.UpdateNodeParams(bypassed);
+        evaluator.Evaluate(new FrameContext(9, 0.8));
+        Assert.True(evaluator.TryGetPrimaryOutput("c_sw", out float bypassOut));
+        Assert.Equal(0.2f, bypassOut, 4);
+    }
+
+    private static SceneGraph ReplaceNode(SceneGraph graph, SceneNode updated)
+    {
+        SceneNode[] nodes = graph.Nodes.ToArray();
+        for (int i = 0; i < nodes.Length; i++)
+        {
+            if (string.Equals(nodes[i].InstanceId, updated.InstanceId, StringComparison.Ordinal))
+            {
+                nodes[i] = updated;
+                break;
+            }
+        }
+        return SceneGraph.Create(nodes, graph.Edges.ToArray(), graph.ControlEdges.ToArray());
+    }
 }

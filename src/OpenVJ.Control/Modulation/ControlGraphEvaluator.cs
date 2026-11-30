@@ -242,12 +242,15 @@ public sealed class ControlGraphEvaluator
 
         if (!step.Enabled)
         {
-            // Bypassing Math/Mix/dedicated-math passes input 0 through; bypassing sources/audio_react mutes them.
+            // Bypassing processors passes input 0 through (silencing extra outputs); bypassing sources mutes them.
             if (step.Op is ControlNodeOp.Math or ControlNodeOp.Mix
-                or ControlNodeOp.MathAdd or ControlNodeOp.MathSub or ControlNodeOp.MathMul or ControlNodeOp.MathDiv)
+                or ControlNodeOp.MathAdd or ControlNodeOp.MathSub or ControlNodeOp.MathMul or ControlNodeOp.MathDiv
+                or ControlNodeOp.Smooth or ControlNodeOp.Gate or ControlNodeOp.Switch)
             {
                 bool hasIn0 = TryReadInput(plan, ref step, 0, out float passthrough);
                 SetOutput(plan, ref step, 0, hasIn0 ? passthrough : 0f, hasIn0);
+                for (int o = 1; o < step.OutputCount; o++)
+                    SetOutput(plan, ref step, o, 0f, false);
             }
             else
             {
@@ -274,6 +277,12 @@ public sealed class ControlGraphEvaluator
             case ControlNodeOp.MidiIn:
                 EvalMidiIn(plan, ref step, input);
                 break;
+            case ControlNodeOp.Value:
+                SetOutput(plan, ref step, 0, step.EvalParamBuffer[0].X, true);
+                break;
+            case ControlNodeOp.Beat:
+                EvalBeat(plan, ref step);
+                break;
             case ControlNodeOp.Math:
                 EvalMath(plan, ref step);
                 break;
@@ -285,6 +294,15 @@ public sealed class ControlGraphEvaluator
                 break;
             case ControlNodeOp.Mix:
                 EvalMix(plan, ref step);
+                break;
+            case ControlNodeOp.Smooth:
+                EvalSmooth(plan, ref step, dt);
+                break;
+            case ControlNodeOp.Gate:
+                EvalGate(plan, ref step);
+                break;
+            case ControlNodeOp.Switch:
+                EvalSwitch(plan, ref step);
                 break;
         }
     }
@@ -624,6 +642,136 @@ public sealed class ControlGraphEvaluator
         SetOutput(plan, ref step, 0, float.IsFinite(result) ? result : 0f, true);
     }
 
+    private void EvalBeat(CompiledControlPlan plan, ref StepState step)
+    {
+        int divIndex = Math.Clamp((int)MathF.Round(step.EvalParamBuffer[0].X), 0, 6);
+        double periodBeats = divIndex switch
+        {
+            0 => 0.25,
+            1 => 0.5,
+            2 => 1.0,
+            3 => 2.0,
+            4 => 4.0,
+            5 => 8.0,
+            _ => 16.0,
+        };
+        double offset = step.EvalParamBuffer[1].X;
+
+        SplitCycles((_beat.ContinuousBeats / periodBeats) + offset, out long tick, out double beatPhase);
+        float pulse = 0f;
+        if (!step.HasAccumulator)
+        {
+            step.HasAccumulator = true;
+            step.CycleCounter = tick;
+        }
+        else if (tick != step.CycleCounter)
+        {
+            step.CycleCounter = tick;
+            pulse = 1f;
+        }
+
+        double beatsPerBar = Math.Max(_beat.BeatsPerBar, 1);
+        SplitCycles((_beat.ContinuousBeats / beatsPerBar) + offset, out _, out double barPhase);
+        SetOutput(plan, ref step, 0, pulse, true);
+        SetOutput(plan, ref step, 1, (float)beatPhase, true);
+        SetOutput(plan, ref step, 2, (float)barPhase, true);
+    }
+
+    private static void EvalSmooth(CompiledControlPlan plan, ref StepState step, float dt)
+    {
+        if (!TryReadInput(plan, ref step, 0, out float target))
+        {
+            step.HasAccumulator = false;
+            SetOutput(plan, ref step, 0, 0f, false);
+            return;
+        }
+
+        float attackSec = Math.Max(0f, step.EvalParamBuffer[0].X) * 0.001f;
+        float releaseSec = Math.Max(0f, step.EvalParamBuffer[1].X) * 0.001f;
+
+        if (!step.HasAccumulator)
+        {
+            step.HasAccumulator = true;
+            step.StateA = target;
+        }
+        else
+        {
+            float tau = target > step.StateA ? attackSec : releaseSec;
+            if (tau <= 0.0005f)
+            {
+                step.StateA = target;
+            }
+            else
+            {
+                float alpha = 1f - MathF.Exp(-dt / tau);
+                step.StateA += (target - step.StateA) * alpha;
+            }
+        }
+
+        SetOutput(plan, ref step, 0, step.StateA, true);
+    }
+
+    private static void EvalGate(CompiledControlPlan plan, ref StepState step)
+    {
+        if (!TryReadInput(plan, ref step, 0, out float raw))
+        {
+            step.StateA = 0f;
+            SetOutput(plan, ref step, 0, 0f, false);
+            SetOutput(plan, ref step, 1, 0f, false);
+            return;
+        }
+
+        float threshold = Math.Clamp(step.EvalParamBuffer[0].X, 0f, 1f);
+        float hysteresis = Math.Clamp(step.EvalParamBuffer[1].X, 0f, 0.4f);
+        bool invert = step.EvalParamBuffer[2].X >= 0.5f;
+
+        float halfBand = hysteresis * 0.5f;
+        float high = Math.Clamp(threshold + halfBand, 0f, 1f);
+        float low = Math.Clamp(threshold - halfBand, 0f, high);
+
+        bool wasOpen = step.StateA >= 0.5f;
+        bool isOpen = wasOpen ? raw >= low : raw >= high;
+        step.StateA = isOpen ? 1f : 0f;
+
+        bool active = invert ? !isOpen : isOpen;
+        bool rising = invert ? (wasOpen && !isOpen) : (!wasOpen && isOpen);
+        SetOutput(plan, ref step, 0, active ? 1f : 0f, true);
+        SetOutput(plan, ref step, 1, rising ? 1f : 0f, true);
+    }
+
+    private static void EvalSwitch(CompiledControlPlan plan, ref StepState step)
+    {
+        int mode = Math.Clamp((int)MathF.Round(step.EvalParamBuffer[0].X), 0, 1);
+        bool manualB = step.EvalParamBuffer[1].X >= 0.5f;
+        bool hasSelect = TryReadInput(plan, ref step, 2, out float sel);
+
+        bool pickB;
+        if (hasSelect)
+        {
+            if (mode == 1)
+            {
+                bool high = sel >= 0.5f;
+                if (high && step.StateB < 0.5f)
+                    step.StateA = step.StateA >= 0.5f ? 0f : 1f;
+                step.StateB = high ? 1f : 0f;
+                pickB = step.StateA >= 0.5f;
+            }
+            else
+            {
+                pickB = sel >= 0.5f;
+            }
+        }
+        else
+        {
+            pickB = manualB;
+            step.StateA = manualB ? 1f : 0f;
+            step.StateB = 0f;
+        }
+
+        bool valid = TryReadInput(plan, ref step, pickB ? 1 : 0, out float chosen);
+        SetOutput(plan, ref step, 0, valid ? chosen : 0f, valid);
+    }
+
     private static bool TryReadInput(CompiledControlPlan plan, ref StepState step, int inputIndex, out float value)
     {
         if ((uint)inputIndex >= (uint)step.InputSlots.Length)
@@ -737,12 +885,17 @@ public sealed class ControlGraphEvaluator
         Sine,
         Random,
         MidiIn,
+        Value,
+        Beat,
         Math,
         MathAdd,
         MathSub,
         MathMul,
         MathDiv,
         Mix,
+        Smooth,
+        Gate,
+        Switch,
     }
 
     private readonly record struct ControlInputScale(
@@ -1067,12 +1220,17 @@ public sealed class ControlGraphEvaluator
             ControlNodeCatalog.SineId => ControlNodeOp.Sine,
             ControlNodeCatalog.RandomId => ControlNodeOp.Random,
             ControlNodeCatalog.MidiInId => ControlNodeOp.MidiIn,
+            ControlNodeCatalog.ValueId => ControlNodeOp.Value,
+            ControlNodeCatalog.BeatId => ControlNodeOp.Beat,
             ControlNodeCatalog.MathAddId => ControlNodeOp.MathAdd,
             ControlNodeCatalog.MathSubId => ControlNodeOp.MathSub,
             ControlNodeCatalog.MathMulId => ControlNodeOp.MathMul,
             ControlNodeCatalog.MathDivId => ControlNodeOp.MathDiv,
             ControlNodeCatalog.MathId => ControlNodeOp.Math,
             ControlNodeCatalog.MixId => ControlNodeOp.Mix,
+            ControlNodeCatalog.SmoothId => ControlNodeOp.Smooth,
+            ControlNodeCatalog.GateId => ControlNodeOp.Gate,
+            ControlNodeCatalog.SwitchId => ControlNodeOp.Switch,
             _ => ControlNodeOp.Sine,
         };
 

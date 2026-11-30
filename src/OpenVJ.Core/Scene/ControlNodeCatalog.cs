@@ -76,12 +76,17 @@ public static class ControlNodeCatalog
     public const string SineId = "ctrl.sine";
     public const string RandomId = "ctrl.random";
     public const string MidiInId = "ctrl.midi_in";
+    public const string ValueId = "ctrl.value";
+    public const string BeatId = "ctrl.beat";
     public const string MathAddId = "ctrl.math.add";
     public const string MathSubId = "ctrl.math.sub";
     public const string MathMulId = "ctrl.math.mul";
     public const string MathDivId = "ctrl.math.div";
     public const string MathId = "ctrl.math";
     public const string MixId = "ctrl.mix";
+    public const string SmoothId = "ctrl.smooth";
+    public const string GateId = "ctrl.gate";
+    public const string SwitchId = "ctrl.switch";
 
     private static readonly ControlNodeDescriptor[] AllDescriptors = BuildCatalog();
     private static readonly Dictionary<string, ControlNodeDescriptor> ById = BuildLookup(AllDescriptors);
@@ -256,6 +261,42 @@ public static class ControlNodeCatalog
                 }),
 
             new ControlNodeDescriptor(
+                ValueId,
+                "Константа / Value",
+                NodeKind.ControlSource,
+                inputs: [],
+                outputs:
+                [
+                    new ControlPortDescriptor("out", "Значение", PortKind.Scalar),
+                ],
+                parameters:
+                [
+                    new EffectParam("value", ParamType.Float, "Значение", 0.5f, -4f, 4f, 0.01f),
+                ],
+                enumLabels: new Dictionary<string, string[]>(0)),
+
+            new ControlNodeDescriptor(
+                BeatId,
+                "Бит-клок / Beat",
+                NodeKind.ControlSource,
+                inputs: [],
+                outputs:
+                [
+                    new ControlPortDescriptor("beat", "Бит", PortKind.Trigger),
+                    new ControlPortDescriptor("beatPhase", "Фаза бита", PortKind.Scalar),
+                    new ControlPortDescriptor("barPhase", "Фаза такта", PortKind.Scalar),
+                ],
+                parameters:
+                [
+                    new EffectParam("divider", ParamType.Enum, "Делитель", 2, 0f, 6f, 1f),
+                    new EffectParam("offset", ParamType.Float, "Сдвиг", 0f, -1f, 1f, 0.05f),
+                ],
+                enumLabels: new Dictionary<string, string[]>(StringComparer.Ordinal)
+                {
+                    ["divider"] = ["1/4", "1/2", "1", "2", "4", "8", "16"],
+                }),
+
+            new ControlNodeDescriptor(
                 MathAddId,
                 "Математика: Сложение",
                 NodeKind.ControlProcessor,
@@ -384,6 +425,70 @@ public static class ControlNodeCatalog
                 enumLabels: new Dictionary<string, string[]>(StringComparer.Ordinal)
                 {
                     ["mode"] = ["Sum", "Average", "Multiply", "Select"],
+                }),
+
+            new ControlNodeDescriptor(
+                SmoothId,
+                "Сглаживание / Smooth",
+                NodeKind.ControlProcessor,
+                inputs:
+                [
+                    new ControlPortDescriptor("in", "Вход", PortKind.Scalar),
+                ],
+                outputs:
+                [
+                    new ControlPortDescriptor("out", "Выход", PortKind.Scalar),
+                ],
+                parameters:
+                [
+                    new EffectParam("attackMs", ParamType.Float, "Атака (мс)", 40f, 0f, 2000f, 5f),
+                    new EffectParam("releaseMs", ParamType.Float, "Спад (мс)", 180f, 0f, 2000f, 5f),
+                ],
+                enumLabels: new Dictionary<string, string[]>(0)),
+
+            new ControlNodeDescriptor(
+                GateId,
+                "Компаратор / Gate",
+                NodeKind.ControlProcessor,
+                inputs:
+                [
+                    new ControlPortDescriptor("in", "Вход", PortKind.Scalar),
+                ],
+                outputs:
+                [
+                    new ControlPortDescriptor("gate", "Gate", PortKind.Trigger),
+                    new ControlPortDescriptor("trigger", "Триггер", PortKind.Trigger),
+                ],
+                parameters:
+                [
+                    new EffectParam("threshold", ParamType.Float, "Порог", 0.5f, 0f, 1f, 0.01f),
+                    new EffectParam("hysteresis", ParamType.Float, "Гистерезис", 0.05f, 0f, 0.4f, 0.01f),
+                    new EffectParam("invert", ParamType.Toggle, "Инверсия", false),
+                ],
+                enumLabels: new Dictionary<string, string[]>(0)),
+
+            new ControlNodeDescriptor(
+                SwitchId,
+                "Переключатель / Switch",
+                NodeKind.ControlProcessor,
+                inputs:
+                [
+                    new ControlPortDescriptor("a", "A", PortKind.Scalar),
+                    new ControlPortDescriptor("b", "B", PortKind.Scalar),
+                    new ControlPortDescriptor("select", "Выбор", PortKind.Scalar),
+                ],
+                outputs:
+                [
+                    new ControlPortDescriptor("out", "Выход", PortKind.Scalar),
+                ],
+                parameters:
+                [
+                    new EffectParam("mode", ParamType.Enum, "Режим", 0, 0f, 1f, 1f),
+                    new EffectParam("state", ParamType.Toggle, "Выбрать B", false),
+                ],
+                enumLabels: new Dictionary<string, string[]>(StringComparer.Ordinal)
+                {
+                    ["mode"] = ["Gate (>=0.5 -> B)", "Toggle (триггер)"],
                 }),
         ];
     }
