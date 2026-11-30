@@ -8,7 +8,7 @@ using OpenVJ.Plugin.Contract;
 namespace OpenVJ.Core.Presets;
 
 /// <summary>
-/// <c>scene/2</c> reader and writer (spec §11.3, §14). Hand-written over <see cref="Utf8JsonWriter"/> and
+/// <c>scene/3</c> reader and writer, migrating <c>scene/2</c> on load (spec §11.3, §14). Hand-written over <see cref="Utf8JsonWriter"/> and
 /// <see cref="JsonDocument"/> rather than <c>JsonSerializer</c>: the wire shape is a pinned contract (key order,
 /// omitted <c>params</c>, scalar-vs-array params), and Core stays reflection-free so the NativeAOT VCam host can
 /// link it later without trim warnings.
@@ -34,7 +34,7 @@ public static class ScenePresetSerializer
     };
 
     /// <summary>
-    /// [Query] Scene to pinned <c>scene/2</c> text. Deterministic: node and edge order follow the graph, param
+    /// [Query] Scene to pinned <c>scene/3</c> text. Deterministic: node and edge order follow the graph, param
     /// keys are ordinal-sorted, and no timestamp or environment value enters the document. Optional banks, transport
     /// and modulation sections are omitted when empty so single-graph presets keep their minimal wire bytes.
     /// </summary>
