@@ -187,10 +187,11 @@ public sealed class ControlGraphEvaluatorTests
     [Fact]
     public void MathSub_UnwiredB_UsesConstB()
     {
-        (float outValue, _) = RunMath(ControlNodeCatalog.MathSubId,
+        (float outValue, ParamValue[] values) = RunMath(ControlNodeCatalog.MathSubId,
             mathParams: new Dictionary<string, ParamValue> { ["constB"] = 0.5f });
 
         Assert.Equal(0.1f, outValue, 4); // 0.6 - 0.5; an add implementation would yield 1.1
+        Assert.Equal(0.1f, values[0].X, 4); // the valid slot modulates the target
     }
 
     [Fact]
@@ -205,10 +206,11 @@ public sealed class ControlGraphEvaluatorTests
     [Fact]
     public void MathDiv_UnwiredB_UsesConstB()
     {
-        (float outValue, _) = RunMath(ControlNodeCatalog.MathDivId,
+        (float outValue, ParamValue[] values) = RunMath(ControlNodeCatalog.MathDivId,
             mathParams: new Dictionary<string, ParamValue> { ["constB"] = 2f });
 
         Assert.Equal(0.3f, outValue, 4); // 0.6 / 2; a mul implementation would yield 1.2
+        Assert.Equal(0.3f, values[0].X, 4);
     }
 
     [Fact]
@@ -280,43 +282,84 @@ public sealed class ControlGraphEvaluatorTests
     [InlineData(ControlNodeCatalog.MathSubId)]
     [InlineData(ControlNodeCatalog.MathMulId)]
     [InlineData(ControlNodeCatalog.MathDivId)]
-    public void MathNodes_Disabled_PassInputAThrough(string nodeId)
+    public void MathNodes_UnwiredB_UseDescriptorDefaults(string nodeId)
     {
-        (float outValue, _) = RunMath(nodeId, enabled: false);
+        (float outValue, _) = RunMath(nodeId);
 
-        Assert.Equal(0.6f, outValue, 4); // bypass passes A regardless of the op and constB
+        // EmptyParams resolves constB from the descriptor: 0 for add/sub, 1 for mul/div.
+        Assert.Equal(0.6f, outValue, 4);
     }
 
-    /// <summary>Builds a one-math-node graph (MIDI → A, optional audio → B) and runs one or more frames.</summary>
+    [Fact]
+    public void MathNodes_UnwiredBothInputs_LeaveTheTargetUntouched()
+    {
+        (float outValue, ParamValue[] values) = RunMath(ControlNodeCatalog.MathAddId,
+            wireA: false, wireB: false, amountDefault: 0.25f);
+
+        // The node still writes 0, but its slot is invalid (valid = hasA || hasB), so the video
+        // edge does not modulate: the target keeps its resolved default.
+        Assert.Equal(0f, outValue, 4);
+        Assert.Equal(0.25f, values[0].X, 4);
+    }
+
+    [Fact]
+    public void MathAdd_BOnlyWired_AddsFromZeroAndStaysValid()
+    {
+        (float outValue, ParamValue[] values) = RunMath(ControlNodeCatalog.MathAddId,
+            wireA: false, wireB: true, bands: [0.5f, 0.5f]); // B = peak 0.5 * gain 2 = 1.0
+
+        Assert.Equal(1f, outValue, 4); // A = 0 + B
+        Assert.Equal(1f, values[0].X, 4); // the B-only slot is valid: hasA || hasB
+    }
+
+    [Theory]
+    [InlineData(ControlNodeCatalog.MathAddId)]
+    [InlineData(ControlNodeCatalog.MathSubId)]
+    [InlineData(ControlNodeCatalog.MathMulId)]
+    [InlineData(ControlNodeCatalog.MathDivId)]
+    public void MathNodes_Disabled_PassInputAThrough(string nodeId)
+    {
+        (float outValue, ParamValue[] values) = RunMath(nodeId, enabled: false);
+
+        Assert.Equal(0.6f, outValue, 4); // bypass passes A regardless of the op and constB
+        Assert.Equal(0.6f, values[0].X, 4); // the bypassed slot stays valid
+    }
+
+    /// <summary>Builds a one-math-node graph (optional MIDI → A, optional audio → B) and runs one frame.</summary>
     private static (float Out, ParamValue[] Values) RunMath(
         string nodeId,
         bool enabled = true,
+        bool wireA = true,
         bool wireB = false,
         Dictionary<string, ParamValue>? mathParams = null,
         float controller = 0.6f,
-        float[]? bands = null)
+        float[]? bands = null,
+        float amountDefault = 0f)
     {
         FakeTimeProvider time = new();
         using TransportClock clock = new(time, bpm: 120.0);
-        FakeEffect effect = new("fx.a", parameters: [new EffectParam("amount", ParamType.Float, "Amount", 0f, 0f, 2f)]);
+        FakeEffect effect = new("fx.a", parameters: [new EffectParam("amount", ParamType.Float, "Amount", amountDefault, 0f, 2f)]);
 
         List<SceneNode> nodes =
         [
-            new SceneNode("c_midi", NodeKind.ControlSource, ControlNodeCatalog.MidiInId, true,
-                new Dictionary<string, ParamValue> { ["channel"] = 0f, ["controller"] = 74f, ["mode"] = 0f }),
             new SceneNode("c_math", NodeKind.ControlProcessor, nodeId, enabled, mathParams ?? SceneNode.EmptyParams),
             SceneFixtures.Effect("e", "fx.a"),
             SceneFixtures.Output("out"),
         ];
         List<ControlEdge> controlEdges =
         [
-            new ControlEdge("c_midi", "value", "c_math", "a", Amount: 1f, Bipolar: false),
             // Amount 0.5 maps the unit signal onto the 0..2 amount range 1:1, so values[0].X is the node output.
             new ControlEdge("c_math", "out", "e", "amount", Amount: 0.5f, Bipolar: false),
         ];
+        if (wireA)
+        {
+            nodes.Insert(0, new SceneNode("c_midi", NodeKind.ControlSource, ControlNodeCatalog.MidiInId, true,
+                new Dictionary<string, ParamValue> { ["channel"] = 0f, ["controller"] = 74f, ["mode"] = 0f }));
+            controlEdges.Add(new ControlEdge("c_midi", "value", "c_math", "a", Amount: 1f, Bipolar: false));
+        }
         if (wireB)
         {
-            nodes.Insert(1, new SceneNode("c_audio", NodeKind.ControlSource, ControlNodeCatalog.AudioInId, true,
+            nodes.Insert(0, new SceneNode("c_audio", NodeKind.ControlSource, ControlNodeCatalog.AudioInId, true,
                 new Dictionary<string, ParamValue> { ["gain"] = 2f, ["smooth"] = 0f }));
             controlEdges.Add(new ControlEdge("c_audio", "level", "c_math", "b", Amount: 1f, Bipolar: false));
         }
