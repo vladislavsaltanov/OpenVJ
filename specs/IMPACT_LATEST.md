@@ -11,7 +11,7 @@ P0-6 from `docs/effects-nodes-audit-2026-11-30.md`: honor `ctrl.midi_in.softTake
 ## Affected Stories
 
 - Phase 1 correctness: audit P0-6.
-- MIDI control UX: no unexpected jumps when a hardware knob starts away from the current value.
+- MIDI control UX: after the first CC sample, a knob away from the held value does not jump the output until it crosses it.
 
 ## Test Coverage
 

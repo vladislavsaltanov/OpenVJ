@@ -130,7 +130,15 @@ public sealed class ControlGraphEvaluatorTests
         Assert.Equal(0.2f, outputs[0], 3);
         Assert.Equal(0.2f, outputs[1], 3);
         Assert.Equal(0.1f, outputs[2], 3);
-        Assert.Equal(0.1f, outputs[3], 3);
+        Assert.Equal(0.3f, outputs[3], 3); // pickup latches: the knob is followed from here on
+    }
+
+    [Fact]
+    public void MidiIn_SoftTakeover_FollowsAfterPickup()
+    {
+        float[] outputs = RunMidiContinuous(softTakeover: true, 0.4f, 0.5f, 0.4f, 0.6f, 0.7f);
+
+        Assert.Equal(new[] { 0.4f, 0.4f, 0.4f, 0.6f, 0.7f }, outputs);
     }
 
     [Fact]
@@ -172,6 +180,53 @@ public sealed class ControlGraphEvaluatorTests
         }
 
         return outputs;
+    }
+
+    [Fact]
+    public void MidiIn_SoftTakeover_ReanchorsAfterToggleMode()
+    {
+        FakeTimeProvider time = new();
+        using TransportClock clock = new(time, bpm: 120.0);
+        SceneNode midi = new("c_midi", NodeKind.ControlSource, ControlNodeCatalog.MidiInId, true,
+            new Dictionary<string, ParamValue>
+            {
+                ["channel"] = 0f, ["controller"] = 74f, ["mode"] = 0f, ["softTakeover"] = 1f,
+            });
+        SceneGraph SceneWith(SceneNode node) => SceneGraph.Create(
+            [node, SceneFixtures.Effect("e", "fx.a"), SceneFixtures.Output("out")],
+            [SceneFixtures.Edge("e", "out")]);
+
+        FakeProbe probe = new() { Controller = 0.4f };
+        ControlGraphEvaluator evaluator = new(clock) { Input = probe };
+        evaluator.Compile(SceneWith(midi), [new FakeEffect("fx.a")]);
+
+        evaluator.Evaluate(new FrameContext(0, 0.0));
+        Assert.True(evaluator.TryGetPrimaryOutput("c_midi", out float initial));
+        Assert.Equal(0.4f, initial, 3);
+
+        Assert.True(evaluator.UpdateNodeParams(SceneWith(midi with
+        {
+            Params = new Dictionary<string, ParamValue>
+            {
+                ["channel"] = 0f, ["controller"] = 74f, ["mode"] = 3f, ["softTakeover"] = 1f,
+            },
+        })));
+        probe.Gate = 1f;
+        evaluator.Evaluate(new FrameContext(1, 1.0 / 60.0));
+
+        Assert.True(evaluator.UpdateNodeParams(SceneWith(midi with
+        {
+            Params = new Dictionary<string, ParamValue>
+            {
+                ["channel"] = 0f, ["controller"] = 74f, ["mode"] = 0f, ["softTakeover"] = 1f,
+            },
+        })));
+        probe.Gate = 0f;
+        probe.Controller = 0.3f;
+        evaluator.Evaluate(new FrameContext(2, 2.0 / 60.0));
+
+        Assert.True(evaluator.TryGetPrimaryOutput("c_midi", out float after));
+        Assert.Equal(0.3f, after, 3);
     }
 
     [Fact]

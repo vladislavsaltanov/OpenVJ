@@ -6,8 +6,10 @@ Make `ctrl.midi_in.softTakeover` actually control Continuous CC output, and alig
 
 ## Chosen behavior
 
-- Continuous CC output starts at the first received value, then with soft-takeover enabled only follows the controller when it crosses the last output level.
+- Continuous CC output starts at the first received value, then with soft-takeover enabled holds that level until the controller crosses it; after pickup it follows every CC value directly.
 - With soft-takeover disabled, output follows every CC value directly.
+- The node has no mapped-target value, so it cannot prevent the initial jump to the first CC; `ControlRouter` remains the layer that protects a mapped parameter.
+- Switching to any other mode clears takeover state; returning to Continuous re-anchors on the next CC.
 - Channel range becomes 0..15 (0 = all); controller range becomes 0..127.
 
 ## Non-goals

@@ -428,6 +428,8 @@ public sealed class ControlGraphEvaluator
     {
         if (input is null)
         {
+            step.TakeoverInitialized = false;
+            step.TakeoverPickedUp = false;
             SetOutput(plan, ref step, 0, 0f, false);
             SetOutput(plan, ref step, 1, 0f, false);
             return;
@@ -439,6 +441,13 @@ public sealed class ControlGraphEvaluator
 
         bool hasTrigger = input.TryGetTrigger(channel, out float gate, out float velocity);
         float gateOut = hasTrigger ? Unit(gate) : 0f;
+
+        // Other modes reuse StateA/StateB; returning to Continuous must re-anchor from the next CC.
+        if (mode != 0)
+        {
+            step.TakeoverInitialized = false;
+            step.TakeoverPickedUp = false;
+        }
 
         switch (mode)
         {
@@ -476,20 +485,27 @@ public sealed class ControlGraphEvaluator
                 float value = hasCc ? Unit(ccVal) : 0f;
                 if (step.EvalParamBuffer[3].X >= 0.5f && hasCc)
                 {
-                    // Follow only when the controller crosses the held output from the opposite side.
                     if (!step.TakeoverInitialized)
                     {
+                        // First sample anchors the output; the knob has not picked it up yet.
                         step.TakeoverInitialized = true;
                         step.StateA = value;
                         step.StateB = value;
                     }
-                    else
+                    else if (!step.TakeoverPickedUp)
                     {
+                        // Pick up when the controller crosses the held level, then follow it directly.
                         if ((step.StateB < step.StateA && value >= step.StateA)
                             || (step.StateB > step.StateA && value <= step.StateA))
                         {
+                            step.TakeoverPickedUp = true;
                             step.StateA = value;
                         }
+                        step.StateB = value;
+                    }
+                    else
+                    {
+                        step.StateA = value;
                         step.StateB = value;
                     }
                     value = step.StateA;
@@ -497,6 +513,7 @@ public sealed class ControlGraphEvaluator
                 else
                 {
                     step.TakeoverInitialized = false;
+                    step.TakeoverPickedUp = false;
                 }
                 SetOutput(plan, ref step, 0, value, hasCc);
                 SetOutput(plan, ref step, 1, gateOut, hasTrigger);
@@ -782,6 +799,7 @@ public sealed class ControlGraphEvaluator
         public double PhaseAccumulator;
         public bool HasAccumulator;
         public bool TakeoverInitialized;
+        public bool TakeoverPickedUp;
         public long CycleCounter;
     }
 
