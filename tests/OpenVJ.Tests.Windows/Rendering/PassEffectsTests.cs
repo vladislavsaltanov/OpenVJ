@@ -1,7 +1,9 @@
 ﻿using System;
+using System.Buffers.Binary;
 using System.Linq;
 using OpenVJ.Platform.Win.Rendering;
 using OpenVJ.Effects;
+using OpenVJ.Tests.Effects;
 using OpenVJ.Plugin.Contract;
 using SkiaSharp;
 using Xunit;
@@ -11,7 +13,7 @@ namespace OpenVJ.Tests.Rendering;
 /// <summary>
 /// Headless SkSL checks for the ten DoD stress passes (step-4 §4). SKRuntimeEffect compiles on the CPU, so
 /// these run where D3D12 is unavailable: they prove every source builds, declares the srcTex child the
-/// backend binds and uses the one declared uniform, without creating a device.
+/// backend binds and carries both the phase and engine-written resolution uniforms, without creating a device.
 /// </summary>
 public sealed class PassEffectsTests
 {
@@ -39,7 +41,7 @@ public sealed class PassEffectsTests
         Assert.Contains(PassEffect.SourceChild, children);
 
         IReadOnlyList<string> uniforms = effect.Uniforms ?? [];
-        Assert.Equal("uPhase", Assert.Single(uniforms));
+        Assert.Equal(["uPhase", "uResolution"], uniforms.Order(StringComparer.Ordinal));
     }
 
     [Fact]
@@ -52,12 +54,56 @@ public sealed class PassEffectsTests
         Assert.All(passes, pass => Assert.Equal(EffectCategory.Stylize, pass.Category));
         Assert.All(passes, pass =>
         {
-            EffectParam phase = Assert.Single(pass.Params);
-            Assert.Equal("phase", phase.Id);
+            Assert.Equal(["phase", "uResolution"], pass.Params.Select(parameter => parameter.Id));
+            EffectParam phase = pass.Params[0];
             Assert.Equal(ParamType.Float, phase.Type);
             Assert.Equal(0f, phase.Min);
             Assert.Equal(1f, phase.Max);
+
+            EffectParam resolution = pass.Params[1];
+            Assert.Equal(ParamType.Vec2, resolution.Type);
+            Assert.True(resolution.AutoDriven);
         });
+    }
+
+    [Fact]
+    public void Create_CompilesOnceBeforeTheFramePath()
+    {
+        int compileCalls = 0;
+        PassEffect pass = PassEffects.CreatePasses((_, _, _) =>
+        {
+            compileCalls++;
+            return new StubShader();
+        }, StubDraw)[0];
+
+        using PassEffect.Instance instance = (PassEffect.Instance)pass.Create(new CompilingEffectHost());
+        Assert.Equal(1, compileCalls);
+
+        instance.Process(default, new RecordingRenderContext(),
+            new GpuTextureRef(1, 1280, 720, TexturePixelFormat.Rgba8),
+            new GpuTextureRef(2, 1280, 720, TexturePixelFormat.Rgba8));
+        Assert.Equal(1, compileCalls);
+    }
+
+    [Fact]
+    public void Initialize_PacksTheCurrentFrameSizeAfterPhase()
+    {
+        byte[]? captured = null;
+        PassEffect pass = PassEffects.CreatePasses(StubCompile,
+            (_, _, _, block, _) => captured = block.ToArray())[0];
+        using PassEffect.Instance instance = (PassEffect.Instance)pass.Create(new CompilingEffectHost());
+        instance.Initialize(new FrameInfo(1920, 1080, 60, ColorMatrix.Bt709, ColorRange.Full));
+        instance.Phase = 0.25f;
+
+        instance.Process(default, new RecordingRenderContext(),
+            new GpuTextureRef(1, 1920, 1080, TexturePixelFormat.Rgba8),
+            new GpuTextureRef(2, 1920, 1080, TexturePixelFormat.Rgba8));
+
+        Assert.NotNull(captured);
+        Assert.Equal(12, captured.Length);
+        Assert.Equal(0.25f, BinaryPrimitives.ReadSingleLittleEndian(captured.AsSpan(0)));
+        Assert.Equal(1920f, BinaryPrimitives.ReadSingleLittleEndian(captured.AsSpan(4)));
+        Assert.Equal(1080f, BinaryPrimitives.ReadSingleLittleEndian(captured.AsSpan(8)));
     }
 
     [Fact]
@@ -68,7 +114,7 @@ public sealed class PassEffectsTests
         Assert.True(string.IsNullOrEmpty(errors));
 
         using CompiledSkShader shader = new(effect, PassEffect.Layout.ToArray());
-        byte[] block = new byte[sizeof(float)];
+        byte[] block = new byte[PassEffect.Layout.ToArray().Max(field => field.ByteOffset + field.ByteSize)];
 
         // Skia refuses to make a shader while the declared srcTex child is unbound: no silent black pass.
         Assert.Null(shader.Build(block));
@@ -113,7 +159,7 @@ public sealed class PassEffectsTests
         long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
         Assert.Equal(0L, allocated);
-        using SKShader built = shader.Build(new byte[sizeof(float)]);
+        using SKShader built = shader.Build(new byte[PassEffect.Layout.ToArray().Max(field => field.ByteOffset + field.ByteSize)]);
         Assert.NotNull(built);
     }
 

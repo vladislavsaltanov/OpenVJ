@@ -116,6 +116,37 @@ public sealed class ResolutionContractTests
             maxMeanDiff: 12, maxDiff: 80, border: 32, width: width, height: height, maxLargeFraction: 0.03);
     }
 
+    [Theory]
+    [InlineData("pass.vignette")]
+    [InlineData("pass.ripple")]
+    public void StressPasses_KeepTheSameNormalizedGeometryAtTwoResolutions(string id)
+    {
+        using EffectGoldenTests.CpuSkiaRenderHarness low = new(LowWidth, LowHeight, normalizedSource: true);
+        using EffectGoldenTests.CpuSkiaRenderHarness high = new(HighWidth, HighHeight, normalizedSource: true);
+        FrameContext ctx = new(FrameIndex: 30, TimeSeconds: 0.5);
+
+        byte[] lowPixels = RenderPass(id, low, in ctx);
+        byte[] highPixels = RenderPass(id, high, in ctx);
+
+        AssertNormalizedClose(id, lowPixels, Downsample2x(highPixels), maxMeanDiff: 8, maxDiff: 64, border: 16);
+    }
+
+    private static byte[] RenderPass(string id, EffectGoldenTests.CpuSkiaRenderHarness harness, in FrameContext ctx)
+    {
+        PassEffect pass = PassEffects.CreatePasses(
+            (source, language, layout) => harness.CompileShader(source, language, layout),
+            (shader, source, destination, block, _) => harness.DrawPass(shader, source, destination, block))
+            .Single(candidate => candidate.Id == id);
+        using PassEffect.Instance instance = (PassEffect.Instance)pass.Create(harness);
+        instance.Initialize(new FrameInfo(harness.SourceTexture.Width, harness.SourceTexture.Height, 60,
+            ColorMatrix.Bt709, ColorRange.Full));
+        instance.Phase = 0.5f;
+        GpuTextureRef destination = harness.CreateTexture(harness.SourceTexture.Width, harness.SourceTexture.Height,
+            TexturePixelFormat.Rgba8);
+        instance.Process(in ctx, harness, harness.SourceTexture, destination);
+        return harness.ReadRgba(destination);
+    }
+
     private static byte[] Render(string id, EffectGoldenTests.CpuSkiaRenderHarness harness, in FrameContext ctx,
         bool stabilizeFixture = false)
     {

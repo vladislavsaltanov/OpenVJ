@@ -64,10 +64,12 @@ internal sealed class StressChain
         GpuTextureRef second = render.RentTempTexture(width, height);
         GpuTextureRef source = frame;
         GpuTextureRef target = first;
+        FrameInfo frameInfo = new(width, height, 60, ColorMatrix.Bt709, ColorRange.Full);
 
         for (int i = 0; i < _instances.Length; i++)
         {
             PassEffect.Instance pass = _instances[i];
+            pass.Initialize(frameInfo);
             pass.Phase = (float)((ctx.TimeSeconds * PhaseSpeed + i * PhaseStep) % 1.0);
             pass.Process(ctx, render, source, target);
 
