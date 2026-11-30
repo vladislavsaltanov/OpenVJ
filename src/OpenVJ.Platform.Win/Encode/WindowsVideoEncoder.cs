@@ -30,6 +30,7 @@ public sealed class WindowsVideoEncoder : IVideoEncoder
     private int _cpuFrameStride;
     private int _cpuFrameLength;
     private long _finalWritten;
+    private long _finalAudioWritten;
     private string? _finalFailure;
     private bool _disposed;
 
@@ -49,8 +50,9 @@ public sealed class WindowsVideoEncoder : IVideoEncoder
 
     public long FramesWritten => _hardware?.FramesWritten ?? _writer?.FramesWritten ?? _finalWritten;
 
-    // Task 3 opens the AAC stream; until then no audio is accepted and the take stays video only.
-    public long AudioSamplesWritten => 0;
+    // The hardware MPEG-4 sink's AAC track arrives in Task 4; the CPU writer carries it today. Like FramesWritten
+    // the last take's count stays readable after Stop.
+    public long AudioSamplesWritten => _writer?.AudioSamplesWritten ?? _finalAudioWritten;
 
     public long FramesDropped => _hardware?.FramesDropped ?? 0;
 
@@ -67,7 +69,6 @@ public sealed class WindowsVideoEncoder : IVideoEncoder
 
     public void Start(string path, int width, int height, int fps, AudioTrackOptions? audio = null)
     {
-        // The audio option is accepted for the seam; Task 3 wires it into the sink writer's AAC stream.
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         if (IsRecording)
@@ -81,11 +82,13 @@ public sealed class WindowsVideoEncoder : IVideoEncoder
             _adapter, _bridge.Device11Pointer, path, width, height, fps, Bitrate, out string? reason);
         if (hardware is null)
             Trace.WriteLine($"[record] zero-copy hardware encode unavailable, recording via CPU readback: {reason}");
+        else if (audio is not null)
+            Trace.WriteLine("[record] hardware encoder selected; its AAC track is not implemented yet (Task 4), the take is video only.");
 
         MfH264SinkWriter? writer = null;
         if (hardware is null)
         {
-            writer = new MfH264SinkWriter(path, width, height, fps, Bitrate);
+            writer = new MfH264SinkWriter(path, width, height, fps, Bitrate, audio);
             try
             {
                 writer.Start();
@@ -115,6 +118,7 @@ public sealed class WindowsVideoEncoder : IVideoEncoder
         _writer = writer;
         _hardware = hardware;
         _finalWritten = 0;
+        _finalAudioWritten = 0;
         _finalFailure = null;
     }
 
@@ -154,9 +158,12 @@ public sealed class WindowsVideoEncoder : IVideoEncoder
         active.WriteFrame(_cpuFrame.AsSpan(0, _cpuFrameLength), _cpuFrameStride, timestampHns);
     }
 
-    // Task 3 routes PCM into the sink writer's AAC stream; a video-only take drops it.
+    // The CPU fallback owns the AAC stream today; the hardware MPEG-4 sink's audio queue lands in Task 4.
     public void EncodeAudio(ReadOnlySpan<byte> pcm, long timestampHns)
     {
+        MfH264SinkWriter? writer = _writer;
+        if (writer is not null)
+            writer.WriteAudio(pcm, timestampHns);
     }
 
     public void Stop()
@@ -165,6 +172,7 @@ public sealed class WindowsVideoEncoder : IVideoEncoder
             return;
 
         long written = 0;
+        long audioWritten = 0;
         string? failure = null;
 
         if (_hardware is { } hardware)
@@ -187,10 +195,12 @@ public sealed class WindowsVideoEncoder : IVideoEncoder
         else if (_writer is { } writer)
         {
             written = writer.FramesWritten;
+            audioWritten = writer.AudioSamplesWritten;
             failure = writer.FinalizeFailure ?? writer.FirstFailure;
             writer.Stop();
             failure ??= writer.FinalizeFailure ?? writer.FirstFailure;
             written = Math.Max(written, writer.FramesWritten);
+            audioWritten = Math.Max(audioWritten, writer.AudioSamplesWritten);
             writer.Dispose();
             _writer = null;
         }
@@ -207,6 +217,7 @@ public sealed class WindowsVideoEncoder : IVideoEncoder
         _cpuFrame = null;
 
         _finalWritten = written;
+        _finalAudioWritten = audioWritten;
         _finalFailure = failure;
     }
 

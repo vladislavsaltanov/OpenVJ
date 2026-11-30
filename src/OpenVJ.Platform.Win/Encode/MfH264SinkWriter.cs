@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using OpenVJ.Platform.Contract;
 using Windows.Win32;
 using Windows.Win32.Media.MediaFoundation;
 
@@ -10,8 +11,8 @@ namespace OpenVJ.Platform.Win.Encode;
 /// into a pinned buffer and this writer copies it into a system-memory Media Foundation sample. The SinkWriter rejects
 /// every DXGI texture sample on the tested hardware (measured matrix in the P1-04 audit entry), so the zero-copy path
 /// lives in <see cref="H264HardwareEncoder"/> and this writer is used when that path is unavailable.
-/// Threading: Start, WriteFrame, Stop and Dispose belong to one MTA thread (the render loop's); MFStartup and
-/// MFShutdown are balanced here, so recording works in a session that never opened a capture source.
+/// Threading: Start, WriteFrame, WriteAudio, Stop and Dispose belong to one MTA thread (the render loop's); MFStartup
+/// and MFShutdown are balanced here, so recording works in a session that never opened a capture source.
 /// A failed Start throws COMException and the caller reports it while rendering continues; failures after the
 /// file exists are traced and counted instead, because the frame loop must never see an encoder error.
 /// </summary>
@@ -35,16 +36,22 @@ public sealed partial class MfH264SinkWriter : IDisposable
     private readonly int _fps;
     private readonly int _bitrate;
     private readonly long _frameDurationHns;
+    private readonly AudioTrackOptions? _audio;
 
     private IMFSinkWriter? _writer;
     private uint _streamIndex;
+    private uint? _audioStreamIndex;
     private long _framesWritten;
     private long _writeFailures;
+    private long _audioSamplesWritten;
+    private long _audioWriteFailures;
     private bool _mediaFoundationStarted;
     private bool _disposed;
 
     /// <param name="path">Output file; the extension picks the container (MP4).</param>
-    public MfH264SinkWriter(string path, int width, int height, int fps = 60, int bitrate = 12_000_000)
+    /// <param name="audio">Adds an AAC track fed with interleaved PCM in this format; null records video only.</param>
+    public MfH264SinkWriter(string path, int width, int height, int fps = 60, int bitrate = 12_000_000,
+        AudioTrackOptions? audio = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(width);
@@ -60,6 +67,7 @@ public sealed partial class MfH264SinkWriter : IDisposable
         _fps = fps;
         _bitrate = bitrate;
         _frameDurationHns = TimestampHns(1, fps);
+        _audio = audio;
     }
 
     /// <summary>[Query] Samples the SinkWriter accepted; a dropped frame never increments it.</summary>
@@ -67,6 +75,19 @@ public sealed partial class MfH264SinkWriter : IDisposable
 
     /// <summary>[Query] Frames that failed after the file was opened; each one is also traced once.</summary>
     public long WriteFailures => Volatile.Read(ref _writeFailures);
+
+    /// <summary>[Query] PCM chunks the SinkWriter accepted for the AAC track.</summary>
+    public long AudioSamplesWritten => Volatile.Read(ref _audioSamplesWritten);
+
+    /// <summary>[Query] PCM chunks rejected after the file was opened; each one is also traced once.</summary>
+    public long AudioWriteFailures => Volatile.Read(ref _audioWriteFailures);
+
+    /// <summary>
+    /// [Query] Why the AAC track could not be configured and the take recorded video only, or null. A missing
+    /// encoder degrades instead of failing the take, so this is the only place the real Media Foundation error
+    /// remains.
+    /// </summary>
+    internal string? AudioConfigurationFailure { get; private set; }
 
     /// <summary>[Query] Why the last Finalize failed, or null when the MP4 index was written (diagnostics only).</summary>
     public string? FinalizeFailure { get; private set; }
@@ -189,6 +210,47 @@ public sealed partial class MfH264SinkWriter : IDisposable
     }
 
     /// <summary>
+    /// [Command] Encodes one interleaved PCM chunk in the constructor's audio format. Like <see cref="WriteFrame"/>
+    /// a failure is traced and counted, never thrown, so an audio glitch cannot stop the frame loop.
+    /// </summary>
+    public void WriteAudio(ReadOnlySpan<byte> pcm, long timestampHns)
+    {
+        if (pcm.IsEmpty)
+            return;
+
+        IMFSinkWriter? writer = _writer;
+        if (writer is null || _audioStreamIndex is not { } audioStream || _audio is not { } audio)
+        {
+            long failed = Interlocked.Increment(ref _audioWriteFailures);
+            Trace.WriteLine($"[encode] audio chunk {failed} dropped: no AAC stream is open.");
+            return;
+        }
+
+        IMFMediaBuffer? buffer = null;
+        IMFSample? sample = null;
+        string step = "MFCreateMemoryBuffer";
+        try
+        {
+            buffer = CreatePcmBuffer(pcm);
+            step = "MFCreateSample";
+            sample = CreateAudioSample(buffer, pcm.Length / audio.BlockAlign, timestampHns, audio.SampleRate);
+            step = "WriteSample";
+            writer.WriteSample(audioStream, sample);
+            Interlocked.Increment(ref _audioSamplesWritten);
+        }
+        catch (Exception failure)
+        {
+            long failed = Interlocked.Increment(ref _audioWriteFailures);
+            Trace.WriteLine($"[encode] audio chunk {failed} dropped at {step}: {failure.GetType().Name}: {failure.Message}");
+        }
+        finally
+        {
+            ReleaseCom(sample);
+            ReleaseCom(buffer);
+        }
+    }
+
+    /// <summary>
     /// [Command] Finalizes the movie so the MP4 index is written, then releases the writer on an MTA thread.
     /// Idempotent, and safe before Start. A Finalize failure is traced and stored in <see cref="FinalizeFailure"/>.
     /// </summary>
@@ -231,7 +293,8 @@ public sealed partial class MfH264SinkWriter : IDisposable
     }
 
     // [Command] Guarantees Media Foundation COM creation and Finalize run inside MTA even when toggled from STA UI.
-    private static void RunOnMta(Action action)
+    // The MP4 probe calls this too: both files live in this assembly and share the same apartment rule.
+    internal static void RunOnMta(Action action)
     {
         if (Thread.CurrentThread.GetApartmentState() == ApartmentState.MTA)
         {
@@ -301,7 +364,80 @@ public sealed partial class MfH264SinkWriter : IDisposable
         {
             ReleaseCom(inputType);
         }
+
+        if (_audio is not { } audio)
+            return;
+
+        try
+        {
+            ConfigureAudioStreams(writer, audio);
+        }
+        catch (Exception failure)
+        {
+            // Degrade, never fail (invariant 8): a missing AAC encoder or converter leaves the take video only.
+            AudioConfigurationFailure = $"{failure.GetType().Name}: {failure.Message}";
+            _audioStreamIndex = null;
+            Trace.WriteLine($"[encode] AAC track unavailable, recording video only: {AudioConfigurationFailure}");
+        }
     }
+
+    // [Command] Output type describes the stored AAC-LC track, input type the PCM the render loop hands over; the
+    // SinkWriter inserts the AAC encoder between them.
+    private unsafe void ConfigureAudioStreams(IMFSinkWriter writer, AudioTrackOptions audio)
+    {
+        PInvoke.MFCreateMediaType(out IMFMediaType outputType);
+        try
+        {
+            Guid majorKey = PInvoke.MF_MT_MAJOR_TYPE;
+            Guid audioMajor = PInvoke.MFMediaType_Audio;
+            outputType.SetGUID(&majorKey, &audioMajor);
+
+            Guid subtypeKey = PInvoke.MF_MT_SUBTYPE;
+            Guid aac = PInvoke.MFAudioFormat_AAC;
+            outputType.SetGUID(&subtypeKey, &aac);
+
+            SetUint32(outputType, PInvoke.MF_MT_AUDIO_SAMPLES_PER_SECOND, (uint)audio.SampleRate);
+            SetUint32(outputType, PInvoke.MF_MT_AUDIO_NUM_CHANNELS, (uint)audio.Channels);
+            SetUint32(outputType, PInvoke.MF_MT_AUDIO_BITS_PER_SAMPLE, (uint)audio.BitsPerSample);
+            SetUint32(outputType, PInvoke.MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 24_000); // ~192 kbps
+            SetUint32(outputType, PInvoke.MF_MT_AAC_PAYLOAD_TYPE, 0); // raw AAC, what the MP4 sink stores
+            SetUint32(outputType, PInvoke.MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, 0x29); // AAC-LC
+
+            writer.AddStream(outputType, out uint audioStream);
+            _audioStreamIndex = audioStream;
+        }
+        finally
+        {
+            ReleaseCom(outputType);
+        }
+
+        PInvoke.MFCreateMediaType(out IMFMediaType inputType);
+        try
+        {
+            Guid majorKey = PInvoke.MF_MT_MAJOR_TYPE;
+            Guid audioMajor = PInvoke.MFMediaType_Audio;
+            inputType.SetGUID(&majorKey, &audioMajor);
+
+            Guid subtypeKey = PInvoke.MF_MT_SUBTYPE;
+            Guid pcm = PInvoke.MFAudioFormat_PCM;
+            inputType.SetGUID(&subtypeKey, &pcm);
+
+            SetUint32(inputType, PInvoke.MF_MT_AUDIO_SAMPLES_PER_SECOND, (uint)audio.SampleRate);
+            SetUint32(inputType, PInvoke.MF_MT_AUDIO_NUM_CHANNELS, (uint)audio.Channels);
+            SetUint32(inputType, PInvoke.MF_MT_AUDIO_BITS_PER_SAMPLE, (uint)audio.BitsPerSample);
+            SetUint32(inputType, PInvoke.MF_MT_AUDIO_BLOCK_ALIGNMENT, (uint)audio.BlockAlign);
+            SetUint32(inputType, PInvoke.MF_MT_AUDIO_AVG_BYTES_PER_SECOND, (uint)audio.AverageBytesPerSecond);
+
+            writer.SetInputMediaType(_audioStreamIndex!.Value, inputType, null);
+        }
+        finally
+        {
+            ReleaseCom(inputType);
+        }
+    }
+
+    private static unsafe void SetUint32(IMFMediaType mediaType, Guid key, uint value)
+        => mediaType.SetUINT32(&key, value);
 
     // [Command] Frame size, rate and progressive sweep are the same on both sides: only the subtype differs.
     private unsafe void ConfigureVideoType(IMFMediaType mediaType, Guid subtype)
@@ -372,6 +508,60 @@ public sealed partial class MfH264SinkWriter : IDisposable
             sample.AddBuffer(buffer);
             sample.SetSampleTime(timestampHns);
             sample.SetSampleDuration(_frameDurationHns);
+            return sample;
+        }
+        catch
+        {
+            ReleaseCom(sample);
+            throw;
+        }
+    }
+
+    // [Command] Copies one PCM chunk into a fresh system-memory buffer: the SinkWriter may hold the sample while
+    // the AAC encoder drains it on another thread, so a shared buffer would be overwritten under the encoder.
+    private unsafe IMFMediaBuffer CreatePcmBuffer(ReadOnlySpan<byte> pcm)
+    {
+        uint size = (uint)pcm.Length;
+        nint bufferPointer = 0;
+        int result = MFCreateMemoryBuffer(size, &bufferPointer);
+        if (result < 0)
+            Marshal.ThrowExceptionForHR(result);
+        if (bufferPointer == 0)
+            throw new COMException("MFCreateMemoryBuffer returned no buffer.");
+
+        IMFMediaBuffer buffer = (IMFMediaBuffer)Marshal.GetObjectForIUnknown(bufferPointer);
+        Marshal.Release(bufferPointer);
+        try
+        {
+            buffer.Lock(out byte* destination, out _, out _);
+            try
+            {
+                pcm.CopyTo(new Span<byte>(destination, pcm.Length));
+                buffer.SetCurrentLength(size);
+            }
+            finally
+            {
+                buffer.Unlock();
+            }
+
+            return buffer;
+        }
+        catch
+        {
+            ReleaseCom(buffer);
+            throw;
+        }
+    }
+
+    // [Command] Sample duration comes from the byte count so a caller need not track chunk lengths.
+    private static IMFSample CreateAudioSample(IMFMediaBuffer buffer, int frames, long timestampHns, int sampleRate)
+    {
+        PInvoke.MFCreateSample(out IMFSample sample);
+        try
+        {
+            sample.AddBuffer(buffer);
+            sample.SetSampleTime(timestampHns);
+            sample.SetSampleDuration((long)frames * HnsPerSecond / sampleRate);
             return sample;
         }
         catch
