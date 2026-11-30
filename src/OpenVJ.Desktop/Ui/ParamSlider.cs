@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Data;
 using Avalonia.Input;
 using Avalonia.Media;
+using System.Windows.Input;
 
 namespace OpenVJ.Desktop.Ui;
 
@@ -54,7 +55,11 @@ public sealed class ParamSlider : Avalonia.Controls.Control
     public static readonly StyledProperty<bool> ClipHighProperty =
         AvaloniaProperty.Register<ParamSlider, bool>(nameof(ClipHigh));
 
+    public static readonly StyledProperty<ICommand?> BandEdgeChangedCommandProperty =
+        AvaloniaProperty.Register<ParamSlider, ICommand?>(nameof(BandEdgeChangedCommand));
+
     private bool _dragging;
+    private int _draggingBandEdge;
 
     static ParamSlider()
     {
@@ -90,6 +95,16 @@ public sealed class ParamSlider : Avalonia.Controls.Control
 
     /// <summary>True when a route asks for more than the declaration allows: the high tick doubles.</summary>
     public bool ClipHigh { get => GetValue(ClipHighProperty); set => SetValue(ClipHighProperty, value); }
+
+    /// <summary>[Command] Receives a dragged band edge as <see cref="BandEdgeChange"/>.</summary>
+    public ICommand? BandEdgeChangedCommand
+    {
+        get => GetValue(BandEdgeChangedCommandProperty);
+        set => SetValue(BandEdgeChangedCommandProperty, value);
+    }
+
+    /// <summary>One band-edge drag step: low/high flag plus the bound in parameter units.</summary>
+    public readonly record struct BandEdgeChange(bool IsLow, double Value);
 
     public override void Render(DrawingContext context)
     {
@@ -139,16 +154,39 @@ public sealed class ParamSlider : Avalonia.Controls.Control
         if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
             return;
 
+        double x = e.GetPosition(this).X;
+        int edge = BandEdgeChangedCommand is null ? 0 : HitBandEdge(x,
+            ValueToX(BandLo, Minimum, Maximum, Bounds.Width),
+            ValueToX(BandHi, Minimum, Maximum, Bounds.Width));
+        if (edge != 0)
+        {
+            _draggingBandEdge = edge;
+            e.Pointer.Capture(this);
+            Focus();
+            BandEdgeChangedCommand!.Execute(new BandEdgeChange(edge < 0,
+                XToValue(x, Minimum, Maximum, Bounds.Width)));
+            e.Handled = true;
+            return;
+        }
+
         _dragging = true;
         e.Pointer.Capture(this);
         Focus();
-        SetValueFromX(e.GetPosition(this).X);
+        SetValueFromX(x);
         e.Handled = true;
     }
 
     protected override void OnPointerMoved(PointerEventArgs e)
     {
         base.OnPointerMoved(e);
+        if (_draggingBandEdge != 0)
+        {
+            BandEdgeChangedCommand?.Execute(new BandEdgeChange(_draggingBandEdge < 0,
+                XToValue(e.GetPosition(this).X, Minimum, Maximum, Bounds.Width)));
+            e.Handled = true;
+            return;
+        }
+
         if (!_dragging)
             return;
 
@@ -160,6 +198,7 @@ public sealed class ParamSlider : Avalonia.Controls.Control
     {
         base.OnPointerReleased(e);
         _dragging = false;
+        _draggingBandEdge = 0;
         e.Pointer.Capture(null);
         e.Handled = true;
     }
@@ -168,6 +207,7 @@ public sealed class ParamSlider : Avalonia.Controls.Control
     {
         base.OnPointerCaptureLost(e);
         _dragging = false;
+        _draggingBandEdge = 0;
     }
 
     protected override void OnKeyDown(KeyEventArgs e)
@@ -192,6 +232,18 @@ public sealed class ParamSlider : Avalonia.Controls.Control
 
     private void SetValueFromX(double x)
         => SetCurrentValue(ValueProperty, Math.Clamp(XToValue(x, Minimum, Maximum, Bounds.Width), Minimum, Maximum));
+
+    /// <summary>[Query] -1 for the low band tick, +1 for the high tick, 0 when the pointer misses both.</summary>
+    internal static int HitBandEdge(double x, double loX, double hiX, double tolerance = 6)
+    {
+        if (!double.IsFinite(x))
+            return 0;
+        if (double.IsFinite(loX) && Math.Abs(x - loX) <= tolerance)
+            return -1;
+        if (double.IsFinite(hiX) && Math.Abs(x - hiX) <= tolerance)
+            return 1;
+        return 0;
+    }
 
     /// <summary>[Query] Value position inside the inset track; NaN for a missing value or a degenerate range.</summary>
     internal static double ValueToX(double value, double min, double max, double width)

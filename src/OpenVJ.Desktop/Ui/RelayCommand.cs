@@ -23,3 +23,26 @@ public sealed class RelayCommand : ICommand
 
     public void Execute(object? parameter) => _execute();
 }
+
+/// <summary>Command that carries a typed argument to its view model.</summary>
+public sealed class RelayCommand<T> : ICommand
+{
+    private readonly Action<T> _execute;
+
+    public RelayCommand(Action<T> execute)
+        => _execute = execute ?? throw new ArgumentNullException(nameof(execute));
+
+    public event EventHandler? CanExecuteChanged
+    {
+        add { }
+        remove { }
+    }
+
+    public bool CanExecute(object? parameter) => true;
+
+    public void Execute(object? parameter)
+    {
+        if (parameter is T value)
+            _execute(value);
+    }
+}

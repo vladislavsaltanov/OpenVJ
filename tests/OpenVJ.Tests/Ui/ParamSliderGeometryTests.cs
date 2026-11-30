@@ -18,6 +18,15 @@ public sealed class ParamSliderGeometryTests
     }
 
     [Fact]
+    public void BandEdgesAreHitOnlyNearTheTicks()
+    {
+        Assert.Equal(-1, ParamSlider.HitBandEdge(60, 60, 140, 6));
+        Assert.Equal(1, ParamSlider.HitBandEdge(140, 60, 140, 6));
+        Assert.Equal(0, ParamSlider.HitBandEdge(100, 60, 140, 6));
+        Assert.Equal(0, ParamSlider.HitBandEdge(double.NaN, 60, 140, 6));
+    }
+
+    [Fact]
     public void ValueAndPositionRoundTrip()
     {
         foreach (double value in new[] { 0.0, 0.25, 0.5, 0.75, 1.0 })
