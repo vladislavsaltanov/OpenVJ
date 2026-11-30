@@ -34,23 +34,6 @@
     <Style Selector="Button.icon:disabled">
       <Setter Property="Opacity" Value="0.45" />
     </Style>
-    <!-- Drawer pads (decks, bank slots): hairline chips whose active state inverts to light-on-dark. -->
-    <Style Selector="Button.pill">
-      <Setter Property="Background" Value="Transparent" />
-      <Setter Property="BorderBrush" Value="#3A3A3A" />
-      <Setter Property="BorderThickness" Value="1" />
-      <Setter Property="Foreground" Value="#C8C8C8" />
-      <Setter Property="FontSize" Value="11" />
-      <Setter Property="Padding" Value="6,3" />
-      <Setter Property="MinWidth" Value="0" />
-      <Setter Property="HorizontalContentAlignment" Value="Center" />
-      <Setter Property="VerticalContentAlignment" Value="Center" />
-    </Style>
-    <Style Selector="Button.pill.on">
-      <Setter Property="Background" Value="#E8E8E8" />
-      <Setter Property="BorderBrush" Value="#E8E8E8" />
-      <Setter Property="Foreground" Value="#0A0A0A" />
-    </Style>
     <!-- Drawer captions: the muted secondary grey of the shell, never a new colour. -->
     <Style Selector="TextBlock.caption">
       <Setter Property="Foreground" Value="#9A9A9A" />
@@ -323,58 +306,5 @@
         </Border>
       </Grid>
     </Border>
-
-    <!-- Settings overlay: docked on the right column so it is never occluded by the native HWND viewport. -->
-    <Grid Grid.Column="2" IsVisible="{Binding IsSettingsOpen}">
-      <Button Background="#99000000"
-              BorderThickness="0"
-              Padding="0"
-              Command="{Binding CloseSettingsCommand}" />
-      <Border Width="302"
-              VerticalAlignment="Center"
-              HorizontalAlignment="Center"
-              Background="#101010"
-              BorderBrush="#4A4A4A"
-              BorderThickness="1"
-              Padding="14,12">
-        <StackPanel Spacing="10">
-          <Grid ColumnDefinitions="*,Auto">
-            <TextBlock Text="Настройки" Foreground="#F0F0F0" FontSize="14" VerticalAlignment="Center" />
-            <Button Grid.Column="1"
-                    Background="Transparent"
-                    BorderThickness="0"
-                    Foreground="#9A9A9A"
-                    Content="&#x2715;"
-                    Command="{Binding CloseSettingsCommand}" />
-          </Grid>
-
-          <CheckBox Content="Авто-деградация (p95)"
-                    IsChecked="{Binding AutoDegradeEnabled, Mode=TwoWay}"
-                    Foreground="#E6E6E6"
-                    FontSize="12" />
-
-          <Border BorderBrush="#262626" BorderThickness="1" Padding="8" Background="#0B0B0B">
-            <StackPanel Spacing="4">
-              <TextBlock Text="{Binding DiagQuality, StringFormat='Качество: {0}'}" Foreground="#D8D8D8" FontSize="11" TextWrapping="Wrap" />
-              <TextBlock Text="{Binding DiagCapture, StringFormat='Захват: {0}'}" Foreground="#B0B0B0" FontSize="11" TextWrapping="Wrap" />
-              <TextBlock Text="{Binding DiagMask, StringFormat='Маска: {0}'}" Foreground="#B0B0B0" FontSize="11" TextWrapping="Wrap" />
-              <TextBlock Text="{Binding DiagAudio, StringFormat='Аудио: {0}'}" Foreground="#B0B0B0" FontSize="11" TextWrapping="Wrap" />
-              <TextBlock Text="{Binding DiagMidi, StringFormat='MIDI: {0}'}" Foreground="#B0B0B0" FontSize="11" TextWrapping="Wrap" />
-              <TextBlock Text="{Binding DiagFile, StringFormat='Файл: {0}'}" Foreground="#B0B0B0" FontSize="11" TextWrapping="Wrap" />
-            </StackPanel>
-          </Border>
-
-          <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
-            <Button Classes="pill" Content="Открыть видео..." Command="{Binding OpenVideoFileCommand}" HorizontalAlignment="Stretch" />
-            <Button Grid.Column="1" Classes="pill" Content="Закрыть файл" Command="{Binding CloseVideoFileCommand}" HorizontalAlignment="Stretch" />
-          </Grid>
-
-          <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
-            <Button Classes="pill" Content="Сохранить MIDI" Command="{Binding SaveMidiMapCommand}" HorizontalAlignment="Stretch" />
-            <Button Grid.Column="1" Classes="pill" Content="Загрузить MIDI" Command="{Binding LoadMidiMapCommand}" HorizontalAlignment="Stretch" />
-          </Grid>
-        </StackPanel>
-      </Border>
-    </Grid>
   </Grid>
 </UserControl>

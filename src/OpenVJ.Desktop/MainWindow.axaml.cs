@@ -25,6 +25,7 @@ public sealed partial class MainWindow : Window
     private readonly ShellViewModel _shell = new();
     private ViewportSession? _session;
     private InspectorWindow? _inspector;
+    private SettingsWindow? _settingsWindow;
     private IDisplayStateMonitor? _displayMonitor;
     private bool _isMinimized;
     private bool _displaySuspended;
@@ -67,6 +68,7 @@ public sealed partial class MainWindow : Window
         };
         _shell.LoadScene(SceneRenderer.DefaultScene); // default chain before the GPU session starts
         _shell.Nodes.PropertyChanged += OnNodesPropertyChanged;
+        _shell.PropertyChanged += OnShellPropertyChanged;
 
         KeyDown += OnKeyDown;
         AddHandler(KeyDownEvent, OnWindowKeyDownTunnel, Avalonia.Interactivity.RoutingStrategies.Tunnel);
@@ -585,6 +587,31 @@ public sealed partial class MainWindow : Window
         _inspector.ShowFor(_shell.Nodes.Params);
     }
 
+    /// <summary>
+    /// The settings window follows the shell's settings flag: opening lazily creates the hidden tool window,
+    /// closing hides it. The window owns no state of its own — <c>IsSettingsOpen</c> stays the single switch.
+    /// </summary>
+    private void OnShellPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName != nameof(ShellViewModel.IsSettingsOpen))
+            return;
+
+        if (!_shell.IsSettingsOpen)
+        {
+            _settingsWindow?.HideSettings();
+            return;
+        }
+
+        if (_settingsWindow is null)
+        {
+            SettingsWindow window = new(this, _shell);
+            window.CloseRequested += () => _shell.CloseSettingsCommand.Execute(null);
+            _settingsWindow = window;
+        }
+
+        _settingsWindow.ShowSettings();
+    }
+
     // [Command] metrics travel render thread -> Dispatcher -> status row; no GPU object crosses this boundary.
     private void OnMetrics(FrameMetrics metrics)
     {
@@ -744,6 +771,9 @@ public sealed partial class MainWindow : Window
     {
         _inspector?.AllowClose(); // the owned tool window must not cancel the app's shutdown
         _inspector?.Close();      // a hidden tool window must not outlive the main window
+        _settingsWindow?.AllowClose();
+        _settingsWindow?.Close();
+        _shell.PropertyChanged -= OnShellPropertyChanged;
         if (_displayMonitor is { } monitor)
         {
             monitor.Changed -= UpdateDisplaySuspended;

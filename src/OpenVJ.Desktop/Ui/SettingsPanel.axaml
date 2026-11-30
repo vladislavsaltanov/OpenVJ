@@ -1,0 +1,35 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:ui="using:OpenVJ.Desktop.Ui"
+             x:Class="OpenVJ.Desktop.Ui.SettingsPanel"
+             x:DataType="ui:ShellViewModel">
+  <Border Background="#101010" Padding="14,12">
+    <StackPanel Spacing="10">
+      <CheckBox Content="Авто-деградация (p95)"
+                IsChecked="{Binding AutoDegradeEnabled, Mode=TwoWay}"
+                Foreground="#E6E6E6"
+                FontSize="12" />
+
+      <Border BorderBrush="#262626" BorderThickness="1" Padding="8" Background="#0B0B0B">
+        <StackPanel Spacing="4">
+          <TextBlock Text="{Binding DiagQuality, StringFormat='Качество: {0}'}" Foreground="#D8D8D8" FontSize="11" TextWrapping="Wrap" />
+          <TextBlock Text="{Binding DiagCapture, StringFormat='Захват: {0}'}" Foreground="#B0B0B0" FontSize="11" TextWrapping="Wrap" />
+          <TextBlock Text="{Binding DiagMask, StringFormat='Маска: {0}'}" Foreground="#B0B0B0" FontSize="11" TextWrapping="Wrap" />
+          <TextBlock Text="{Binding DiagAudio, StringFormat='Аудио: {0}'}" Foreground="#B0B0B0" FontSize="11" TextWrapping="Wrap" />
+          <TextBlock Text="{Binding DiagMidi, StringFormat='MIDI: {0}'}" Foreground="#B0B0B0" FontSize="11" TextWrapping="Wrap" />
+          <TextBlock Text="{Binding DiagFile, StringFormat='Файл: {0}'}" Foreground="#B0B0B0" FontSize="11" TextWrapping="Wrap" />
+        </StackPanel>
+      </Border>
+
+      <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+        <Button Classes="pill" Content="Открыть видео..." Command="{Binding OpenVideoFileCommand}" HorizontalAlignment="Stretch" />
+        <Button Grid.Column="1" Classes="pill" Content="Закрыть файл" Command="{Binding CloseVideoFileCommand}" HorizontalAlignment="Stretch" />
+      </Grid>
+
+      <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+        <Button Classes="pill" Content="Сохранить MIDI" Command="{Binding SaveMidiMapCommand}" HorizontalAlignment="Stretch" />
+        <Button Grid.Column="1" Classes="pill" Content="Загрузить MIDI" Command="{Binding LoadMidiMapCommand}" HorizontalAlignment="Stretch" />
+      </Grid>
+    </StackPanel>
+  </Border>
+</UserControl>
