@@ -474,7 +474,7 @@ public sealed class GraphScheduler : IDisposable
         public void Initialize(in FrameInfo frame) { }
 
         public void Process(in FrameContext ctx, IRenderContext render, GpuTextureRef src, GpuTextureRef dst)
-            => render.Blit(src, dst);
+            => BlitOrClear(render, src, dst);
 
         public void Dispose() { }
     }

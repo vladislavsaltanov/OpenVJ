@@ -102,6 +102,59 @@ public sealed class GraphSchedulerTests
     }
 
     [Fact]
+    public void BrokenEffectWithUnboundInput_ClearsInsteadOfBlittingAnInvalidTexture()
+    {
+        FakeEffectHost host = new();
+        EffectRegistry registry = new();
+        registry.Register(new FakeEffect("fx.broken") { ThrowOnCreate = true });
+        using GraphScheduler scheduler = new(new SceneCompiler(registry, host));
+        scheduler.Apply(SceneGraph.Create(
+            [
+                SceneFixtures.Source("s", "src.camera.1"),
+                SceneFixtures.Effect("broken", "fx.broken"),
+                SceneFixtures.Output("out"),
+            ],
+            [SceneFixtures.Edge("s", "out")]));
+
+        FakeRenderContext render = new();
+        FakeSourceProvider sources = new();
+        sources.Sources["src.camera.1"] = FakeRenderContext.Texture(7, 64, 64);
+        GpuTextureRef frame = scheduler.Execute(Frame, render, sources);
+
+        Assert.True(frame.IsValid);
+        Assert.Empty(render.Blits); // Blit(invalid) throws on the real backend
+        Assert.Single(render.Cleared); // the broken node's rented slot is cleared instead
+    }
+
+    [Fact]
+    public void BrokenEffectDoesNotStopALaterHealthyNode()
+    {
+        FakeEffect healthy = new("fx.healthy");
+        FakeEffectHost host = new();
+        EffectRegistry registry = new();
+        registry.Register(new FakeEffect("fx.broken") { ThrowOnCreate = true });
+        registry.Register(healthy);
+        using GraphScheduler scheduler = new(new SceneCompiler(registry, host));
+        scheduler.Apply(SceneGraph.Create(
+            [
+                SceneFixtures.Source("s", "src.camera.1"),
+                SceneFixtures.Effect("broken", "fx.broken"),
+                SceneFixtures.Effect("later", "fx.healthy"),
+                SceneFixtures.Output("out"),
+            ],
+            [SceneFixtures.Edge("s", "broken"), SceneFixtures.Edge("broken", "later"), SceneFixtures.Edge("later", "out")]));
+
+        FakeRenderContext render = new();
+        FakeSourceProvider sources = new();
+        sources.Sources["src.camera.1"] = FakeRenderContext.Texture(7, 64, 64);
+
+        GpuTextureRef frame = scheduler.Execute(Frame, render, sources);
+
+        Assert.True(frame.IsValid);
+        Assert.Equal(1, healthy.Instances[0].ProcessCount);
+    }
+
+    [Fact]
     public void PartialMerge_OneBoundPort_PassesASingleElementSpan()
     {
         using GraphScheduler scheduler = new(SceneFixtures.Compiler());

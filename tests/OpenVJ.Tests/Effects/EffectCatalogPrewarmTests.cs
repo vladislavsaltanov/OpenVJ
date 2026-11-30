@@ -17,7 +17,7 @@ public sealed class EffectCatalogPrewarmTests
         CountingEffect healthy = new("fx.good");
         CountingEffect broken = new("fx.broken") { ThrowOnCreate = true };
 
-        IReadOnlyList<string> failed = EffectCatalog.Prewarm(host, [healthy, broken]);
+        IReadOnlyList<string> failed = EffectCatalog.Prewarm(host, [broken, healthy]);
 
         Assert.Equal(["fx.broken"], failed);
         Assert.Equal(1, healthy.Created);
@@ -35,6 +35,17 @@ public sealed class EffectCatalogPrewarmTests
 
         Assert.Equal(["fx.a", "fx.b"], failed);
         Assert.Equal(2, host.Logs.Count);
+    }
+
+    [Fact]
+    public void Prewarm_RealCatalogReportsNoFalseFailures()
+    {
+        CountingHost host = new();
+
+        IReadOnlyList<string> failed = EffectCatalog.Prewarm(host, EffectCatalog.CreateAll(host));
+
+        Assert.Empty(failed);
+        Assert.Empty(host.Logs);
     }
 
     private sealed class CountingHost : IEffectHost

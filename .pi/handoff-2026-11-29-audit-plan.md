@@ -5,7 +5,9 @@
 > plan/design/ledger updated; next item is P0-7 startup catalog validation/per-node passthrough,
 > then `fx.transform` / `fx.color_grade` / `fx.blur`. UI band edges are now draggable and linked to
 > `Сила`/`Сдвиг` (UI-only inversion, no engine/preset changes); fresh review fixes plus strength-clamp landed; full Debug/Release suite 746/746.
-> P0-7 approach (2) prewarm + per-node passthrough was proposed to the owner; implementation waits for approval.
+> P0-7 is DONE: catalog prewarm + per-node passthrough with `BlitOrClear` for unbound inputs; fresh review
+> fixes landed; full Debug/Release suite 752/752. Next: `fx.transform`, `fx.color_grade`, `fx.blur`
+> (each needs its own design/plan).
 > Previous state: last commit `2219626`, branch
 > `feat/phase1-mvp`, tree had uncommitted P0-6 RED tests (see `TASK_STATE.md`). The original effects/nodes audit
 > `docs/effects-nodes-audit-2026-11-30.md` is the active work. P0-1..P0-5 are DONE with independent reviews where

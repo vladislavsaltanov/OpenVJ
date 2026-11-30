@@ -45,6 +45,8 @@ public static class EffectCatalog
         for (int i = 0; i < effects.Count; i++)
         {
             IEffect effect = effects[i];
+            if (effect.Category == EffectCategory.Composite)
+                continue; // core.merge is a graph operator; the scheduler executes it, Create throws by design
             try
             {
                 effect.Create(host).Dispose();

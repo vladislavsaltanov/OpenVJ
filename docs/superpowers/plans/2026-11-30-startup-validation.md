@@ -30,11 +30,11 @@
 
 **Files:** `src/OpenVJ.Core/Scene/GraphScheduler.cs:385-408`; `tests/OpenVJ.Tests/Scene/GraphSchedulerTests.cs`.
 
-- [ ] **Step 1:** add a failing test `BrokenEffectNode_FallsBackToPassthroughAndKeepsTheBank`: a scene source → broken effect → output; `IEffect.Create` throws; assert `Apply` does not throw, `Execute` produces a blit from the camera to the output slot, and the host log names the effect id. Add `ThrowOnCreate` to the test double and a log list to `FakeEffectHost`.
-- [ ] **Step 2:** run it, expect FAIL on the thrown exception.
-- [ ] **Step 3:** in `BuildRuntimes`, wrap `effect.Create(_compiler.Host)` in try/catch; on failure log via `_compiler.Host.Log`, set `runtime.Instance = new PassthroughEffectInstance()`, keep the declared `ParamLayout` and buffer. Define the private instance with `Process` = `render.Blit(src, dst)`, zero history/mask needs, no-op `SetParams`/`Initialize`/`Dispose`.
-- [ ] **Step 4:** run targeted tests, expect PASS.
-- [ ] **Step 5:** full Debug/Release suites, commit `fix(core): keep a bank rendering when one effect fails`.
+- [x] **Step 1:** add a failing test `BrokenEffectNode_FallsBackToPassthroughAndKeepsTheBank`: a scene source → broken effect → output; `IEffect.Create` throws; assert `Apply` does not throw, `Execute` produces a blit from the camera to the output slot, and the host log names the effect id. Add `ThrowOnCreate` to the test double and a log list to `FakeEffectHost`.
+- [x] **Step 2:** run it, expect FAIL on the thrown exception.
+- [x] **Step 3:** in `BuildRuntimes`, wrap `effect.Create(_compiler.Host)` in try/catch; on failure log via `_compiler.Host.Log`, set `runtime.Instance = new PassthroughEffectInstance()`, keep the declared `ParamLayout` and buffer. Define the private instance with `Process` = `render.Blit(src, dst)`, zero history/mask needs, no-op `SetParams`/`Initialize`/`Dispose`.
+- [x] **Step 4:** run targeted tests, expect PASS.
+- [x] **Step 5:** full Debug/Release suites, commit `fix(core): keep a bank rendering when one effect fails`.
 
 ### Task 2: startup prewarm
 
@@ -42,12 +42,15 @@
 
 **Interfaces:** Task 1 produces no dependency for this task; both are independent.
 
-- [ ] **Step 1:** add a failing test `Prewarm_CompilesAndDisposesEveryEffect_AndLogsFailures`: fake host counts `CompileShader` calls and instances; one declaration throws on `Create`; assert Prewarm returns that id, logs it, and every successfully created instance was disposed.
-- [ ] **Step 2:** run it, expect compile failure.
-- [ ] **Step 3:** add `public static IReadOnlyList<string> Prewarm(IEffectHost host, IReadOnlyList<IEffect> effects)` in `EffectCatalog`: for each effect `Create(host)`, `Dispose()`, catch and log. Call it once in `ViewportSession` after registration with `EffectCatalog.CreateAll(host)` results; ignore the returned list except for logging already done inside.
-- [ ] **Step 4:** run targeted tests, expect PASS.
-- [ ] **Step 5:** full Debug/Release suites, commit `feat(desktop): prewarm the effect catalog at startup`.
+- [x] **Step 1:** add a failing test `Prewarm_CompilesAndDisposesEveryEffect_AndLogsFailures`: fake host counts `CompileShader` calls and instances; one declaration throws on `Create`; assert Prewarm returns that id, logs it, and every successfully created instance was disposed.
+- [x] **Step 2:** run it, expect compile failure.
+- [x] **Step 3:** add `public static IReadOnlyList<string> Prewarm(IEffectHost host, IReadOnlyList<IEffect> effects)` in `EffectCatalog`: for each effect `Create(host)`, `Dispose()`, catch and log. Call it once in `ViewportSession` after registration with `EffectCatalog.CreateAll(host)` results; ignore the returned list except for logging already done inside.
+- [x] **Step 4:** run targeted tests, expect PASS.
+- [x] **Step 5:** full Debug/Release suites, commit `feat(desktop): prewarm the effect catalog at startup`.
 
 ## Execution
 
 Native inline; owner said "делай" after the approach was described. Fresh whole-slice review after both tasks.
+
+Verification: targeted 19/19 + 24/24; full Debug and Release 752/752 (390 core + 362 Windows).
+Review fixes: passthrough uses `BlitOrClear` for unbound inputs; prewarm skips metadata-only composite declarations.
