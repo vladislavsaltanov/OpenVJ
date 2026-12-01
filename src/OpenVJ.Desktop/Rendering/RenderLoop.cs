@@ -83,6 +83,8 @@ internal sealed class RenderLoop : IDisposable
     private long _pendingOutputResize = NoPendingResize;
     private bool _loopExited;
     private OfflinePass? _offline;
+    private bool _wasInOfflinePass;
+    private bool _wasMaskActive;
     private readonly string _sourceSuffix;
     private readonly Action<FrameMetrics> _onMetrics;
     private readonly ManualResetEventSlim _stopSignal = new(false);
@@ -684,8 +686,15 @@ internal sealed class RenderLoop : IDisposable
                     // A headless pass replaces the presented frame entirely: no vsync pacing, no Present, fixed timestep.
                     if (_offline is { } pass)
                     {
+                        _wasInOfflinePass = true;
                         StepOffline(pass);
                         continue;
+                    }
+
+                    if (_wasInOfflinePass)
+                    {
+                        _wasInOfflinePass = false;
+                        _mask?.ResetState();
                     }
 
                     if (_assets.IsOfflineActive)
@@ -952,7 +961,10 @@ internal sealed class RenderLoop : IDisposable
                 _fileSource = null;
                 _fileSourceId = string.Empty;
                 if (closed is not null)
+                {
+                    _mask?.ResetState();
                     DisposeDetached(closed);
+                }
             }
             return;
         }
@@ -960,6 +972,8 @@ internal sealed class RenderLoop : IDisposable
         _fileCloseRequested = false;
         IVideoSource? replaced = _fileSource;
         _fileSource = requested;
+        if (!ReferenceEquals(replaced, requested))
+            _mask?.ResetState();
         if (replaced is not null && !ReferenceEquals(replaced, requested))
             DisposeDetached(replaced);
     }
@@ -978,29 +992,48 @@ internal sealed class RenderLoop : IDisposable
     /// buffer and the readback surface are reused; nothing is allocated in steady state. Returns true when this
     /// frame was actually submitted.
     /// </summary>
-    private bool PublishMaskFrame(long frameNumber)
+    private bool PublishMaskFrame(long frameNumber, bool offline = false)
     {
         if (_scene is not null && !_scene.RequiresPersonMask && !_stress.Enabled)
+        {
+            _wasMaskActive = false;
+            return false;
+        }
+
+        if (_mask is null || !_mask.Enabled || !_hasInput)
+        {
+            if (_mask is not { Enabled: true })
+                _wasMaskActive = false;
+            return false;
+        }
+
+        if (!_wasMaskActive)
+        {
+            _wasMaskActive = true;
+            if (!offline)
+                _mask.ResetState();
+        }
+
+        int interval = offline ? 1 : Math.Max(MaskSubmitInterval, _degrade.MaskInterval);
+        if (frameNumber % interval != 0)
             return false;
 
-        int interval = Math.Max(MaskSubmitInterval, _degrade.MaskInterval);
-        if (_mask is null || !_mask.Enabled || !_hasInput || frameNumber % interval != 0)
-            return false;
-
+        GpuTextureRef input = CurrentInputTexture;
         try
         {
-            _backend.CaptureRgb256(CurrentInputTexture, _maskRgb, MaskSize);
+            _backend.CaptureRgb256(input, _maskRgb, MaskSize);
         }
         catch (Exception exception)
         {
             // A readback the device refuses is not a per-frame condition: park the bus, keep rendering.
             Trace.WriteLine($"[mask] capture failed, mask bus disabled: {exception.Message}");
             _mask.Enabled = false;
+            _wasMaskActive = false;
             return false;
         }
 
         // Same monotonic TimeProvider domain used by MaskAgeMs computation on UploadMask/Report.
-        return _mask.TrySubmit(_maskRgb, MaskSize, frameNumber, LoopElapsedSeconds());
+        return _mask.TrySubmit(_maskRgb, MaskSize, frameNumber, LoopElapsedSeconds(), input.Width, input.Height);
     }
 
     /// <summary>
@@ -1011,7 +1044,7 @@ internal sealed class RenderLoop : IDisposable
     /// </summary>
     private void AwaitMaskFrame(long frameNumber)
     {
-        if (!PublishMaskFrame(frameNumber))
+        if (!PublishMaskFrame(frameNumber, offline: true))
             return;
 
         double deadline = LoopElapsedMilliseconds() + MaskFrameWaitMs;
@@ -1041,7 +1074,7 @@ internal sealed class RenderLoop : IDisposable
     {
         if (_mask is null)
             return;
-        if (!_mask.TryAcquireLatestMask(out PersonMask mask) || mask.Width <= 0)
+        if (!_mask.TryAcquireLatestMask(out PersonMask mask) || mask.Width <= 0 || mask.Height <= 0)
             return;
 
         UploadMask(mask);
@@ -1049,12 +1082,13 @@ internal sealed class RenderLoop : IDisposable
 
     private void UploadMask(in PersonMask mask)
     {
-        if (mask.R8 is not { Length: > 0 } r8 || r8.Length < mask.Width * mask.Width)
+        int required = checked(mask.Width * mask.Height);
+        if (mask.R8 is not { Length: > 0 } r8 || r8.Length < required)
             return;
 
         try
         {
-            _backend.UploadMask(r8, mask.Width);
+            _backend.UploadMask(r8, mask.Width, mask.Height);
             _hasAppliedMask = true;
             _lastMaskFrameIndex = mask.FrameIndex;
             _lastMaskTimestampSeconds = mask.TimestampSeconds;
@@ -1172,6 +1206,7 @@ internal sealed class RenderLoop : IDisposable
         _fileTexture = default;
         // Ring frames hold the old geometry: a feedback node must never sample a stale-size texture.
         _backend.ResetHistory();
+        _mask?.ResetState();
 
         CreateFrameTarget(_host.Width, _host.Height);
 
@@ -1535,6 +1570,12 @@ internal sealed class RenderLoop : IDisposable
             }
         }
 
+        if (!pass.MaskResetDone)
+        {
+            pass.MaskResetDone = true;
+            _mask?.ResetState();
+        }
+
         // The pass is armed before the source is handed over, so it waits for the handoff instead of failing: a live
         // frame consumed in that window would shorten the render by exactly one frame.
         IVideoSource? source = _fileSource;
@@ -1636,6 +1677,8 @@ internal sealed class RenderLoop : IDisposable
         public long FrameIndex { get; private set; }
 
         public bool AssetsPrepared { get; set; }
+
+        public bool MaskResetDone { get; set; }
 
         public bool Done { get; private set; }
 

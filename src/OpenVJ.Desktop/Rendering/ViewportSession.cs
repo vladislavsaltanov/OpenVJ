@@ -281,7 +281,7 @@ internal sealed class ViewportSession : IDisposable
         SourceInfo src = _capture.Source.Info;
         string capture = $"{src.Label} {src.Width}x{src.Height} @ {src.Fps:0} fps";
         string mask = _mask is null
-            ? "Недоступна (stand-in не загружен)"
+            ? "Недоступна (модель не загружена)"
             : $"{_mask.Backend.Provider} · {_mask.Backend.Hertz:0} Hz";
         string audio = _audio.IsRunning ? "WASAPI loopback активен" : "Недоступен (нет loopback)";
         string midi = _midi is { IsRunning: true } adapter

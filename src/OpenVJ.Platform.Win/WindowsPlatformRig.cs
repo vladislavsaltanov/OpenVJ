@@ -17,8 +17,6 @@ namespace OpenVJ.Platform.Win;
 /// </summary>
 public sealed class WindowsPlatformRig : IPlatformRig
 {
-    private const string MaskModelPath = "models/segmentation_standin.onnx";
-
     private readonly D3D12Swapchain _host;
     private readonly SkiaRenderBackend _backend;
     private readonly WindowsCaptureRig _capture;
@@ -58,11 +56,22 @@ public sealed class WindowsPlatformRig : IPlatformRig
 
     public IMaskSource? CreateMaskSource()
     {
-        string modelPath = Path.Combine(AppContext.BaseDirectory, MaskModelPath);
+        ResolvedMaskModel? resolved = MaskModelLocator.Resolve(
+            logWarning: message => Trace.WriteLine(message));
+        if (resolved is null)
+        {
+            Trace.WriteLine("[mask] no segmentation model or stand-in found; mask bus disabled.");
+            return null;
+        }
+
         OrtMaskSource? source = null;
         try
         {
-            source = new OrtMaskSource(modelPath);
+            source = new OrtMaskSource(
+                resolved.ModelPath,
+                inputSize: resolved.InputSize,
+                modelId: resolved.ModelId,
+                downsampleRatio: resolved.DownsampleRatio);
             RunDetached(() => source.StartAsync(CancellationToken.None));
             return source;
         }
@@ -70,7 +79,7 @@ public sealed class WindowsPlatformRig : IPlatformRig
         {
             // ponytail: ORT failures surface as a family (DllNotFound, BadImageFormat, session init), so the
             // tolerant path catches the base type: degrade-never-fail (invariant 8) beats a dead viewport.
-            Trace.WriteLine($"[mask] unavailable from {modelPath}: {exception.Message}");
+            Trace.WriteLine($"[mask] unavailable from {resolved.ModelPath} ({resolved.ModelId}): {exception.Message}");
             if (source is not null)
                 DisposeDetached(source.DisposeAsync(), "mask");
             return null;

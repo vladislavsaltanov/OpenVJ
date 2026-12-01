@@ -402,6 +402,7 @@ public sealed class AssetSessionTests
         public void Clear(GpuTextureRef target) { }
         public void Merge(GpuTextureRef target, ReadOnlySpan<GpuTextureRef> inputs, BlendMode blend, float opacity, bool swapInputs) { }
         public void UploadMask(ReadOnlySpan<byte> r8, int size) { }
+        public void UploadMask(ReadOnlySpan<byte> r8, int width, int height) { }
         public void ApplyMask(GpuTextureRef destination, GpuTextureRef mask) { }
         public void CaptureRgb256(GpuTextureRef source, Span<byte> rgb, int size) { }
         public void DebugCaptureRgba(GpuTextureRef source, Span<byte> rgba, int size) { }

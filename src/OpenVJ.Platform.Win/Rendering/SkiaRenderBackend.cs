@@ -1,5 +1,6 @@
 ﻿using System.Runtime.InteropServices;
 using OpenVJ.Control.Banks;
+using OpenVJ.Core.Inference;
 using OpenVJ.Platform.Contract;
 using OpenVJ.Plugin.Contract;
 using SkiaSharp;
@@ -682,28 +683,45 @@ public sealed class SkiaRenderBackend : IEngineRenderBackend
     /// frame path still never copies pixels. The slot's cached sampler is invalidated and rebuilt here, so the
     /// cutout passes read the fresh mask instead of rebuilding a sampler per pass.
     /// </summary>
-    public void UploadMask(ReadOnlySpan<byte> r8, int size)
+    public void UploadMask(ReadOnlySpan<byte> r8, int size) => UploadMask(r8, size, size);
+
+    /// <summary>
+    /// [Command] Publishes one CPU mask (R8, <paramref name="width"/>x<paramref name="height"/>) on the mask bus slot.
+    /// Reuses the current slot at zero allocation when dimensions match, and flushes inside <c>fixed</c> so Ganesh
+    /// never reads unpinned client memory. The slot's cached sampler is invalidated and rebuilt once per upload.
+    /// </summary>
+    public unsafe void UploadMask(ReadOnlySpan<byte> r8, int width, int height)
     {
         ThrowIfDisposed();
-        if (size <= 0)
-            throw new ArgumentOutOfRangeException(nameof(size), size, "Mask size must be positive.");
-        if (r8.Length < size * size)
+        if (width <= 0)
+            throw new ArgumentOutOfRangeException(nameof(width), width, "Mask width must be positive.");
+        if (height <= 0)
+            throw new ArgumentOutOfRangeException(nameof(height), height, "Mask height must be positive.");
+
+        int required = checked(width * height);
+        if (r8.Length < required)
         {
             throw new ArgumentException(
-                $"A {size}x{size} R8 mask needs {size * size} bytes but got {r8.Length}.", nameof(r8));
+                $"A {width}x{height} R8 mask needs {required} bytes but got {r8.Length}.", nameof(r8));
         }
 
-        EnsureMaskSlot(size);
-
-        SKImageInfo info = new(size, size, SKColorType.Alpha8, SKAlphaType.Premul);
-        using SKImage image = SKImage.FromPixelCopy(info, r8[..(size * size)]);
-        if (image is null)
-            throw new InvalidOperationException($"SKImage.FromPixelCopy refused the {size}x{size} R8 mask upload.");
+        EnsureMaskSlot(width, height);
 
         TextureSlot slot = _slots[_maskTexture.SlotId];
-        _blitPaint.BlendMode = SKBlendMode.Src; // masks may be sparse: replace, never blend over the old mask
-        slot.Surface.Canvas.DrawImage(image, 0, 0, _blitPaint); // slot is exactly size x size (EnsureMaskSlot)
-        _blitPaint.BlendMode = SKBlendMode.SrcOver;
+        SKImageInfo info = new(width, height, SKColorType.Alpha8, SKAlphaType.Premul);
+        fixed (byte* ptr = r8)
+        {
+            using SKPixmap pixmap = new(info, (nint)ptr, width);
+            using SKImage image = SKImage.FromPixels(pixmap)
+                ?? throw new InvalidOperationException($"SKImage.FromPixels refused the {width}x{height} R8 mask upload.");
+
+            _blitPaint.BlendMode = SKBlendMode.Src; // masks may be sparse: replace, never blend over the old mask
+            slot.Surface.Canvas.DrawImage(image, 0, 0, SKSamplingOptions.Default, _blitPaint);
+            _blitPaint.BlendMode = SKBlendMode.SrcOver;
+            // Flush synchronously before SKImage/SKPixmap dispose and fixed unpin so Ganesh never reads freed memory.
+            slot.Surface.Flush();
+            _gr.Flush(submit: true, synchronous: true);
+        }
 
         MarkWritten(slot); // write site: the bus content changed, the cached sampler is now stale
         _ = SlotShader(slot); // warm: a null result degrades the cutout to the white stand-in, never to black
@@ -808,9 +826,10 @@ public sealed class SkiaRenderBackend : IEngineRenderBackend
 
         TextureSlot sourceSlot = RequireSlot(source, nameof(source));
         SKSurface surface = EnsureCaptureSurface(size);
-        surface.Canvas.Clear(new SKColor(0, 0, 0, 255)); // opaque backdrop: a masked frame reads as black
+        MaskContentRect content = MaskLetterbox.ComputeContentRect(sourceSlot.Width, sourceSlot.Height, size);
+        surface.Canvas.Clear(new SKColor(0, 0, 0, 255)); // opaque black backdrop: letterbox bars + transparent regions stay clean
         _blitPaint.BlendMode = SKBlendMode.SrcOver;
-        DrawScaled(sourceSlot.Surface, sourceSlot.Width, sourceSlot.Height, surface.Canvas, _blitPaint, size, size);
+        DrawLetterboxed(sourceSlot.Surface, sourceSlot.Width, sourceSlot.Height, surface.Canvas, _blitPaint, content);
 
         byte[] rgba = EnsureCaptureScratch(pixels * 4);
         SKImageInfo info = new(size, size, SKColorType.Rgba8888, SKAlphaType.Unpremul);
@@ -1049,15 +1068,18 @@ public sealed class SkiaRenderBackend : IEngineRenderBackend
     /// Resizes the mask bus slot to the uploaded mask size. The 1x1 white stand-in is replaced on the first
     /// upload, so the cutout shader always samples a real mask rather than an upscaled white pixel.
     /// </summary>
-    private void EnsureMaskSlot(int size)
+    private void EnsureMaskSlot(int width, int height)
     {
-        if (_maskTexture.Width == size && _maskTexture.Height == size)
+        if (_maskTexture.Width == width && _maskTexture.Height == height)
             return;
 
         if (_slots.Remove(_maskTexture.SlotId, out TextureSlot? previous))
+        {
+            MarkWritten(previous);
             previous.Dispose();
+        }
 
-        _maskTexture = CreateSlot(size, size, TexturePixelFormat.R8, shared: true, temp: false);
+        _maskTexture = CreateSlot(width, height, TexturePixelFormat.R8, shared: true, temp: false);
     }
 
     /// <summary>[Query] True when the slot behind a ref is still alive; history reads must never hand out a dead one.</summary>
@@ -1248,6 +1270,16 @@ public sealed class SkiaRenderBackend : IEngineRenderBackend
 
         canvas.Save();
         canvas.Scale((float)targetWidth / sourceWidth, (float)targetHeight / sourceHeight);
+        source.Draw(canvas, 0, 0, paint);
+        canvas.Restore();
+    }
+
+    private static void DrawLetterboxed(SKSurface source, int sourceWidth, int sourceHeight, SKCanvas canvas,
+        SKPaint paint, MaskContentRect content)
+    {
+        canvas.Save();
+        canvas.Translate(content.PadX, content.PadY);
+        canvas.Scale((float)content.ContentWidth / sourceWidth, (float)content.ContentHeight / sourceHeight);
         source.Draw(canvas, 0, 0, paint);
         canvas.Restore();
     }

@@ -48,6 +48,9 @@ public interface IEngineRenderBackend : IRenderBackend
 
     void UploadMask(ReadOnlySpan<byte> r8, int size);
 
+    /// <summary>[Command] Publishes a rectangular CPU R8 mask onto the mask bus slot without GPU frame copies.</summary>
+    void UploadMask(ReadOnlySpan<byte> r8, int width, int height);
+
     /// <summary>[Command] Uploads tightly packed premultiplied RGBA8888 pixels into an existing RGBA8 render target.</summary>
     void UploadRgba(GpuTextureRef target, ReadOnlySpan<byte> premulRgba, int width, int height);
 

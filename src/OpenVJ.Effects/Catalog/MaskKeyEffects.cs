@@ -23,13 +23,15 @@ public static class MaskKeyEffects
                 new EffectParam("model", ParamType.Enum, "Model", 0, 0f, 1f, 1f),
                 new EffectParam("refine", ParamType.Float, "Refine", 0.5f),
                 new EffectParam("feather", ParamType.Float, "Feather", 0.3f),
-                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true),
+                new EffectParam("uMaskSize", ParamType.Vec2, "Mask Size", new ParamValue(256f, 256f), 1f, 16384f, 1f, AutoDriven: true)),
 
             new SkSlEffect("fx.bg_replace", "Background Replace", EffectCategory.MaskKey, BgReplaceSkSl,
                 new EffectParam("bgSource", ParamType.Enum, "Background", 0, 0f, 2f, 1f),
                 new EffectParam("fit", ParamType.Enum, "Fit", 0, 0f, 2f, 1f),
                 new EffectParam("parallax", ParamType.Float, "Parallax", 0.3f),
-                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true),
+                new EffectParam("uMaskSize", ParamType.Vec2, "Mask Size", new ParamValue(256f, 256f), 1f, 16384f, 1f, AutoDriven: true)),
 
             new SkSlEffect("fx.luma_key", "Luma Key", EffectCategory.MaskKey, LumaKeySkSl,
                 new EffectParam("threshold", ParamType.Float, "Threshold", 0.5f),
@@ -61,13 +63,15 @@ public static class MaskKeyEffects
         uniform float refine;
         uniform float feather;
         uniform float2 uResolution;
+        uniform float2 uMaskSize;
 
         half4 main(float2 p) {
             half4 c = srcTex.eval(p);
-            // The bus is an 8-bit single-channel map at the 256x256 inference resolution (spec §8.1), so it is
-            // sampled in frame UVs scaled to the map: eyeballing p directly would read its top-left texel only.
-            // uResolution is the engine-written frame size, so a 1080p camera maps onto the same matte.
-            float m = float(maskTex.eval(p / uResolution * 256.0).a);
+            // The bus carries the unletterboxed matte at uMaskSize pixels, so scaling normalised frame UVs maps any
+            // aspect ratio 1:1 onto the canvas and clamping to [0.5, mSize - 0.5] prevents border texel bleed.
+            float2 res = max(uResolution, float2(1.0));
+            float2 mSize = max(uMaskSize, float2(1.0));
+            float m = float(maskTex.eval(clamp(p / res * mSize, float2(0.5), max(mSize - 0.5, float2(0.5)))).a);
             // model: 0 = selfie segmentation (binary step), 1 = RVM (soft alpha kept as is).
             m = mix(step(0.5, m), m, step(0.5, model));
             // refine biases the matte towards the model's own confidence before the edge is feathered.
@@ -92,12 +96,15 @@ public static class MaskKeyEffects
         uniform float fit;
         uniform float parallax;
         uniform float2 uResolution;
+        uniform float2 uMaskSize;
 
         half4 main(float2 p) {
             half4 c = srcTex.eval(p);
-            // Same bus convention as fx.cutout: alpha carries the mask, 256x256 inference map.
-            float m = float(maskTex.eval(p / uResolution * 256.0).a);
-            float2 uv = p / uResolution;
+            // Same unletterboxed uMaskSize bus convention as fx.cutout.
+            float2 res = max(uResolution, float2(1.0));
+            float2 mSize = max(uMaskSize, float2(1.0));
+            float m = float(maskTex.eval(clamp(p / res * mSize, float2(0.5), max(mSize - 0.5, float2(0.5)))).a);
+            float2 uv = p / res;
             float2 drift = (uv - 0.5) * parallax * 0.15;
             float3 bg = float3(0.05, 0.07, 0.10);
             if (bgSource < 0.5) {

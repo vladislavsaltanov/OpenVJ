@@ -77,6 +77,7 @@ public sealed class SkSlEffect : IEffect
         _uniformSize = uniformSize;
         _resolutionSlots = AutoDrivenVec2SlotsOf(Params, ResolutionId);
         _assetSizeSlots = AutoDrivenVec2SlotsOf(Params, AssetSizeId);
+        _maskSizeSlots = AutoDrivenVec2SlotsOf(Params, MaskSizeId);
     }
 
     /// <summary>
@@ -91,6 +92,14 @@ public sealed class SkSlEffect : IEffect
     /// no valid asset texture is bound so media generators fall back cleanly to their procedural placeholder.
     /// </summary>
     public const string AssetSizeId = "uAssetSize";
+
+    /// <summary>
+    /// Auto-driven Vec2 uniform updated on each pass with the active R8 mask bus slot pixel dimensions so
+    /// unletterboxed masks from any aspect ratio sample 1:1 onto the composite canvas.
+    /// </summary>
+    public const string MaskSizeId = "uMaskSize";
+
+    private readonly int[] _maskSizeSlots;
 
     private static int[] AutoDrivenVec2SlotsOf(IReadOnlyList<EffectParam> parameters, string id)
     {
@@ -279,7 +288,9 @@ public sealed class SkSlEffect : IEffect
         }
 
         private bool IsAutoEngineSlot(int index)
-            => ContainsSlot(_owner._resolutionSlots, index) || ContainsSlot(_owner._assetSizeSlots, index);
+            => ContainsSlot(_owner._resolutionSlots, index)
+                || ContainsSlot(_owner._assetSizeSlots, index)
+                || ContainsSlot(_owner._maskSizeSlots, index);
 
         private static bool ContainsSlot(int[] slots, int index)
         {
@@ -324,6 +335,14 @@ public sealed class SkSlEffect : IEffect
             {
                 ParamValue assetSize = src.IsValid ? new ParamValue(src.Width, src.Height) : default;
                 if (UpdateVec2Slots(_owner._assetSizeSlots, assetSize))
+                    Repack();
+            }
+
+            if (_owner._maskSizeSlots.Length > 0)
+            {
+                GpuTextureRef mask = render.GetMaskTexture();
+                ParamValue maskSize = mask.IsValid ? new ParamValue(mask.Width, mask.Height) : new ParamValue(1f, 1f);
+                if (UpdateVec2Slots(_owner._maskSizeSlots, maskSize))
                     Repack();
             }
 
