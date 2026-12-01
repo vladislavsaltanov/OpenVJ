@@ -256,6 +256,12 @@ public sealed partial class MainWindow : Window
                     break;
             }
         });
+
+        if (Environment.GetEnvironmentVariable("OPENVJ_PRESET") is { Length: > 0 } presetPath
+            && File.Exists(presetPath))
+        {
+            ApplyPresetFile(presetPath);
+        }
     }
 
     private static readonly FilePickerFileType PresetFileType = new("OpenVJ Preset (scene/3)")
@@ -408,7 +414,14 @@ public sealed partial class MainWindow : Window
         if (files.Count == 0)
             return;
 
-        string path = files[0].Path.LocalPath;
+        ApplyPresetFile(files[0].Path.LocalPath);
+    }
+
+    private void ApplyPresetFile(string path)
+    {
+        if (_session is null)
+            return;
+
         ScenePreset preset = ScenePresetSerializer.Load(path);
         _session.LoadPreset(preset);
 
