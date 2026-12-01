@@ -257,7 +257,30 @@ public static class ScenePresetSerializer
             || ReadEnabled(enabledElement, instanceId);
 
         return new SceneNode(instanceId, kind, effectId, enabled, ReadParams(element, instanceId),
-            ReadPosition(element, instanceId));
+            ReadPosition(element, instanceId), ReadAssets(element, instanceId));
+    }
+
+    private static IReadOnlyDictionary<string, string> ReadAssets(JsonElement node, string instanceId)
+    {
+        if (!node.TryGetProperty("assets", out JsonElement assets))
+            return SceneNode.EmptyAssets;
+        if (assets.ValueKind != JsonValueKind.Object)
+            throw new ScenePresetException($"node '{instanceId}' has a non-object 'assets'");
+
+        Dictionary<string, string> result = new(StringComparer.Ordinal);
+        foreach (JsonProperty property in assets.EnumerateObject())
+        {
+            if (string.IsNullOrEmpty(property.Name))
+                throw new ScenePresetException($"node '{instanceId}' has an empty asset key");
+            if (property.Value.ValueKind != JsonValueKind.String)
+                throw new ScenePresetException($"asset '{instanceId}/{property.Name}' must be a string path");
+
+            string path = property.Value.GetString() ?? string.Empty;
+            if (!result.TryAdd(property.Name, path))
+                throw new ScenePresetException($"node '{instanceId}' repeats asset '{property.Name}'");
+        }
+
+        return result.Count == 0 ? SceneNode.EmptyAssets : result;
     }
 
     private static CanvasPosition? ReadPosition(JsonElement node, string instanceId)
@@ -791,6 +814,19 @@ public static class ScenePresetSerializer
             {
                 writer.WritePropertyName(parameter.Key);
                 WriteParamValue(writer, parameter.Value);
+            }
+
+            writer.WriteEndObject();
+        }
+
+        if (node.Assets is { Count: > 0 })
+        {
+            writer.WriteStartObject("assets");
+            foreach (KeyValuePair<string, string> asset in node.Assets.OrderBy(entry => entry.Key, StringComparer.Ordinal))
+            {
+                if (string.IsNullOrEmpty(asset.Value))
+                    continue;
+                writer.WriteString(asset.Key, asset.Value);
             }
 
             writer.WriteEndObject();

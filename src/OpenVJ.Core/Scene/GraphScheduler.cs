@@ -18,6 +18,7 @@ public sealed class GraphScheduler : IDisposable
     private const int MaxHistoryFrames = 16;
 
     private readonly SceneCompiler _compiler;
+    private readonly string _deckTag;
 
     private ExecutionPlan _plan = ExecutionPlan.Empty;
     private NodeRuntime[] _runtimes = Array.Empty<NodeRuntime>();
@@ -30,8 +31,11 @@ public sealed class GraphScheduler : IDisposable
     private int _initializedHeight;
     private bool _disposed;
 
-    public GraphScheduler(SceneCompiler compiler)
-        => _compiler = compiler ?? throw new ArgumentNullException(nameof(compiler));
+    public GraphScheduler(SceneCompiler compiler, string deckTag = "")
+    {
+        _compiler = compiler ?? throw new ArgumentNullException(nameof(compiler));
+        _deckTag = deckTag ?? string.Empty;
+    }
 
     public ExecutionPlan Plan => Volatile.Read(ref _plan);
 
@@ -99,6 +103,9 @@ public sealed class GraphScheduler : IDisposable
         {
             SceneNode node = graph.Nodes[plan.Steps[step].NodeIndex];
             _runtimes[step].Params = node.Params;
+            _runtimes[step].AssetSourceKey = _runtimes[step].HasAssetParam
+                ? AssetPathKey.ResolveSourceKey(_deckTag, node)
+                : null;
             plan.SetStepEnabled(step, node.Enabled);
         }
 
@@ -141,7 +148,7 @@ public sealed class GraphScheduler : IDisposable
                     _slots[current.OutputSlot] = _sourceTextures[step];
                     break;
                 case NodeKind.Effect:
-                    ExecuteEffect(plan, current, step, ctx, render);
+                    ExecuteEffect(plan, current, step, ctx, render, sources);
                     break;
                 case NodeKind.Merge:
                     ExecuteMerge(plan, current, step, ctx, render, mergeInputs);
@@ -172,9 +179,17 @@ public sealed class GraphScheduler : IDisposable
     }
 
     private void ExecuteEffect(ExecutionPlan plan, in PlanStep step, int stepIndex, in FrameContext ctx,
-        IRenderContext render)
+        IRenderContext render, ISourceFrameProvider sources)
     {
         GpuTextureRef input = InputTexture(plan, step, 0);
+        if (_runtimes[stepIndex].HasAssetParam)
+        {
+            input = _runtimes[stepIndex].AssetSourceKey is { Length: > 0 } assetKey
+                && sources.TryGetSource(assetKey, out GpuTextureRef assetTexture)
+                ? assetTexture
+                : default;
+        }
+
         GpuTextureRef output = _slots[step.OutputSlot];
 
         IEffectInstance? instance = _runtimes[stepIndex].Instance;
@@ -388,7 +403,8 @@ public sealed class GraphScheduler : IDisposable
         for (int step = 0; step < runtimes.Length; step++)
         {
             PlanStep current = plan.Steps[step];
-            NodeRuntime runtime = new() { Params = graph.Nodes[current.NodeIndex].Params };
+            SceneNode node = graph.Nodes[current.NodeIndex];
+            NodeRuntime runtime = new() { Params = node.Params };
             if (current.Kind == NodeKind.Effect && _compiler.Registry.TryGet(current.EffectId, out IEffect effect))
             {
                 try
@@ -403,6 +419,16 @@ public sealed class GraphScheduler : IDisposable
                 }
                 runtime.Layout = new ParamLayout(effect.Params);
                 runtime.Buffer = runtime.Layout.CreateBuffer();
+                for (int i = 0; i < effect.Params.Count; i++)
+                {
+                    if (effect.Params[i].Type == ParamType.Texture)
+                    {
+                        runtime.HasAssetParam = true;
+                        break;
+                    }
+                }
+                if (runtime.HasAssetParam)
+                    runtime.AssetSourceKey = AssetPathKey.ResolveSourceKey(_deckTag, node);
             }
             else if (current.Kind == NodeKind.Merge && _compiler.Registry.TryGet(current.EffectId, out IEffect mergeEffect))
             {
@@ -486,5 +512,7 @@ public sealed class GraphScheduler : IDisposable
         public ParamLayout? Layout;
         public ParamValue[] Buffer = Array.Empty<ParamValue>();
         public IReadOnlyDictionary<string, ParamValue> Params = SceneNode.EmptyParams;
+        public bool HasAssetParam;
+        public string? AssetSourceKey;
     }
 }

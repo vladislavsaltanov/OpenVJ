@@ -624,6 +624,42 @@ public sealed class ScenePresetTests
         AssertGraphEqual(preset.Graph, loaded.Graph);
     }
 
+    [Fact]
+    public void RoundTrip_Scene3_PreservesNodeAssetsAndOmitsWhenEmpty()
+    {
+        Dictionary<string, string> imgAssets = new(StringComparer.Ordinal) { ["path"] = @"C:\media\plate.png" };
+        Dictionary<string, string> vidAssets = new(StringComparer.Ordinal) { ["path"] = @"D:\loops\vj.mp4" };
+
+        ScenePreset preset = new()
+        {
+            Id = "assets-roundtrip",
+            Title = "Assets",
+            Graph = SceneGraph.Create(
+                [
+                    new SceneNode("n_img", NodeKind.Effect, "gen.image", true,
+                        Params(("fit", ParamValue.Of(1f))), Assets: imgAssets),
+                    new SceneNode("n_vid", NodeKind.Effect, "gen.video_loop", true,
+                        Params(("speed", ParamValue.Of(1.5f))), Assets: vidAssets),
+                    new SceneNode("n_plain", NodeKind.Effect, "fx.rgb_shift", true, SceneNode.EmptyParams),
+                    new SceneNode("n_out", NodeKind.Output, "core.output", true, SceneNode.EmptyParams),
+                ],
+                [
+                    new SceneEdge("n_img", "n_plain", 0),
+                    new SceneEdge("n_vid", "n_out", 0),
+                ]),
+        };
+
+        string json = ScenePresetSerializer.Serialize(preset);
+        ScenePreset loaded = ScenePresetSerializer.Deserialize(json);
+
+        Assert.Equal(@"C:\media\plate.png", loaded.Graph.Nodes[0].AssetOf("path"));
+        Assert.Equal(@"D:\loops\vj.mp4", loaded.Graph.Nodes[1].AssetOf("path"));
+        Assert.Empty(loaded.Graph.Nodes[2].Assets ?? SceneNode.EmptyAssets);
+
+        JsonElement plainJson = NodeElement(json, "n_plain");
+        Assert.False(plainJson.TryGetProperty("assets", out _));
+    }
+
     private static string EdgeDefaultsJson(string portFields, string paramFields) => $$"""
         {
           "schema": "scene/3",

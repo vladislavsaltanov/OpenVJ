@@ -36,8 +36,8 @@ public sealed class DeckPair : IDisposable
         _compiler = compiler ?? throw new ArgumentNullException(nameof(compiler));
         _clock = clock ?? throw new ArgumentNullException(nameof(clock));
 
-        _a = new DeckSlot(compiler, clock);
-        _b = new DeckSlot(compiler, clock);
+        _a = new DeckSlot(compiler, clock, "A");
+        _b = new DeckSlot(compiler, clock, "B");
     }
 
     public Deck EditDeck => Volatile.Read(ref _editDeck) == 0 ? Deck.A : Deck.B;
@@ -163,7 +163,8 @@ public sealed class DeckPair : IDisposable
             SceneNode b = right.Nodes[i];
             if (!string.Equals(a.InstanceId, b.InstanceId, StringComparison.Ordinal)
                 || a.Kind != b.Kind
-                || !string.Equals(a.EffectId, b.EffectId, StringComparison.Ordinal))
+                || !string.Equals(a.EffectId, b.EffectId, StringComparison.Ordinal)
+                || !AssetsEqual(a.Assets, b.Assets))
             {
                 return false;
             }
@@ -173,6 +174,27 @@ public sealed class DeckPair : IDisposable
         {
             if (left.Edges[i] != right.Edges[i])
                 return false;
+        }
+
+        return true;
+    }
+
+    private static bool AssetsEqual(IReadOnlyDictionary<string, string>? left, IReadOnlyDictionary<string, string>? right)
+    {
+        int leftCount = left?.Count ?? 0;
+        int rightCount = right?.Count ?? 0;
+        if (leftCount != rightCount)
+            return false;
+        if (leftCount == 0)
+            return true;
+
+        foreach (KeyValuePair<string, string> pair in left!)
+        {
+            if (!right!.TryGetValue(pair.Key, out string? other)
+                || !string.Equals(pair.Value, other, StringComparison.Ordinal))
+            {
+                return false;
+            }
         }
 
         return true;
@@ -506,9 +528,9 @@ public sealed class DeckPair : IDisposable
     /// <summary>One deck's live state: scheduler, routes, the model the UI edits and the graph actually scheduled.</summary>
     private sealed class DeckSlot
     {
-        public DeckSlot(SceneCompiler compiler, ITransportClock clock)
+        public DeckSlot(SceneCompiler compiler, ITransportClock clock, string deckTag)
         {
-            Scheduler = new GraphScheduler(compiler);
+            Scheduler = new GraphScheduler(compiler, deckTag);
             Matrix = new ModulationMatrix(clock);
             Scheduler.Modulator = Matrix;
         }
