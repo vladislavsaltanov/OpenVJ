@@ -63,18 +63,12 @@ public sealed class EffectCatalogTests
     }
 
     [Fact]
-    public void Catalog_KeepsHiddenAssetStubsRegisteredForPresets()
+    public void Catalog_ShipsAllEffectsVisibleInPalette()
     {
         IReadOnlyList<IEffect> catalog = CreateCatalog();
 
         Assert.Equal(41, catalog.Count);
-        Assert.False(catalog.Single(effect => effect.Id == "gen.image").IsVisible);
-        Assert.False(catalog.Single(effect => effect.Id == "gen.video_loop").IsVisible);
-        Assert.True(catalog.Single(effect => effect.Id == "gen.noise").IsVisible);
-        Assert.True(catalog.Single(effect => effect.Id == "gen.gradient").IsVisible);
-        Assert.True(catalog.Single(effect => effect.Id == "gen.solid").IsVisible);
-        Assert.True(catalog.Single(effect => effect.Id == "gen.checker").IsVisible);
-        Assert.True(catalog.Single(effect => effect.Id == "gen.grid").IsVisible);
+        Assert.All(catalog, effect => Assert.True(effect.IsVisible, $"{effect.Id} should be visible in Track 3."));
     }
 
     [Fact]

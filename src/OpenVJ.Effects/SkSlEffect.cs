@@ -22,6 +22,7 @@ public sealed class SkSlEffect : IEffect
     private readonly int _uniformSize;
     private readonly int _tempDivisor;
     private readonly int[] _resolutionSlots;
+    private readonly int[] _assetSizeSlots;
     private int _historyFrames;
 
     /// <summary>Declares a single-pass effect; compilation happens in <see cref="Create"/>.</summary>
@@ -74,7 +75,8 @@ public sealed class SkSlEffect : IEffect
         _tempDivisor = tempDivisor;
         _layout = BuildLayout(Params, out int uniformSize);
         _uniformSize = uniformSize;
-        _resolutionSlots = ResolutionSlotsOf(Params);
+        _resolutionSlots = AutoDrivenVec2SlotsOf(Params, ResolutionId);
+        _assetSizeSlots = AutoDrivenVec2SlotsOf(Params, AssetSizeId);
     }
 
     /// <summary>
@@ -84,13 +86,19 @@ public sealed class SkSlEffect : IEffect
     /// </summary>
     public const string ResolutionId = "uResolution";
 
-    private static int[] ResolutionSlotsOf(IReadOnlyList<EffectParam> parameters)
+    /// <summary>
+    /// Auto-driven Vec2 uniform updated on each pass with the bound input texture pixel dimensions, or (0, 0) when
+    /// no valid asset texture is bound so media generators fall back cleanly to their procedural placeholder.
+    /// </summary>
+    public const string AssetSizeId = "uAssetSize";
+
+    private static int[] AutoDrivenVec2SlotsOf(IReadOnlyList<EffectParam> parameters, string id)
     {
         List<int> slots = [];
         for (int i = 0; i < parameters.Count; i++)
         {
             if (parameters[i] is { Type: ParamType.Vec2, AutoDriven: true } parameter
-                && string.Equals(parameter.Id, ResolutionId, StringComparison.Ordinal))
+                && string.Equals(parameter.Id, id, StringComparison.Ordinal))
             {
                 slots.Add(i);
             }
@@ -254,7 +262,7 @@ public sealed class SkSlEffect : IEffect
             bool changed = false;
             for (int i = 0; i < count; i++)
             {
-                if (IsResolutionSlot(i))
+                if (IsAutoEngineSlot(i))
                     continue; // Initialize owns uResolution; ParamLayout defaults must never clobber it to (1,1)
 
                 ParamValue value = values[i];
@@ -270,9 +278,12 @@ public sealed class SkSlEffect : IEffect
                 Repack();
         }
 
-        private bool IsResolutionSlot(int index)
+        private bool IsAutoEngineSlot(int index)
+            => ContainsSlot(_owner._resolutionSlots, index) || ContainsSlot(_owner._assetSizeSlots, index);
+
+        private static bool ContainsSlot(int[] slots, int index)
         {
-            foreach (int slot in _owner._resolutionSlots)
+            foreach (int slot in slots)
             {
                 if (slot == index)
                     return true;
@@ -286,24 +297,35 @@ public sealed class SkSlEffect : IEffect
             _width = Math.Max(1, frame.Width);
             _height = Math.Max(1, frame.Height);
 
+            if (UpdateVec2Slots(_owner._resolutionSlots, new ParamValue(_width, _height)))
+                Repack();
+        }
+
+        private bool UpdateVec2Slots(int[] slots, ParamValue value)
+        {
             bool changed = false;
-            foreach (int slot in _owner._resolutionSlots)
+            foreach (int slot in slots)
             {
-                ParamValue resolution = new(_width, _height);
-                if (_values[slot].X == resolution.X && _values[slot].Y == resolution.Y)
+                if (_values[slot].X == value.X && _values[slot].Y == value.Y)
                     continue;
 
-                _values[slot] = resolution;
+                _values[slot] = value;
                 changed = true;
             }
 
-            if (changed)
-                Repack();
+            return changed;
         }
 
         public void Process(in FrameContext ctx, IRenderContext render, GpuTextureRef src, GpuTextureRef dst)
         {
             ArgumentNullException.ThrowIfNull(render);
+
+            if (_owner._assetSizeSlots.Length > 0)
+            {
+                ParamValue assetSize = src.IsValid ? new ParamValue(src.Width, src.Height) : default;
+                if (UpdateVec2Slots(_owner._assetSizeSlots, assetSize))
+                    Repack();
+            }
 
             if (_shaders.Length == 1)
             {

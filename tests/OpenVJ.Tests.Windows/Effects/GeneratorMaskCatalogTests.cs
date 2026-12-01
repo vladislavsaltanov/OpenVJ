@@ -133,6 +133,29 @@ public sealed class GeneratorMaskCatalogTests
         }
     }
 
+    [Theory]
+    [InlineData("gen.image")]
+    [InlineData("gen.video_loop")]
+    public void MediaGenerators_PackAssetSizeFromBoundTextureOrZeroWhenUnbound(string id)
+    {
+        CompilingEffectHost host = new();
+        SkSlEffect effect = ShaderEffect(id);
+        using IEffectInstance instance = effect.Create(host);
+        instance.Initialize(Frame720);
+        RecordingRenderContext render = new();
+
+        instance.Process(default, render, default, DestinationTexture);
+        instance.Process(default, render, new GpuTextureRef(9, 320, 180, TexturePixelFormat.Rgba8), DestinationTexture);
+
+        UniformField field = effect.Layout.ToArray().Single(candidate => candidate.Name == SkSlEffect.AssetSizeId);
+        byte[] unboundBlock = render.Passes[0].Block;
+        byte[] boundBlock = render.Passes[1].Block;
+        Assert.Equal(0f, System.Buffers.Binary.BinaryPrimitives.ReadSingleLittleEndian(unboundBlock.AsSpan(field.ByteOffset)));
+        Assert.Equal(0f, System.Buffers.Binary.BinaryPrimitives.ReadSingleLittleEndian(unboundBlock.AsSpan(field.ByteOffset + 4)));
+        Assert.Equal(320f, System.Buffers.Binary.BinaryPrimitives.ReadSingleLittleEndian(boundBlock.AsSpan(field.ByteOffset)));
+        Assert.Equal(180f, System.Buffers.Binary.BinaryPrimitives.ReadSingleLittleEndian(boundBlock.AsSpan(field.ByteOffset + 4)));
+    }
+
     [Fact]
     public void MediaGenerators_DeclareTheAssetAsATextureWithNoUniform()
     {
@@ -177,8 +200,8 @@ public sealed class GeneratorMaskCatalogTests
             ["gen.solid"] = ["color", "uResolution"],
             ["gen.checker"] = ["cells", "colorA", "colorB", "speed", "angle", "uTime", "uResolution"],
             ["gen.grid"] = ["cells", "thickness", "lineColor", "bgColor", "softness", "speed", "uTime", "uResolution"],
-            ["gen.image"] = ["path", "fit", "parallax", "uTime", "uResolution"],
-            ["gen.video_loop"] = ["path", "speed", "seekLoop", "uTime", "uResolution"],
+            ["gen.image"] = ["path", "fit", "parallax", "uTime", "uResolution", "uAssetSize"],
+            ["gen.video_loop"] = ["path", "fit", "speed", "seekLoop", "uTime", "uResolution", "uAssetSize"],
             ["fx.cutout"] = ["model", "refine", "feather", "uResolution"],
             ["fx.bg_replace"] = ["bgSource", "fit", "parallax", "uResolution"],
             ["fx.luma_key"] = ["threshold", "softness", "invert", "spill", "uResolution"],

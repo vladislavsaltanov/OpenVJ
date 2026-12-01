@@ -57,26 +57,22 @@ public static class GeneratorEffects
                 new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
                 new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
 
-            // path is an asset slot: Texture params own no uniform, so the shader sticks to the placeholder.
             new SkSlEffect("gen.image", "Image", EffectCategory.Generator, ImageSkSl,
                 new EffectParam("path", ParamType.Texture, "Image", 0f),
                 new EffectParam("fit", ParamType.Enum, "Fit", 0, 0f, 2f, 1f),
                 new EffectParam("parallax", ParamType.Float, "Parallax", 0.25f),
                 new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
-                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true))
-            {
-                IsVisible = false, // shortcut: no asset decoder yet; keep the declaration for old presets
-            },
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true),
+                new EffectParam("uAssetSize", ParamType.Vec2, "Asset Size", default(ParamValue), 0f, 16384f, 1f, AutoDriven: true)),
 
             new SkSlEffect("gen.video_loop", "Video Loop", EffectCategory.Generator, VideoLoopSkSl,
                 new EffectParam("path", ParamType.Texture, "Video", 0f),
+                new EffectParam("fit", ParamType.Enum, "Fit", 0, 0f, 2f, 1f),
                 new EffectParam("speed", ParamType.Float, "Speed", 1f, 0f, 4f),
                 new EffectParam("seekLoop", ParamType.Toggle, "Loop", true, 0f, 1f, 1f),
                 new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
-                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true))
-            {
-                IsVisible = false, // shortcut: no asset decoder yet; keep the declaration for old presets
-            },
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true),
+                new EffectParam("uAssetSize", ParamType.Vec2, "Asset Size", default(ParamValue), 0f, 16384f, 1f, AutoDriven: true)),
         ];
     }
 
@@ -195,8 +191,8 @@ public static class GeneratorEffects
         """;
 
     /// <summary>
-    /// Still-image slot. No asset is decoded in this slice, so the shader draws the aspect plate that
-    /// <c>fit</c> implies plus a checker that drifts with <c>parallax</c> and <c>uTime</c>.
+    /// Image slot: samples the GPU-resident RGBA asset bound to <c>srcTex</c> with Cover / Contain / Stretch framing
+    /// when <c>uAssetSize</c> is positive, and renders the diagnostic plate placeholder when no asset is loaded.
     /// </summary>
     private const string ImageSkSl = """
         uniform shader srcTex;
@@ -204,57 +200,109 @@ public static class GeneratorEffects
         uniform float parallax;
         uniform float uTime;
         uniform float2 uResolution;
+        uniform float2 uAssetSize;
 
         half4 main(float2 p) {
-            // See NoiseSkSl: srcTex is sampled only so the child survives compilation, weight exactly 1.
-            float srcTick = 1.0 - max(0.0, -float(srcTex.eval(p).a));
-            float2 uv = p / uResolution;
-            // fit: 0 = cover (16:9 plate fills the frame), 1 = contain (4:3 plate), 2 = stretch.
+            float2 res = max(uResolution, float2(1.0));
+            float2 uv = p / res;
+            if (uAssetSize.x > 0.5 && uAssetSize.y > 0.5) {
+                float frameAspect = res.x / res.y;
+                float assetAspect = uAssetSize.x / max(uAssetSize.y, 1.0);
+                float2 auv = uv;
+                if (fit < 0.5) {
+                    if (assetAspect > frameAspect) {
+                        auv = float2(0.5 + (uv.x - 0.5) * (frameAspect / assetAspect), uv.y);
+                    } else {
+                        auv = float2(uv.x, 0.5 + (uv.y - 0.5) * (assetAspect / frameAspect));
+                    }
+                    auv.x = clamp(auv.x + parallax * 0.03 * sin(uTime * 0.8), 0.0, 1.0);
+                } else if (fit < 1.5) {
+                    if (assetAspect > frameAspect) {
+                        auv = float2(uv.x, 0.5 + (uv.y - 0.5) * (assetAspect / frameAspect));
+                    } else {
+                        auv = float2(0.5 + (uv.x - 0.5) * (frameAspect / assetAspect), uv.y);
+                    }
+                    if (auv.x < 0.0 || auv.x > 1.0 || auv.y < 0.0 || auv.y > 1.0) {
+                        return half4(0.0);
+                    }
+                }
+                float2 samplePos = clamp(auv * uAssetSize, float2(0.5), max(uAssetSize - 0.5, float2(0.5)));
+                half4 s = srcTex.eval(samplePos);
+                float a = clamp(float(s.a), 0.0, 1.0);
+                float3 rgb = clamp(float3(s.r, s.g, s.b), 0.0, a);
+                return half4(half3(rgb), half(a));
+            }
+
+            float srcTick = 1.0 - max(0.0, -float(srcTex.eval(float2(0.5)).a));
             float2 plate = float2(1.0, 1.0);
             if (fit < 0.5) {
                 plate = float2(16.0 / 9.0, 1.0);
             } else if (fit < 1.5) {
                 plate = float2(4.0 / 3.0, 1.0);
             }
-            // parallax drifts the plate; phase 3 feeds the mask centroid in, uTime stands in until then.
             float drift = parallax * 0.12 * sin(uTime * 0.8);
             float2 q = (uv - 0.5) / plate + float2(0.5 + drift, 0.5 + parallax * 0.05);
             float checker = fract((floor(q.x * 8.0) + floor(q.y * 8.0)) * 0.5) * 2.0;
-            float3 rgb = mix(float3(0.10, 0.12, 0.16), float3(0.22, 0.26, 0.33), checker);
-            rgb = mix(rgb, float3(0.16, 0.36, 0.62), clamp(q.y, 0.0, 1.0) * 0.6);
-            // A soft dark border marks the plate edge, so a missing asset reads as "image slot empty".
+            float3 prgb = mix(float3(0.10, 0.12, 0.16), float3(0.22, 0.26, 0.33), checker);
+            prgb = mix(prgb, float3(0.16, 0.36, 0.62), clamp(q.y, 0.0, 1.0) * 0.6);
             float inside = smoothstep(0.0, 0.03, 0.5 - abs(q.x - 0.5)) * smoothstep(0.0, 0.03, 0.5 - abs(q.y - 0.5));
-            rgb = rgb * mix(0.25, 1.0, inside);
-            // ponytail: phase 2 decodes `path` into a texture here; the checker keeps the chain rendering.
-            return half4(half3(rgb.r * srcTick, rgb.g * srcTick, rgb.b * srcTick), 1.0);
+            prgb = prgb * mix(0.25, 1.0, inside);
+            return half4(half3(prgb.r * srcTick, prgb.g * srcTick, prgb.b * srcTick), 1.0);
         }
         """;
 
     /// <summary>
-    /// Video-loop slot. Without a decoder the shader plays a synthetic clip: sprocket bars, a colour ramp and a
-    /// playhead, with <c>seekLoop</c> choosing wrap-around or hold-last-frame.
+    /// Video-loop slot: samples the decoded GPU frame bound to <c>srcTex</c> with Cover / Contain / Stretch framing
+    /// when <c>uAssetSize</c> is positive, and falls back to the sprocket/playhead placeholder before load completes.
     /// </summary>
     private const string VideoLoopSkSl = """
         uniform shader srcTex;
+        uniform float fit;
         uniform float speed;
         uniform float seekLoop;
         uniform float uTime;
         uniform float2 uResolution;
+        uniform float2 uAssetSize;
 
         half4 main(float2 p) {
-            // See NoiseSkSl: srcTex is sampled only so the child survives compilation, weight exactly 1.
-            float srcTick = 1.0 - max(0.0, -float(srcTex.eval(p).a));
-            float2 uv = p / uResolution;
+            float2 res = max(uResolution, float2(1.0));
+            float2 uv = p / res;
+            if (uAssetSize.x > 0.5 && uAssetSize.y > 0.5) {
+                float frameAspect = res.x / res.y;
+                float assetAspect = uAssetSize.x / max(uAssetSize.y, 1.0);
+                float2 auv = uv;
+                if (fit < 0.5) {
+                    if (assetAspect > frameAspect) {
+                        auv = float2(0.5 + (uv.x - 0.5) * (frameAspect / assetAspect), uv.y);
+                    } else {
+                        auv = float2(uv.x, 0.5 + (uv.y - 0.5) * (assetAspect / frameAspect));
+                    }
+                } else if (fit < 1.5) {
+                    if (assetAspect > frameAspect) {
+                        auv = float2(uv.x, 0.5 + (uv.y - 0.5) * (assetAspect / frameAspect));
+                    } else {
+                        auv = float2(0.5 + (uv.x - 0.5) * (frameAspect / assetAspect), uv.y);
+                    }
+                    if (auv.x < 0.0 || auv.x > 1.0 || auv.y < 0.0 || auv.y > 1.0) {
+                        return half4(0.0);
+                    }
+                }
+                float2 samplePos = clamp(auv * uAssetSize, float2(0.5), max(uAssetSize - 0.5, float2(0.5)));
+                half4 s = srcTex.eval(samplePos);
+                float a = clamp(float(s.a), 0.0, 1.0);
+                float3 rgb = clamp(float3(s.r, s.g, s.b), 0.0, a);
+                return half4(half3(rgb), half(a));
+            }
+
+            float srcTick = 1.0 - max(0.0, -float(srcTex.eval(float2(0.5)).a));
             float t = uTime * clamp(speed, 0.0, 4.0) * 0.25;
-            // seekLoop: 1 wraps forever (loop), 0 runs once and holds the last frame (one-shot).
             float phase = mix(min(t, 1.0), fract(t), clamp(seekLoop, 0.0, 1.0));
-            float3 rgb = float3(0.10 + 0.55 * phase, 0.12 + 0.45 * fract(phase * 3.0), 0.40 - 0.25 * phase);
+            float3 prgb = float3(0.10 + 0.55 * phase, 0.12 + 0.45 * fract(phase * 3.0), 0.40 - 0.25 * phase);
             float bar = step(0.94, fract(uv.y * 14.0 + phase));
             float playhead = 1.0 - smoothstep(0.0, 0.015, abs(uv.x - phase));
-            rgb = mix(rgb, float3(0.90), bar * 0.35);
-            rgb = mix(rgb, float3(0.98, 0.86, 0.24), playhead);
-            // ponytail: phase 2 replaces this placeholder with the decoder-owned texture of `path`.
-            return half4(half3(rgb.r * srcTick, rgb.g * srcTick, rgb.b * srcTick), 1.0);
+            prgb = mix(prgb, float3(0.90), bar * 0.35);
+            prgb = mix(prgb, float3(0.98, 0.86, 0.24), playhead);
+            return half4(half3(prgb.r * srcTick, prgb.g * srcTick, prgb.b * srcTick), 1.0);
         }
         """;
 
