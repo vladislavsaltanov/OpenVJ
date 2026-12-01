@@ -38,18 +38,18 @@ Close the remaining Windows Phase-1 Definition of Done (DoD) items, address all 
 - **Problem:** `WindowsMonitorOutput.Resize()` and `Dispose()` call `ReleaseSurfaces()` + `_backend.FlushSynchronous()` (`_gr.Flush` + `_gr.PurgeResources`) from the UI thread while the render thread is actively executing `BeginFrame`/`RenderScene`/`EndFrame` on the same `GRContext` (`_monitorGate` only guarded `PresentToMonitor`/`PresentToOutputWindow`).
 - **Design (strict thread affinity):**
   - `CreateWindowEx` / `DestroyWindow` (`IMonitorWindow`) stay strictly on the **UI thread** (Win32 HWND affinity).
-  - `IMonitorOutput.Present`, `Resize`, and `Dispose` (including `ReleaseSurfaces` and `_backend.FlushSynchronous()`) run strictly on the **render thread** at the frame boundary (after `EndFrame` and `Present`, outside any active `SKSurface`/`BeginFrame`).
-  - **Attach:** UI thread creates `IMonitorWindow` (HWND) and `IMonitorOutput` (only DXGI `CreateSwapChainForHwnd` on shared D3D12 device/queue, touching no Skia `GRContext`), then posts an `AttachMonitor` / `AttachOutputWindow` work item to `RenderLoop`.
+  - `IMonitorOutput` creation (`CreateSwapChainForHwnd` on `ID3D12CommandQueue`, which is not thread-safe in D3D12), `Present`, `Resize`, and `Dispose` (including `ReleaseSurfaces` and `_backend.FlushSynchronous()`) run strictly on the **render thread** at the frame boundary (outside any active `SKSurface`/`BeginFrame`).
+  - **Attach (`AttachMonitorAsync` / `AttachOutputWindowAsync`):** UI thread creates `IMonitorWindow` (HWND) and posts an `AttachOutput` command (`hwnd`, `width`, `height`, plus `TaskCompletionSource<bool>` if UI awaits availability) to `RenderLoop`. The render thread calls `_rig.CreateMonitorOutput(hwnd, width, height)` (verifying `MakeWindowAssociation(hwnd, WindowAssociationFlags.IgnoreAll)` / `DXGI_MWA_NO_WINDOW_CHANGES` on secondary swapchains as well so DXGI never hooks Alt+Enter or UI window state). If creation fails, the render thread logs and returns `false` (degrade, never fail) so the UI can dispose the `IMonitorWindow`.
   - **Resize (`ResizeOutputWindow`):** strictly non-blocking fire-and-forget on the UI thread. `RenderLoop` coalesces pending `(width, height)` for the output window (e.g., via `Interlocked.Exchange` on a packed `long` or lock-free pending slot) and applies only the latest size at the next frame boundary.
   - **Detach / Teardown (`DetachMonitorAsync` / `DetachOutputWindowAsync`):**
     1. UI thread enqueues a `DetachOutput` command carrying a `TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)` **while the `IMonitorWindow` HWND is still alive**.
     2. Render thread executes `output.Dispose()` (releasing Skia surfaces, calling `_backend.FlushSynchronous()`, and disposing the DXGI swapchain) at the frame boundary, then calls `tcs.TrySetResult()`.
     3. UI thread `await`s the `Task` **without blocking the Win32 message pump** (no `ManualResetEventSlim.Wait()` during live rendering).
     4. Only after the `Task` completes does the UI thread call `IMonitorWindow.Dispose()` (`DestroyWindow`).
-  - **Deadlock / Shutdown Guard:**
-    - If `RenderLoop` is not running (`!IsRunning`) or stops before draining the queue, the `finally` block at the end of `RenderLoop.Run()` drains all queued output commands (disposing active outputs and completing their `TaskCompletionSource`s).
-    - During synchronous `ViewportSession.Dispose()` / `MainWindow.OnClosing`, `RenderLoop.Stop()` runs with a bounded join; if the loop has already exited (or timed out), `Detach` uses a bounded wait (`WaitAsync(TimeSpan)` / fallback) so window close never deadlocks.
-  - Remove `_monitorGate` from `RenderLoop` once all output mutations and `Present` run on the render thread.
+  - **Application Shutdown & Deadlock Guard (`MainWindow.OnClosing` / `ViewportSession.Dispose`):**
+    - Explicit shutdown order: first `RenderLoop.Stop()` (whose `finally` block drains any queued GPU commands, disposes active `IMonitorOutput`s and encoder GPU surfaces, and completes every pending `TaskCompletionSource`), and **only after** `RenderLoop.Stop()` finishes does the UI thread call `IMonitorWindow.Dispose()`.
+    - If `RenderLoop` is not running (`!IsRunning`) when `Detach` is requested, `Detach` completes immediately or falls back to a bounded wait so window close never deadlocks.
+  - Remove `_monitorGate` from `RenderLoop` once all output creation, resize, disposal, and `Present` run exclusively on the render thread.
 
 ---
 
@@ -83,12 +83,12 @@ Close the remaining Windows Phase-1 Definition of Done (DoD) items, address all 
   3. If `AcquireSync` fails or is skipped, or if a slot mutex state becomes mismatched during rapid stop/teardown, `ReleaseSync` / `Dispose` can trigger `DXGI_ERROR_INVALID_CALL`.
 - **Design:**
   - **Strict `Stop` sequence:**
-    1. **Disarm render-thread submission:** `ViewportSession.StopRecording` asks `RenderLoop` to disarm the record sink and wait until no `Encode` pass is in flight on the render thread (`_recordGate` / frame-boundary disarm). `RenderLoop` submits zero further frames to the encoder.
-    2. **Drain encoder worker & release D3D11/MFT:** `encoder.Stop()` stops the `H264HardwareEncoder` submit worker (draining queued frames), sends EOS + `COMMAND_DRAIN` to the MFT, flushes pending audio, calls `_muxWriter.Finalize()`, and releases all encoder-side D3D11/COM objects and `SharedSlot` references.
-    3. **Render-thread GPU surface cleanup:** `_backend.ReleaseTexture(_target)` and `_surface.Dispose()` are **not** executed directly on the UI thread inside `WindowsVideoEncoder.Stop()`. Instead, `WindowsVideoEncoder` returns or enqueues its GPU cleanup handle (`_target` + `_surface`) onto `RenderLoop`'s frame-boundary GPU queue (or `StopRecordingAsync` awaits the render-thread command) so the render thread calls `_backend.FlushSynchronous()`, `_backend.ReleaseTexture(_target)`, and `_surface.Dispose()` on the render thread after step 2 completes.
+    1. **Disarm render-thread submission:** `ViewportSession.StopRecording` / `StopRecordingAsync` asks `RenderLoop` to disarm the record sink and wait until no `Encode` pass is in flight on the render thread (`_recordGate` / frame-boundary disarm). `RenderLoop` submits zero further frames to the encoder.
+    2. **Drain encoder worker & release encoder-side D3D11/MFT:** `encoder.Stop()` stops the `H264HardwareEncoder` submit worker (draining queued frames), sends EOS + `COMMAND_DRAIN` to the MFT, flushes pending audio, calls `_muxWriter.Finalize()`, and releases encoder-side D3D11/COM objects and encoder-side `SharedSlot` handles (`EncoderMutex`, `EncoderTexture`, `nv12Textures`, `outputViews`, `sharedViews`).
+    3. **Render-thread GPU surface cleanup:** Render-side `SharedSlot` handles (D3D11on12 `RenderTexture` / `RenderMutex`), `_backend.ReleaseTexture(_target)`, and `_surface.Dispose()` are **not** executed on the UI/MTA stop thread. Instead, they are queued onto `RenderLoop`'s frame-boundary GPU cleanup queue so the render thread calls `_backend.FlushSynchronous()`, `_backend.ReleaseTexture(_target)`, `_surface.Dispose()`, and disposes render-side `SharedSlot` handles safely on the thread that owns `GRContext` and the 11on12 render device. `RenderLoop.Run()`'s `finally` block drains any pending encoder cleanup and completes its `TaskCompletionSource` on shutdown so `StopRecordingAsync` can never hang.
   - **`IDXGIKeyedMutex` safety & diagnostics:**
     - Track explicit ownership state per `SharedSlot` (`bool _renderOwned`, `bool _encoderOwned`) so `ReleaseSync(1)` / `ReleaseSync(0)` is **only** invoked when the matching `AcquireSync` succeeded on that slot (including in `AbortTarget` and `finally` blocks).
-    - Ensure `_backend.Submit()` finishes queuing the Skia draw before `CopyEncoderSurfaceToShared` runs, and call `_context11.Flush()` at the end of `CopyEncoderSurfaceToShared` before `RenderMutex.ReleaseSync(1)` hands ownership to the encoder device.
+    - Enforce the exact copy ordering in `CopyEncoderSurfaceToShared`: `AcquireWrappedResources` -> `_context11.CopyResource` -> `ReleaseWrappedResources` (inside `try/finally`) -> `_context11.Flush()` -> `RenderMutex.ReleaseSync(1)`. Ensure `_backend.Submit()` completes queuing the Skia draw before `CopyEncoderSurfaceToShared` runs.
     - Include the failing method/stack site (first frame + `HRESULT`) in `FirstFailure` / `FinalizeFailure` so any hardware driver rejection is immediately actionable.
 
 ### 3b. Non-Blocking Video Import with Timeout, Generation Guard & Bridge Ownership
@@ -99,12 +99,15 @@ Close the remaining Windows Phase-1 Definition of Done (DoD) items, address all 
   2. Native Media Foundation COM calls (`MFCreateSourceReaderFromURL`, `SetCurrentMediaType` in `ApplyNv12`) cannot be interrupted by `CancellationToken`; a stalled codec/container hangs `DecodeLoop` and freezes the caller forever.
   3. `WindowsCaptureRig._fileBridges` caches one `D3D11On12Bridge` per `(width, height)`. Switching between two video files of the **same resolution** shares the same `D3D11On12Bridge` across both the disposing old `MfVideoFileSource` and the newly starting `MfVideoFileSource`, risking pool-entry / `EnableMultithreadProtection` interference during `DisposeDetached`.
 - **Design:**
-  - **Async file open (`OpenFileAsync`):**
+  - **Async file open (`OpenFileAsync`) with HW -> SW timeout fallback:**
     - Replace synchronous `CreateFileSource` with `Task<IVideoSource> CreateFileSourceAsync(string path, bool offline, bool startPaused, CancellationToken cancellationToken)` on `ICaptureRig` (the CLI/harness `OPENVJ_OPEN_FILE` path awaits or calls `.GetAwaiter().GetResult()` on `OpenFileAsync`, keeping one implementation path).
     - `MainWindow.OpenVideoFileAsync()` awaits `_session.OpenFileAsync(path, ct)` without blocking the UI thread (showing a loading hint in `Status.Hint` while keeping the UI responsive).
-    - Wrap `StartAsync` / `ProbeFileSize` in a bounded timeout (`WaitAsync(TimeSpan.FromSeconds(8), ct)`).
-  - **Generation / request-id guard:**
-    - `ViewportSession` tracks a monotonic `long _fileOpenGeneration`. If a request times out, is cancelled, or is superseded by a newer `OpenFileAsync` / `CloseFile`, the late-completing `MfVideoFileSource` sees a stale generation (or cancelled token), immediately calls `DisposeAsync()`, and **never** overwrites `_fileSource` or calls `_loop.SetFileSource`.
+    - Split the open budget so a hung hardware MFT triggers software fallback rather than failing the whole import:
+      1. Run the hardware-accelerated `MfVideoFileSource` open (`D3D_MANAGER` + `MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS = 1`) with a **short timeout (3.5 s)**.
+      2. On COM failure **or timeout**, immediately fall back to a software `IMFSourceReader` (without `D3D_MANAGER` / hardware transforms, fed through `MfSampleTransfer.TryPublishSystemMemory`) with a **bounded 4 s timeout** (total worst-case open bound ~7.5–8 s).
+  - **Cancellation, generation guard & unobserved task cleanup:**
+    - `ViewportSession` keeps an active `CancellationTokenSource? _activeFileOpenCts` (cancelled and replaced on every new `OpenFileAsync`, `CloseFile`, or `Dispose`) alongside a monotonic `long _fileOpenGeneration`.
+    - Because `CancellationToken` cannot interrupt a wedged native MF COM call, every timed-out/superseded open task gets a safe cleanup continuation (`ContinueWith(..., TaskScheduler.Default)`): it observes `task.Exception` (preventing `UnobservedTaskException`), and if a late source actually resolves after timeout/cancellation, immediately calls `DisposeAsync()` on it without touching `_fileSource` or `_loop`.
   - **Decoder & `_fileBridges` isolation:**
     - Investigate & harden `MfVideoFileSource.OpenReader`: if `ApplyNv12` with hardware transforms (`MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS = 1`) or explicit `MF_MT_FRAME_RATE` fails or stalls on certain containers, allow falling back to a software `IMFSourceReader` (without `D3D_MANAGER` / hardware transforms) where `MfSampleTransfer.TryPublishSystemMemory` already uploads frames safely.
     - Give each active `MfVideoFileSource` its own dedicated `D3D11On12Bridge` (or reference-counted / non-shared bridge disposed when the source disposes), eliminating cross-source pool contention when switching between two videos of identical dimensions.
@@ -118,7 +121,7 @@ Close the remaining Windows Phase-1 Definition of Done (DoD) items, address all 
   - **Preserve exact frame pacing via `IFramePacer`:**
     - Do **not** replace wait loops with `Task.Delay(..., timeProvider)` (which suffers from ~15.6 ms Windows timer resolution jitter at 1080p60).
     - Introduce an internal `IFramePacer` seam with `bool WaitForStop(ManualResetEventSlim stopSignal, int milliseconds)` and `void WaitUntil(ManualResetEventSlim stopSignal, long targetTimestamp, TimeProvider time)`:
-      - Production `SystemFramePacer` preserves the current exact wait/sleep/spin behavior (`stopSignal.Wait(ms)` and sub-ms pacing without 15.6 ms regression).
+      - Production `SystemFramePacer` preserves the current exact wait/sleep/spin behavior (`stopSignal.Wait(ms)` and sub-ms pacing without 15.6 ms regression) and uses `time.TimestampFrequency` / `time.GetElapsedTime(...)` (never `Stopwatch.Frequency`).
       - Test `FakeFramePacer` advances a `FakeTimeProvider` deterministically without real sleeping.
   - **Tests:** Add headless tests in `tests/OpenVJ.Tests` using `FakeTimeProvider` + `FakeFramePacer` verifying deterministic reporting windows, `OutputFps` pacing cadence, and offline pass timestamps.
 
@@ -131,7 +134,7 @@ Close the remaining Windows Phase-1 Definition of Done (DoD) items, address all 
 Extend `FrameMetrics` in `src/OpenVJ.Desktop/Rendering/RenderLoop.cs` with the §15.1 fields:
 
 1. **Mask age (`double? MaskAgeMs`, `long? MaskAgeFrames`):**
-   - Computed from the last applied `PersonMask` (`FrameIndex`, `TimestampSeconds`) relative to the current rendered frame (`frameNumber - lastAppliedMaskFrame` and `(nowSeconds - lastAppliedMaskTimestamp) * 1000.0`).
+   - Computed from the last applied `PersonMask` (`FrameIndex`, `TimestampSeconds`) relative to the current rendered frame (`frameNumber - lastAppliedMaskFrame` and `(nowSeconds - lastAppliedMaskTimestamp) * 1000.0`), where **both** `PersonMask.TimestampSeconds` (passed in `PublishMaskFrame`) and `nowSeconds` come strictly from the same monotonic `TimeProvider` domain (never mixed with video file PTS).
    - Wired directly over the existing `IMaskSource` / `PersonMask` contract (`segmentation_standin.onnx`), so Track 4 does not need to alter telemetry structures.
    - Null when no mask has been applied yet or the mask bus is inactive.
 2. **Dropped frames per source (`long CaptureDroppedFrames`, `long FileDroppedFrames`, `long MaskDroppedFrames`):**
@@ -157,6 +160,6 @@ Once implementation is complete, verify and record measurements in `docs/project
 
 ## Verification & Risk Mitigations
 
-- **ABI Quarantine:** Verify `ArchitectureTests` still pass (`OpenVJ.Core` and `OpenVJ.Plugin.Contract` never reference SkiaSharp, Avalonia, or platform packages; `OpenVJ.Desktop` references no `OpenVJ.Platform.Win` / Win32 P/Invokes).
+- **ABI Quarantine:** Verify `ArchitectureTests` still pass (`OpenVJ.Core` and `OpenVJ.Plugin.Contract` never reference SkiaSharp, Avalonia, or platform packages; `OpenVJ.Desktop` references no `OpenVJ.Platform.Win` / Win32 P/Invokes — add an explicit `ArchitectureTests` check forbidding `[DllImport]` / `[LibraryImport]` attributes in `OpenVJ.Desktop`).
 - **No-regression on 144 fps preview / zero-alloc:** Run `OPENVJ_METRICS_STDOUT=1` after changes to verify `AllocBytesPerFrame` stays well below the `< 2048 B/frame` DoD ceiling and `FrameCommand` additions introduce zero heap allocations.
 - **Unverified hardware boundaries:** UHD 620 minimum-class GPU and physical MIDI controller pad latency remain hardware-dependent and will be flagged honestly if not present on the dev machine during verification.
