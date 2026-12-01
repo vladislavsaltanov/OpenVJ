@@ -963,7 +963,33 @@ public sealed class ParamViewModel : ObservableObject
 
     public bool ShowToggle => Type == ParamType.Toggle;
 
-    public bool ShowVector => Components.Count > 0;
+    public bool ShowColor => Type == ParamType.Color && Components.Count == 4;
+
+    public bool ShowVector => Components.Count > 0 && Type != ParamType.Color;
+
+    public float ColorR
+    {
+        get => Math.Clamp(_currentValue.X, 0f, 1f);
+        set => SetColorComponent(0, value, nameof(ColorR));
+    }
+
+    public float ColorG
+    {
+        get => Math.Clamp(_currentValue.Y, 0f, 1f);
+        set => SetColorComponent(1, value, nameof(ColorG));
+    }
+
+    public float ColorB
+    {
+        get => Math.Clamp(_currentValue.Z, 0f, 1f);
+        set => SetColorComponent(2, value, nameof(ColorB));
+    }
+
+    public float ColorA
+    {
+        get => Math.Clamp(_currentValue.W, 0f, 1f);
+        set => SetColorComponent(3, value, nameof(ColorA));
+    }
 
     public IReadOnlyList<string> Options { get; }
 
@@ -1234,14 +1260,54 @@ public sealed class ParamViewModel : ObservableObject
 
     private void UpdateComponent(int component, float value)
     {
+        float applied = Type == ParamType.Color ? Math.Clamp(value, 0f, 1f) : value;
         _currentValue = component switch
         {
-            0 => new ParamValue(value, _currentValue.Y, _currentValue.Z, _currentValue.W),
-            1 => new ParamValue(_currentValue.X, value, _currentValue.Z, _currentValue.W),
-            2 => new ParamValue(_currentValue.X, _currentValue.Y, value, _currentValue.W),
-            _ => new ParamValue(_currentValue.X, _currentValue.Y, _currentValue.Z, value),
+            0 => new ParamValue(applied, _currentValue.Y, _currentValue.Z, _currentValue.W),
+            1 => new ParamValue(_currentValue.X, applied, _currentValue.Z, _currentValue.W),
+            2 => new ParamValue(_currentValue.X, _currentValue.Y, applied, _currentValue.W),
+            _ => new ParamValue(_currentValue.X, _currentValue.Y, _currentValue.Z, applied),
         };
         _onParamChanged?.Invoke(_paramId, _currentValue);
+        if (Type == ParamType.Color)
+        {
+            OnPropertyChanged(component switch
+            {
+                0 => nameof(ColorR),
+                1 => nameof(ColorG),
+                2 => nameof(ColorB),
+                _ => nameof(ColorA),
+            });
+        }
+    }
+
+    private void SetColorComponent(int component, float value, string propertyName)
+    {
+        if (Type != ParamType.Color || Components.Count != 4 || !float.IsFinite(value))
+            return;
+
+        float clamped = Math.Clamp(value, 0f, 1f);
+        float existing = component switch
+        {
+            0 => _currentValue.X,
+            1 => _currentValue.Y,
+            2 => _currentValue.Z,
+            _ => _currentValue.W,
+        };
+        if (MathF.Abs(existing - clamped) < 1e-5f)
+            return;
+
+        _currentValue = component switch
+        {
+            0 => new ParamValue(clamped, _currentValue.Y, _currentValue.Z, _currentValue.W),
+            1 => new ParamValue(_currentValue.X, clamped, _currentValue.Z, _currentValue.W),
+            2 => new ParamValue(_currentValue.X, _currentValue.Y, clamped, _currentValue.W),
+            _ => new ParamValue(_currentValue.X, _currentValue.Y, _currentValue.Z, clamped),
+        };
+        Components[component].SyncFromExternal(clamped);
+        _onParamChanged?.Invoke(_paramId, _currentValue);
+        _send(new FrameCommand(CommandKind.SetParam, _nodeSlot, _slot + component, clamped, float.NaN));
+        OnPropertyChanged(propertyName);
     }
 
     public static ParamViewModel Create(int nodeSlot, int slot, EffectParam declaration,
@@ -1274,6 +1340,8 @@ public sealed class ParamViewModel : ObservableObject
         int count = EnumCount(declaration);
         if (string.Equals(declaration.Id, "fit", StringComparison.Ordinal) && count == 3)
             return ["Cover", "Contain", "Stretch"];
+        if (string.Equals(declaration.Id, "bayerLevel", StringComparison.Ordinal) && count == 3)
+            return ["2x2", "4x4", "8x8"];
 
         string[] options = new string[count];
         bool named = string.Equals(declaration.Id, "blendMode", StringComparison.Ordinal)
@@ -1359,6 +1427,7 @@ public sealed class ParamComponentViewModel : ObservableObject
     private readonly Action<FrameCommand> _send;
     private readonly int _nodeSlot;
     private readonly int _slot;
+    private readonly double _step;
     private readonly Action<float>? _onChanged;
     private string _text;
 
@@ -1369,10 +1438,18 @@ public sealed class ParamComponentViewModel : ObservableObject
         Label = label;
         _nodeSlot = nodeSlot;
         _slot = slot;
+        _step = step;
         _send = send;
         _onChanged = onChanged;
         IncomingRoutes = incomingRoutes ?? new ObservableCollection<ControlEdgeRouteViewModel>();
         _text = ParamFormat.Scalar(value, step);
+    }
+
+    /// <summary>[Command] Updates displayed scalar text from the visual color picker without re-sending.</summary>
+    internal void SyncFromExternal(float value)
+    {
+        string formatted = ParamFormat.Scalar(value, _step);
+        SetProperty(ref _text, formatted, nameof(Text));
     }
 
     public string Label { get; }
@@ -1389,7 +1466,9 @@ public sealed class ParamComponentViewModel : ObservableObject
             if (!SetProperty(ref _text, value ?? string.Empty))
                 return;
 
-            if (float.TryParse(_text, NumberStyles.Float, CultureInfo.InvariantCulture, out float parsed))
+            string normalized = _text.Trim().Replace(',', '.');
+            if (float.TryParse(normalized, NumberStyles.Float, CultureInfo.InvariantCulture, out float parsed)
+                && float.IsFinite(parsed))
             {
                 _onChanged?.Invoke(parsed);
                 _send(new FrameCommand(CommandKind.SetParam, _nodeSlot, _slot, parsed, float.NaN));

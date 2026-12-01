@@ -96,10 +96,13 @@ public sealed class ParamViewModelTests
     {
         IReadOnlyList<string> fitOptions = ParamViewModel.EnumOptions(
             new EffectParam("fit", ParamType.Enum, "Fit", 0, 0f, 2f, 1f));
+        IReadOnlyList<string> bayerOptions = ParamViewModel.EnumOptions(
+            new EffectParam("bayerLevel", ParamType.Enum, "Bayer Level", 1, 0f, 2f, 1f));
         IReadOnlyList<string> genericOptions = ParamViewModel.EnumOptions(
             new EffectParam("palette", ParamType.Enum, "Palette", 0, 0f, 2f, 1f));
 
         Assert.Equal(new[] { "Cover", "Contain", "Stretch" }, fitOptions);
+        Assert.Equal(new[] { "2x2", "4x4", "8x8" }, bayerOptions);
         Assert.Equal(new[] { "1", "2", "3" }, genericOptions);
     }
 
@@ -338,6 +341,35 @@ public sealed class ParamViewModelTests
         // Band edge change targets the newly selected second route.
         param.BandEdgeChangedCommand.Execute(new ParamSlider.BandEdgeChange(IsLow: false, Value: 0.9));
         Assert.Contains(edited, e => e.FromInstanceId == "c2");
+    }
+
+    [Fact]
+    public void ComponentText_AcceptsCommaDecimals()
+    {
+        List<FrameCommand> sent = new();
+        ParamViewModel param = ParamViewModel.Create(2, 4,
+            new EffectParam("pan", ParamType.Vec2, "Pan", new ParamValue(0.25f, 0.5f), -1f, 1f, 0.01f),
+            SceneNode.EmptyParams, command => sent.Add(command));
+
+        param.Components[0].Text = "0,75";
+
+        FrameCommand command = Assert.Single(sent);
+        Assert.Equal(4, command.ParamIndex);
+        Assert.Equal(0.75f, command.Value, 4);
+    }
+
+    [Fact]
+    public void ParamSlider_SnapToStepAndHitBandEdge_BehaviorIsDeterministic()
+    {
+        Assert.Equal(5d, ParamSlider.SnapToStep(4.7d, 2d, 16d, 1d));
+        Assert.Equal(2d, ParamSlider.SnapToStep(1.2d, 2d, 16d, 1d));
+        Assert.Equal(0.35d, ParamSlider.SnapToStep(0.348d, 0d, 1d, 0.05d));
+        Assert.Equal(0.348d, ParamSlider.SnapToStep(0.348d, 0d, 1d, 0d));
+
+        // Thumb within 8px beats a nearby band tick.
+        Assert.Equal(0, ParamSlider.HitBandEdge(x: 52, loX: 50, hiX: 90, valueX: 50));
+        Assert.Equal(-1, ParamSlider.HitBandEdge(x: 49, loX: 50, hiX: 90, valueX: 80));
+        Assert.Equal(1, ParamSlider.HitBandEdge(x: 91, loX: 50, hiX: 90, valueX: 20));
     }
 
     private sealed class InlineEffect : IEffect
