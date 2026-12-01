@@ -32,7 +32,7 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
     /// frame boundary, so a linear scan over those ids costs less than a dictionary hash and adds no allocation to
     /// the frame path. Ids are literals owned by the shell, hence <c>string.Equals(Ordinal)</c> and no comparer.
     /// </summary>
-    private const int SourceCapacity = 16;
+    private const int SourceCapacity = 64;
 
     private readonly IEffectHost _host;
     private readonly EffectRegistry _registry;
@@ -116,6 +116,12 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
     public bool IsBankOn(Deck deck, int index)
         => index >= 0 && index < _banks.Length
             && string.Equals(_decks.BankOf(deck)?.Id, _banks[index].Id, StringComparison.Ordinal);
+
+    /// <summary>[Query] Active scene graphs for awake decks; a sleeping deck returns null.</summary>
+    public (SceneGraph? DeckA, SceneGraph? DeckB) AwakeGraphs => _decks.AwakeGraphs;
+
+    /// <summary>[Query] The graph running on <paramref name="deck"/> right now.</summary>
+    public SceneGraph GraphOf(Deck deck) => _decks.GraphOf(deck);
 
     /// <summary>True when an awake deck asks for the person mask (fx.cutout, fx.bg_replace).</summary>
     public bool RequiresPersonMask => _decks.RequiresPersonMask;

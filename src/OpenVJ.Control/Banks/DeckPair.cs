@@ -45,6 +45,14 @@ public sealed class DeckPair : IDisposable
     /// <summary>[Query] The deck the A/B fader lets through right now.</summary>
     public float Crossfader => Volatile.Read(ref _crossfader);
 
+    /// <summary>[Query] True when <paramref name="deck"/> is parked at the opposite crossfader extreme and costs zero GPU work.</summary>
+    public bool IsDeckSleeping(Deck deck) => IsSleeping(deck);
+
+    /// <summary>[Query] Active graphs for both awake decks; sleeping deck returns null.</summary>
+    public (SceneGraph? DeckA, SceneGraph? DeckB) AwakeGraphs =>
+        (IsSleeping(Deck.A) ? null : Volatile.Read(ref _a.Graph),
+         IsSleeping(Deck.B) ? null : Volatile.Read(ref _b.Graph));
+
     /// <summary>[Query] True when either awake deck wants the person mask; a sleeping deck costs nothing.</summary>
     public bool RequiresPersonMask =>
         (!IsSleeping(Deck.A) && _a.Scheduler.Plan.RequiresPersonMask)

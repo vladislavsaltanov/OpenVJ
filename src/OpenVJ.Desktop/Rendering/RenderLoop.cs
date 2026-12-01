@@ -62,6 +62,7 @@ internal sealed class RenderLoop : IDisposable
     private readonly OpenVJ.Control.Midi.IControlRouter? _controlRouter;
     private readonly Action<OpenVJ.Core.Midi.ControlTargetKind>? _onMidiShellAction;
     private readonly Action<FrameCommand> _applyMidiCommand;
+    private readonly Action<string, GpuTextureRef> _setSceneSource;
     private bool _midiChangedScene;
 
     // Recorder sink: set by the shell on the UI thread, read on the render thread once per frame. A single
@@ -75,6 +76,7 @@ internal sealed class RenderLoop : IDisposable
     private IMonitorOutput? _monitor;
     private IMonitorOutput? _outputWindow;
     private readonly Func<nint, int, int, IMonitorOutput>? _createMonitorOutput;
+    private readonly AssetSession _assets;
     private readonly ConcurrentQueue<OutputCommand> _outputCommands = new();
     private readonly ConcurrentQueue<(Action Cleanup, TaskCompletionSource Done)> _gpuCleanups = new();
     private readonly object _shutdownDrainGate = new();
@@ -157,7 +159,9 @@ internal sealed class RenderLoop : IDisposable
         Action<OpenVJ.Core.Midi.ControlTargetKind>? onMidiShellAction = null,
         Func<nint, int, int, IMonitorOutput>? createMonitorOutput = null,
         TimeProvider? timeProvider = null,
-        IFramePacer? framePacer = null)
+        IFramePacer? framePacer = null,
+        IAssetDecoder? assetDecoder = null,
+        ICaptureRig? captureRig = null)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
         _backend = backend ?? throw new ArgumentNullException(nameof(backend));
@@ -176,6 +180,8 @@ internal sealed class RenderLoop : IDisposable
         _onMidiShellAction = onMidiShellAction;
         _createMonitorOutput = createMonitorOutput;
         _applyMidiCommand = ApplyMidiCommand;
+        _setSceneSource = scene is not null ? scene.SetSource : static (_, _) => { };
+        _assets = new AssetSession(backend, assetDecoder, captureRig);
         _sourceSuffix = BuildSourceSuffix(source);
 
         // Pass shaders compile through the same backend cache generators use; nothing is compiled here.
@@ -185,6 +191,9 @@ internal sealed class RenderLoop : IDisposable
         // D3D12 device/queue/fence are thread-safe, and all frame work happens exclusively on this loop.
         _thread = new Thread(Run) { IsBackground = true, Name = "OpenVJ render loop" };
     }
+    /// <summary>[Query] Render-thread owner for <c>gen.image</c> and <c>gen.video_loop</c> GPU assets and statuses.</summary>
+    public AssetSession Assets => _assets;
+
     /// <summary>[Query] True while a recording is open; the UI reads it to label the button.</summary>
     public bool IsRecording => _recording;
 
@@ -679,6 +688,16 @@ internal sealed class RenderLoop : IDisposable
                         continue;
                     }
 
+                    if (_assets.IsOfflineActive)
+                        _assets.ExitOfflineMode(_setSceneSource);
+
+                    if (_scene is not null)
+                    {
+                        _assets.Reconcile(_scene.AwakeGraphs, _setSceneSource);
+                        if (_assets.HasReadyAsset)
+                            _hasInput = true;
+                    }
+
                     ApplyOutputPacing();
                     long frameStart = _time.GetTimestamp();
                     long frameNumber = _frameIndex++;
@@ -715,6 +734,9 @@ internal sealed class RenderLoop : IDisposable
                         // History 0 is the raw input: the scene overwrites the presentation target later in this frame.
                         _backend.SetCurrentInput(fileSource is null ? _sourceTexture : _fileTexture);
 
+                        if (_scene is not null)
+                            _assets.PullVideoFrames(_setSceneSource);
+
                         skipRender = _degrade.FrameDivisor > 1 && (frameNumber % _degrade.FrameDivisor) != 0 && _hasInput;
                         if (!skipRender)
                             RenderScene(ctx, render);
@@ -748,6 +770,7 @@ internal sealed class RenderLoop : IDisposable
                             _source.ReleaseFrame(frame);
                         if (fileAcquired && fileSource is not null)
                             fileSource.ReleaseFrame(fileFrame);
+                        _assets.ReleasePulledVideoFrames(notifyConsumed: false);
                     }
 
                     RecordFrame(frameStart, renderEndTimestamp);
@@ -764,6 +787,7 @@ internal sealed class RenderLoop : IDisposable
         {
             Volatile.Write(ref _loopExited, true);
             DrainOutputCommandsOnShutdown();
+            _assets.DisposeGpuResources(_setSceneSource);
 
             foreach (GpuTextureRef wrap in _planeWraps)
                 _backend.ReleaseExternalTexture(wrap);
@@ -1500,6 +1524,17 @@ internal sealed class RenderLoop : IDisposable
     /// </summary>
     private void StepOffline(OfflinePass pass)
     {
+        if (!pass.AssetsPrepared)
+        {
+            pass.AssetsPrepared = true;
+            if (_scene is not null)
+            {
+                _assets.PrepareOfflineOnRenderThread(_scene.AwakeGraphs, _setSceneSource);
+                if (_assets.HasReadyAsset)
+                    _hasInput = true;
+            }
+        }
+
         // The pass is armed before the source is handed over, so it waits for the handoff instead of failing: a live
         // frame consumed in that window would shorten the render by exactly one frame.
         IVideoSource? source = _fileSource;
@@ -1564,6 +1599,8 @@ internal sealed class RenderLoop : IDisposable
             _scene?.SetSource(_fileSourceId, _fileTexture);
             _backend.SetCurrentInput(_fileTexture);
             _hasInput = true;
+            if (_scene is not null)
+                _assets.PullOfflineVideoFrames(_setSceneSource, _stopSignal);
 
             // Spec §10.3: infer and apply THIS frame's mask before the scene runs, so the offline result is
             // frame-exact instead of a race with the inference worker.
@@ -1578,6 +1615,7 @@ internal sealed class RenderLoop : IDisposable
             _backend.EndFrame(render);
             source.ReleaseFrame(offlineFrame);
             source.NotifyFrameConsumed();
+            _assets.ReleasePulledVideoFrames(notifyConsumed: true);
         }
 
         double remainingMs = (due - pass.ElapsedSeconds) * 1000;
@@ -1596,6 +1634,8 @@ internal sealed class RenderLoop : IDisposable
         public double Fps { get; } = fps;
 
         public long FrameIndex { get; private set; }
+
+        public bool AssetsPrepared { get; set; }
 
         public bool Done { get; private set; }
 

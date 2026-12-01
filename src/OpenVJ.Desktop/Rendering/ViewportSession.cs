@@ -101,7 +101,9 @@ internal sealed class ViewportSession : IDisposable
             _scene, Commands, _analyzer, _midi?.Input, _midiInput, _controlRouter,
             kind => MidiShellAction?.Invoke(kind),
             _rig.CreateMonitorOutput,
-            _time);
+            _time,
+            assetDecoder: _rig.Assets,
+            captureRig: _capture);
 
         // Measurement harness (spec §17.1.4): OPENVJ_STRESS=1 arms the DoD chain for automated runs,
         // exactly like OPENVJ_METRICS_STDOUT does for the metrics echo. F9 stays the interactive toggle.
@@ -225,6 +227,9 @@ internal sealed class ViewportSession : IDisposable
     /// render loop drains at the frame boundary (spec §2.3.5).
     /// </summary>
     public CommandQueue Commands { get; }
+
+    /// <summary>[Query] Render-thread asset session for <c>gen.image</c> and <c>gen.video_loop</c> status tracking.</summary>
+    public AssetSession Assets => _loop.Assets;
 
     /// <summary>[Query] Declarations the session registered; the palette lists exactly what the engine can run.</summary>
     public IReadOnlyList<IEffect> Effects => _registry.All;
