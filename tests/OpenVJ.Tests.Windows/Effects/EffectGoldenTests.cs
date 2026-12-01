@@ -92,6 +92,25 @@ public sealed class EffectGoldenTests
             byte[] modified = harness.Execute(instance, in ctx, mutated);
             Assert.NotEqual(first, modified);
         }
+        else if (effectId is "gen.image" or "gen.video_loop")
+        {
+            // Media generators sample bound input directly when active; test uTime placeholder animation cleanly
+            // via layout.Resolve + SetParams with opposite-phase timestamps (sin(1.6) vs sin(4.8)).
+            FrameContext t1 = new(FrameIndex: 120, TimeSeconds: 2.0);
+            FrameContext t2 = new(FrameIndex: 300, TimeSeconds: 5.0);
+            GpuTextureRef placeholderDst = harness.CreateTexture(Width, Height, TexturePixelFormat.Rgba8);
+
+            layout.Resolve(null, in t1, paramBuffer);
+            instance.SetParams(paramBuffer);
+            instance.Process(in t1, harness, default, placeholderDst);
+            byte[] p1 = harness.ReadRgba(placeholderDst);
+
+            layout.Resolve(null, in t2, paramBuffer);
+            instance.SetParams(paramBuffer);
+            instance.Process(in t2, harness, default, placeholderDst);
+            byte[] p2 = harness.ReadRgba(placeholderDst);
+            Assert.NotEqual(p1, p2);
+        }
         else if (effectId.StartsWith("gen.", StringComparison.Ordinal))
         {
             byte[] later = harness.Execute(instance, layout, paramBuffer, new FrameContext(FrameIndex: 90, TimeSeconds: 3.5));
@@ -480,6 +499,18 @@ public sealed class EffectGoldenTests
             GpuTextureRef tex = CreateTexture(_width, _height, TexturePixelFormat.Rgba8);
             _surfaces[tex.SlotId].Canvas.Clear(new SKColor(r, g, b, a));
             return tex;
+        }
+
+        public void UploadRgba(GpuTextureRef target, ReadOnlySpan<byte> premulRgba, int width, int height)
+        {
+            SKSurface surface = _surfaces[target.SlotId];
+            SKImageInfo info = new(width, height, SKColorType.Rgba8888, SKAlphaType.Premul);
+            using SKImage image = SKImage.FromPixelCopy(info, premulRgba)
+                ?? throw new InvalidOperationException("SKImage.FromPixelCopy refused RGBA upload.");
+            using SKPaint paint = new() { BlendMode = SKBlendMode.Src };
+            surface.Canvas.DrawImage(image, 0, 0, SKSamplingOptions.Default, paint);
+            surface.Canvas.Flush();
+            surface.Flush();
         }
 
         public byte[] ReadRgba(GpuTextureRef tex)
