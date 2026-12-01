@@ -425,6 +425,10 @@ internal sealed class ViewportSession : IDisposable
         }
     }
 
+    /// <summary>[Command] UI thread: creates a platform monitor popup window at the target display bounds.</summary>
+    public IMonitorWindow CreateMonitorWindow(int x, int y, int width, int height)
+        => _rig.CreateMonitorWindow(x, y, width, height);
+
     /// <summary>
     /// [Command] UI thread: creates the second presentation surface over <paramref name="hwnd"/> and hands it to the
     /// render loop. A factory that throws means "unavailable" (degrade, never fail), so the shell can report it.

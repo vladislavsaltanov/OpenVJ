@@ -252,6 +252,8 @@ public sealed class D3D12Swapchain : IDisposable, IRenderHost
             SwapChainFlags.None);
 
         using IDXGISwapChain1 swapChain = factory.CreateSwapChainForHwnd(_queue, hwnd, description, null, null);
+        // Disable DXGI Alt+Enter / window-state subclassing so secondary monitor popups and child HWNDs stay untouched.
+        factory.MakeWindowAssociation(hwnd, WindowAssociationFlags.IgnoreAll);
         _swapChain = swapChain.QueryInterface<IDXGISwapChain3>();
         CacheBackBuffers();
     }

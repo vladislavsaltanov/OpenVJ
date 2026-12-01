@@ -30,6 +30,11 @@ public interface IPlatformRig : IDisposable
     IMidiAdapter CreateMidiAdapter();
 
     /// <summary>
+    /// Creates a borderless monitor popup window on the UI thread at the target display's physical bounds.
+    /// </summary>
+    IMonitorWindow CreateMonitorWindow(int x, int y, int width, int height);
+
+    /// <summary>
     /// Creates the second presentation surface over <paramref name="hwnd"/>, sharing the preview's GPU.
     /// Same degrade contract as the other factories: a throw means "unavailable".
     /// </summary>

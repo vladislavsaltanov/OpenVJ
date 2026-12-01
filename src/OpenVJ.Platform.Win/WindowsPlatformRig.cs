@@ -47,6 +47,9 @@ public sealed class WindowsPlatformRig : IPlatformRig
 
     public IMidiAdapter CreateMidiAdapter() => new WinMmMidiAdapter();
 
+    public IMonitorWindow CreateMonitorWindow(int x, int y, int width, int height)
+        => new WindowsMonitorWindow(x, y, width, height);
+
     public IMonitorOutput CreateMonitorOutput(nint hwnd, int width, int height)
         => new WindowsMonitorOutput(_host, _backend, hwnd, width, height);
 
@@ -105,6 +108,9 @@ public sealed class WindowsPlatformRig : IPlatformRig
 /// <summary>Creates the Windows rig once the viewport's child HWND exists and has a laid-out size.</summary>
 public sealed class WindowsPlatformRigFactory : IPlatformRigFactory
 {
+    public IViewportSurface CreateViewportSurface(nint parentHandle, int x, int y, int width, int height)
+        => new WindowsViewportSurface(parentHandle, x, y, width, height);
+
     public IPlatformRig Create(nint childHandle, int width, int height)
         => new WindowsPlatformRig(childHandle, width, height);
 }

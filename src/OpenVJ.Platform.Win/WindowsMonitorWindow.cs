@@ -1,16 +1,15 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
-using Avalonia;
-using Avalonia.Platform;
+using OpenVJ.Platform.Contract;
 
-namespace OpenVJ.Desktop;
+namespace OpenVJ.Platform.Win;
 
 /// <summary>
-/// Borderless, topmost, non-activating popup sized to one physical display: the monitor swapchain presents
-/// into its HWND. The window paints nothing and runs no message loop; create and destroy it on the UI thread.
+/// Borderless, topmost, non-activating popup sized to one physical display: the monitor swapchain presents into its
+/// HWND. The window paints nothing and runs no message loop; create and destroy it strictly on the UI thread.
 /// WS_EX_NOREDIRECTIONBITMAP keeps it out of the GDI redirection surface, which a flip-model swapchain needs.
 /// </summary>
-internal sealed class MonitorWindow : IDisposable
+internal sealed class WindowsMonitorWindow : IMonitorWindow
 {
     private const int WsPopup = unchecked((int)0x80000000);
     private const int WsVisible = 0x10000000;
@@ -23,17 +22,16 @@ internal sealed class MonitorWindow : IDisposable
     private const int SwpNoMove = 0x0002;
     private const int SwpShowWindow = 0x0040;
 
-    public MonitorWindow(Screen screen)
+    public WindowsMonitorWindow(int x, int y, int width, int height)
     {
-        ArgumentNullException.ThrowIfNull(screen);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(width);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(height);
 
-        // Physical pixels: negative X/Y position a display left of or above the primary exactly.
-        PixelRect bounds = screen.Bounds;
-        Size = (bounds.Width, bounds.Height);
+        Size = (width, height);
         Handle = CreateWindowEx(
             WsExTopmost | WsExNoActivate | WsExNoRedirectionBitmap,
             "STATIC", "OpenVJ Monitor", WsPopup | WsVisible,
-            bounds.X, bounds.Y, bounds.Width, bounds.Height, 0, 0, 0, 0);
+            x, y, width, height, 0, 0, 0, 0);
         if (Handle == 0)
             throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateWindowEx failed for the monitor window.");
 

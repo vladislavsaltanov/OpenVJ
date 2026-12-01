@@ -108,6 +108,34 @@ public sealed class ArchitectureTests
     }
 
     /// <summary>
+    /// Platform-neutral desktop shell must not declare Win32/native P/Invokes directly; OS windowing and native calls
+    /// belong in platform adapters behind <see cref="IPlatformRig"/>.
+    /// </summary>
+    [Fact]
+    public void Desktop_HasNoNativePInvokes()
+    {
+        Assembly desktop = Assembly.Load(new AssemblyName("OpenVJ.Desktop"));
+        const BindingFlags allMembers =
+            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
+        List<string> offenders = [];
+
+        foreach (Type type in desktop.GetTypes())
+        {
+            foreach (MethodInfo method in type.GetMethods(allMembers))
+            {
+                bool hasPInvokeFlag = (method.Attributes & MethodAttributes.PinvokeImpl) != 0;
+                bool hasPInvokeAttr = method.GetCustomAttributesData().Any(attr =>
+                    attr.AttributeType.FullName is "System.Runtime.InteropServices.DllImportAttribute"
+                    or "System.Runtime.InteropServices.LibraryImportAttribute");
+                if (hasPInvokeFlag || hasPInvokeAttr)
+                    offenders.Add($"{type.FullName}.{method.Name}");
+            }
+        }
+
+        Assert.Empty(offenders);
+    }
+
+    /// <summary>
     /// Spec §5.3: plugin-facing refs are opaque. A raw pointer in the contract would let a plugin bypass the
     /// backend's slot table (and crash a Metal/D3D port), so no public member may carry one.
     /// </summary>

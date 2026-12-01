@@ -30,7 +30,7 @@ public sealed partial class MainWindow : Window
     private IDisplayStateMonitor? _displayMonitor;
     private bool _isMinimized;
     private bool _displaySuspended;
-    private MonitorWindow? _monitorWindow;
+    private IMonitorWindow? _monitorWindow;
     private OutputWindow? _outputWindow;
     private bool _attachedOutput;
     private int _monitorAttachedIndex;
@@ -789,10 +789,11 @@ public sealed partial class MainWindow : Window
             }
         }
 
-        MonitorWindow window;
+        IMonitorWindow window;
         try
         {
-            window = new MonitorWindow(target);
+            PixelRect bounds = target.Bounds;
+            window = _session.CreateMonitorWindow(bounds.X, bounds.Y, bounds.Width, bounds.Height);
         }
         catch (Exception exception)
         {
