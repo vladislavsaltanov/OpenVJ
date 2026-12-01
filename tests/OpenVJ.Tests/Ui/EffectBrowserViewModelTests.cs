@@ -178,6 +178,19 @@ public sealed class EffectBrowserViewModelTests
 
         Assert.Same(row.Effect, added);
     }
+
+    [Theory]
+    [InlineData("fill")]
+    [InlineData("заливка")]
+    [InlineData("solid color")]
+    [InlineData("gen.solid")]
+    public void Search_MatchesGeneratorAliasesAndIds(string query)
+    {
+        EffectBrowserViewModel browser = Loaded();
+        browser.SearchText = query;
+
+        Assert.Contains(browser.Visible, item => item.Id == "gen.solid" && item.Title == "Solid Color");
+    }
 }
 
 /// <summary>Declarations only: nothing here compiles a shader, so a throwing compiler is the honest stub.</summary>

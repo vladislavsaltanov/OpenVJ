@@ -155,11 +155,11 @@ public sealed class ParamSlider : Avalonia.Controls.Control
             return;
 
         double x = e.GetPosition(this).X;
+        double valueX = ValueToX(Value, Minimum, Maximum, Bounds.Width);
         int edge = BandEdgeChangedCommand is null ? 0 : HitBandEdge(x,
             ValueToX(BandLo, Minimum, Maximum, Bounds.Width),
-            ValueToX(BandHi, Minimum, Maximum, Bounds.Width));
-        if (edge != 0 && PrefersValue(x, ValueToX(Value, Minimum, Maximum, Bounds.Width)))
-            edge = 0; // the thumb is the primary gesture; the band tick is not clickable under it
+            ValueToX(BandHi, Minimum, Maximum, Bounds.Width),
+            valueX);
         if (edge != 0)
         {
             _draggingBandEdge = edge;
@@ -228,25 +228,42 @@ public sealed class ParamSlider : Avalonia.Controls.Control
         if (!double.IsFinite(next))
             return;
 
-        SetCurrentValue(ValueProperty, Math.Clamp(next, Minimum, Maximum));
+        SetCurrentValue(ValueProperty, SnapToStep(next, Minimum, Maximum, Step));
         e.Handled = true;
     }
 
     private void SetValueFromX(double x)
-        => SetCurrentValue(ValueProperty, Math.Clamp(XToValue(x, Minimum, Maximum, Bounds.Width), Minimum, Maximum));
+        => SetCurrentValue(ValueProperty, SnapToStep(XToValue(x, Minimum, Maximum, Bounds.Width), Minimum, Maximum, Step));
+
+    /// <summary>[Query] Snaps <paramref name="value"/> to the declared <paramref name="step"/> above <paramref name="min"/>.</summary>
+    internal static double SnapToStep(double value, double min, double max, double step)
+    {
+        double clamped = Math.Clamp(value, min, max);
+        if (!double.IsFinite(step) || step <= 0d)
+            return clamped;
+
+        double steps = Math.Round((clamped - min) / step);
+        int digits = ParamFormat.DigitsOf(step);
+        double snapped = Math.Round(min + steps * step, digits, MidpointRounding.AwayFromZero);
+        return Math.Clamp(snapped, min, max);
+    }
 
     /// <summary>[Query] True when the pointer is on the parameter thumb rather than a band tick.</summary>
-    internal static bool PrefersValue(double x, double valueX, double halfWidth = 6)
+    internal static bool PrefersValue(double x, double valueX, double halfWidth = 8)
         => double.IsFinite(valueX) && Math.Abs(x - valueX) <= halfWidth;
 
-    /// <summary>[Query] -1 for the low band tick, +1 for the high tick, 0 when the pointer misses both.</summary>
-    internal static int HitBandEdge(double x, double loX, double hiX, double tolerance = 6)
+    /// <summary>[Query] -1 for the low band tick, +1 for the high tick, 0 when the pointer misses both or is closer to the value thumb.</summary>
+    internal static int HitBandEdge(double x, double loX, double hiX, double valueX = double.NaN, double tolerance = 6)
     {
-        if (!double.IsFinite(x))
+        if (!double.IsFinite(x) || PrefersValue(x, valueX))
             return 0;
-        if (double.IsFinite(loX) && Math.Abs(x - loX) <= tolerance)
+
+        double thumbDist = double.IsFinite(valueX) ? Math.Abs(x - valueX) : double.PositiveInfinity;
+        double loDist = double.IsFinite(loX) ? Math.Abs(x - loX) : double.PositiveInfinity;
+        double hiDist = double.IsFinite(hiX) ? Math.Abs(x - hiX) : double.PositiveInfinity;
+        if (loDist <= tolerance && loDist <= hiDist && loDist < thumbDist)
             return -1;
-        if (double.IsFinite(hiX) && Math.Abs(x - hiX) <= tolerance)
+        if (hiDist <= tolerance && hiDist < thumbDist)
             return 1;
         return 0;
     }

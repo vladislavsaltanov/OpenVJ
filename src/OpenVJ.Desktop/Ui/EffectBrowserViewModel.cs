@@ -138,8 +138,13 @@ public sealed class EffectBrowserViewModel : ObservableObject
                 continue;
             if (_category is { } category && item.Category != category)
                 continue;
-            if (_searchText.Length > 0 && item.Title.IndexOf(_searchText, StringComparison.OrdinalIgnoreCase) < 0)
+            if (_searchText.Length > 0
+                && item.Title.IndexOf(_searchText, StringComparison.OrdinalIgnoreCase) < 0
+                && item.Id.IndexOf(_searchText, StringComparison.OrdinalIgnoreCase) < 0
+                && item.Keywords.IndexOf(_searchText, StringComparison.OrdinalIgnoreCase) < 0)
+            {
                 continue;
+            }
 
             _visible.Add(item);
         }

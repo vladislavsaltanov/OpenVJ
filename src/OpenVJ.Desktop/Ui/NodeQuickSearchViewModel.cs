@@ -140,10 +140,34 @@ public sealed class NodeQuickSearchViewModel : ObservableObject
                 CategoryLabel(effect.Category),
                 NodePaletteKind.Effect,
                 EffectCategory: effect.Category,
-                Keywords: effect.Id.Replace('.', ' ').Replace('_', ' ')));
+                Keywords: KeywordsFor(effect)));
         }
 
         return entries;
+    }
+
+    /// <summary>[Query] Search keywords (id tokens + bilingual aliases) shared by quick search and effect browser.</summary>
+    public static string KeywordsFor(IEffect effect)
+    {
+        ArgumentNullException.ThrowIfNull(effect);
+
+        string baseTokens = effect.Id.Replace('.', ' ').Replace('_', ' ');
+        string categoryTokens = effect.Category == EffectCategory.Generator
+            ? "generator генератор источник source "
+            : string.Empty;
+        string alias = effect.Id switch
+        {
+            "gen.solid" => " solid color fill заливка цвет фон черный чёрный black bg background",
+            "gen.checker" => " checker checkerboard шахматка",
+            "gen.grid" => " grid сетка линии",
+            "gen.gradient" => " gradient градиент",
+            "gen.noise" => " noise шум",
+            "gen.plasma" => " plasma плазма",
+            "gen.image" => " image картинка фото png jpg",
+            "gen.video_loop" => " video loop видео луп mp4",
+            _ => string.Empty,
+        };
+        return string.Concat(categoryTokens, baseTokens, alias);
     }
 
     /// <summary>[Query] Display label for an <see cref="EffectCategory"/> submenu.</summary>

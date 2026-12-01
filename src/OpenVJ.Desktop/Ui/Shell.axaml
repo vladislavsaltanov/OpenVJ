@@ -139,6 +139,17 @@
               <Button Classes="pill" Classes.on="{Binding Transport.IsDeckB}" Content="B"
                       MinWidth="26" Margin="4,0,0,0" Command="{Binding Transport.DeckBCommand}"
                       ToolTip.Tip="Редактируемая дека B" />
+              <Border IsVisible="{Binding Transport.IsEditingSleepingDeck}"
+                      Margin="8,0,0,0"
+                      Padding="6,2"
+                      BorderBrush="#A67428"
+                      BorderThickness="1"
+                      Background="#241908"
+                      ToolTip.Tip="Выбранная дека не участвует в выходе (кроссфейдер на другой деке) — сдвиньте фейдер, чтобы увидеть изменения">
+                <TextBlock Text="{Binding Transport.EditDeckSleepHint}"
+                           Foreground="#F2B950"
+                           FontSize="10" />
+              </Border>
             </StackPanel>
 
             <!-- 2. A/B crossfader; the text names what the fader currently lets through. -->

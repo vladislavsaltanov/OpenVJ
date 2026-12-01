@@ -423,6 +423,7 @@ public sealed partial class NodeCanvas : UserControl
         quickSearchItem.Click += (_, _) => OpenQuickSearch(sceneX, sceneY, screenHint);
 
         MenuItem mediaMenu = new() { Header = "Медиа" };
+        MenuItem generatorsMenu = new() { Header = "Генераторы" };
         MenuItem effectsMenu = new() { Header = "Эффекты" };
         MenuItem compositeMenu = new() { Header = "Композитинг и выход" };
         MenuItem signalsMenu = new() { Header = "Сигналы" };
@@ -449,6 +450,13 @@ public sealed partial class NodeCanvas : UserControl
                     break;
 
                 case NodePaletteKind.Effect when entry.EffectCategory is { } category:
+                    // Promote generators alongside Media sources at top level so Solid Color/Image/Video Loop are easy to find.
+                    if (category == EffectCategory.Generator)
+                    {
+                        generatorsMenu.Items.Add(MakeEntryItem(entry, sceneX, sceneY));
+                        break;
+                    }
+
                     if (!effectCategories.TryGetValue(category, out MenuItem? catMenu))
                     {
                         catMenu = new MenuItem { Header = NodeQuickSearchViewModel.CategoryLabel(category) };
@@ -501,6 +509,7 @@ public sealed partial class NodeCanvas : UserControl
                 quickSearchItem,
                 new Separator(),
                 mediaMenu,
+                generatorsMenu,
                 effectsMenu,
                 compositeMenu,
                 signalsMenu,

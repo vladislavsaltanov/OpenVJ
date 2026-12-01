@@ -243,6 +243,9 @@ internal sealed class ViewportSession : IDisposable
     /// <summary>[Query] Deck the shell edits and the canvas draws.</summary>
     public Deck EditDeck => _scene.EditDeck;
 
+    /// <summary>[Query] Live scene graph currently held on <paramref name="deck"/>.</summary>
+    public SceneGraph GraphOf(Deck deck) => _scene.GraphOf(deck);
+
     /// <summary>[Query] Frame-boundary MIDI control router for MIDI Learn and <c>OpenVJ.map/1</c> bindings.</summary>
     public IControlRouter ControlRouter => _controlRouter;
 

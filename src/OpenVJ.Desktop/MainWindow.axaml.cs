@@ -6,6 +6,7 @@ using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using OpenVJ.Control.Banks;
+using OpenVJ.Control.Commands;
 using OpenVJ.Core.Midi;
 using OpenVJ.Core.Presets;
 using OpenVJ.Core.Scene;
@@ -24,6 +25,8 @@ public sealed partial class MainWindow : Window
 {
     private readonly IPlatformRigFactory _factory;
     private readonly ShellViewModel _shell = new();
+    private readonly Queue<FrameCommand> _preSessionCommands = new();
+    private SceneGraph? _preSessionScene;
     private ViewportSession? _session;
     private InspectorWindow? _inspector;
     private SettingsWindow? _settingsWindow;
@@ -59,13 +62,31 @@ public sealed partial class MainWindow : Window
         viewport.Ready += OnViewportReady;
         viewport.Resized += OnViewportResized;
 
-        // Wiring only: the shell raises intent, the window forwards it to the session it owns.
-        _shell.CommandSink = command => _session != null && _session.Commands.TryEnqueue(command);
+        // Wiring only: queue early UI edits made during async session startup so nothing is silently dropped.
+        _shell.CommandSink = command =>
+        {
+            if (_session is { } live)
+                return live.Commands.TryEnqueue(command);
+
+            if (_preSessionCommands.Count < 256)
+                _preSessionCommands.Enqueue(command);
+            return true;
+        };
+        _shell.DeckGraphProvider = deck => _session?.GraphOf(deck);
+        _shell.BankGraphProvider = index => _session is not null && (uint)index < (uint)_session.Banks.Count
+            ? _session.Banks[index]
+            : null;
         _shell.PauseChanged += paused => _session?.SetPaused(paused);
         _shell.SceneChanged += graph =>
         {
-            _session?.SetScene(graph);
-            if (_session is { CurrentFile: not null } && !HasAnyVideoFileNode(graph))
+            if (_session is null)
+            {
+                _preSessionScene = graph;
+                return;
+            }
+
+            _session.SetScene(graph);
+            if (_session.CurrentFile is not null && !HasAnyVideoFileNode(graph))
             {
                 _session.CloseFile();
                 _shell.UpdateVideoTimeline(false, false, 0, 0);
@@ -137,6 +158,14 @@ public sealed partial class MainWindow : Window
 
         _session = session;
         _shell.Status.Hint = "Готово";
+        if (_preSessionScene is { } pendingScene)
+        {
+            _preSessionScene = null;
+            session.SetScene(pendingScene);
+        }
+
+        while (_preSessionCommands.TryDequeue(out FrameCommand early))
+            session.Commands.TryEnqueue(early);
 
         // The child window is created before the first layout pass, so Ready often carries 1x1; a resize that
         // arrived while the session was starting had nowhere to go. Apply the laid-out size before the render

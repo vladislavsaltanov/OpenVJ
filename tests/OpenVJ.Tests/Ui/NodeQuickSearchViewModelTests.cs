@@ -95,4 +95,18 @@ public sealed class NodeQuickSearchViewModelTests
         vm.Close();
         Assert.False(vm.IsOpen);
     }
+
+    [Theory]
+    [InlineData("fill")]
+    [InlineData("заливка")]
+    [InlineData("черный")]
+    [InlineData("color")]
+    public void Query_FindsSolidColorByBilingualAliases(string query)
+    {
+        NodeQuickSearchViewModel vm = new();
+        vm.Open(Catalog, 0, 0);
+        vm.Query = query;
+
+        Assert.Contains(vm.Results, entry => entry.Id == "gen.solid" && entry.Title == "Solid Color");
+    }
 }

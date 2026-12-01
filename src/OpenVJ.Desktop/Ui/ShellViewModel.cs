@@ -42,11 +42,22 @@ public sealed class ShellViewModel : ObservableObject
         Nodes = new NodeCanvasViewModel(command => SendCommand(command));
         Status = new StatusViewModel();
 
-        // A bank holds its own graph of video + control nodes, so switching slots reloads the canvas directly.
+        // A bank or deck switch reloads the canvas from the live engine graph when bound, falling back to bank list.
         Transport.BankSelected += index =>
         {
+            if (BankGraphProvider?.Invoke(index) is { } liveBank)
+            {
+                Nodes.Load(liveBank.Graph);
+                return;
+            }
+
             if (index >= 0 && index < _banks.Count)
                 Nodes.Load(_banks[index].Graph);
+        };
+        Transport.DeckSelected += deck =>
+        {
+            if (DeckGraphProvider?.Invoke(deck) is { } deckGraph)
+                Nodes.Load(deckGraph);
         };
 
         PauseCommand = new RelayCommand(() => IsPaused = !IsPaused);
@@ -83,6 +94,12 @@ public sealed class ShellViewModel : ObservableObject
     /// accepted and dropped, which keeps the UI usable while the device is still coming up.
     /// </summary>
     public Func<FrameCommand, bool>? CommandSink { get; set; }
+
+    /// <summary>[Query] Live deck graph lookup so switching EditDeck A/B syncs the canvas and parameter sheet.</summary>
+    public Func<Deck, SceneGraph?>? DeckGraphProvider { get; set; }
+
+    /// <summary>[Query] Live bank lookup so switching banks restores edits persisted in the engine bank grid.</summary>
+    public Func<int, SceneBank?>? BankGraphProvider { get; set; }
 
     public bool IsPaused
     {

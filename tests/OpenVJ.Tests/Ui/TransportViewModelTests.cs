@@ -245,4 +245,29 @@ public sealed class TransportViewModelTests
         transport.ToggleCommand.Execute(null);
         Assert.False(transport.IsOpen);
     }
+
+    [Fact]
+    public void IsEditingSleepingDeck_TracksCrossfaderAndDeckSelection_AndRaisesDeckSelected()
+    {
+        TransportViewModel transport = Create(new List<FrameCommand>());
+        Deck? raised = null;
+        transport.DeckSelected += d => raised = d;
+
+        Assert.False(transport.IsEditingSleepingDeck);
+
+        transport.DeckBCommand.Execute(null);
+        Assert.Equal(Deck.B, raised);
+        Assert.True(transport.IsEditingSleepingDeck);
+        Assert.NotEmpty(transport.EditDeckSleepHint);
+
+        transport.Crossfader = 0.5;
+        Assert.False(transport.IsEditingSleepingDeck);
+
+        transport.Crossfader = 1.0;
+        Assert.False(transport.IsEditingSleepingDeck);
+
+        transport.DeckACommand.Execute(null);
+        Assert.Equal(Deck.A, raised);
+        Assert.True(transport.IsEditingSleepingDeck);
+    }
 }

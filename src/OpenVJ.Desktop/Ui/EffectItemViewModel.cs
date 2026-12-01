@@ -16,6 +16,7 @@ public sealed class EffectItemViewModel : ObservableObject
     {
         Effect = effect ?? throw new ArgumentNullException(nameof(effect));
         _add = add ?? throw new ArgumentNullException(nameof(add));
+        Keywords = NodeQuickSearchViewModel.KeywordsFor(effect);
 
         ToggleFavouriteCommand = new RelayCommand(() => IsFavourite = !IsFavourite);
         AddCommand = new RelayCommand(() => _add(this));
@@ -27,6 +28,9 @@ public sealed class EffectItemViewModel : ObservableObject
     public string Id => Effect.Id;
 
     public string Title => Effect.Title;
+
+    /// <summary>[Query] Bilingual search keywords/aliases including normalized effect ID.</summary>
+    public string Keywords { get; }
 
     /// <summary>Declaring pack, so the palette can filter without re-reading the effect.</summary>
     public EffectCategory Category => Effect.Category;

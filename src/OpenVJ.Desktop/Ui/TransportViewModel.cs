@@ -62,6 +62,9 @@ public sealed class TransportViewModel : ObservableObject
     /// <summary>Raised when the edited bank changes, so the shell can reload that bank's modulation table.</summary>
     public event Action<int>? BankSelected;
 
+    /// <summary>Raised when the edited deck changes between Deck A and Deck B.</summary>
+    public event Action<Deck>? DeckSelected;
+
     /// <summary>[Command] One tempo tap; the clock averages the last eight intervals.</summary>
     public ICommand TapCommand { get; }
 
@@ -80,6 +83,14 @@ public sealed class TransportViewModel : ObservableObject
 
     public bool IsDeckB => !_isDeckA;
 
+    /// <summary>[Query] True when the deck currently targeted by edits is parked asleep at the opposite crossfader extreme.</summary>
+    public bool IsEditingSleepingDeck => _isDeckA ? _crossfader >= 1d : _crossfader <= 0d;
+
+    /// <summary>[Query] Short badge warning when editing a deck that is currently off-air (sleeping).</summary>
+    public string EditDeckSleepHint => IsEditingSleepingDeck
+        ? $"Дека {(_isDeckA ? "A" : "B")} спит"
+        : string.Empty;
+
     /// <summary>
     /// A/B blend position, clamped to 0..1; every accepted move is one <see cref="CommandKind.SetCrossfader"/>.
     /// A non-finite value (a slider still binding during load) is dropped instead of reaching the engine.
@@ -94,6 +105,8 @@ public sealed class TransportViewModel : ObservableObject
                 return;
 
             OnPropertyChanged(nameof(CrossfaderText));
+            OnPropertyChanged(nameof(IsEditingSleepingDeck));
+            OnPropertyChanged(nameof(EditDeckSleepHint));
             _send(new FrameCommand(CommandKind.SetCrossfader, 0, 0, (float)clamped, float.NaN));
         }
     }
@@ -172,6 +185,8 @@ public sealed class TransportViewModel : ObservableObject
         _isDeckA = editDeck == Deck.A;
         OnPropertyChanged(nameof(IsDeckA));
         OnPropertyChanged(nameof(IsDeckB));
+        OnPropertyChanged(nameof(IsEditingSleepingDeck));
+        OnPropertyChanged(nameof(EditDeckSleepHint));
     }
 
     /// <summary>[Command] <c>Alt+1..8</c>: loads the bank at <paramref name="index"/> directly; a stray key is ignored.</summary>
@@ -245,12 +260,17 @@ public sealed class TransportViewModel : ObservableObject
     {
         bool deckA = deck == Deck.A;
         _send(new FrameCommand(CommandKind.SelectDeck, deckA ? 0 : 1, 0, 0f, float.NaN));
-        if (deckA == _isDeckA)
-            return;
+        bool flipped = deckA != _isDeckA;
+        if (flipped)
+        {
+            _isDeckA = deckA;
+            OnPropertyChanged(nameof(IsDeckA));
+            OnPropertyChanged(nameof(IsDeckB));
+            OnPropertyChanged(nameof(IsEditingSleepingDeck));
+            OnPropertyChanged(nameof(EditDeckSleepHint));
+        }
 
-        _isDeckA = deckA;
-        OnPropertyChanged(nameof(IsDeckA));
-        OnPropertyChanged(nameof(IsDeckB));
+        DeckSelected?.Invoke(deck);
     }
 
     // [Command] Pads mirror one index, so exactly one slot is active after any selection.
