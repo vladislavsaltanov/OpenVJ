@@ -15,19 +15,26 @@ public sealed class CommandQueue
     public const int DefaultCapacity = 1024;
 
     private readonly FrameCommand[] _items;
+    private readonly TimeProvider _time;
     private long _head;
     private long _tail;
     private long _dropped;
 
     public CommandQueue()
-        : this(DefaultCapacity)
+        : this(DefaultCapacity, null)
     {
     }
 
-    public CommandQueue(int capacity)
+    public CommandQueue(TimeProvider timeProvider)
+        : this(DefaultCapacity, timeProvider)
+    {
+    }
+
+    public CommandQueue(int capacity, TimeProvider? timeProvider = null)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(capacity, 1);
         _items = new FrameCommand[capacity];
+        _time = timeProvider ?? TimeProvider.System;
     }
 
     public int Capacity => _items.Length;
@@ -52,7 +59,10 @@ public sealed class CommandQueue
             return false;
         }
 
-        _items[(int)(head % _items.Length)] = command;
+        FrameCommand stamped = command.EnqueuedTimestamp == 0
+            ? command with { EnqueuedTimestamp = _time.GetTimestamp() }
+            : command;
+        _items[(int)(head % _items.Length)] = stamped;
         Volatile.Write(ref _head, head + 1); // publish the payload before the index that exposes it
         return true;
     }

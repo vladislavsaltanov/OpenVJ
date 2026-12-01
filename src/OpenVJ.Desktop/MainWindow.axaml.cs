@@ -732,7 +732,16 @@ public sealed partial class MainWindow : Window
 
         // Mask and stress lines appear only while active: both fields are null/empty when inactive.
         if (metrics.MaskProvider is { Length: > 0 } provider && metrics.MaskHertz is { } hertz)
+        {
             line += string.Format(" | mask {0} {1:0} Hz", provider, hertz);
+            if (metrics.MaskAgeMs is { } ageMs && metrics.MaskAgeFrames is { } ageFrames)
+                line += string.Format(" ({0:0.0} ms/{1}f)", ageMs, ageFrames);
+        }
+        if (metrics.CaptureDroppedFrames > 0 || metrics.FileDroppedFrames > 0 || metrics.MaskDroppedFrames > 0)
+            line += string.Format(" | drop cap:{0} file:{1} mask:{2}",
+                metrics.CaptureDroppedFrames, metrics.FileDroppedFrames, metrics.MaskDroppedFrames);
+        if (metrics.EventToPixelMs is { } e2p)
+            line += string.Format(" | e2p {0:0.0} ms", e2p);
         if (metrics.StressMs is { } stressMs)
             line += string.Format(" | stress {0:0.00} ms", stressMs);
         if (metrics.AudioPeak is { } audio)

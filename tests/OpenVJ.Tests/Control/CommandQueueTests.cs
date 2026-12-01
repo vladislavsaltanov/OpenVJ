@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using OpenVJ.Control.Commands;
 using Xunit;
 
@@ -100,6 +101,24 @@ public sealed class CommandQueueTests
 
         Assert.Equal(1, queue.Drain(buffer));
         Assert.Equal(4f, buffer[0].Value);
+    }
+
+    [Fact]
+    public void TryEnqueue_StampsEnqueuedTimestampFromTimeProvider()
+    {
+        FakeTimeProvider time = new();
+        CommandQueue queue = new(time);
+        long t1 = time.GetTimestamp();
+        Assert.True(queue.TryEnqueue(Param(0, 0, 0.25f)));
+
+        time.Advance(TimeSpan.FromMilliseconds(15));
+        long t2 = time.GetTimestamp();
+        Assert.True(queue.TryEnqueue(Param(0, 1, 0.75f)));
+
+        FrameCommand[] buffer = new FrameCommand[2];
+        Assert.Equal(2, queue.Drain(buffer));
+        Assert.Equal(t1, buffer[0].EnqueuedTimestamp);
+        Assert.Equal(t2, buffer[1].EnqueuedTimestamp);
     }
 
     [Fact]

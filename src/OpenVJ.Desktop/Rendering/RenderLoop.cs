@@ -20,7 +20,10 @@ internal readonly record struct FrameMetrics(double Fps, double MsAvg, double Ms
     double VideoPositionSeconds = 0, double VideoDurationSeconds = 0,
     IReadOnlyDictionary<string, float>? ControlLevels = null,
     IReadOnlyDictionary<string, float>? ControlPortLevels = null,
-    int MonitorIndex = 0, bool MonitorActive = false);
+    int MonitorIndex = 0, bool MonitorActive = false,
+    double? MaskAgeMs = null, long? MaskAgeFrames = null,
+    long CaptureDroppedFrames = 0, long FileDroppedFrames = 0, long MaskDroppedFrames = 0,
+    double? EventToPixelMs = null);
 
 /// <summary>
 /// Frame loop on its own MTA thread: BeginFrame -> scene DAG (or capture CONV) -> Present -> EndFrame.
@@ -43,10 +46,11 @@ internal sealed class RenderLoop : IDisposable
     private const int PurgeFrameInterval = 600;
     private const int OccludedWaitMs = 50;
     private const int OccludedProbeStep = 5;
-    private static readonly double MillisecondsPerTick = 1000.0 / Stopwatch.Frequency;
 
     private readonly IRenderHost _host;
     private readonly IEngineRenderBackend _backend;
+    private readonly TimeProvider _time;
+    private readonly IFramePacer _pacer;
     private readonly IVideoSource? _source;
     private readonly IMaskSource? _mask;
     private readonly StressChain _stress;
@@ -107,7 +111,7 @@ internal sealed class RenderLoop : IDisposable
     private int _outputHeight;
     private int _outputFps;
     private long _nextFrameDue;
-    private readonly OpenVJ.Control.Transport.AutoDegradeController _degrade = new(TimeProvider.System, budgetMs: 16.67);
+    private readonly OpenVJ.Control.Transport.AutoDegradeController _degrade;
 
     /// <summary>Decode target of the video file source; a separate slot so a camera frame is never overwritten.</summary>
     private GpuTextureRef _fileTexture;
@@ -122,6 +126,8 @@ internal sealed class RenderLoop : IDisposable
     private volatile bool _paused;
     private volatile bool _displaySuspended;
     private long _frameIndex;
+    private long _lastRenderedFrameNumber;
+    private long _loopStartTimestamp;
     private long _lastAllocBytes;
     private long _allocBytesInWindow;
     private int _framesInWindow;
@@ -130,6 +136,10 @@ internal sealed class RenderLoop : IDisposable
     private double _windowStart;
     private double _lastMidiSeconds;
     private bool _hasInput;
+    private bool _hasAppliedMask;
+    private long _lastMaskFrameIndex;
+    private double _lastMaskTimestampSeconds;
+    private double? _lastEventToPixelMs;
 
     // Temporary diagnostic buffer (OPENVJ_PROBE): 16x16 RGB readback of the source and the composite.
     private readonly byte[]? _probeRgb =
@@ -145,11 +155,16 @@ internal sealed class RenderLoop : IDisposable
         OpenVJ.Control.Midi.MidiModulationInput? midiInput = null,
         OpenVJ.Control.Midi.IControlRouter? controlRouter = null,
         Action<OpenVJ.Core.Midi.ControlTargetKind>? onMidiShellAction = null,
-        Func<nint, int, int, IMonitorOutput>? createMonitorOutput = null)
+        Func<nint, int, int, IMonitorOutput>? createMonitorOutput = null,
+        TimeProvider? timeProvider = null,
+        IFramePacer? framePacer = null)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
         _backend = backend ?? throw new ArgumentNullException(nameof(backend));
         _onMetrics = onMetrics ?? throw new ArgumentNullException(nameof(onMetrics));
+        _time = timeProvider ?? TimeProvider.System;
+        _pacer = framePacer ?? SystemFramePacer.Instance;
+        _degrade = new OpenVJ.Control.Transport.AutoDegradeController(_time, budgetMs: 16.67);
         _source = source;
         _mask = mask;
         _scene = scene;
@@ -164,7 +179,7 @@ internal sealed class RenderLoop : IDisposable
         _sourceSuffix = BuildSourceSuffix(source);
 
         // Pass shaders compile through the same backend cache generators use; nothing is compiled here.
-        _stress = new StressChain(backend, (shader, language, layout) => backend.CompileShader(shader, language, layout));
+        _stress = new StressChain(backend, (shader, language, layout) => backend.CompileShader(shader, language, layout), _time);
 
         // Thread defaults to MTA. The swapchain/backend were created on the UI thread in ViewportHost.Ready;
         // D3D12 device/queue/fence are thread-safe, and all frame work happens exclusively on this loop.
@@ -582,7 +597,7 @@ internal sealed class RenderLoop : IDisposable
         if (previous is not null && !ReferenceEquals(previous, source))
             DisposeDetached(previous);
 
-        _offline = new OfflinePass(fps);
+        _offline = new OfflinePass(fps, _time);
     }
 
     /// <summary>[Command] Disarms the offline pass; the live loop resumes at the next frame.</summary>
@@ -631,10 +646,10 @@ internal sealed class RenderLoop : IDisposable
 
     private void Run()
     {
-        Stopwatch clock = Stopwatch.StartNew();
+        _loopStartTimestamp = _time.GetTimestamp();
         CreateFrameTarget(_host.Width, _host.Height);
         _lastAllocBytes = GC.GetAllocatedBytesForCurrentThread();
-        _windowStart = clock.Elapsed.TotalSeconds;
+        _windowStart = LoopElapsedSeconds();
 
         try
         {
@@ -653,21 +668,22 @@ internal sealed class RenderLoop : IDisposable
                     ProcessOutputCommands();
                     ProcessGpuCleanups();
                     ApplyPendingOutputResize();
-                    ApplySceneAndCommands();
+                    long earliestCommandTimestamp = ApplySceneAndCommands();
                     DrainMidi();
                     ApplyOutputSettings();
 
                     // A headless pass replaces the presented frame entirely: no vsync pacing, no Present, fixed timestep.
                     if (_offline is { } pass)
                     {
-                        StepOffline(pass, clock);
+                        StepOffline(pass);
                         continue;
                     }
 
                     ApplyOutputPacing();
-                    long frameStart = Stopwatch.GetTimestamp();
+                    long frameStart = _time.GetTimestamp();
                     long frameNumber = _frameIndex++;
-                    FrameContext ctx = new(frameNumber, clock.Elapsed.TotalSeconds);
+                    _lastRenderedFrameNumber = frameNumber;
+                    FrameContext ctx = new(frameNumber, LoopElapsedSeconds());
                     IRenderContext render = _backend.BeginFrame();
                     VideoFrame frame = default;
                     VideoFrame fileFrame = default;
@@ -705,7 +721,7 @@ internal sealed class RenderLoop : IDisposable
 
                         // Mask bus runs before the stress chain, and off the RAW capture: the scene already applied the
                         // cutout, so reading the composited frame back would feed the mask its own output.
-                        PublishMaskFrame(frameNumber, clock);
+                        PublishMaskFrame(frameNumber);
                         ApplyLatestMask();
 
                         _stress.Run(ctx, render, _frameTexture, _outputWidth, _outputHeight);
@@ -716,10 +732,13 @@ internal sealed class RenderLoop : IDisposable
                         // supported path (a flip-model back buffer cannot be wrapped by 11on12).
                         RecordFrameIfArmed(_frameTexture, frameNumber);
 
-                        renderEndTimestamp = Stopwatch.GetTimestamp();
+                        renderEndTimestamp = _time.GetTimestamp();
                         _backend.Present(_frameTexture, OutputTargets.Preview);
                         PresentToMonitor(_frameTexture);
                         PresentToOutputWindow(_frameTexture);
+
+                        if (earliestCommandTimestamp != 0)
+                            _lastEventToPixelMs = Math.Max(0d, _time.GetElapsedTime(earliestCommandTimestamp).TotalMilliseconds);
                     }
                     finally
                     {
@@ -731,7 +750,7 @@ internal sealed class RenderLoop : IDisposable
                             fileSource.ReleaseFrame(fileFrame);
                     }
 
-                    RecordFrame(clock, frameStart, renderEndTimestamp);
+                    RecordFrame(frameStart, renderEndTimestamp);
                     if (frameNumber > 0 && (frameNumber % PurgeFrameInterval) == 0)
                         _backend.PurgeUnlockedResources();
                 }
@@ -837,7 +856,7 @@ internal sealed class RenderLoop : IDisposable
         if (_midi is null || _midiInput is null)
             return;
 
-        double now = Stopwatch.GetTimestamp() * MillisecondsPerTick / 1000.0;
+        double now = LoopElapsedSeconds();
         double delta = _lastMidiSeconds <= 0 ? 0 : Math.Clamp(now - _lastMidiSeconds, 0, 0.25);
         _lastMidiSeconds = now;
 
@@ -925,13 +944,17 @@ internal sealed class RenderLoop : IDisposable
     private void ConvertFrame(in VideoFrame frame)
         => _backend.BlitExternal(WrapPlane(frame), _sourceTexture);
 
+    private double LoopElapsedSeconds() => _time.GetElapsedTime(_loopStartTimestamp).TotalSeconds;
+
+    private double LoopElapsedMilliseconds() => _time.GetElapsedTime(_loopStartTimestamp).TotalMilliseconds;
+
     /// <summary>
     /// Spec §6.1 downscale stage: every <see cref="MaskSubmitInterval"/> frames the frame is read back at
     /// 256x256 and handed to the mask service, so the mask rate stays below the render rate. Both the RGB
     /// buffer and the readback surface are reused; nothing is allocated in steady state. Returns true when this
     /// frame was actually submitted.
     /// </summary>
-    private bool PublishMaskFrame(long frameNumber, Stopwatch clock)
+    private bool PublishMaskFrame(long frameNumber)
     {
         if (_scene is not null && !_scene.RequiresPersonMask && !_stress.Enabled)
             return false;
@@ -952,7 +975,8 @@ internal sealed class RenderLoop : IDisposable
             return false;
         }
 
-        return _mask.TrySubmit(_maskRgb, MaskSize, frameNumber, clock.Elapsed.TotalSeconds);
+        // Same monotonic TimeProvider domain used by MaskAgeMs computation on UploadMask/Report.
+        return _mask.TrySubmit(_maskRgb, MaskSize, frameNumber, LoopElapsedSeconds());
     }
 
     /// <summary>
@@ -961,17 +985,17 @@ internal sealed class RenderLoop : IDisposable
     /// submissions reuse the last mask, deterministically. A worker that dies or stalls leaves the previous mask
     /// after a bounded wait: the render degrades, never hangs.
     /// </summary>
-    private void AwaitMaskFrame(long frameNumber, Stopwatch clock)
+    private void AwaitMaskFrame(long frameNumber)
     {
-        if (!PublishMaskFrame(frameNumber, clock))
+        if (!PublishMaskFrame(frameNumber))
             return;
 
-        long deadline = clock.ElapsedMilliseconds + MaskFrameWaitMs;
-        while (!_stopSignal.IsSet && clock.ElapsedMilliseconds < deadline)
+        double deadline = LoopElapsedMilliseconds() + MaskFrameWaitMs;
+        while (!_stopSignal.IsSet && LoopElapsedMilliseconds() < deadline)
         {
             if (!_mask!.TryAcquireLatestMask(out PersonMask mask))
             {
-                Thread.Sleep(1); // the worker is one inference behind by design
+                _pacer.SleepMilliseconds(1); // the worker is one inference behind by design
                 continue;
             }
 
@@ -1007,6 +1031,9 @@ internal sealed class RenderLoop : IDisposable
         try
         {
             _backend.UploadMask(r8, mask.Width);
+            _hasAppliedMask = true;
+            _lastMaskFrameIndex = mask.FrameIndex;
+            _lastMaskTimestampSeconds = mask.TimestampSeconds;
         }
         catch (Exception exception)
         {
@@ -1187,13 +1214,12 @@ internal sealed class RenderLoop : IDisposable
         if (_outputFps <= 0)
             return;
 
-        long period = Math.Max(1, Stopwatch.Frequency / _outputFps);
-        long now = Stopwatch.GetTimestamp();
+        long period = Math.Max(1, _time.TimestampFrequency / _outputFps);
+        long now = _time.GetTimestamp();
         if (_nextFrameDue == 0 || now - _nextFrameDue > period * 4)
             _nextFrameDue = now;
 
-        while (!_stopSignal.IsSet && Stopwatch.GetTimestamp() < _nextFrameDue)
-            _stopSignal.Wait(2);
+        _pacer.WaitUntil(_stopSignal, _nextFrameDue, _time);
 
         _nextFrameDue += period;
     }
@@ -1218,7 +1244,7 @@ internal sealed class RenderLoop : IDisposable
                 ProcessGpuCleanups();
             if (Interlocked.Read(ref _pendingOutputResize) != NoPendingResize)
                 ApplyPendingOutputResize();
-            _stopSignal.Wait(15);
+            _pacer.WaitForStop(_stopSignal, 15);
         }
 
         return !_stopSignal.IsSet;
@@ -1252,7 +1278,7 @@ internal sealed class RenderLoop : IDisposable
             if (Interlocked.Read(ref _pendingOutputResize) != NoPendingResize)
                 ApplyPendingOutputResize();
 
-            _stopSignal.Wait(OccludedWaitMs);
+            _pacer.WaitForStop(_stopSignal, OccludedWaitMs);
             if (_stopSignal.IsSet)
                 break;
 
@@ -1274,7 +1300,7 @@ internal sealed class RenderLoop : IDisposable
     /// Frame boundary, part two: a requested scene replaces the graph, then the control queue is drained and the
     /// batched edits are applied once. Both happen before BeginFrame, so a frame never renders a half-applied plan.
     /// </summary>
-    private void ApplySceneAndCommands()
+    private long ApplySceneAndCommands()
     {
         ApplyPendingFileSource();
 
@@ -1293,15 +1319,20 @@ internal sealed class RenderLoop : IDisposable
         }
 
         if (_commands is null || _scene is null)
-            return;
+            return 0;
 
         Span<FrameCommand> buffer = stackalloc FrameCommand[64];
         bool changed = false;
+        long earliestTimestamp = 0;
         int drained;
         while ((drained = _commands.Drain(buffer)) > 0)
         {
             for (int i = 0; i < drained; i++)
             {
+                long ts = buffer[i].EnqueuedTimestamp;
+                if (ts != 0 && (earliestTimestamp == 0 || ts < earliestTimestamp))
+                    earliestTimestamp = ts;
+
                 if (_scene.ApplyCommand(buffer[i]))
                 {
                     changed = true;
@@ -1313,6 +1344,7 @@ internal sealed class RenderLoop : IDisposable
 
         if (changed)
             _scene.FlushEdits();
+        return earliestTimestamp;
     }
 
     private void ApplyPendingResizeCore(long packed)
@@ -1330,11 +1362,11 @@ internal sealed class RenderLoop : IDisposable
         RebuildTargets();
     }
 
-    private void RecordFrame(Stopwatch clock, long frameStart, long renderEnd)
+    private void RecordFrame(long frameStart, long renderEnd)
     {
-        long now = Stopwatch.GetTimestamp();
-        _frameTimesMs[_ringIndex] = (now - frameStart) * MillisecondsPerTick;
-        _workTimesMs[_ringIndex] = (renderEnd - frameStart) * MillisecondsPerTick;
+        long now = _time.GetTimestamp();
+        _frameTimesMs[_ringIndex] = _time.GetElapsedTime(frameStart, now).TotalMilliseconds;
+        _workTimesMs[_ringIndex] = _time.GetElapsedTime(frameStart, renderEnd).TotalMilliseconds;
         _ringIndex = (_ringIndex + 1) % RingSize;
         if (_ringCount < RingSize)
             _ringCount++;
@@ -1344,13 +1376,13 @@ internal sealed class RenderLoop : IDisposable
         _lastAllocBytes = allocated;
         _framesInWindow++;
 
-        double elapsed = clock.Elapsed.TotalSeconds - _windowStart;
+        double elapsed = LoopElapsedSeconds() - _windowStart;
         bool hasControlTelemetry = _scene is not null && _scene.HasControlNodes;
         double reportInterval = _fileSource is not null || hasControlTelemetry
             ? VideoReportIntervalSeconds
             : ReportIntervalSeconds;
         if (elapsed >= reportInterval)
-            Report(clock, elapsed);
+            Report(elapsed);
     }
 
     /// <summary>[Query] Which deck is on air for the HUD: "A", "B" or "A+B" while the fader is in between.</summary>
@@ -1367,7 +1399,7 @@ internal sealed class RenderLoop : IDisposable
         return "A+B";
     }
 
-    private void Report(Stopwatch clock, double elapsedSeconds)
+    private void Report(double elapsedSeconds)
     {
         int frames = _framesInWindow;
         double totalMs = 0;
@@ -1399,9 +1431,16 @@ internal sealed class RenderLoop : IDisposable
                 portLevels = new Dictionary<string, float>(buffer, StringComparer.Ordinal);
         }
 
+        double? maskAgeMs = _hasAppliedMask && _mask is { Enabled: true }
+            ? Math.Max(0d, (LoopElapsedSeconds() - _lastMaskTimestampSeconds) * 1000.0)
+            : null;
+        long? maskAgeFrames = _hasAppliedMask && _mask is { Enabled: true }
+            ? Math.Max(0L, _lastRenderedFrameNumber - _lastMaskFrameIndex)
+            : null;
+
         IMediaPlayback? video = _fileSource as IMediaPlayback;
         FrameMetrics metrics = new(
-            frames / elapsedSeconds,
+            elapsedSeconds > 0 ? frames / elapsedSeconds : 0d,
             _ringCount == 0 ? 0 : totalMs / _ringCount,
             p95,
             frames == 0 ? 0 : _allocBytesInWindow / frames,
@@ -1420,11 +1459,17 @@ internal sealed class RenderLoop : IDisposable
             controlLevels,
             portLevels,
             CurrentOutputSettings.MonitorIndex,
-            _monitor is { IsAvailable: true });
+            _monitor is { IsAvailable: true },
+            maskAgeMs,
+            maskAgeFrames,
+            _source?.DroppedFrames ?? 0,
+            _fileSource?.DroppedFrames ?? 0,
+            _mask?.DroppedFrames ?? 0,
+            _lastEventToPixelMs);
 
         _framesInWindow = 0;
         _allocBytesInWindow = 0;
-        _windowStart = clock.Elapsed.TotalSeconds;
+        _windowStart = LoopElapsedSeconds();
         _onMetrics(metrics);
         _lastAllocBytes = GC.GetAllocatedBytesForCurrentThread();
     }
@@ -1453,14 +1498,14 @@ internal sealed class RenderLoop : IDisposable
     /// pass runs at GPU speed instead of the display refresh, and every file frame is rendered once — the source's
     /// offline handshake guarantees the next sample is decoded only after this frame was released.
     /// </summary>
-    private void StepOffline(OfflinePass pass, Stopwatch clock)
+    private void StepOffline(OfflinePass pass)
     {
         // The pass is armed before the source is handed over, so it waits for the handoff instead of failing: a live
         // frame consumed in that window would shorten the render by exactly one frame.
         IVideoSource? source = _fileSource;
         for (int spin = 0; source is null && spin < OfflineFrameSpins && !_stopSignal.IsSet; spin++)
         {
-            Thread.Sleep(1);
+            _pacer.SleepMilliseconds(1);
             source = _fileSource;
         }
 
@@ -1486,7 +1531,7 @@ internal sealed class RenderLoop : IDisposable
                 return;
             }
 
-            Thread.Sleep(1); // the decoder is one frame behind by design
+            _pacer.SleepMilliseconds(1); // the decoder is one frame behind by design
             acquired = source.TryAcquireLatestFrame(out offlineFrame);
         }
 
@@ -1505,6 +1550,7 @@ internal sealed class RenderLoop : IDisposable
         }
 
         long frameNumber = pass.FrameIndex;
+        _lastRenderedFrameNumber = frameNumber;
 
         // Fixed timestep (spec §10.3): the pass sleeps only the remainder of the frame's slot. Writing ahead of the
         // timeline makes the sink writer drop samples (measured: 172 of 240 kept when unpaced, 239 of 239 paced), so the
@@ -1521,7 +1567,7 @@ internal sealed class RenderLoop : IDisposable
 
             // Spec §10.3: infer and apply THIS frame's mask before the scene runs, so the offline result is
             // frame-exact instead of a race with the inference worker.
-            AwaitMaskFrame(frameNumber, clock);
+            AwaitMaskFrame(frameNumber);
             RenderScene(ctx, render, forceFullRes: true);
 
             RecordFrameIfArmed(_frameTexture, frameNumber);
@@ -1536,20 +1582,18 @@ internal sealed class RenderLoop : IDisposable
 
         double remainingMs = (due - pass.ElapsedSeconds) * 1000;
         if (remainingMs >= 1)
-            Thread.Sleep((int)remainingMs);
+            _pacer.SleepMilliseconds((int)remainingMs);
     }
 
     /// <summary>State of one headless render pass: fixed timestep, frame-exact, never presented.</summary>
-    private sealed class OfflinePass
+    private sealed class OfflinePass(double fps, TimeProvider time)
     {
-        public OfflinePass(double fps) => Fps = fps;
+        private readonly long _startTimestamp = time.GetTimestamp();
 
         /// <summary>[Query] Seconds since the pass was armed; the pass owns the timeline the encoder is stamped with.</summary>
-        public double ElapsedSeconds => Clock.Elapsed.TotalSeconds;
+        public double ElapsedSeconds => time.GetElapsedTime(_startTimestamp).TotalSeconds;
 
-        public double Fps { get; }
-
-        public Stopwatch Clock { get; } = Stopwatch.StartNew();
+        public double Fps { get; } = fps;
 
         public long FrameIndex { get; private set; }
 

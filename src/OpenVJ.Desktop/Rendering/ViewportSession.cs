@@ -24,6 +24,7 @@ internal sealed class ViewportSession : IDisposable
     private const int RenderProgressIntervalMilliseconds = 250;
 
     private readonly IPlatformRig _rig;
+    private readonly TimeProvider _time;
     private readonly IRenderHost _host;
     private readonly IEngineRenderBackend _backend;
     private readonly ICaptureRig _capture;
@@ -53,7 +54,7 @@ internal sealed class ViewportSession : IDisposable
     private string _lastRecordingSummary = string.Empty;
     private bool _disposed;
 
-    public ViewportSession(IPlatformRig rig, Action<FrameMetrics> onMetrics)
+    public ViewportSession(IPlatformRig rig, Action<FrameMetrics> onMetrics, TimeProvider? timeProvider = null)
     {
         ArgumentNullException.ThrowIfNull(rig);
         ArgumentNullException.ThrowIfNull(onMetrics);
@@ -61,6 +62,8 @@ internal sealed class ViewportSession : IDisposable
         // The composition root owns the swapchain/backend/capture rig over one GPU universe (spec §1); the session
         // only drives them and disposes the rig last.
         _rig = rig;
+        _time = timeProvider ?? TimeProvider.System;
+        Commands = new CommandQueue(_time);
         _host = rig.Host;
         _backend = rig.Backend;
         _capture = rig.Capture;
@@ -97,7 +100,8 @@ internal sealed class ViewportSession : IDisposable
         _loop = new RenderLoop(_host, _backend, onMetrics, _capture.Source, _mask,
             _scene, Commands, _analyzer, _midi?.Input, _midiInput, _controlRouter,
             kind => MidiShellAction?.Invoke(kind),
-            _rig.CreateMonitorOutput);
+            _rig.CreateMonitorOutput,
+            _time);
 
         // Measurement harness (spec §17.1.4): OPENVJ_STRESS=1 arms the DoD chain for automated runs,
         // exactly like OPENVJ_METRICS_STDOUT does for the metrics echo. F9 stays the interactive toggle.
@@ -129,12 +133,12 @@ internal sealed class ViewportSession : IDisposable
 
                     // Per-second counters locate a dead encoder: a crash before the first write is a Start
                     // problem, a flat FramesWritten is a rejected input type, a late crash is a lifetime bug.
-                    Stopwatch clock = Stopwatch.StartNew();
+                    long recordLogStart = _time.GetTimestamp();
                     for (int second = 1; second <= recordSeconds; second++)
                     {
                         await Task.Delay(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
                         IVideoEncoder? active = _encoder;
-                        Console.WriteLine($"[record] t={clock.Elapsed.TotalSeconds:F1}s pulled={_loop.RecordedFrames}"
+                        Console.WriteLine($"[record] t={_time.GetElapsedTime(recordLogStart).TotalSeconds:F1}s pulled={_loop.RecordedFrames}"
                             + $" written={active?.FramesWritten ?? 0}"
                             + $" audio={active?.AudioSamplesWritten ?? 0}"
                             + $" failed={active?.WriteFailures ?? 0}"
@@ -220,7 +224,7 @@ internal sealed class ViewportSession : IDisposable
     /// [Command] Producer end of the control queue: the UI thread and, later, the MIDI callback post here, and the
     /// render loop drains at the frame boundary (spec §2.3.5).
     /// </summary>
-    public CommandQueue Commands { get; } = new();
+    public CommandQueue Commands { get; }
 
     /// <summary>[Query] Declarations the session registered; the palette lists exactly what the engine can run.</summary>
     public IReadOnlyList<IEffect> Effects => _registry.All;
@@ -346,9 +350,9 @@ internal sealed class ViewportSession : IDisposable
         bool hasPending = false;
         long offlineFrame = 0;
 
-        // Timestamps come from the wall clock, not the declared 60 fps: the loop runs faster than the encoder's
+        // Timestamps come from the monotonic clock, not the declared 60 fps: the loop runs faster than the encoder's
         // nominal rate, and stamping per presented frame would stretch a 5 s take into a longer movie.
-        Stopwatch recordClock = Stopwatch.StartNew();
+        long recordStartTimestamp = _time.GetTimestamp();
         _loop.StartRecording((frameTexture, frame) =>
         {
             // The stop path takes the same gate, so a surface is never freed under a draw in flight.
@@ -369,7 +373,7 @@ internal sealed class ViewportSession : IDisposable
                 // the wall clock, so a render is reproducible and exactly as long as the source.
                 long timestampHns = offlineTimestamps
                     ? frame * 10_000_000 / fps
-                    : (long)(recordClock.Elapsed.TotalSeconds * 10_000_000);
+                    : (long)(_time.GetElapsedTime(recordStartTimestamp).TotalSeconds * 10_000_000);
 
                 _encoder?.Encode(frameTexture, timestampHns);
 
@@ -500,14 +504,14 @@ internal sealed class ViewportSession : IDisposable
     public void ResizeOutputWindow(int width, int height) => _loop.ResizeOutputWindow(width, height);
 
     /// <summary>[Query] Where a recording lands when the shell does not name a file: the user's Videos folder.</summary>
-    private static string DefaultRecordingPath()
+    private string DefaultRecordingPath()
     {
         string folder = Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
         if (folder.Length == 0)
             folder = Path.GetTempPath();
 
         return Path.Combine(folder,
-            "OpenVJ-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + ".mp4");
+            "OpenVJ-" + _time.GetLocalNow().ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + ".mp4");
     }
 
     /// <summary>
@@ -612,7 +616,7 @@ internal sealed class ViewportSession : IDisposable
 
         try
         {
-            Stopwatch watch = Stopwatch.StartNew();
+            long renderStartTimestamp = _time.GetTimestamp();
             while (true)
             {
                 (long frame, bool done, string? error) = _loop.OfflineProgress;
@@ -626,7 +630,7 @@ internal sealed class ViewportSession : IDisposable
                     return (target, frame, written, failed, error ?? rejection);
                 }
 
-                onProgress?.Invoke($"Рендер: {frame} кадров, {watch.Elapsed.TotalSeconds:F0} с, {fresh.Describe()}");
+                onProgress?.Invoke($"Рендер: {frame} кадров, {_time.GetElapsedTime(renderStartTimestamp).TotalSeconds:F0} с, {fresh.Describe()}");
                 await Task.Delay(RenderProgressIntervalMilliseconds).ConfigureAwait(false);
             }
         }
@@ -643,14 +647,14 @@ internal sealed class ViewportSession : IDisposable
     }
 
     /// <summary>[Query] Where a render lands when the shell does not name a file: the source's name in Videos.</summary>
-    private static string DefaultRenderPath(string? source)
+    private string DefaultRenderPath(string? source)
     {
         string folder = Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
         if (folder.Length == 0)
             folder = Path.GetTempPath();
 
         string name = source is null ? "OpenVJ-render" : Path.GetFileNameWithoutExtension(source) + "-render";
-        return Path.Combine(folder, name + "-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + ".mp4");
+        return Path.Combine(folder, name + "-" + _time.GetLocalNow().ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + ".mp4");
     }
 
     /// <summary>[Command] Stops the decoder and cancels any in-flight open; the camera (or generator) takes the viewport back.</summary>

@@ -38,4 +38,4 @@ public enum CommandKind
 /// </para>
 /// </summary>
 public readonly record struct FrameCommand(
-    CommandKind Kind, int Slot, int ParamIndex, float Value, float Value2);
+    CommandKind Kind, int Slot, int ParamIndex, float Value, float Value2, long EnqueuedTimestamp = 0);
