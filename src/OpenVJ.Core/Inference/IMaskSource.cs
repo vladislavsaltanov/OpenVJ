@@ -35,6 +35,20 @@ public interface IMaskSource : IAsyncDisposable
     /// </summary>
     bool TrySubmit(ReadOnlySpan<byte> rgb, int size, long frameIndex, double timestampSeconds);
 
+    /// <summary>
+    /// [Command] Offers the newest letterboxed RGB frame together with the source dimensions so post-processing
+    /// strips padding bars cleanly before upload. Defaults to <see cref="TrySubmit(ReadOnlySpan{byte}, int, long, double)"/>.
+    /// </summary>
+    bool TrySubmit(ReadOnlySpan<byte> rgb, int size, long frameIndex, double timestampSeconds,
+        int sourceWidth, int sourceHeight)
+        => TrySubmit(rgb, size, frameIndex, timestampSeconds);
+
+    /// <summary>
+    /// [Command] Signals the worker to clear temporal state (e.g. RVM <c>r1..r4</c>) before the next frame on source,
+    /// resolution, or offline-pass transitions. Must remain non-blocking for callers.
+    /// </summary>
+    void ResetState() { }
+
     /// <summary>[Query] Newest published mask, or false when the worker has published nothing since the last take.</summary>
     bool TryAcquireLatestMask(out PersonMask mask);
 

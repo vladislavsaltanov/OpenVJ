@@ -1,3 +1,5 @@
+using OpenVJ.Core.Inference;
+
 namespace OpenVJ.Inference;
 
 /// <summary>
@@ -43,15 +45,55 @@ public static class MaskTransforms
             throw new ArgumentException($"The R8 target needs {logits.Length} bytes.", nameof(r8));
 
         for (int i = 0; i < logits.Length; i++)
-        {
-            // Both clamps are inverted comparisons on purpose: NaN (a broken model output) lands on 0 instead of
-            // slipping through a 0..1 range check and truncating to an arbitrary byte.
-            float value = logits[i];
-            value = value > 1f ? 1f : value;
-            value = value >= 0f ? value : 0f;
+            r8[i] = QuantizeAlpha(logits[i]);
+    }
 
-            r8[i] = (byte)MathF.Round(value * 255f, MidpointRounding.AwayFromZero);
+    /// <summary>
+    /// [Command] Extracts the active letterbox region from a square <paramref name="boxSize"/> alpha tensor into
+    /// tightly packed <c>rect.ContentWidth x rect.ContentHeight</c> R8 coverage with zero padding bleed.
+    /// </summary>
+    public static void ExtractContentMask(
+        ReadOnlySpan<float> alphaBox,
+        int boxSize,
+        in MaskContentRect rect,
+        Span<byte> r8)
+    {
+        int boxPixels = CheckedPixels(boxSize);
+        if (alphaBox.Length < boxPixels)
+            throw new ArgumentException($"A {boxSize}x{boxSize} alpha buffer needs {boxPixels} floats.", nameof(alphaBox));
+        if (rect.PadX < 0 || rect.PadY < 0
+            || rect.ContentWidth <= 0 || rect.ContentHeight <= 0
+            || rect.PadX + rect.ContentWidth > boxSize
+            || rect.PadY + rect.ContentHeight > boxSize)
+        {
+            throw new ArgumentOutOfRangeException(nameof(rect), rect, "Content rect exceeds letterbox bounds.");
         }
+
+        int outPixels = rect.PixelCount;
+        if (r8.Length < outPixels)
+            throw new ArgumentException($"The cropped R8 target needs {outPixels} bytes.", nameof(r8));
+
+        if (rect.PadX == 0 && rect.PadY == 0 && rect.ContentWidth == boxSize && rect.ContentHeight == boxSize)
+        {
+            ToMaskBytes(alphaBox[..boxPixels], r8);
+            return;
+        }
+
+        int dst = 0;
+        for (int y = 0; y < rect.ContentHeight; y++)
+        {
+            int srcRow = (rect.PadY + y) * boxSize + rect.PadX;
+            for (int x = 0; x < rect.ContentWidth; x++)
+                r8[dst++] = QuantizeAlpha(alphaBox[srcRow + x]);
+        }
+    }
+
+    private static byte QuantizeAlpha(float value)
+    {
+        // Both clamps are inverted comparisons on purpose: NaN lands on 0 instead of leaking through to 255.
+        value = value > 1f ? 1f : value;
+        value = value >= 0f ? value : 0f;
+        return (byte)MathF.Round(value * 255f, MidpointRounding.AwayFromZero);
     }
 
     private static int CheckedPixels(int size)

@@ -1,3 +1,4 @@
+using OpenVJ.Core.Inference;
 using OpenVJ.Inference;
 using Xunit;
 
@@ -47,5 +48,33 @@ public sealed class MaskTransformsTests
         MaskTransforms.ToMaskBytes(logits, r8);
 
         Assert.Equal(new byte[] { 0, 0, 128, 255, 255, 0 }, r8);
+    }
+
+    [Fact]
+    public void ExtractContentMask_StripsLetterboxPaddingAndClampsNanInsideContent()
+    {
+        const int boxSize = 8;
+        MaskContentRect rect = MaskLetterbox.ComputeContentRect(16, 8, boxSize); // 8x4 centered at PadY=2
+        Assert.Equal(new MaskContentRect(0, 2, 8, 4), rect);
+
+        // Fill padding rows with poison values (1.0f and NaN) and active content with exact gradient.
+        float[] box = new float[boxSize * boxSize];
+        Array.Fill(box, 1.0f);
+        for (int y = 0; y < rect.ContentHeight; y++)
+        {
+            for (int x = 0; x < rect.ContentWidth; x++)
+            {
+                int idx = (rect.PadY + y) * boxSize + (rect.PadX + x);
+                box[idx] = (y == 0 && x == 0) ? float.NaN : 0.5f;
+            }
+        }
+
+        byte[] r8 = new byte[rect.PixelCount];
+        MaskTransforms.ExtractContentMask(box, boxSize, rect, r8);
+
+        Assert.Equal(32, r8.Length);
+        Assert.Equal(0, r8[0]); // NaN folds to 0
+        for (int i = 1; i < r8.Length; i++)
+            Assert.Equal(128, r8[i]);
     }
 }
