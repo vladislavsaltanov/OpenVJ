@@ -85,9 +85,11 @@ public sealed class NodeCanvasViewModel : ObservableObject
         get => _params;
         private set
         {
+            NodeParamsViewModel? previous = _params;
             if (!SetProperty(ref _params, value))
                 return;
 
+            previous?.Dispose();
             if (value is not null && ControlPortLevels is not null)
                 value.UpdatePortLevels(ControlPortLevels);
             OnPropertyChanged(nameof(IsParamsOpen));
@@ -134,6 +136,21 @@ public sealed class NodeCanvasViewModel : ObservableObject
 
     /// <summary>Wired by the shell to pick and open a video file, returning its <c>src.file:&lt;path&gt;</c> id.</summary>
     public Func<Task<string?>>? PickVideoSourceRequested { get; set; }
+
+    /// <summary>Wired by the shell to pick an image/video file for <c>gen.image</c> or <c>gen.video_loop</c>.</summary>
+    public Func<string, Task<string?>>? PickAssetFileRequested { get; set; }
+
+    /// <summary>Wired by the shell to supply the active edit deck tag ("A" or "B") for video-loop status keys.</summary>
+    public Func<string>? GetEditDeckTag { get; set; }
+
+    /// <summary>Wired by the shell to read the current asset load state from <c>AssetSession</c>.</summary>
+    public Func<string, Rendering.AssetStatus?>? QueryAssetStatus { get; set; }
+
+    /// <summary>Wired by the shell to subscribe an inspector sheet to <c>AssetSession.StatusChanged</c>.</summary>
+    public Action<Action<string, Rendering.AssetStatus>>? SubscribeAssetStatus { get; set; }
+
+    /// <summary>Wired by the shell to detach an inspector sheet from <c>AssetSession.StatusChanged</c>.</summary>
+    public Action<Action<string, Rendering.AssetStatus>>? UnsubscribeAssetStatus { get; set; }
 
     /// <summary>Wired by the shell to label the Output node's monitor choices with the live display list.</summary>
     public Func<IReadOnlyList<string>>? MonitorLabelsProvider { get; set; }
@@ -349,7 +366,13 @@ public sealed class NodeCanvasViewModel : ObservableObject
             UpdateControlEdge,
             DeleteControlEdge,
             sources,
-            monitorLabels: MonitorLabelsProvider?.Invoke());
+            monitorLabels: MonitorLabelsProvider?.Invoke(),
+            pickAsset: PickAssetFileRequested,
+            setNodeAsset: path => SetNodeAsset(node.InstanceId, path),
+            deckTag: GetEditDeckTag?.Invoke() ?? "A",
+            queryAssetStatus: QueryAssetStatus,
+            subscribeAssetStatus: SubscribeAssetStatus,
+            unsubscribeAssetStatus: UnsubscribeAssetStatus);
     }
 
     /// <summary>[Command] Opens the parameter popover for one control cable.</summary>
@@ -493,6 +516,78 @@ public sealed class NodeCanvasViewModel : ObservableObject
         SceneGraph updated = SceneGraph.Create(copy, pinnedBase.Edges, pinnedBase.ControlEdges);
         Load(updated);
         SceneChanged?.Invoke(updated);
+        return true;
+    }
+
+    /// <summary>
+    /// [Command] Binds or clears a node's <c>path</c> asset in <see cref="SceneNode.Assets"/> while preserving all
+    /// parameters, video cables and <see cref="ControlEdge"/> modulation routes, and keeps its inspector open.
+    /// </summary>
+    public bool SetNodeAsset(string instanceId, string? path)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(instanceId);
+
+        SceneGraph pinnedBase = PinMissingPositions(_graph);
+        SceneNode[] copy = new SceneNode[pinnedBase.Nodes.Count];
+        bool changed = false;
+        for (int i = 0; i < copy.Length; i++)
+        {
+            SceneNode node = pinnedBase.Nodes[i];
+            if (!string.Equals(node.InstanceId, instanceId, StringComparison.Ordinal))
+            {
+                copy[i] = node;
+                continue;
+            }
+
+            IReadOnlyDictionary<string, string>? nextAssets;
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                if (node.Assets is null || node.Assets.Count == 0 || !node.Assets.ContainsKey(AssetPathKey.PathParamId))
+                {
+                    copy[i] = node;
+                    continue;
+                }
+
+                Dictionary<string, string> trimmed = new(node.Assets, StringComparer.Ordinal);
+                trimmed.Remove(AssetPathKey.PathParamId);
+                nextAssets = trimmed.Count == 0 ? SceneNode.EmptyAssets : trimmed;
+            }
+            else
+            {
+                string trimmedPath = path.Trim();
+                if (string.Equals(node.AssetOf(AssetPathKey.PathParamId), trimmedPath, StringComparison.Ordinal))
+                {
+                    copy[i] = node;
+                    continue;
+                }
+
+                Dictionary<string, string> next = node.Assets is null
+                    ? new Dictionary<string, string>(1, StringComparer.Ordinal)
+                    : new Dictionary<string, string>(node.Assets, StringComparer.Ordinal);
+                next[AssetPathKey.PathParamId] = trimmedPath;
+                nextAssets = next;
+            }
+
+            copy[i] = node with { Assets = nextAssets };
+            changed = true;
+        }
+
+        if (!changed)
+            return false;
+
+        bool wasOpenForTarget = Params is { Node: { } inspected }
+            && string.Equals(inspected.InstanceId, instanceId, StringComparison.Ordinal);
+
+        SceneGraph updated = SceneGraph.Create(copy, pinnedBase.Edges, pinnedBase.ControlEdges);
+        Load(updated);
+        SceneChanged?.Invoke(updated);
+
+        if (wasOpenForTarget && FindNodeView(instanceId) is { } reopened)
+        {
+            Select(reopened);
+            OpenParams(reopened);
+        }
+
         return true;
     }
 

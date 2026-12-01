@@ -25,9 +25,9 @@ public sealed class NodeQuickSearchViewModelTests
             && e.Id == ControlNodeCatalog.CombineId
             && e.ControlGroup == ControlMenuGroup.Featured);
 
-        // Hidden asset stubs and core.merge must not duplicate into the Effects submenu.
-        Assert.DoesNotContain(entries, e => e.Kind == NodePaletteKind.Effect && e.Id == "gen.image");
-        Assert.DoesNotContain(entries, e => e.Kind == NodePaletteKind.Effect && e.Id == "gen.video_loop");
+        // Media asset generators are visible in Track 3; core.merge stays outside Effects submenu.
+        Assert.Contains(entries, e => e.Kind == NodePaletteKind.Effect && e.Id == "gen.image");
+        Assert.Contains(entries, e => e.Kind == NodePaletteKind.Effect && e.Id == "gen.video_loop");
         Assert.DoesNotContain(entries, e => e.Kind == NodePaletteKind.Effect && e.Id == "core.merge");
 
         // Legacy 4 math ops sit in MathLegacy so the main Math menu stays uncluttered.

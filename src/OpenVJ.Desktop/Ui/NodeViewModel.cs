@@ -69,6 +69,7 @@ public sealed class NodeViewModel : ObservableObject
         EffectId = node.EffectId;
         Kind = node.Kind;
         Params = node.Params;
+        Assets = node.Assets;
         Title = title;
         HasParams = hasParams;
         _enabled = node.Enabled;
@@ -92,6 +93,20 @@ public sealed class NodeViewModel : ObservableObject
 
     /// <summary>Node parameter overrides as the scene declared them, updated in place on UI edits.</summary>
     public IReadOnlyDictionary<string, ParamValue> Params { get; private set; }
+
+    /// <summary>Asset path bindings (e.g., <c>"path"</c>) for media generators, or null when unbound.</summary>
+    public IReadOnlyDictionary<string, string>? Assets { get; private set; }
+
+    /// <summary>[Query] Non-empty bound asset path for <paramref name="paramId"/>, or null when unset.</summary>
+    public string? AssetOf(string paramId)
+    {
+        if (Assets is null || !Assets.TryGetValue(paramId, out string? value) || string.IsNullOrWhiteSpace(value))
+            return null;
+        return value;
+    }
+
+    /// <summary>[Command] Updates cached asset bindings in place.</summary>
+    public void UpdateAssets(IReadOnlyDictionary<string, string>? assets) => Assets = assets;
 
     /// <summary>[Command] Replaces the cached parameter overrides when the UI edits a slider, toggle, enum, or vector.</summary>
     internal void UpdateParams(IReadOnlyDictionary<string, ParamValue> parameters)

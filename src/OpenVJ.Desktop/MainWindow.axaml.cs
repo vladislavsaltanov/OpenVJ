@@ -241,6 +241,21 @@ public sealed partial class MainWindow : Window
             return removed;
         };
         _shell.Nodes.PickVideoSourceRequested = PickVideoSourceAsync;
+        _shell.Nodes.PickAssetFileRequested = PickAssetFileAsync;
+        _shell.Nodes.GetEditDeckTag = () => _session?.EditDeck == OpenVJ.Control.Banks.Deck.B ? "B" : "A";
+        _shell.Nodes.QueryAssetStatus = key => _session is not null && _session.Assets.TryGetStatus(key, out AssetStatus status)
+            ? status
+            : null;
+        _shell.Nodes.SubscribeAssetStatus = handler =>
+        {
+            if (_session is { } session)
+                session.Assets.StatusChanged += handler;
+        };
+        _shell.Nodes.UnsubscribeAssetStatus = handler =>
+        {
+            if (_session is { } session)
+                session.Assets.StatusChanged -= handler;
+        };
         _session.ControlRouter.LearnCompleted += (target, binding) => Dispatcher.UIThread.Post(() =>
         {
             _shell.Nodes.NotifyLearnState(null);
@@ -274,6 +289,11 @@ public sealed partial class MainWindow : Window
     private static readonly FilePickerFileType VideoFileType = new("Video Files")
     {
         Patterns = ["*.mp4", "*.mov", "*.mkv", "*.avi", "*.wmv"],
+    };
+
+    private static readonly FilePickerFileType ImageFileType = new("Image Files")
+    {
+        Patterns = ["*.png", "*.jpg", "*.jpeg", "*.webp"],
     };
 
     private static readonly FilePickerFileType MidiMapFileType = new("OpenVJ MIDI Map (OpenVJ.map/1)")
@@ -323,6 +343,19 @@ public sealed partial class MainWindow : Window
             _shell.Status.Hint = $"Не удалось открыть видео: {exception.Message}";
             return null;
         }
+    }
+
+    private async Task<string?> PickAssetFileAsync(string effectId)
+    {
+        bool isImage = string.Equals(effectId, OpenVJ.Core.Scene.AssetPathKey.ImageEffectId, StringComparison.Ordinal);
+        IReadOnlyList<IStorageFile> files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+        {
+            Title = isImage ? "Выбрать изображение" : "Выбрать видео для цикла",
+            AllowMultiple = false,
+            FileTypeFilter = [isImage ? ImageFileType : VideoFileType],
+        }).ConfigureAwait(true);
+
+        return files.Count == 0 ? null : files[0].Path.LocalPath;
     }
 
     private async Task OpenVideoFileAsync()

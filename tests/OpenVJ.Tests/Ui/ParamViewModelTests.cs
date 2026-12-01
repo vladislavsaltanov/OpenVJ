@@ -92,12 +92,15 @@ public sealed class ParamViewModelTests
     }
 
     [Fact]
-    public void EnumParam_WithoutANamedContract_FallsBackToOrdinalLabels()
+    public void EnumParam_FitUsesNamedModesAndGenericEnumsFallBackToOrdinalLabels()
     {
-        IReadOnlyList<string> options = ParamViewModel.EnumOptions(
+        IReadOnlyList<string> fitOptions = ParamViewModel.EnumOptions(
             new EffectParam("fit", ParamType.Enum, "Fit", 0, 0f, 2f, 1f));
+        IReadOnlyList<string> genericOptions = ParamViewModel.EnumOptions(
+            new EffectParam("palette", ParamType.Enum, "Palette", 0, 0f, 2f, 1f));
 
-        Assert.Equal(new[] { "1", "2", "3" }, options);
+        Assert.Equal(new[] { "Cover", "Contain", "Stretch" }, fitOptions);
+        Assert.Equal(new[] { "1", "2", "3" }, genericOptions);
     }
 
     [Fact]

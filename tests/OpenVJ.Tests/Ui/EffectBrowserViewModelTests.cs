@@ -36,14 +36,14 @@ public sealed class EffectBrowserViewModelTests
     }
 
     [Fact]
-    public void Load_HidesNonFunctionalAssetGeneratorsFromEveryPaletteFilter()
+    public void Load_IncludesAllCatalogEffectsIncludingImageAndVideoLoop()
     {
         EffectBrowserViewModel browser = Loaded();
 
-        Assert.Equal(39, browser.All.Count);
-        Assert.Equal(39, browser.Visible.Count);
-        Assert.DoesNotContain(browser.All, item => item.Id == "gen.image");
-        Assert.DoesNotContain(browser.All, item => item.Id == "gen.video_loop");
+        Assert.Equal(41, browser.All.Count);
+        Assert.Equal(41, browser.Visible.Count);
+        Assert.Contains(browser.All, item => item.Id == "gen.image");
+        Assert.Contains(browser.All, item => item.Id == "gen.video_loop");
         foreach (string track2Id in new[]
                  {
                      "gen.solid", "gen.checker", "gen.grid",
@@ -54,15 +54,16 @@ public sealed class EffectBrowserViewModelTests
         }
 
         browser.SearchText = "Image";
-        Assert.Empty(browser.Visible);
+        Assert.Contains(browser.Visible, item => item.Id == "gen.image");
         browser.SearchText = "Video";
-        Assert.Empty(browser.Visible);
+        Assert.Contains(browser.Visible, item => item.Id == "gen.video_loop");
         browser.SearchText = string.Empty;
         EffectCategoryChipViewModel generators =
             browser.Categories.Single(chip => chip.Category == EffectCategory.Generator);
         generators.SelectCommand.Execute(null);
 
-        Assert.DoesNotContain(browser.Visible, item => item.Id is "gen.image" or "gen.video_loop");
+        Assert.Contains(browser.Visible, item => item.Id == "gen.image");
+        Assert.Contains(browser.Visible, item => item.Id == "gen.video_loop");
     }
 
     [Fact]

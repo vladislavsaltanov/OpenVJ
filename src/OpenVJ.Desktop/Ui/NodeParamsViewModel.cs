@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Windows.Input;
+using Avalonia.Threading;
 using MediaBrush = Avalonia.Media.IBrush;
 using MediaColor = Avalonia.Media.Color;
 using MediaSolidColorBrush = Avalonia.Media.SolidColorBrush;
@@ -9,21 +10,30 @@ using OpenVJ.Control.Commands;
 using OpenVJ.Core.Midi;
 using OpenVJ.Core.Modulation;
 using OpenVJ.Core.Scene;
+using OpenVJ.Desktop.Rendering;
 using OpenVJ.Plugin.Contract;
 
 namespace OpenVJ.Desktop.Ui;
 
 /// <summary>
 /// Inspector popover for one node (video effect, merge, media source, or modular control node) or one
-/// selected <see cref="ControlEdge"/> cable: edits parameters, incoming signal routes, and MIDI Learn.
+/// selected <see cref="ControlEdge"/> cable: edits parameters, asset bindings, incoming signal routes, and MIDI Learn.
 /// </summary>
-public sealed class NodeParamsViewModel : ObservableObject
+public sealed class NodeParamsViewModel : ObservableObject, IDisposable
 {
     private readonly Action<ControlTarget>? _beginLearn;
     private readonly Action? _cancelLearn;
     private readonly Func<ControlTarget, ControlBinding?>? _queryBinding;
     private readonly Func<ControlTarget, bool>? _unbind;
     private readonly ControlTarget _bypassTarget;
+    private readonly Action<Action<string, AssetStatus>>? _unsubscribeAssetStatus;
+    private readonly Action<string, AssetStatus>? _assetStatusHandler;
+    private readonly Action<Action> _dispatchToUi;
+    private readonly string? _assetSourceKey;
+    private string? _assetPath;
+    private string _assetStatusText = string.Empty;
+    private bool _isAssetError;
+    private bool _disposed;
     private IReadOnlyDictionary<string, float>? _portLevels;
     private bool _isBypassLearning;
     private bool _hasBypassBinding;
@@ -40,7 +50,14 @@ public sealed class NodeParamsViewModel : ObservableObject
         Action<ControlEdge>? onControlEdgeChanged = null,
         Action<ControlEdge>? onControlEdgeDeleted = null,
         IReadOnlyDictionary<string, ControlSourceInfo>? sources = null,
-        IReadOnlyList<string>? monitorLabels = null)
+        IReadOnlyList<string>? monitorLabels = null,
+        Func<string, Task<string?>>? pickAsset = null,
+        Action<string?>? setNodeAsset = null,
+        string deckTag = "A",
+        Func<string, AssetStatus?>? queryAssetStatus = null,
+        Action<Action<string, AssetStatus>>? subscribeAssetStatus = null,
+        Action<Action<string, AssetStatus>>? unsubscribeAssetStatus = null,
+        Action<Action>? dispatchToUi = null)
     {
         ArgumentNullException.ThrowIfNull(node);
         _portLevels = null;
@@ -54,6 +71,8 @@ public sealed class NodeParamsViewModel : ObservableObject
         _queryBinding = queryBinding;
         _unbind = unbind;
         _bypassTarget = new ControlTarget(ControlTargetKind.NodeBypass, node.InstanceId);
+        _dispatchToUi = dispatchToUi ?? (action => Dispatcher.UIThread.Post(action));
+        _unsubscribeAssetStatus = unsubscribeAssetStatus;
 
         HasLearn = beginLearn is not null;
         LearnBypassCommand = new RelayCommand(ToggleBypassLearn);
@@ -61,6 +80,42 @@ public sealed class NodeParamsViewModel : ObservableObject
 
         IsSourceNode = node.Kind == NodeKind.Source && changeSource is not null;
         SourceDetailsText = FormatSourceDetails(node.EffectId);
+        HasAssetPicker = HasTextureAssetParam(node, effect);
+        IsImageAsset = string.Equals(node.EffectId, AssetPathKey.ImageEffectId, StringComparison.Ordinal);
+        _assetPath = node.AssetOf(AssetPathKey.PathParamId);
+        if (HasAssetPicker && !string.IsNullOrWhiteSpace(_assetPath))
+        {
+            string canonical = AssetPathKey.Canonicalize(_assetPath);
+            _assetSourceKey = IsImageAsset
+                ? AssetPathKey.ImageSourceKey(canonical)
+                : AssetPathKey.VideoLoopSourceKey(deckTag, node.InstanceId, canonical);
+        }
+
+        PickAssetCommand = new RelayCommand(async () =>
+        {
+            if (pickAsset is null || setNodeAsset is null)
+                return;
+            string? picked = await pickAsset(node.EffectId).ConfigureAwait(true);
+            if (!string.IsNullOrWhiteSpace(picked))
+                setNodeAsset(picked);
+        });
+        ClearAssetCommand = new RelayCommand(() => setNodeAsset?.Invoke(null));
+
+        if (HasAssetPicker)
+        {
+            AssetStatus? current = _assetSourceKey is not null ? queryAssetStatus?.Invoke(_assetSourceKey) : null;
+            ApplyAssetStatus(current);
+            if (_assetSourceKey is not null && subscribeAssetStatus is not null)
+            {
+                _assetStatusHandler = OnRenderAssetStatusChanged;
+                subscribeAssetStatus(_assetStatusHandler);
+            }
+        }
+        else
+        {
+            _assetStatusText = string.Empty;
+        }
+
         CanDeleteNode = deleteNode is not null;
         DeleteNodeCommand = new RelayCommand(() =>
         {
@@ -154,7 +209,7 @@ public sealed class NodeParamsViewModel : ObservableObject
         Params = parameters;
         HasParams = parameters.Count > 0;
         DirectEdges = Array.Empty<ControlEdgeRouteViewModel>();
-        Hint = IsSourceNode || HasParams
+        Hint = IsSourceNode || HasParams || HasAssetPicker
             ? string.Empty
             : (declaredParams is null ? "У этого узла нет параметров" : "Нет редактируемых параметров");
 
@@ -172,6 +227,9 @@ public sealed class NodeParamsViewModel : ObservableObject
         SelectCamera1Command = new RelayCommand(() => { });
         SelectCamera2Command = new RelayCommand(() => { });
         SelectVideoFileCommand = new RelayCommand(() => { });
+        PickAssetCommand = new RelayCommand(() => { });
+        ClearAssetCommand = new RelayCommand(() => { });
+        _dispatchToUi = static action => action();
         DeleteNodeCommand = new RelayCommand(() => { });
         Params = Array.Empty<ParamViewModel>();
         DirectEdges = [new ControlEdgeRouteViewModel(edge, title, onChanged, e =>
@@ -235,6 +293,34 @@ public sealed class NodeParamsViewModel : ObservableObject
     public bool IsSourceNode { get; }
 
     public string SourceDetailsText { get; }
+
+    public bool HasAssetPicker { get; }
+
+    public bool IsImageAsset { get; }
+
+    public bool HasAssetSelected => !string.IsNullOrWhiteSpace(_assetPath);
+
+    public string AssetFileName => string.IsNullOrWhiteSpace(_assetPath) ? "Файл не выбран" : Path.GetFileName(_assetPath);
+
+    public string AssetFileToolTip => string.IsNullOrWhiteSpace(_assetPath) ? "Выберите файл для генератора" : _assetPath;
+
+    public string AssetPickerButtonText => IsImageAsset ? "Выбрать изображение..." : "Выбрать видео...";
+
+    public string AssetStatusText
+    {
+        get => _assetStatusText;
+        private set => SetProperty(ref _assetStatusText, value);
+    }
+
+    public bool IsAssetError
+    {
+        get => _isAssetError;
+        private set => SetProperty(ref _isAssetError, value);
+    }
+
+    public ICommand PickAssetCommand { get; }
+
+    public ICommand ClearAssetCommand { get; }
 
     public bool CanDeleteNode { get; }
 
@@ -313,6 +399,82 @@ public sealed class NodeParamsViewModel : ObservableObject
     {
         if (_unbind?.Invoke(_bypassTarget) == true)
             RefreshLearnState(null);
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+        _disposed = true;
+
+        if (_assetStatusHandler is not null)
+            _unsubscribeAssetStatus?.Invoke(_assetStatusHandler);
+    }
+
+    private void OnRenderAssetStatusChanged(string key, AssetStatus status)
+    {
+        if (_disposed || _assetSourceKey is null || !string.Equals(key, _assetSourceKey, StringComparison.Ordinal))
+            return;
+
+        _dispatchToUi(() =>
+        {
+            if (!_disposed)
+                ApplyAssetStatus(status);
+        });
+    }
+
+    private void ApplyAssetStatus(AssetStatus? status)
+    {
+        if (!HasAssetSelected)
+        {
+            IsAssetError = false;
+            AssetStatusText = "Плейсхолдер";
+            return;
+        }
+
+        if (status is not { } current)
+        {
+            IsAssetError = false;
+            AssetStatusText = "Ожидание загрузки...";
+            return;
+        }
+
+        switch (current.State)
+        {
+            case AssetLoadState.Loading:
+                IsAssetError = false;
+                AssetStatusText = current.Message;
+                break;
+            case AssetLoadState.Ready:
+                IsAssetError = false;
+                AssetStatusText = $"Готово · {current.Message}";
+                break;
+            case AssetLoadState.Error:
+                IsAssetError = true;
+                AssetStatusText = $"Ошибка: {current.Message}";
+                break;
+            default:
+                IsAssetError = false;
+                AssetStatusText = "Плейсхолдер";
+                break;
+        }
+    }
+
+    private static bool HasTextureAssetParam(NodeViewModel node, IEffect? effect)
+    {
+        if (node.Kind != NodeKind.Effect || effect is null)
+            return false;
+
+        for (int i = 0; i < effect.Params.Count; i++)
+        {
+            if (effect.Params[i].Type == ParamType.Texture
+                && string.Equals(effect.Params[i].Id, AssetPathKey.PathParamId, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     internal static string FormatLearnLabel(bool learning, ControlBinding? binding)
@@ -1110,6 +1272,9 @@ public sealed class ParamViewModel : ObservableObject
         ArgumentNullException.ThrowIfNull(declaration);
 
         int count = EnumCount(declaration);
+        if (string.Equals(declaration.Id, "fit", StringComparison.Ordinal) && count == 3)
+            return ["Cover", "Contain", "Stretch"];
+
         string[] options = new string[count];
         bool named = string.Equals(declaration.Id, "blendMode", StringComparison.Ordinal)
             && count == Enum.GetValues<BlendMode>().Length;

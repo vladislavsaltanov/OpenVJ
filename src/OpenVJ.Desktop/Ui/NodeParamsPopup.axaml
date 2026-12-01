@@ -186,6 +186,38 @@
           </Border>
         </StackPanel>
 
+        <!-- Asset file picker & status readout for gen.image / gen.video_loop nodes. -->
+        <StackPanel IsVisible="{Binding HasAssetPicker}" Margin="12,4,12,10" Spacing="6">
+          <TextBlock Text="ФАЙЛ АССЕТА"
+                     Foreground="#6E6E6E"
+                     FontSize="10" />
+          <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+            <TextBlock Text="{Binding AssetFileName}"
+                       ToolTip.Tip="{Binding AssetFileToolTip}"
+                       Foreground="#D8D8D8"
+                       FontSize="11.5"
+                       VerticalAlignment="Center"
+                       TextTrimming="CharacterEllipsis" />
+            <Button Grid.Column="1"
+                    Classes="close"
+                    Content="&#x2715;"
+                    FontSize="10"
+                    IsVisible="{Binding HasAssetSelected}"
+                    Command="{Binding ClearAssetCommand}"
+                    ToolTip.Tip="Сбросить файл (вернуться к плейсхолдеру)" />
+          </Grid>
+          <Border Classes="lfo" HorizontalAlignment="Stretch">
+            <Button Content="{Binding AssetPickerButtonText}"
+                    HorizontalAlignment="Stretch"
+                    HorizontalContentAlignment="Center"
+                    Command="{Binding PickAssetCommand}" />
+          </Border>
+          <TextBlock Text="{Binding AssetStatusText}"
+                     Foreground="#90B0AC"
+                     FontSize="10.5"
+                     TextWrapping="Wrap" />
+        </StackPanel>
+
         <!-- Dynamic operation stack for ctrl.combine ("Комбайн сигналов"). -->
         <StackPanel IsVisible="{Binding IsCombineNode}" Margin="12,4,12,8">
           <StackPanel DataContext="{Binding CombineRack}"
