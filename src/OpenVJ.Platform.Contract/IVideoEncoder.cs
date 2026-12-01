@@ -51,6 +51,13 @@ public interface IVideoEncoder : IDisposable
     /// </summary>
     void EncodeAudio(ReadOnlySpan<byte> pcm, long timestampHns);
 
-    /// <summary>Finalizes the MP4 and releases the take's resources; the counters stay readable.</summary>
+    /// <summary>Finalizes the MP4 and releases encoder-side resources; the counters stay readable.</summary>
     void Stop();
+
+    /// <summary>
+    /// Returns a one-shot cleanup action that disposes render-thread GPU resources (the drawable Skia target,
+    /// encoder surface and shared 11on12 mutex views), or null if already taken/empty. Must run on the render
+    /// thread (or after the render loop has stopped).
+    /// </summary>
+    Action? TakeRenderCleanup();
 }

@@ -73,6 +73,74 @@ public sealed class HardwareEncodeIntegrationTests
         Assert.InRange(probe.AudioSeconds, 4d - 1d / Fps, 4d + 1d / Fps);
     }
 
+    [Fact]
+    public void HardwareEncoder_SlotExhaustionAndAbort_ProduceZeroMutexErrors()
+    {
+        if (!Enabled())
+            return;
+
+        string path = Path.Combine(Path.GetTempPath(), "openvj-hw-encode-mutex-test.mp4");
+        if (File.Exists(path))
+            File.Delete(path);
+
+        using IDXGIFactory1 factory = DXGI.CreateDXGIFactory1<IDXGIFactory1>();
+        factory.EnumAdapters1(0, out IDXGIAdapter1 adapter);
+        using IDXGIAdapter1 adapterHandle = adapter;
+        using ID3D12Device device12 = Vortice.Direct3D12.D3D12.D3D12CreateDevice<ID3D12Device>(
+            adapter, FeatureLevel.Level_11_0);
+        using ID3D12CommandQueue queue = device12.CreateCommandQueue(
+            new Vortice.Direct3D12.CommandQueueDescription(Vortice.Direct3D12.CommandListType.Direct));
+
+        FeatureLevel[] levels = [FeatureLevel.Level_11_0];
+        IUnknown[] queues = [queue];
+        Result created = Vortice.Direct3D11on12.Apis.D3D11On12CreateDevice(
+            device12, DeviceCreationFlags.BgraSupport, levels, queues, 0,
+            out ID3D11Device device11, out ID3D11DeviceContext context11, out _);
+        Assert.True(created.Success, $"11on12 device: {created}");
+
+        using ID3D11Device sourceDevice = device11;
+        using ID3D11DeviceContext sourceContext = context11;
+        using ID3D11Texture2D source = sourceDevice.CreateTexture2D(new Texture2DDescription(
+            Format.B8G8R8A8_UNorm, Width, Height, 1, 1, BindFlags.RenderTarget,
+            ResourceUsage.Default, CpuAccessFlags.None, 1, 0, ResourceOptionFlags.None));
+
+        H264HardwareEncoder? encoder = H264HardwareEncoder.TryCreate(
+            adapter.NativePointer, device11.NativePointer, path, Width, Height, Fps, 12_000_000, null, out string? reason);
+        Assert.True(encoder is not null, $"hardware encoder unavailable: {reason}");
+
+        try
+        {
+            List<int> acquired = [];
+            for (int i = 0; i < 8; i++)
+            {
+                Assert.True(encoder!.TryAcquireTarget(out int slot, out ID3D11Texture2D target));
+                sourceContext.CopyResource(target, source);
+                acquired.Add(slot);
+            }
+
+            // 9th acquire while all 8 slots are held must return false cleanly without touching ReleaseSync.
+            Assert.False(encoder!.TryAcquireTarget(out _, out _));
+
+            // Abort first 4, double-abort one (must be a no-op), submit the remaining 4, and submit an unowned slot.
+            for (int i = 0; i < 4; i++)
+                encoder.AbortTarget(acquired[i]);
+            encoder.AbortTarget(acquired[0]);
+            encoder.Submit(acquired[0], 0); // unowned slot: must not throw DXGI_ERROR_INVALID_CALL
+
+            for (int i = 4; i < 8; i++)
+                encoder.Submit(acquired[i], (i - 4) * 333_333L);
+
+            encoder.Stop();
+            Assert.Null(encoder.FirstFailure);
+            Assert.Null(encoder.FinalizeFailure);
+            Assert.Equal(0, encoder.WriteFailures);
+        }
+        finally
+        {
+            encoder!.Dispose();
+        }
+    }
+
     private static bool Enabled()
         => OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("OPENVJ_HW_ENCODE_TEST") == "1";
 

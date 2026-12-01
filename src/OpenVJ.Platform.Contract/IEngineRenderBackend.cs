@@ -15,6 +15,8 @@ public interface IEngineRenderBackend : IRenderBackend
 
     void Submit();
 
+    void FlushSynchronous();
+
     void PurgeUnlockedResources();
 
     void InvalidateBackBuffers();

@@ -72,6 +72,7 @@ internal sealed class RenderLoop : IDisposable
     private IMonitorOutput? _outputWindow;
     private readonly Func<nint, int, int, IMonitorOutput>? _createMonitorOutput;
     private readonly ConcurrentQueue<OutputCommand> _outputCommands = new();
+    private readonly ConcurrentQueue<(Action Cleanup, TaskCompletionSource Done)> _gpuCleanups = new();
     private readonly object _shutdownDrainGate = new();
     private long _pendingOutputResize = NoPendingResize;
     private bool _loopExited;
@@ -207,11 +208,45 @@ internal sealed class RenderLoop : IDisposable
         _recording = true;
     }
 
-    /// <summary>[Command] UI thread: disarms the recorder; the last sink call already completed on the render thread.</summary>
+    /// <summary>[Command] UI thread: disarms the recorder immediately; call <see cref="DisarmRecordingAsync"/> to await render-thread quiescence.</summary>
     public void StopRecording()
     {
         _recordSink = null;
         _recording = false;
+    }
+
+    /// <summary>
+    /// [Command] Disarms the recorder and completes once the render thread passes a frame boundary (or exits),
+    /// guaranteeing no <see cref="RecordFrameIfArmed"/> callback is still in flight.
+    /// </summary>
+    public Task DisarmRecordingAsync()
+    {
+        _recordSink = null;
+        _recording = false;
+        if (!_started || Volatile.Read(ref _loopExited))
+            return Task.CompletedTask;
+
+        return RunGpuCleanupAsync(static () => { });
+    }
+
+    /// <summary>
+    /// [Command] Schedules a GPU resource cleanup action (encoder target/surface/11on12 slots) strictly on the
+    /// render thread, or drains it on shutdown so awaited callers never hang.
+    /// </summary>
+    public Task RunGpuCleanupAsync(Action cleanup)
+    {
+        ArgumentNullException.ThrowIfNull(cleanup);
+        if (!_started || Volatile.Read(ref _loopExited))
+        {
+            cleanup();
+            return Task.CompletedTask;
+        }
+
+        TaskCompletionSource tcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _gpuCleanups.Enqueue((cleanup, tcs));
+        if (Volatile.Read(ref _loopExited) || _disposed)
+            DrainOutputCommandsOnShutdown();
+        return tcs.Task;
     }
 
     /// <summary>
@@ -382,6 +417,25 @@ internal sealed class RenderLoop : IDisposable
         }
     }
 
+    private void ProcessGpuCleanups()
+    {
+        while (_gpuCleanups.TryDequeue(out (Action Cleanup, TaskCompletionSource Done) item))
+        {
+            try
+            {
+                item.Cleanup();
+            }
+            catch (Exception exception)
+            {
+                Trace.WriteLine($"[render] GPU cleanup failed: {exception.GetType().Name}: {exception.Message}");
+            }
+            finally
+            {
+                item.Done.TrySetResult();
+            }
+        }
+    }
+
     private void DrainOutputCommandsOnShutdown()
     {
         lock (_shutdownDrainGate)
@@ -393,6 +447,8 @@ internal sealed class RenderLoop : IDisposable
                 cmd.Attached?.TrySetResult(false);
                 cmd.Detached?.TrySetResult();
             }
+
+            ProcessGpuCleanups();
         }
     }
 
@@ -588,12 +644,14 @@ internal sealed class RenderLoop : IDisposable
                 {
                     ApplyPendingResize();
                     ProcessOutputCommands();
+                    ProcessGpuCleanups();
                     ApplyPendingOutputResize();
                     if (!WaitWhilePaused() || !WaitWhileOccludedOrSuspended())
                         break;
 
                     ApplyPendingResize();
                     ProcessOutputCommands();
+                    ProcessGpuCleanups();
                     ApplyPendingOutputResize();
                     ApplySceneAndCommands();
                     DrainMidi();
@@ -1156,6 +1214,8 @@ internal sealed class RenderLoop : IDisposable
         {
             if (!_outputCommands.IsEmpty)
                 ProcessOutputCommands();
+            if (!_gpuCleanups.IsEmpty)
+                ProcessGpuCleanups();
             if (Interlocked.Read(ref _pendingOutputResize) != NoPendingResize)
                 ApplyPendingOutputResize();
             _stopSignal.Wait(15);
@@ -1187,6 +1247,8 @@ internal sealed class RenderLoop : IDisposable
 
             if (!_outputCommands.IsEmpty)
                 ProcessOutputCommands();
+            if (!_gpuCleanups.IsEmpty)
+                ProcessGpuCleanups();
             if (Interlocked.Read(ref _pendingOutputResize) != NoPendingResize)
                 ApplyPendingOutputResize();
 

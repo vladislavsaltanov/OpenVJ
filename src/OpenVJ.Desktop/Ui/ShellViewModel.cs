@@ -16,6 +16,7 @@ public sealed class ShellViewModel : ObservableObject
     private bool _isPaused;
     private bool _isRecording;
     private bool _isRendering;
+    private bool _isRecordingToggling;
     private bool _isSettingsOpen;
     private bool _isOutputWindowOpen;
     private bool _isPaletteCollapsed;
@@ -102,7 +103,7 @@ public sealed class ShellViewModel : ObservableObject
     /// [Command] Record toggle. The window points this at the session, which returns the file it opened or null when
     /// it just stopped; null delegate means the GPU session is not up yet.
     /// </summary>
-    public Func<string?>? RecordToggle { get; set; }
+    public Func<Task<string?>>? RecordToggle { get; set; }
 
     /// <summary>[Query] Summary of the last finalized recording or error shown in the status bar on stop.</summary>
     public Func<string?>? RecordStopSummary { get; set; }
@@ -437,8 +438,8 @@ public sealed class ShellViewModel : ObservableObject
         }
     }
 
-    /// <summary>[Command] One button, two states: start opens a new MP4, stop finalises it and names the file.</summary>
-    private void ToggleRecording()
+    /// <summary>[Command] One button, two states: start opens a new MP4, stop finalises it off the UI thread.</summary>
+    private async void ToggleRecording()
     {
         if (RecordToggle is null)
         {
@@ -446,9 +447,16 @@ public sealed class ShellViewModel : ObservableObject
             return;
         }
 
+        if (_isRecordingToggling)
+            return;
+
+        _isRecordingToggling = true;
         try
         {
-            string? path = RecordToggle();
+            if (IsRecording)
+                Status.Hint = "Финализация записи…";
+
+            string? path = await RecordToggle().ConfigureAwait(true);
             IsRecording = path is not null;
             Status.Hint = path is null
                 ? (RecordStopSummary?.Invoke() is { Length: > 0 } summary ? summary : "Запись остановлена")
@@ -459,6 +467,10 @@ public sealed class ShellViewModel : ObservableObject
             // A refused encoder is a session condition, not a UI crash: report it and keep the show running.
             IsRecording = false;
             Status.Hint = "Запись не удалась: " + exception.Message;
+        }
+        finally
+        {
+            _isRecordingToggling = false;
         }
     }
 

@@ -386,7 +386,7 @@ public sealed class SkiaRenderBackend : IEngineRenderBackend
     /// buffer that is about to be resized or dropped needs this: the flush releases the Skia references to it. Only a
     /// synchronous flush happens here, so the preview's cached back-buffer wraps stay valid (unlike InvalidateBackBuffers).
     /// </summary>
-    internal void FlushSynchronous()
+    public void FlushSynchronous()
     {
         if (_disposed)
             return;

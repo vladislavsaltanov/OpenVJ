@@ -90,6 +90,46 @@ public sealed class RenderLoopOutputTests
         await loop.DetachMonitorAsync().WaitAsync(TimeSpan.FromSeconds(1));
     }
 
+    [Fact]
+    public async Task DisarmRecordingAsync_And_RunGpuCleanupAsync_ExecuteOnRenderThreadAndDrainWhilePaused()
+    {
+        int callerThread = Environment.CurrentManagedThreadId;
+        FakeRenderHost host = new(1280, 720);
+        FakeBackend backend = new();
+        int sinkCalls = 0;
+
+        using RenderLoop loop = new(host, backend, _ => { });
+        loop.Start();
+
+        loop.StartRecording((_, _) => Interlocked.Increment(ref sinkCalls));
+        await WaitUntilAsync(() => Volatile.Read(ref sinkCalls) >= 2);
+
+        await loop.DisarmRecordingAsync().WaitAsync(TimeSpan.FromSeconds(2));
+        int countAfterDisarm = Volatile.Read(ref sinkCalls);
+        await Task.Delay(25);
+        Assert.Equal(countAfterDisarm, Volatile.Read(ref sinkCalls));
+
+        int cleanupThread = 0;
+        await loop.RunGpuCleanupAsync(() => cleanupThread = Environment.CurrentManagedThreadId)
+            .WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.NotEqual(0, cleanupThread);
+        Assert.NotEqual(callerThread, cleanupThread);
+
+        // Even while paused, GPU cleanup must run on the render thread and never hang.
+        loop.Paused = true;
+        await Task.Delay(20);
+        bool pausedRan = false;
+        await loop.RunGpuCleanupAsync(() => pausedRan = true).WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.True(pausedRan);
+
+        Assert.True(loop.Stop());
+
+        // Cleanup submitted after stop runs inline and completes immediately.
+        bool afterStopRan = false;
+        await loop.RunGpuCleanupAsync(() => afterStopRan = true).WaitAsync(TimeSpan.FromSeconds(1));
+        Assert.True(afterStopRan);
+    }
+
     private static async Task WaitUntilAsync(Func<bool> condition)
     {
         DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(2);
@@ -148,6 +188,7 @@ public sealed class RenderLoopOutputTests
         public GpuTextureRef CreateDrawableTarget(nint resource12, int width, int height, TexturePixelFormat format)
             => new(_nextSlot++, width, height, format);
         public void Submit() { }
+        public void FlushSynchronous() { }
         public void PurgeUnlockedResources() { }
         public void InvalidateBackBuffers() { }
         public GpuTextureRef RentTempTexture(int width, int height, TexturePixelFormat format)

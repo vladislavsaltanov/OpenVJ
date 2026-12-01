@@ -10,9 +10,14 @@ namespace OpenVJ.Platform.Win.Encode;
 /// Windows record path for one take. The composite is drawn a second time into an encoder-owned texture (a flip-model
 /// back buffer cannot be wrapped by 11on12); the zero-copy path copies that texture into a keyed-mutex shared surface
 /// a hardware H.264 MFT reads, and when this machine has no usable hardware encoder the pinned-readback writer
-/// records instead (invariant 2 degrade). <see cref="Encode"/> runs on the render thread, <see cref="Start"/> on the UI
-/// thread (the MFT creation hops to MTA inside), and the caller's gate keeps <see cref="Stop"/> out of an encode in
-/// flight.
+/// records instead (invariant 2 degrade).
+/// <para>
+/// Thread affinity: <see cref="Start"/> creates only D3D11/MFT resources; <see cref="Encode"/> lazily creates and
+/// draws into the Skia drawable target strictly on the render thread; <see cref="Stop"/> finalizes the MP4 and drops
+/// encoder-side D3D11/COM objects off the UI thread; and <see cref="TakeRenderCleanup"/> hands the render-thread
+/// cleanup (<c>FlushSynchronous</c>, <c>ReleaseTexture</c>, encoder surface and 11on12 shared slot views) back to
+/// the render loop.
+/// </para>
 /// </summary>
 public sealed class WindowsVideoEncoder : IVideoEncoder
 {
@@ -26,17 +31,20 @@ public sealed class WindowsVideoEncoder : IVideoEncoder
     private H264HardwareEncoder? _hardware;
     private D3D11On12Bridge.EncoderSurface _surface;
     private GpuTextureRef _target;
+    private int _width;
+    private int _height;
     private byte[]? _cpuFrame;
     private GCHandle _cpuFrameHandle;
     private int _cpuFrameStride;
     private int _cpuFrameLength;
+    private Action? _pendingRenderCleanup;
     private long _finalWritten;
     private long _finalAudioWritten;
     private string? _finalFailure;
     private bool _disposed;
 
     /// <param name="bridge">The rig's 11on12 bridge; its device creates the encoder surface and the readback pair.</param>
-    /// <param name="backend">Draws the second pass into the encoder surface.</param>
+    /// <param name="backend">Draws the second pass into the encoder surface on the render thread.</param>
     /// <param name="adapter">Render adapter the hardware MFT is enumerated on.</param>
     /// <param name="preferHardware">False for an offline pass: the async hardware MFT can reorder or buffered-drop the
     /// head of a paced pass, so the frame-exact CPU writer records instead.</param>
@@ -80,6 +88,7 @@ public sealed class WindowsVideoEncoder : IVideoEncoder
             throw new InvalidOperationException("A take is already open.");
 
         // Second-pass destination: a D3D12 resource Skia draws into plus the 11on12 view the encoder reads.
+        // The Skia drawable wrapper is created lazily on the render thread inside Encode() so Start() never touches GRContext.
         D3D11On12Bridge.EncoderSurface surface = _bridge.CreateEncoderSurface(width, height);
 
         // Prefer the zero-copy hardware MFT; the pinned-readback writer is the documented fallback.
@@ -113,7 +122,9 @@ public sealed class WindowsVideoEncoder : IVideoEncoder
         }
 
         _surface = surface;
-        _target = _backend.CreateDrawableTarget(surface.Resource12, width, height, TexturePixelFormat.Bgra8);
+        _target = default;
+        _width = width;
+        _height = height;
 
         if (writer is not null)
         {
@@ -128,6 +139,7 @@ public sealed class WindowsVideoEncoder : IVideoEncoder
 
         _writer = writer;
         _hardware = hardware;
+        _pendingRenderCleanup = null;
         _finalWritten = 0;
         _finalAudioWritten = 0;
         _finalFailure = null;
@@ -135,9 +147,13 @@ public sealed class WindowsVideoEncoder : IVideoEncoder
 
     public void Encode(GpuTextureRef composite, long timestampHns)
     {
-        // A sink call already in flight can reach here after Stop released the surface; nothing to draw into then.
+        // A sink call already in flight can reach here after Stop disarmed; nothing to draw into then.
         if (!IsRecording)
             return;
+
+        // Lazily wrap the encoder's D3D12 resource on the render thread so GRContext stays single-threaded.
+        if (!_target.IsValid)
+            _target = _backend.CreateDrawableTarget(_surface.Resource12, _width, _height, TexturePixelFormat.Bgra8);
 
         // Second pass into the encoder surface: the hardware MFT reads it through a shared texture, the fallback
         // reads it back to the pinned buffer.
@@ -186,6 +202,7 @@ public sealed class WindowsVideoEncoder : IVideoEncoder
         long written = 0;
         long audioWritten = 0;
         string? failure = null;
+        H264HardwareEncoder? hardwareToCleanup = null;
 
         if (_hardware is { } hardware)
         {
@@ -198,13 +215,13 @@ public sealed class WindowsVideoEncoder : IVideoEncoder
             }
             catch (Exception stopFailure)
             {
-                failure = $"{stopFailure.GetType().Name}: {stopFailure.Message}";
+                failure = $"{stopFailure.GetType().Name} (0x{stopFailure.HResult:X8}): {stopFailure.Message}";
                 Trace.WriteLine($"[record] hardware stop failed: {failure}");
             }
             written = Math.Max(written, hardware.FramesWritten);
             audioWritten = Math.Max(audioWritten, hardware.AudioSamplesWritten);
-            hardware.Dispose();
             _hardware = null;
+            hardwareToCleanup = hardware;
         }
         else if (_writer is { } writer)
         {
@@ -219,27 +236,39 @@ public sealed class WindowsVideoEncoder : IVideoEncoder
             _writer = null;
         }
 
-        _backend.ReleaseTexture(_target);
-        _target = default;
-        _surface.Dispose();
-        _surface = default;
-
         // The pinned buffer belongs to the take, not to the encoder: a new one is allocated on the next Start and a
         // pinned handle must never be leaked per take.
         if (_cpuFrameHandle.IsAllocated)
             _cpuFrameHandle.Free();
         _cpuFrame = null;
 
+        GpuTextureRef targetToRelease = _target;
+        D3D11On12Bridge.EncoderSurface surfaceToDispose = _surface;
+        _target = default;
+        _surface = default;
+
+        _pendingRenderCleanup = () =>
+        {
+            // Order: drain Skia/D3D12 work referencing the encoder target before releasing its views/resource/11on12 slots.
+            _backend.FlushSynchronous();
+            _backend.ReleaseTexture(targetToRelease);
+            surfaceToDispose.Dispose();
+            hardwareToCleanup?.ReleaseRenderResources();
+        };
+
         _finalWritten = written;
         _finalAudioWritten = audioWritten;
         _finalFailure = failure;
     }
+
+    public Action? TakeRenderCleanup() => Interlocked.Exchange(ref _pendingRenderCleanup, null);
 
     public void Dispose()
     {
         if (_disposed)
             return;
         Stop();
+        TakeRenderCleanup()?.Invoke();
         _disposed = true;
     }
 }

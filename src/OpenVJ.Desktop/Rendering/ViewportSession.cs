@@ -37,6 +37,7 @@ internal sealed class ViewportSession : IDisposable
     private readonly object _recordGate = new();
     private readonly IAudioCapture _audio;
     private IVideoEncoder? _encoder;
+    private volatile bool _recordingStopping;
     private IVideoSource? _fileSource;
     private IAudioFileSource? _fileAudio;
     private IMediaPlayback? _playback;
@@ -139,12 +140,13 @@ internal sealed class ViewportSession : IDisposable
                     }
 
                     int frames = _loop.RecordedFrames;
-                    long failed = _encoder?.WriteFailures ?? 0;
-                    string? finalize = _encoder?.FinalizeFailure;
-                    long written = _encoder?.FramesWritten ?? 0;
-                    long audioWritten = _encoder?.AudioSamplesWritten ?? 0;
+                    IVideoEncoder? recorded = _encoder;
                     Console.WriteLine("[record] finalizing...");
-                    StopRecording();
+                    await StopRecordingAsync().ConfigureAwait(false);
+                    long failed = recorded?.WriteFailures ?? 0;
+                    string? finalize = recorded?.FinalizeFailure ?? recorded?.FirstFailure;
+                    long written = recorded?.FramesWritten ?? 0;
+                    long audioWritten = recorded?.AudioSamplesWritten ?? 0;
                     Console.WriteLine($"[record] stopped after {frames} frames,"
                         + $" written={written} audio={audioWritten} failed={failed}"
                         + $" finalize={finalize ?? "ok"}");
@@ -287,6 +289,8 @@ internal sealed class ViewportSession : IDisposable
     public string StartRecording(string? path = null, int fps = 0, bool offlineTimestamps = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_recordingStopping)
+            throw new InvalidOperationException("Предыдущая запись ещё финализируется.");
         if (_encoder is { IsRecording: true })
             return _target;
 
@@ -399,21 +403,39 @@ internal sealed class ViewportSession : IDisposable
     /// <summary>[Query] Summary of the most recent finalized recording for the UI status bar.</summary>
     public string LastRecordingSummary => _lastRecordingSummary;
 
-    /// <summary>[Command] Finalizes the MP4 and releases the take's resources; safe to call when idle.</summary>
-    public void StopRecording()
+    /// <summary>
+    /// [Command] Three-step non-blocking stop: (1) disarm RenderLoop and await frame-boundary quiescence,
+    /// (2) drain worker/MFT and finalize MP4 off the UI thread, (3) release Skia/D3D12/11on12 GPU surfaces on the
+    /// render thread (or via RenderLoop's shutdown drain).
+    /// </summary>
+    public async Task StopRecordingAsync()
     {
-        if (_encoder is not { } encoder)
+        IVideoEncoder? encoder = Interlocked.Exchange(ref _encoder, null);
+        if (encoder is null)
             return;
 
-        _loop.StopRecording();
-        lock (_recordGate)
+        _recordingStopping = true;
+        try
         {
+            await _loop.DisarmRecordingAsync().ConfigureAwait(false);
+
             string path = _target;
-            encoder.Stop();
+            await Task.Run(() =>
+            {
+                lock (_recordGate)
+                {
+                    encoder.Stop();
+                }
+            }).ConfigureAwait(false);
+
             string? failure = encoder.FinalizeFailure ?? encoder.FirstFailure;
             long written = encoder.FramesWritten;
+
+            Action? renderCleanup = encoder.TakeRenderCleanup();
+            if (renderCleanup is not null)
+                await _loop.RunGpuCleanupAsync(renderCleanup).ConfigureAwait(false);
+
             encoder.Dispose();
-            _encoder = null;
 
             long size = File.Exists(path) ? new FileInfo(path).Length : 0;
             _lastRecordingSummary = failure is not null
@@ -421,6 +443,26 @@ internal sealed class ViewportSession : IDisposable
                 : (written == 0 || size == 0
                     ? "Запись пуста (0 кадров)"
                     : $"Сохранено ({written} к., {size / 1024} КБ): {path}");
+        }
+        finally
+        {
+            _recordingStopping = false;
+        }
+    }
+
+    // Synchronous teardown only after RenderLoop.Dispose() has already stopped the render thread.
+    private void StopRecordingAfterLoopStopped()
+    {
+        IVideoEncoder? encoder = Interlocked.Exchange(ref _encoder, null);
+        if (encoder is null)
+            return;
+
+        _loop.StopRecording();
+        lock (_recordGate)
+        {
+            encoder.Stop();
+            encoder.TakeRenderCleanup()?.Invoke();
+            encoder.Dispose();
         }
     }
 
@@ -529,7 +571,7 @@ internal sealed class ViewportSession : IDisposable
         }
         catch
         {
-            StopRecording();
+            await StopRecordingAsync().ConfigureAwait(false);
             _capture.ReleaseFileSource(fresh);
             audioSource?.Dispose();
             _fileAudio = null;
@@ -560,7 +602,7 @@ internal sealed class ViewportSession : IDisposable
         {
             // The MP4 index is written before the source leaves offline mode, so nothing writes into a closed writer.
             _offlineArmed = false;
-            StopRecording();
+            await StopRecordingAsync().ConfigureAwait(false);
             fresh.SetOffline(false);
             _loop.EndOfflinePass();
             audioSource?.Dispose();
@@ -647,7 +689,7 @@ internal sealed class ViewportSession : IDisposable
             return;
         }
 
-        StopRecording();
+        StopRecordingAfterLoopStopped();
         // _loop.Dispose() already stopped the render thread and drained/disposed monitor + output-window swapchains.
         _midi?.Dispose();
         _audio.Dispose();

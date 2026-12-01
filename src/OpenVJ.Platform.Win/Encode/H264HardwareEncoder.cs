@@ -90,6 +90,7 @@ public sealed partial class H264HardwareEncoder : IDisposable
     private IMFSinkWriter? _muxWriter;
     private bool _mediaFoundationStarted;
     private bool _disposed;
+    private int _renderReleased;
 
     private long _framesWritten;
     private long _framesDropped;
@@ -383,13 +384,20 @@ public sealed partial class H264HardwareEncoder : IDisposable
         for (int i = 0; i < SlotCount; i++)
         {
             int index = (_nextSlot + i) % SlotCount;
+            SharedSlot candidate = _slots[index];
+            if (candidate.RenderOwned)
+                continue;
+
             try
             {
-                _slots[index].RenderMutex.AcquireSync(0, 0);
-                _nextSlot = (index + 1) % SlotCount;
-                slot = index;
-                target = _slots[index].RenderTexture;
-                return true;
+                if (TryAcquireKeyedMutex(candidate.RenderMutex, 0, 0, out _))
+                {
+                    candidate.RenderOwned = true;
+                    _nextSlot = (index + 1) % SlotCount;
+                    slot = index;
+                    target = candidate.RenderTexture;
+                    return true;
+                }
             }
             catch
             {
@@ -409,9 +417,13 @@ public sealed partial class H264HardwareEncoder : IDisposable
         if (slot < 0 || slot >= SlotCount)
             return;
         Interlocked.Increment(ref _framesDropped);
+        SharedSlot shared = _slots[slot];
+        if (!shared.RenderOwned)
+            return;
+        shared.RenderOwned = false;
         try
         {
-            _slots[slot].RenderMutex.ReleaseSync(0);
+            shared.RenderMutex.ReleaseSync(0);
         }
         catch (Exception failure)
         {
@@ -428,15 +440,23 @@ public sealed partial class H264HardwareEncoder : IDisposable
         if (_disposed || _transform is null || slot < 0 || slot >= SlotCount)
             return;
 
+        SharedSlot shared = _slots[slot];
+        if (!shared.RenderOwned)
+        {
+            Interlocked.Increment(ref _framesDropped);
+            return;
+        }
+
+        shared.RenderOwned = false;
         try
         {
-            _slots[slot].RenderMutex.ReleaseSync(1);
+            shared.RenderMutex.ReleaseSync(1);
         }
         catch (Exception failure)
         {
             Interlocked.Increment(ref _writeFailures);
-            FirstFailure ??= $"{failure.GetType().Name}: {failure.Message}";
-            Trace.WriteLine($"[encode] hardware slot release failed: {failure.Message}");
+            FirstFailure ??= FormatFailure(failure);
+            Trace.WriteLine($"[encode] hardware slot release failed: {FirstFailure}");
             return;
         }
 
@@ -564,11 +584,21 @@ public sealed partial class H264HardwareEncoder : IDisposable
         {
             try
             {
-                shared.EncoderMutex.AcquireSync(1, AcquireTimeoutMs);
+                if (!TryAcquireKeyedMutex(shared.EncoderMutex, 1, AcquireTimeoutMs, out int hr))
+                {
+                    if (hr != WaitTimeoutHResult)
+                        Trace.WriteLine($"[encode] encoder mutex acquire returned 0x{hr:X8} on slot {slot}");
+                    Interlocked.Increment(ref _framesDropped);
+                    return;
+                }
+
+                shared.EncoderOwned = true;
             }
-            catch
+            catch (Exception failure)
             {
-                Interlocked.Increment(ref _framesDropped);
+                Interlocked.Increment(ref _writeFailures);
+                FirstFailure ??= FormatFailure(failure);
+                Trace.WriteLine($"[encode] encoder mutex acquire threw: {FirstFailure}");
                 return;
             }
 
@@ -581,7 +611,11 @@ public sealed partial class H264HardwareEncoder : IDisposable
             }
             finally
             {
-                shared.EncoderMutex.ReleaseSync(0);
+                if (shared.EncoderOwned)
+                {
+                    shared.EncoderOwned = false;
+                    shared.EncoderMutex.ReleaseSync(0);
+                }
             }
 
             IMFSample sample = CreateTextureSample(_nv12Textures[slot], timestampHns);
@@ -599,8 +633,8 @@ public sealed partial class H264HardwareEncoder : IDisposable
         catch (Exception failure)
         {
             Interlocked.Increment(ref _writeFailures);
-            FirstFailure ??= $"{failure.GetType().Name}: {failure.Message}";
-            Trace.WriteLine($"[encode] hardware frame failed: {failure.GetType().Name}: {failure.Message}");
+            FirstFailure ??= FormatFailure(failure);
+            Trace.WriteLine($"[encode] hardware frame failed: {FirstFailure}");
         }
     }
 
@@ -662,7 +696,7 @@ public sealed partial class H264HardwareEncoder : IDisposable
             }
             catch (Exception failure)
             {
-                FinalizeFailure = $"{failure.GetType().Name}: {failure.Message}";
+                FinalizeFailure = FormatFailure(failure);
                 Trace.WriteLine($"[encode] hardware finalize failed: {FinalizeFailure}");
             }
             finally
@@ -683,7 +717,9 @@ public sealed partial class H264HardwareEncoder : IDisposable
             {
                 _sharedInputViews[i]?.Dispose();
                 _nv12OutputViews[i]?.Dispose();
-                _slots[i].Dispose();
+                // Render-side 11on12 handles (RenderTexture/RenderMutex) are disposed on the render thread via
+                // ReleaseRenderResources() after this encoder-side StopCore finishes.
+                _slots[i].DisposeEncoderSide();
                 _nv12Textures[i]?.Dispose();
             }
             _videoProcessor?.Dispose();
@@ -696,7 +732,24 @@ public sealed partial class H264HardwareEncoder : IDisposable
         }
     }
 
-    public void Dispose() => Stop();
+    /// <summary>
+    /// [Command] Disposes the 11on12 render-device shared texture/mutex wrappers; runs on the render thread (or
+    /// after the render loop has exited) so render-device COM state is never freed cross-thread. Idempotent.
+    /// </summary>
+    public void ReleaseRenderResources()
+    {
+        if (Interlocked.Exchange(ref _renderReleased, 1) != 0)
+            return;
+
+        for (int i = 0; i < _slots.Length; i++)
+            _slots[i].DisposeRenderSide();
+    }
+
+    public void Dispose()
+    {
+        Stop();
+        ReleaseRenderResources();
+    }
 
     // [Command] Activates the first hardware H.264 MFT that accepts this device manager and the NV12/H.264 types.
     // Hardware MFTs are asynchronous; MF_TRANSFORM_ASYNC_UNLOCK lets the render thread drive them synchronously.
@@ -1277,6 +1330,32 @@ public sealed partial class H264HardwareEncoder : IDisposable
         }
     }
 
+    private const int WaitTimeoutHResult = 0x00000102;
+
+    // IDXGIKeyedMutex::AcquireSync returns WAIT_TIMEOUT (0x102) and WAIT_ABANDONED (0x80) as non-negative HRESULTs;
+    // Vortice's void projection suppresses them without throwing, so query the raw COM HRESULT strictly for S_OK (0).
+    private static unsafe bool TryAcquireKeyedMutex(IDXGIKeyedMutex mutex, ulong key, uint timeoutMs, out int hr)
+    {
+        nint ptr = mutex.NativePointer;
+        if (ptr == 0)
+        {
+            hr = unchecked((int)0x80070006); // E_HANDLE
+            return false;
+        }
+
+        hr = ((delegate* unmanaged[Stdcall]<nint, ulong, uint, int>)(*(nint**)ptr)[8])(ptr, key, timeoutMs);
+        return hr == 0;
+    }
+
+    private static string FormatFailure(Exception failure)
+    {
+        string? stack = failure.StackTrace;
+        string site = string.IsNullOrEmpty(stack)
+            ? "no-stack"
+            : stack.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)[0];
+        return $"{failure.GetType().Name} (0x{failure.HResult:X8}): {failure.Message} @ {site}";
+    }
+
     private static string Describe(HRESULT hr) => hr.Succeeded ? "S_OK" : $"0x{hr.Value:X8}";
 
     private static void ReleaseCom(object? com)
@@ -1290,6 +1369,9 @@ public sealed partial class H264HardwareEncoder : IDisposable
 
     private sealed class SharedSlot : IDisposable
     {
+        private bool _encoderDisposed;
+        private bool _renderDisposed;
+
         public SharedSlot(ID3D11Texture2D encoderTexture, ID3D11Texture2D renderTexture,
             IDXGIKeyedMutex encoderMutex, IDXGIKeyedMutex renderMutex)
         {
@@ -1303,13 +1385,31 @@ public sealed partial class H264HardwareEncoder : IDisposable
         public ID3D11Texture2D RenderTexture { get; }
         public IDXGIKeyedMutex EncoderMutex { get; }
         public IDXGIKeyedMutex RenderMutex { get; }
+        public bool RenderOwned { get; set; }
+        public bool EncoderOwned { get; set; }
+
+        public void DisposeEncoderSide()
+        {
+            if (_encoderDisposed)
+                return;
+            _encoderDisposed = true;
+            EncoderMutex.Dispose();
+            EncoderTexture.Dispose();
+        }
+
+        public void DisposeRenderSide()
+        {
+            if (_renderDisposed)
+                return;
+            _renderDisposed = true;
+            RenderMutex.Dispose();
+            RenderTexture.Dispose();
+        }
 
         public void Dispose()
         {
-            RenderMutex.Dispose();
-            EncoderMutex.Dispose();
-            RenderTexture.Dispose();
-            EncoderTexture.Dispose();
+            DisposeRenderSide();
+            DisposeEncoderSide();
         }
     }
 }

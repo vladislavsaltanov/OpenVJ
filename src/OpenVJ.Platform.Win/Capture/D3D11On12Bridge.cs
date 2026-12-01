@@ -439,6 +439,9 @@ public sealed class D3D11On12Bridge : IDisposable
         {
             _device11On12.ReleaseWrappedResources(wrapped, 1);
         }
+
+        // Flush the 11on12 immediate context before the caller releases the keyed mutex to the encoder device.
+        _context11.Flush();
     }
 
     private ID3D11Texture2D? _readbackStaging;

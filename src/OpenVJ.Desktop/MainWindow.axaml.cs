@@ -152,13 +152,13 @@ public sealed partial class MainWindow : Window
         // The drawer mirrors the session's clock and bank grid.
         _shell.AttachTransport(_session.Transport);
         _shell.LoadBanks(_session.Banks, _session.EditDeck);
-        _shell.RecordToggle = () =>
+        _shell.RecordToggle = async () =>
         {
             if (_session is null)
                 return null;
             if (_session.IsRecording)
             {
-                _session.StopRecording();
+                await _session.StopRecordingAsync().ConfigureAwait(true);
                 return null;
             }
 
