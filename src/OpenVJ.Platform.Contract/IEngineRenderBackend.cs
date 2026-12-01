@@ -48,6 +48,9 @@ public interface IEngineRenderBackend : IRenderBackend
 
     void UploadMask(ReadOnlySpan<byte> r8, int size);
 
+    /// <summary>[Command] Uploads tightly packed premultiplied RGBA8888 pixels into an existing RGBA8 render target.</summary>
+    void UploadRgba(GpuTextureRef target, ReadOnlySpan<byte> premulRgba, int width, int height);
+
     void ApplyMask(GpuTextureRef destination, GpuTextureRef mask);
 
     void CaptureRgb256(GpuTextureRef source, Span<byte> rgb, int size);

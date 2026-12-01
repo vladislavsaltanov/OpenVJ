@@ -22,6 +22,7 @@ public sealed class WindowsPlatformRig : IPlatformRig
     private readonly D3D12Swapchain _host;
     private readonly SkiaRenderBackend _backend;
     private readonly WindowsCaptureRig _capture;
+    private readonly WindowsAssetDecoder _assets = new();
     private bool _disposed;
 
     public WindowsPlatformRig(nint childHandle, int width, int height)
@@ -39,6 +40,8 @@ public sealed class WindowsPlatformRig : IPlatformRig
     public IEngineRenderBackend Backend => _backend;
 
     public ICaptureRig Capture => _capture;
+
+    public IAssetDecoder? Assets => _assets;
 
     public IVideoEncoder CreateVideoEncoder(bool preferHardware = true)
         => _capture.CreateVideoEncoder(_backend, preferHardware);

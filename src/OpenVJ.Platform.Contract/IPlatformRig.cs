@@ -16,6 +16,9 @@ public interface IPlatformRig : IDisposable
 
     ICaptureRig Capture { get; }
 
+    /// <summary>Optional off-thread image asset decoder; null on rigs without image decoding support.</summary>
+    IAssetDecoder? Assets => null;
+
     /// <summary>
     /// Creates the record path for one take. An offline/headless pass asks for <paramref name="preferHardware"/> false:
     /// the frame-exact CPU writer is the only path that cannot reorder or drop the head of a paced pass, because the

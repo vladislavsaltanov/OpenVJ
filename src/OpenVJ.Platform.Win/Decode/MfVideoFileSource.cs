@@ -19,7 +19,7 @@ namespace OpenVJ.Platform.Win.Decode;
 /// (scaling to bridge geometry via Advanced Video Processing), paces against wall-clock PTS anchored cleanly on the
 /// first sample of each pass, and supports live Pause, Seek, Duration readout, and seamless EOS looping.
 /// </summary>
-public sealed class MfVideoFileSource : IVideoSource, IMediaPlayback
+public sealed class MfVideoFileSource : IVideoSource, IMediaPlayback, IVideoLoopControl
 {
     private const uint MfVersion = 0x00020070;
     private const uint FirstVideoStream = 0xFFFFFFFC;
@@ -56,6 +56,9 @@ public sealed class MfVideoFileSource : IVideoSource, IMediaPlayback
     private bool _hasPassAnchor;
     private long _pendingSeekTicks = -1;
     private volatile bool _filePaused;
+    private volatile bool _loop = true;
+    private float _playbackSpeed = 1f;
+    private double _anchoredSpeed = 1d;
     private bool _disposed;
     private volatile bool _offline;
     private readonly ManualResetEventSlim _consumed = new(false);
@@ -141,6 +144,14 @@ public sealed class MfVideoFileSource : IVideoSource, IMediaPlayback
     public string Describe()
         => $"seen={SamplesSeen} noTexture={Volatile.Read(ref _samplesWithoutTexture)}"
             + $" copied={Volatile.Read(ref _framesCopied)} failure={LastFailure ?? "none"}";
+
+    public void SetLoop(bool loop) => _loop = loop;
+
+    public void SetPlaybackSpeed(float speed)
+    {
+        float clamped = Math.Clamp(float.IsFinite(speed) ? speed : 0f, 0f, 8f);
+        Volatile.Write(ref _playbackSpeed, clamped);
+    }
 
     public string? LastFailure { get; private set; }
 
@@ -319,14 +330,14 @@ public sealed class MfVideoFileSource : IVideoSource, IMediaPlayback
                     // Decode and publish one preview frame when scrubbing while paused.
                     stepOnceWhilePaused = _filePaused;
                 }
-                else if (_filePaused && !stepOnceWhilePaused)
+                else if ((_filePaused || Volatile.Read(ref _playbackSpeed) <= 0.001f) && !stepOnceWhilePaused)
                 {
                     wasPaused = true;
                     Thread.Sleep(15);
                     continue;
                 }
 
-                if (wasPaused && !_filePaused)
+                if (wasPaused && !_filePaused && Volatile.Read(ref _playbackSpeed) > 0.001f)
                 {
                     wasPaused = false;
                     _hasPassAnchor = false;
@@ -358,6 +369,26 @@ public sealed class MfVideoFileSource : IVideoSource, IMediaPlayback
             {
                 OfflineCompleted = true;
                 return true;
+            }
+
+            // Hold cleanly on the last decoded frame when looping is disabled; resume if loop or seek arrives.
+            while (!_loop && !cancellation.IsCancellationRequested)
+            {
+                if (Volatile.Read(ref _pendingSeekTicks) >= 0)
+                    break;
+                Thread.Sleep(25);
+            }
+
+            if (cancellation.IsCancellationRequested)
+                return true;
+
+            if (Volatile.Read(ref _pendingSeekTicks) >= 0)
+            {
+                long seekTicks = Interlocked.Exchange(ref _pendingSeekTicks, -1);
+                skipUntilTicks = SeekReader(ref reader, seekTicks);
+                _hasPassAnchor = false;
+                stepOnceWhilePaused = _filePaused;
+                continue;
             }
 
             return false;
@@ -399,24 +430,31 @@ public sealed class MfVideoFileSource : IVideoSource, IMediaPlayback
                 return;
             }
 
+            float speedNow = Volatile.Read(ref _playbackSpeed);
             bool isFirstInPass = !_hasPassAnchor;
             if (isFirstInPass)
             {
                 _passFirstPtsTicks = timestamp;
                 _passAnchorWallSeconds = NowSeconds();
+                _anchoredSpeed = Math.Max(0.01f, speedNow);
                 _hasPassAnchor = true;
+            }
+            else if (speedNow > 0.001f && Math.Abs(speedNow - _anchoredSpeed) > 0.001)
+            {
+                double relOnChange = Math.Max(0d, (timestamp - _passFirstPtsTicks) / (double)TimeSpan.TicksPerSecond);
+                _passAnchorWallSeconds = NowSeconds() - relOnChange / speedNow;
+                _anchoredSpeed = speedNow;
             }
 
             double relSeconds = Math.Max(0d, (timestamp - _passFirstPtsTicks) / (double)TimeSpan.TicksPerSecond);
-            double due = _passAnchorWallSeconds + relSeconds;
-            if (!WaitUntilDue(due, cancellation))
+            if (!WaitUntilDue(relSeconds, cancellation, out double due))
                 return;
 
             double lateness = NowSeconds() - due;
             if (!isFirstInPass && lateness > StallResyncThresholdSeconds)
             {
                 // Re-anchor instead of permanently dropping frames after a decoder or UI stall.
-                _passAnchorWallSeconds = NowSeconds() - relSeconds;
+                _passAnchorWallSeconds = NowSeconds() - relSeconds / Math.Max(0.01, _anchoredSpeed);
             }
             else if (!isFirstInPass && lateness > FrameInterval)
             {
@@ -483,12 +521,36 @@ public sealed class MfVideoFileSource : IVideoSource, IMediaPlayback
         return end > 0 ? stack[..end] : stack;
     }
 
-    private bool WaitUntilDue(double dueSeconds, CancellationToken cancellation)
+    private bool WaitUntilDue(double relSeconds, CancellationToken cancellation, out double dueSeconds)
     {
+        dueSeconds = _passAnchorWallSeconds + relSeconds / Math.Max(0.01, _anchoredSpeed);
         while (!cancellation.IsCancellationRequested)
         {
             if (Volatile.Read(ref _pendingSeekTicks) >= 0)
                 return true;
+
+            float liveSpeed = Volatile.Read(ref _playbackSpeed);
+            if (liveSpeed <= 0.001f)
+            {
+                Thread.Sleep(20);
+                // Re-anchor on unpause so paused time is never treated as late frames.
+                float resumedSpeed = Volatile.Read(ref _playbackSpeed);
+                if (resumedSpeed > 0.001f)
+                {
+                    _passAnchorWallSeconds = NowSeconds() - relSeconds / resumedSpeed;
+                    _anchoredSpeed = resumedSpeed;
+                    dueSeconds = NowSeconds();
+                    return true;
+                }
+                continue;
+            }
+
+            if (Math.Abs(liveSpeed - _anchoredSpeed) > 0.001)
+            {
+                _passAnchorWallSeconds = NowSeconds() - relSeconds / liveSpeed;
+                _anchoredSpeed = liveSpeed;
+                dueSeconds = _passAnchorWallSeconds + relSeconds / _anchoredSpeed;
+            }
 
             double remaining = dueSeconds - NowSeconds();
             if (remaining <= 0)

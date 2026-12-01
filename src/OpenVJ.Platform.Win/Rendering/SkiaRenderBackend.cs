@@ -710,6 +710,53 @@ public sealed class SkiaRenderBackend : IEngineRenderBackend
     }
 
     /// <summary>
+    /// [Command] Uploads premultiplied RGBA8888 pixels into an existing RGBA8 texture slot.
+    /// Flushes strictly inside the <c>fixed</c> pin because <see cref="SKImage.FromPixels(SKPixmap)"/>
+    /// wraps client memory by pointer until Skia consumes it during surface flush.
+    /// </summary>
+    public unsafe void UploadRgba(GpuTextureRef target, ReadOnlySpan<byte> premulRgba, int width, int height)
+    {
+        ThrowIfDisposed();
+        ValidateSize(width, height);
+        TextureSlot slot = RequireSlot(target, nameof(target));
+        if (target.Format != TexturePixelFormat.Rgba8)
+            throw new ArgumentException($"UploadRgba requires Rgba8 target but got {target.Format}.", nameof(target));
+        if (slot.Width != width || slot.Height != height)
+        {
+            throw new ArgumentException(
+                $"UploadRgba target dimensions {slot.Width}x{slot.Height} do not match pixel buffer {width}x{height}.",
+                nameof(target));
+        }
+
+        int rowBytes = checked(width * 4);
+        int required = checked(rowBytes * height);
+        if (premulRgba.Length < required)
+        {
+            throw new ArgumentException(
+                $"A {width}x{height} RGBA8 upload needs {required} bytes but got {premulRgba.Length}.",
+                nameof(premulRgba));
+        }
+
+        SKImageInfo info = new(width, height, SKColorType.Rgba8888, SKAlphaType.Premul);
+        fixed (byte* ptr = premulRgba)
+        {
+            using SKPixmap pixmap = new(info, (nint)ptr, rowBytes);
+            using SKImage image = SKImage.FromPixels(pixmap)
+                ?? throw new InvalidOperationException($"SKImage.FromPixels refused {width}x{height} RGBA upload.");
+
+            _blitPaint.BlendMode = SKBlendMode.Src;
+            slot.Surface.Canvas.DrawImage(image, 0, 0, SKSamplingOptions.Default, _blitPaint);
+            _blitPaint.BlendMode = SKBlendMode.SrcOver;
+            // Flush synchronously before SKImage/SKPixmap dispose and fixed unpin so Ganesh never reads freed memory.
+            slot.Surface.Flush();
+            _gr.Flush(submit: true, synchronous: true);
+        }
+
+        MarkWritten(slot);
+        _ = SlotShader(slot);
+    }
+
+    /// <summary>
     /// [Command] Cutout composite (spec §3): destination alpha is multiplied by the mask alpha
     /// (SKBlendMode.DstIn). The destination->mask scale travels as a canvas scale, which keeps the mask
     /// sampler — clamped and bilinear — cached across frames.
