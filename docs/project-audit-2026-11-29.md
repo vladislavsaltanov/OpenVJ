@@ -347,3 +347,24 @@ dotnet test OpenVJ.sln -c Release --no-build --nologo
   - Импорт файла (`OPENVJ_OPEN_FILE=.pi\media\testclip.mp4`): `[file] testclip.mp4 seen=1 noTexture=1 copied=1 failure=none`, `exitCode=0`.
   - HUD-поля `e2p` / `drop`: в автопрогонах без `FrameCommand` и при 0 дропах условно скрыты `FormatMetrics`; расчёт, фильтрация и hold-last-value проверены в `RenderLoopMetricsTests` (`OpenVJ.Tests`).
 - **Остаточные пробелы вне текущего стенда:** не проверялись реальное железо Intel UHD 620 (720p30 target), физический USB MIDI-контроллер и GitHub Actions `ubuntu-latest` (`core-tests` триггерится только на `main`).
+
+## 14. Трек 4 Фазы 1: AI-сегментация RVM MobileNetV3 (2026-12-01, ветка `feat/phase1-mvp`)
+
+Выполнен переход со стенд-ин заглушки `segmentation_standin.onnx` на реальную видеосегментацию **RVM MobileNetV3** (`rvm_mobilenetv3_fp32.onnx`, v1.0.0) с сохранением zero-alloc hot path, асинхронной шины `IMaskSource`, детерминированного offline-режима и изоляции GPL-3.0 весов:
+
+- **Дистрибуция весов без GPL-3.0 в репозитории (`3ee5008`):** `models/models.manifest.json` (`byteSize: 14975696`, verified SHA-256 `88d4531297118f595bf2fd60f6f566aec2e559393802d1f436c380f0cbbd2828`), `scripts/fetch-mask-model.ps1`, `MaskModelLocator` (`OPENVJ_MASK_MODEL` override -> AppData `%LocalAppData%\OpenVJ\models` -> stand-in fallback) и `MachineProfile.ModelId` (миграция при смене модели).
+- **Геометрия letterbox/crop и zero-alloc RVM-раннер (`b1e07d6`, `bca1bad`):** `MaskLetterbox.ComputeContentRect` и `MaskTransforms.ExtractContentMask` (удаление чёрных полос без аллокаций с NaN->0); `MaskExecutionProviderFactory` (`ORT_SEQUENTIAL`, `EnableMemoryPattern = false` для DirectML), `MaskSessionRunner` с однократным `[1,1,1,1]` warmup, статическими ping-pong банками `FixedBufferOnnxValue[]` (`Array.Clear` в `ResetState()` без рекомпиляции DirectML-графа), `EpBenchmark` с 3-кадровым тестом паритета DirectML vs CPU (`max diff <= 1.5%`, без NaN и с проверкой дисперсии).
+- **GPU-пайплайн и шейдеры (`b8d2fff`):** letterbox `CaptureRgb256`, прямоугольный zero-alloc `UploadMask(r8, width, height)` (фиксация и синхронный flush внутри `fixed` без промежуточного `SKPixmap`), auto-driven uniform `uMaskSize` в `SkSlEffect`, `fx.cutout` и `fx.bg_replace`, `MaskModelLocator.Resolve` в `WindowsPlatformRig`, `ResetState()` на смене файла / rebuild / входе и выходе из offline (`interval = 1`) в `RenderLoop`.
+
+### Верификация Трека 4 (после финальных правок)
+
+- **Сборка и юнит/интеграционные сьюты:**
+  - `dotnet build OpenVJ.sln -c Release` — `0 Warning(s), 0 Error(s)`.
+  - Release: `OpenVJ.Tests` — `441 passed, 0 failed, 0 skipped`; `OpenVJ.Tests.Windows` — `500 passed, 0 failed, 0 skipped` (итого `941/941`).
+  - Debug: `OpenVJ.Tests` — `441 passed, 0 failed, 0 skipped`; `OpenVJ.Tests.Windows` — `500 passed, 0 failed, 0 skipped` (итого `941/941`).
+  - `Track4MaskQualityTests`: реальный RVM по фикстуру `Assets/portrait_test.jpg` (17 195 B) подтвердил `center alpha >= 0.80`, углы фона `<= 0.15`, наличие мягкой полупрозрачной кромки (`softPixels > 20`) и 1:1 выравнивание `fx.cutout` / `fx.bg_replace` на холстах `320x180` (16:9) и `180x320` (9:16).
+- **Live-прогоны Release (`OpenVJ.Host.Win.exe`, `OPENVJ_METRICS_STDOUT=1` + `OPENVJ_RECORD_SECONDS=4` для обхода окклюзии в unattended-сессии, `SYN 720p`, `1166x758` + H.264 MFT/AAC запись):**
+  - `fx.cutout` (`model=1`, RVM): `143.0–146.4 fps`, `6.92–6.95 ms avg / 11.11–11.49 ms p95`, `mask DmlExecutionProvider 129 Hz (14.9–22.5 ms/2–3f)`, `drop mask:2–4`, `2145–2220 B/frame` (`~200 B/frame` от 72 Hz `UploadMask`/`SlotShader` поверх базовых `1899–1978 B/frame` при одновременной H.264 MFT + AAC записи).
+  - `fx.bg_replace` (`bgSource=1`, RVM): `143.0–145.1 fps`, `6.93–6.94 ms avg / 11.01–11.26 ms p95`, `mask DmlExecutionProvider 129 Hz (13.6–19.3 ms/2–3f)`, `drop mask:3`, `2169–2203 B/frame`.
+  - `fx.cutout` (`core.output` `1080p60` пресет): `59.9–60.3 fps`, `3.16–3.39 ms avg / 4.44–4.99 ms p95`, `mask DmlExecutionProvider 129 Hz (18.1–49.5 ms/1–3f)`, `3992–4096 B/frame` (повышенная цифра per-frame при 60 fps из-за фиксированного per-second оверхеда записи и 30 Hz `MaskSubmitInterval = 2`).
+- **Примечание по замерам:** unattended-сессия без живого окна с фокусом держит swapchain в `DXGI_STATUS_OCCLUDED`, поэтому live-метрики сняты с активной H.264 MFT/AAC записью; замер чистого playback без записи на разблокированном рабочем столе оставлен вне стенда.

@@ -145,7 +145,8 @@ public sealed class OrtMaskSource : IMaskSource
 
             _lifecycle = new CancellationTokenSource();
             _worker = new Thread(Run) { IsBackground = true, Name = "OpenVJ mask inference" };
-            _worker.SetApartmentState(ApartmentState.MTA);
+            if (OperatingSystem.IsWindows())
+                _worker.SetApartmentState(ApartmentState.MTA);
             Interlocked.CompareExchange(ref _lifecycleState, 2, 1);
             _worker.Start();
         }

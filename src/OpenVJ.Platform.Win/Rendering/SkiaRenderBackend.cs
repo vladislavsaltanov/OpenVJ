@@ -711,14 +711,13 @@ public sealed class SkiaRenderBackend : IEngineRenderBackend
         SKImageInfo info = new(width, height, SKColorType.Alpha8, SKAlphaType.Premul);
         fixed (byte* ptr = r8)
         {
-            using SKPixmap pixmap = new(info, (nint)ptr, width);
-            using SKImage image = SKImage.FromPixels(pixmap)
+            using SKImage image = SKImage.FromPixels(info, (nint)ptr, width)
                 ?? throw new InvalidOperationException($"SKImage.FromPixels refused the {width}x{height} R8 mask upload.");
 
             _blitPaint.BlendMode = SKBlendMode.Src; // masks may be sparse: replace, never blend over the old mask
             slot.Surface.Canvas.DrawImage(image, 0, 0, SKSamplingOptions.Default, _blitPaint);
             _blitPaint.BlendMode = SKBlendMode.SrcOver;
-            // Flush synchronously before SKImage/SKPixmap dispose and fixed unpin so Ganesh never reads freed memory.
+            // Flush synchronously before SKImage dispose and fixed unpin so Ganesh never reads freed memory.
             slot.Surface.Flush();
             _gr.Flush(submit: true, synchronous: true);
         }
@@ -758,14 +757,13 @@ public sealed class SkiaRenderBackend : IEngineRenderBackend
         SKImageInfo info = new(width, height, SKColorType.Rgba8888, SKAlphaType.Premul);
         fixed (byte* ptr = premulRgba)
         {
-            using SKPixmap pixmap = new(info, (nint)ptr, rowBytes);
-            using SKImage image = SKImage.FromPixels(pixmap)
+            using SKImage image = SKImage.FromPixels(info, (nint)ptr, rowBytes)
                 ?? throw new InvalidOperationException($"SKImage.FromPixels refused {width}x{height} RGBA upload.");
 
             _blitPaint.BlendMode = SKBlendMode.Src;
             slot.Surface.Canvas.DrawImage(image, 0, 0, SKSamplingOptions.Default, _blitPaint);
             _blitPaint.BlendMode = SKBlendMode.SrcOver;
-            // Flush synchronously before SKImage/SKPixmap dispose and fixed unpin so Ganesh never reads freed memory.
+            // Flush synchronously before SKImage dispose and fixed unpin so Ganesh never reads freed memory.
             slot.Surface.Flush();
             _gr.Flush(submit: true, synchronous: true);
         }

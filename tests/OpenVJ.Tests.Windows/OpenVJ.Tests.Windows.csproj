@@ -33,6 +33,8 @@
     <Content Include="..\..\models\segmentation_standin.onnx"
              Link="models\segmentation_standin.onnx"
              CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\portrait_test.jpg"
+             CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>
