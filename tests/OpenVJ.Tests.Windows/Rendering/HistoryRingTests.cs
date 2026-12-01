@@ -10,25 +10,53 @@ namespace OpenVJ.Tests.Rendering;
 /// </summary>
 public sealed class HistoryRingTests
 {
+    private static int CommitNext(HistoryRing ring)
+    {
+        int slot = ring.ReserveWriteSlot();
+        ring.CommitWrite();
+        return slot;
+    }
+
     [Fact]
-    public void Advance_HandsOutSlotsInWriteOrder()
+    public void ReserveAndCommit_HandOutSlotsInWriteOrder()
     {
         HistoryRing ring = new(4);
 
-        Assert.Equal(0, ring.Advance());
-        Assert.Equal(1, ring.Advance());
-        Assert.Equal(2, ring.Advance());
-        Assert.Equal(3, ring.Advance());
+        Assert.Equal(0, CommitNext(ring));
+        Assert.Equal(1, CommitNext(ring));
+        Assert.Equal(2, CommitNext(ring));
+        Assert.Equal(3, CommitNext(ring));
         Assert.Equal(4, ring.Capacity);
         Assert.Equal(4, ring.Count);
+    }
+
+    [Fact]
+    public void ReserveWriteSlot_WithoutCommitWrite_PreservesHeadCountAndPreviousFrames()
+    {
+        HistoryRing ring = new(4);
+        int first = CommitNext(ring);
+        int second = CommitNext(ring);
+
+        // Simulate a failed copy on slot 2: ReserveWriteSlot returns slot 2, CommitWrite is never called.
+        int reserved = ring.ReserveWriteSlot();
+        Assert.Equal(2, reserved);
+        Assert.Equal(2, ring.Count);
+        Assert.True(ring.TrySlotFor(1, out int newest));
+        Assert.Equal(second, newest);
+        Assert.True(ring.TrySlotFor(2, out int previous));
+        Assert.Equal(first, previous);
+        Assert.False(ring.TrySlotFor(3, out _));
+
+        // Next write re-reserves the same uncommitted slot rather than skipping ahead.
+        Assert.Equal(reserved, ring.ReserveWriteSlot());
     }
 
     [Fact]
     public void TrySlotFor_OneIsTheNewestCommittedFrame()
     {
         HistoryRing ring = new(4);
-        ring.Advance();
-        int newest = ring.Advance();
+        CommitNext(ring);
+        int newest = CommitNext(ring);
 
         Assert.True(ring.TrySlotFor(1, out int first));
         Assert.Equal(newest, first);
@@ -42,7 +70,7 @@ public sealed class HistoryRingTests
     {
         HistoryRing ring = new();
         for (int i = 0; i < HistoryRing.DefaultCapacity; i++)
-            ring.Advance();
+            CommitNext(ring);
 
         Assert.False(ring.TrySlotFor(0, out _)); // history 0 is the caller's current input, not a ring slot
         Assert.False(ring.TrySlotFor(-1, out _));
@@ -56,7 +84,7 @@ public sealed class HistoryRingTests
     public void TrySlotFor_StopsAtTheOldestCommittedFrame()
     {
         HistoryRing ring = new(8);
-        ring.Advance();
+        CommitNext(ring);
 
         Assert.True(ring.TrySlotFor(1, out _));
         Assert.False(ring.TrySlotFor(2, out _));
@@ -67,7 +95,7 @@ public sealed class HistoryRingTests
     {
         HistoryRing ring = new(4);
         ring.Remember(1280, 720);
-        ring.Advance();
+        CommitNext(ring);
 
         ring.Reset();
 
@@ -81,7 +109,7 @@ public sealed class HistoryRingTests
     {
         HistoryRing ring = new(4);
         Assert.True(ring.Remember(1280, 720)); // first record: there is no content to keep
-        ring.Advance();
+        CommitNext(ring);
 
         Assert.False(ring.Remember(1280, 720)); // same geometry: the committed frame survives
         Assert.True(ring.TrySlotFor(1, out _));
@@ -110,7 +138,7 @@ public sealed class HistoryRingTests
         const int capacity = 4;
         HistoryRing ring = new(capacity);
         for (int i = 0; i < capacity * 3 + 1; i++)
-            ring.Advance();
+            CommitNext(ring);
 
         // Thirteen writes into four slots leave the head on slot 1, so 1..4 map to 0, 3, 2, 1.
         Assert.True(ring.TrySlotFor(1, out int newest));
@@ -127,11 +155,11 @@ public sealed class HistoryRingTests
     }
 
     [Fact]
-    public void Advance_NeverLeavesTheCapacityRange()
+    public void ReserveWriteSlot_NeverLeavesTheCapacityRange()
     {
         HistoryRing ring = new(3);
         for (int i = 0; i < 10; i++)
-            Assert.InRange(ring.Advance(), 0, 2);
+            Assert.InRange(CommitNext(ring), 0, 2);
     }
 
     [Fact]

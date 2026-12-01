@@ -517,7 +517,7 @@ public sealed class SkiaRenderBackend : IEngineRenderBackend
             return; // an external wrap or a released slot: nothing to copy, no throw on the frame path
 
         EnsureHistoryTextures(history, frame.Width, frame.Height);
-        int index = history.Ring.Advance();
+        int index = history.Ring.ReserveWriteSlot();
         GpuTextureRef target = history.Textures[index];
         if (!_slots.TryGetValue(target.SlotId, out TextureSlot? targetSlot))
             return;
@@ -534,6 +534,7 @@ public sealed class SkiaRenderBackend : IEngineRenderBackend
         }
 
         MarkWritten(targetSlot); // write site: the ring slot now holds this frame
+        history.Ring.CommitWrite(); // publish only after copy succeeds so failed writes never expose stale slots
     }
 
     /// <summary>

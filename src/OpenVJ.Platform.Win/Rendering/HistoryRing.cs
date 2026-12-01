@@ -32,16 +32,20 @@ internal sealed class HistoryRing
     public int Count => _count;
 
     /// <summary>
-    /// [Command] Claims the next write slot and publishes it as the newest frame: the caller copies into the
-    /// returned index afterwards, so a failed copy can never leave the head ahead of a stale slot.
+    /// [Query] Returns the next write slot without advancing the ring: the caller copies into the returned index
+    /// first and calls <see cref="CommitWrite"/> only after the copy succeeds, so a failed copy can never publish a
+    /// stale or uninitialized slot.
     /// </summary>
-    public int Advance()
+    public int ReserveWriteSlot() => _head;
+
+    /// <summary>
+    /// [Command] Publishes the slot returned by <see cref="ReserveWriteSlot"/> as the newest committed frame.
+    /// </summary>
+    public void CommitWrite()
     {
-        int index = _head;
         _head = _head + 1 == _capacity ? 0 : _head + 1;
         if (_count < _capacity)
             _count++;
-        return index;
     }
 
     /// <summary>
