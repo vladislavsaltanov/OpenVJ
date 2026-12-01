@@ -37,6 +37,7 @@ public sealed partial class H264HardwareEncoder : IDisposable
     private const uint InterlaceProgressive = 2;
     private const int EUnexpected = unchecked((int)0x8000FFFF);
     private const int NeedMoreInput = unchecked((int)0xC00D6D72);
+    private const int NotAccepting = unchecked((int)0xC00D36B5);
     private const int AcquireTimeoutMs = 2000;
 
     private readonly string _path;
@@ -518,19 +519,21 @@ public sealed partial class H264HardwareEncoder : IDisposable
                 while (!_workerStop && _jobCount == 0 && (_audioQueue.Count == 0 || _muxWriter is null))
                     Monitor.Wait(_jobGate);
 
-                if (_jobCount > 0)
+                if (_muxWriter is not null && _audioQueue.Count > 0
+                    && (_jobCount == 0 || _audioQueue.Peek().TimestampHns <= _jobTimes[_jobHead]))
+                {
+                    // Interleave audio in timestamp order so 144 fps video never starves AAC and stalls MPEG4MediaSink.
+                    slot = -1;
+                    timestampHns = 0;
+                    audio = _audioQueue.Dequeue();
+                }
+                else if (_jobCount > 0)
                 {
                     slot = _jobSlots[_jobHead];
                     timestampHns = _jobTimes[_jobHead];
                     _jobHead = (_jobHead + 1) % _jobSlots.Length;
                     _jobCount--;
                     audio = null;
-                }
-                else if (_muxWriter is not null && _audioQueue.Count > 0)
-                {
-                    slot = -1;
-                    timestampHns = 0;
-                    audio = _audioQueue.Dequeue();
                 }
                 else
                 {
@@ -618,10 +621,13 @@ public sealed partial class H264HardwareEncoder : IDisposable
                 }
             }
 
+            // Collect any async MFT output that finished between frames before submitting a new input texture.
+            DrainOutput();
+
             IMFSample sample = CreateTextureSample(_nv12Textures[slot], timestampHns);
             try
             {
-                _transform!.ProcessInput(0, sample, 0);
+                ProcessInputWithDrain(sample);
             }
             finally
             {
@@ -635,6 +641,25 @@ public sealed partial class H264HardwareEncoder : IDisposable
             Interlocked.Increment(ref _writeFailures);
             FirstFailure ??= FormatFailure(failure);
             Trace.WriteLine($"[encode] hardware frame failed: {FirstFailure}");
+        }
+    }
+
+    // [Command] Submits an NV12 texture sample to the unlocked async MFT, draining ready output first if MF_E_NOTACCEPTING fires.
+    private void ProcessInputWithDrain(IMFSample sample)
+    {
+        const int maxRetries = 20;
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                _transform!.ProcessInput(0, sample, 0);
+                return;
+            }
+            catch (COMException failure) when (failure.HResult == NotAccepting && attempt < maxRetries)
+            {
+                DrainOutput();
+                Thread.Sleep(2);
+            }
         }
     }
 

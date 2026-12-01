@@ -40,6 +40,7 @@ public sealed class WindowsVideoEncoder : IVideoEncoder
     private Action? _pendingRenderCleanup;
     private long _finalWritten;
     private long _finalAudioWritten;
+    private long _finalWriteFailures;
     private string? _finalFailure;
     private bool _disposed;
 
@@ -69,7 +70,7 @@ public sealed class WindowsVideoEncoder : IVideoEncoder
 
     public long FramesDropped => _hardware?.FramesDropped ?? 0;
 
-    public long WriteFailures => _hardware?.WriteFailures ?? _writer?.WriteFailures ?? 0;
+    public long WriteFailures => _hardware?.WriteFailures ?? _writer?.WriteFailures ?? _finalWriteFailures;
 
     // After Stop both encoder objects are gone; the finalized failure keeps the take's result readable.
     public string? FirstFailure => _hardware?.FirstFailure ?? _writer?.FirstFailure ?? _finalFailure;
@@ -142,6 +143,7 @@ public sealed class WindowsVideoEncoder : IVideoEncoder
         _pendingRenderCleanup = null;
         _finalWritten = 0;
         _finalAudioWritten = 0;
+        _finalWriteFailures = 0;
         _finalFailure = null;
     }
 
@@ -201,6 +203,7 @@ public sealed class WindowsVideoEncoder : IVideoEncoder
 
         long written = 0;
         long audioWritten = 0;
+        long writeFailures = 0;
         string? failure = null;
         H264HardwareEncoder? hardwareToCleanup = null;
 
@@ -208,6 +211,7 @@ public sealed class WindowsVideoEncoder : IVideoEncoder
         {
             written = hardware.FramesWritten;
             audioWritten = hardware.AudioSamplesWritten;
+            writeFailures = hardware.WriteFailures;
             try
             {
                 hardware.Stop();
@@ -220,6 +224,7 @@ public sealed class WindowsVideoEncoder : IVideoEncoder
             }
             written = Math.Max(written, hardware.FramesWritten);
             audioWritten = Math.Max(audioWritten, hardware.AudioSamplesWritten);
+            writeFailures = Math.Max(writeFailures, hardware.WriteFailures);
             _hardware = null;
             hardwareToCleanup = hardware;
         }
@@ -227,11 +232,13 @@ public sealed class WindowsVideoEncoder : IVideoEncoder
         {
             written = writer.FramesWritten;
             audioWritten = writer.AudioSamplesWritten;
+            writeFailures = writer.WriteFailures;
             failure = writer.FinalizeFailure ?? writer.FirstFailure;
             writer.Stop();
             failure ??= writer.FinalizeFailure ?? writer.FirstFailure;
             written = Math.Max(written, writer.FramesWritten);
             audioWritten = Math.Max(audioWritten, writer.AudioSamplesWritten);
+            writeFailures = Math.Max(writeFailures, writer.WriteFailures);
             writer.Dispose();
             _writer = null;
         }
@@ -258,6 +265,7 @@ public sealed class WindowsVideoEncoder : IVideoEncoder
 
         _finalWritten = written;
         _finalAudioWritten = audioWritten;
+        _finalWriteFailures = writeFailures;
         _finalFailure = failure;
     }
 

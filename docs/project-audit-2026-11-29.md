@@ -323,3 +323,25 @@ dotnet test OpenVJ.sln -c Release --no-build --nologo
 `dotnet test OpenVJ.sln` — 496 passed, 0 failed. Живой smoke-запуск (20 s,
 `OPENVJ_METRICS_STDOUT=1`, без камеры): асинхронная инициализация доходит до
 рендера, 144,0 fps, DirectML-маска 1481 Hz, SYN 720p fallback.
+
+## 13. Трек 1 Фазы 1 (2026-12-01, ветка `feat/phase1-mvp`)
+
+Исправлены замечания ревью, баги остановки записи и зависающего импорта видео, а также выполнена миграция на `TimeProvider` (§4.3) и телеметрию HUD (§15.1):
+
+- **Изоляция платформенного shell (`fb10dc5`, `c03d158`):** удалены `AnalyzerProbe.cs` и Win32 `MonitorWindow.cs` из `OpenVJ.Desktop`, введён seam `IMonitorWindow` / `IViewportSurface`; в `ArchitectureTests` добавлен `Desktop_HasNoNativePInvokes` (`MethodAttributes.PinvokeImpl` + `DllImport`/`LibraryImport`). Создание/resize/detach/dispose `IMonitorOutput` и `DXGI_MWA_NO_WINDOW_CHANGES` перенесены на render thread без блокировки UI message pump (`await DetachMonitorAsync` перед `IMonitorWindow.Dispose()`).
+- **Изоляция `HistoryRing` (`016f722`):** `Advance()` разделён на `ReserveWriteSlot()` + `CommitWrite()`, регрессионный тест гарантирует сохранность `_head`/`_count` при сбое копирования.
+- **Запись H.264 и `IDXGIKeyedMutex` (`3d4bc37` + правка interleaving/drain):** 3-шаговая неблокирующая остановка записи (`DisarmRecordingAsync` -> `encoder.Stop()` на MTA -> `RunGpuCleanupAsync` с `FlushSynchronous()` на render thread); строгий com-вызов `AcquireSync` (`hr == 0`) с трекингом владения слотом; добавлены interleaving аудио по timestamp в `SubmitLoop` (предотвращает голодание AAC за 144 fps видео и остановку `MPEG4MediaSink`) и retry `ProcessInputWithDrain` для `MF_E_NOTACCEPTING` (`0xC00D36B5`), плюс сохранение `WriteFailures` в `WindowsVideoEncoder` после `Stop()`.
+- **Импорт видео без зависаний (`0043689`):** `CreateFileSourceAsync` (2 s size probe, 3.5 s HW decode с автоматическим SW fallback на `IMFSourceReader` при отказе или таймауте; выделенный `D3D11On12Bridge` освобождается строго в continuation после завершения HW-таска), `OpenFileAsync` с generation-guard и `CancellationTokenSource`, снят жёсткий `MF_MT_FRAME_RATE` в `ApplyNv12`. SW fallback продолжает использовать собственный `D3D11On12Bridge` для GPU-выгрузки через `MfSampleTransfer.TryPublishSystemMemory` (инвариант 2).
+- **`TimeProvider` и HUD (§4.3, §15.1, `010a61c`):** `IFramePacer` (`SystemFramePacer`) отвязан от `Task.Delay(..., TimeProvider)` чтобы не ловить 15.6 ms джиттер; `CommandQueue.TryEnqueue` маркирует `EnqueuedTimestamp` через `TimeProvider`; `FrameMetrics` и HUD дополнены `MaskAgeMs`/`MaskAgeFrames`, `CaptureDroppedFrames`/`FileDroppedFrames`/`MaskDroppedFrames` и hold-last-value `EventToPixelMs`.
+
+### Верификация Трека 1 (после финальных правок)
+
+- **Тесты (`OPENVJ_HW_ENCODE_TEST=1`):**
+  - Release: `OpenVJ.Tests` — `423 passed, 0 failed, 0 skipped`; `OpenVJ.Tests.Windows` — `414 passed, 0 failed, 0 skipped` (итого `837/837`).
+  - Debug: `OpenVJ.Tests` — `423 passed, 0 failed, 0 skipped`; `OpenVJ.Tests.Windows` — `414 passed, 0 failed, 0 skipped` (итого `837/837`).
+  - Сборка: `dotnet build OpenVJ.sln -c Release` — `0 Error(s)`. (`OpenVJ.Host.Win` в Debug заблокирован активным процессом `PID 31608` при копировании exe).
+- **Live-прогоны Release (`OpenVJ.Host.Win.exe`, `exitCode=0` при закрытии главного окна):**
+  - Default capture + record (4 s, `1166x758`, hardware H.264 MFT #1): `144.0 fps`, `6.9 ms avg / 7.2 ms p95`, `mask DmlExecutionProvider 1883 Hz`, `568` видеокадров и `381` AAC-чанков записано, `failed=0`, `finalize=ok`, MP4 `9,023,507 B`.
+  - Preset `1080p60` (`1920x1080` @ 60 fps, `core.output` `resolution=2, fps=2`) + record (4 s): `59.9–60.6 fps`, `4.16–4.27 ms avg / 6.98–7.10 ms p95`, `mask 1883 Hz (13 ms/1f)`, `227/227` видеокадров и `225` AAC-чанков записано, `failed=0`, `finalize=ok`, MP4 `11,261,236 B`.
+  - Импорт файла (`OPENVJ_OPEN_FILE=.pi\media\testclip.mp4`): `[file] testclip.mp4 seen=1 noTexture=1 copied=1 failure=none`, `exitCode=0`.
+- **Остаточные пробелы вне текущего стенда:** не проверялись реальное железо Intel UHD 620 (720p30 target), физический USB MIDI-контроллер и GitHub Actions `ubuntu-latest` (`core-tests` триггерится только на `main`).
