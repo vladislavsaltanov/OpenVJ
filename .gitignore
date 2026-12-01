@@ -66,3 +66,7 @@ TASK_STATE.md
 
 # Visual brainstorming mockups (local, transient)
 .superpowers/
+
+# Heavy / GPL-3.0 runtime ONNX weights downloaded via scripts/fetch-mask-model.ps1
+models/rvm_*.onnx
+.pi/models/

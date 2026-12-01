@@ -30,10 +30,23 @@ public sealed class MachineProfileTests : IDisposable
         Assert.Equal("openvj.machine.json", Path.GetFileName(ProfilePath));
         Assert.Contains("\"maskProvider\"", json);
         Assert.Contains("\"measuredMs\"", json);
+        Assert.Contains("\"modelId\"", json);
 
         Assert.True(MachineProfile.TryLoad(ProfilePath, out MachineProfile loaded));
         Assert.Equal(MachineProfile.DmlProvider, loaded.MaskProvider);
         Assert.Equal(0.57, loaded.MeasuredMs, 6);
+        Assert.Equal(MachineProfile.DefaultModelId, loaded.ModelId);
+        Assert.True(MachineProfile.TryLoad(ProfilePath, MachineProfile.DefaultModelId, out _));
+        Assert.False(MachineProfile.TryLoad(ProfilePath, "other_model", out _));
+    }
+
+    [Fact]
+    public void LegacyJsonWithoutModelId_FallsBackToBenchmarking()
+    {
+        Directory.CreateDirectory(_root);
+        File.WriteAllText(ProfilePath, """{ "maskProvider": "DmlExecutionProvider", "measuredMs": 1.2 }""");
+
+        Assert.False(MachineProfile.TryLoad(ProfilePath, out _));
     }
 
     [Fact]

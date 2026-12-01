@@ -7,8 +7,14 @@ namespace OpenVJ.Inference;
 /// the executable, holding the provider this machine measured fastest. Loading only accepts a provider this
 /// build can append, so a stale or hand-edited file means "benchmark me" instead of pinning an unusable EP.
 /// </summary>
-public readonly record struct MachineProfile(string MaskProvider, double MeasuredMs)
+public readonly record struct MachineProfile(
+    string MaskProvider,
+    double MeasuredMs,
+    string ModelId = MachineProfile.DefaultModelId)
 {
+    /// <summary>Default model identifier used to scope EP benchmark caches per weights version.</summary>
+    public const string DefaultModelId = "rvm_mobilenetv3_fp32";
+
     /// <summary>File name inside the application folder.</summary>
     public const string FileName = "openvj.machine.json";
 
@@ -23,6 +29,7 @@ public readonly record struct MachineProfile(string MaskProvider, double Measure
 
     private const string MaskProviderKey = "maskProvider";
     private const string MeasuredMsKey = "measuredMs";
+    private const string ModelIdKey = "modelId";
 
     /// <summary>[Query] Cache location in production; tests always pass their own path instead.</summary>
     public static string DefaultPath => Path.Combine(AppContext.BaseDirectory, FileName);
@@ -31,10 +38,17 @@ public readonly record struct MachineProfile(string MaskProvider, double Measure
     public static bool IsSupportedProvider(string? provider) => provider is DmlProvider or CpuProvider;
 
     /// <summary>
-    /// [Query] Reads the cached choice. False means "benchmark": the file is missing, unreadable, corrupt, or
-    /// names a provider this build cannot append. Reading never throws and never writes.
+    /// [Query] Reads the cached choice for any explicit non-empty <c>modelId</c>. Legacy caches lacking
+    /// <c>modelId</c> are rejected so model upgrades trigger a fresh EP parity benchmark.
     /// </summary>
     public static bool TryLoad(string path, out MachineProfile profile)
+        => TryLoad(path, expectedModelId: null, out profile);
+
+    /// <summary>
+    /// [Query] Reads the cached choice and ensures it belongs to <paramref name="expectedModelId"/> when provided.
+    /// False means "benchmark": missing, corrupt, unsupported provider, or model mismatch.
+    /// </summary>
+    public static bool TryLoad(string path, string? expectedModelId, out MachineProfile profile)
     {
         profile = default;
 
@@ -54,6 +68,18 @@ public readonly record struct MachineProfile(string MaskProvider, double Measure
             if (!IsSupportedProvider(provider))
                 return false;
 
+            if (!root.TryGetProperty(ModelIdKey, out JsonElement modelElement)
+                || modelElement.ValueKind != JsonValueKind.String)
+                return false;
+
+            string? modelId = modelElement.GetString();
+            if (string.IsNullOrWhiteSpace(modelId))
+                return false;
+
+            if (!string.IsNullOrEmpty(expectedModelId)
+                && !string.Equals(modelId, expectedModelId, StringComparison.Ordinal))
+                return false;
+
             // A missing or non-numeric measurement keeps the provider (an explicit choice wins) and only leaves
             // the frame-rate cell at zero until the next race.
             double measuredMs = root.TryGetProperty(MeasuredMsKey, out JsonElement measuredElement)
@@ -62,7 +88,7 @@ public readonly record struct MachineProfile(string MaskProvider, double Measure
                     ? value
                     : 0;
 
-            profile = new MachineProfile(provider!, measuredMs);
+            profile = new MachineProfile(provider!, measuredMs, modelId);
             return true;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
@@ -89,6 +115,7 @@ public readonly record struct MachineProfile(string MaskProvider, double Measure
             writer.WriteStartObject();
             writer.WriteString(MaskProviderKey, MaskProvider);
             writer.WriteNumber(MeasuredMsKey, MeasuredMs);
+            writer.WriteString(ModelIdKey, string.IsNullOrWhiteSpace(ModelId) ? DefaultModelId : ModelId);
             writer.WriteEndObject();
             return true;
         }

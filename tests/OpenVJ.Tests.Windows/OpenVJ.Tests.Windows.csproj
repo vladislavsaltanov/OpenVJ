@@ -26,4 +26,13 @@
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" Version="9.10.0" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Content Include="..\..\models\models.manifest.json"
+             Link="models\models.manifest.json"
+             CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\models\segmentation_standin.onnx"
+             Link="models\segmentation_standin.onnx"
+             CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

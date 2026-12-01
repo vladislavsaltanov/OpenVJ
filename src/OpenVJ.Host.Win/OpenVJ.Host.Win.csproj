@@ -22,7 +22,10 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Spec §8.2: the stand-in segmentation model ships as a declarative resource next to the exe. -->
+    <!-- Spec §8.2: declarative model manifest and stand-in weights next to the exe. -->
+    <Content Include="..\..\models\models.manifest.json"
+             Link="models\models.manifest.json"
+             CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\models\segmentation_standin.onnx"
              Link="models\segmentation_standin.onnx"
              CopyToOutputDirectory="PreserveNewest" />
