@@ -38,6 +38,8 @@ public sealed class MfVideoFileSource : IVideoSource, IMediaPlayback
     private readonly D3D11On12Bridge _bridge;
     private readonly string _path;
     private readonly TimeProvider _time;
+    private readonly bool _useHardwareDecode;
+    private readonly bool _ownsBridge;
 
     private CancellationTokenSource? _lifecycle;
     private Thread? _decodeThread;
@@ -59,7 +61,7 @@ public sealed class MfVideoFileSource : IVideoSource, IMediaPlayback
     private readonly ManualResetEventSlim _consumed = new(false);
 
     public MfVideoFileSource(D3D11On12Bridge bridge, string path, TimeProvider? timeProvider = null,
-        bool offline = false, bool startPaused = false)
+        bool offline = false, bool startPaused = false, bool useHardwareDecode = true, bool ownsBridge = false)
     {
         _bridge = bridge ?? throw new ArgumentNullException(nameof(bridge));
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
@@ -67,6 +69,8 @@ public sealed class MfVideoFileSource : IVideoSource, IMediaPlayback
         _time = timeProvider ?? TimeProvider.System;
         _offline = offline;
         _filePaused = startPaused && !offline;
+        _useHardwareDecode = useHardwareDecode;
+        _ownsBridge = ownsBridge;
     }
 
     public SourceInfo Info => _info;
@@ -187,7 +191,7 @@ public sealed class MfVideoFileSource : IVideoSource, IMediaPlayback
         if (_decodeThread is not null)
             throw new InvalidOperationException("The video file source is already started.");
 
-        _lifecycle = new CancellationTokenSource();
+        _lifecycle = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _startedAt = _time.GetTimestamp();
 
         var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -238,6 +242,8 @@ public sealed class MfVideoFileSource : IVideoSource, IMediaPlayback
             _lifecycle?.Dispose();
             _lifecycle = null;
             _consumed.Dispose();
+            if (_ownsBridge)
+                _bridge.Dispose();
         }
         _decodeThread = null;
     }
@@ -254,10 +260,15 @@ public sealed class MfVideoFileSource : IVideoSource, IMediaPlayback
             mediaFoundationStarted = true;
             EnableMultithreadProtection(_bridge.Context11Pointer);
 
-            reader = OpenReader(_path, _bridge, out double fps, out double duration);
+            reader = OpenReader(_path, _bridge, _useHardwareDecode, out double fps, out double duration);
             _stride = ReadStride(reader) ?? _bridge.Width;
             Volatile.Write(ref _durationSeconds, duration);
             _info = new SourceInfo("FILE", _bridge.Width, _bridge.Height, fps);
+            if (cancellation.IsCancellationRequested)
+            {
+                ready.TrySetCanceled(cancellation);
+                return;
+            }
             ready.TrySetResult();
 
             while (!cancellation.IsCancellationRequested)
@@ -267,7 +278,7 @@ public sealed class MfVideoFileSource : IVideoSource, IMediaPlayback
                     break;
 
                 ReleaseCom(reader);
-                reader = OpenReader(_path, _bridge, out _, out _);
+                reader = OpenReader(_path, _bridge, _useHardwareDecode, out _, out _);
                 _stride = ReadStride(reader) ?? _bridge.Width;
             }
         }
@@ -275,7 +286,10 @@ public sealed class MfVideoFileSource : IVideoSource, IMediaPlayback
         {
             Trace.WriteLine($"[decode] stopped: {failure.GetType().Name}: {failure.Message}");
             LastFailure = $"{failure.GetType().Name}: {failure.Message} @ {FirstStackFrame(failure)}";
-            ready.TrySetException(failure);
+            if (cancellation.IsCancellationRequested)
+                ready.TrySetCanceled(cancellation);
+            else
+                ready.TrySetException(failure);
         }
         finally
         {
@@ -366,7 +380,7 @@ public sealed class MfVideoFileSource : IVideoSource, IMediaPlayback
         {
             // Advanced video processing rejects SetCurrentPosition on some streams: reopen clean and advance.
             ReleaseCom(reader);
-            reader = OpenReader(_path, _bridge, out _, out _);
+            reader = OpenReader(_path, _bridge, _useHardwareDecode, out _, out _);
             _stride = ReadStride(reader) ?? _bridge.Width;
             return targetTicks;
         }
@@ -490,7 +504,8 @@ public sealed class MfVideoFileSource : IVideoSource, IMediaPlayback
 
     private double NowSeconds() => _time.GetElapsedTime(_startedAt).TotalSeconds;
 
-    private static IMFSourceReader OpenReader(string path, D3D11On12Bridge bridge, out double fps, out double durationSeconds)
+    private static IMFSourceReader OpenReader(string path, D3D11On12Bridge bridge, bool useHardwareDecode,
+        out double fps, out double durationSeconds)
     {
         fps = FallbackFps;
         durationSeconds = 0d;
@@ -498,10 +513,10 @@ public sealed class MfVideoFileSource : IVideoSource, IMediaPlayback
 
         try
         {
-            reader = CreateReader(path, bridge);
+            reader = CreateReader(path, bridge, useHardwareDecode);
             fps = ReadFileFps(reader);
             durationSeconds = ReadDurationSeconds(reader);
-            ApplyNv12(reader, bridge.Width, bridge.Height, fps);
+            ApplyNv12(reader, bridge.Width, bridge.Height);
             return reader;
         }
         catch (COMException failure)
@@ -533,14 +548,15 @@ public sealed class MfVideoFileSource : IVideoSource, IMediaPlayback
         }
     }
 
-    private static IMFSourceReader CreateReader(string path, D3D11On12Bridge bridge)
+    private static IMFSourceReader CreateReader(string path, D3D11On12Bridge bridge, bool useHardwareDecode)
     {
         PInvoke.MFCreateAttributes(out IMFAttributes attributes, 2);
+        IMFDXGIDeviceManager? manager = null;
         try
         {
-            PInvoke.MFCreateDXGIDeviceManager(out uint resetToken, out IMFDXGIDeviceManager manager);
-            try
+            if (useHardwareDecode)
             {
+                PInvoke.MFCreateDXGIDeviceManager(out uint resetToken, out manager);
                 object deviceUnknown = Marshal.GetObjectForIUnknown(bridge.Device11Pointer);
                 try
                 {
@@ -552,17 +568,19 @@ public sealed class MfVideoFileSource : IVideoSource, IMediaPlayback
                 }
                 SetUnknown(attributes, PInvoke.MF_SOURCE_READER_D3D_MANAGER, manager);
                 SetUint32(attributes, PInvoke.MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1);
-
-                PInvoke.MFCreateSourceReaderFromURL(path, attributes, out IMFSourceReader reader);
-                return reader;
             }
-            finally
+            else
             {
-                ReleaseCom(manager);
+                // Software fallback: keep D3D_MANAGER and hardware transforms off so hung/quirky MFTs cannot block.
+                SetUint32(attributes, PInvoke.MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 0);
             }
+
+            PInvoke.MFCreateSourceReaderFromURL(path, attributes, out IMFSourceReader reader);
+            return reader;
         }
         finally
         {
+            ReleaseCom(manager);
             ReleaseCom(attributes);
         }
     }
@@ -627,7 +645,7 @@ public sealed class MfVideoFileSource : IVideoSource, IMediaPlayback
         }
     }
 
-    private static unsafe void ApplyNv12(IMFSourceReader reader, int width, int height, double fps)
+    private static unsafe void ApplyNv12(IMFSourceReader reader, int width, int height)
     {
         PInvoke.MFCreateMediaType(out IMFMediaType mediaType);
         try
@@ -640,11 +658,9 @@ public sealed class MfVideoFileSource : IVideoSource, IMediaPlayback
             Guid nv12 = PInvoke.MFVideoFormat_NV12;
             mediaType.SetGUID(&subtype, &nv12);
 
+            // Omit MF_MT_FRAME_RATE so fractional/VFR streams (23.976, 29.97, VFR) are never rejected or stalled.
             Guid frameSize = PInvoke.MF_MT_FRAME_SIZE;
             mediaType.SetUINT64(&frameSize, PackPair(width, height));
-
-            Guid frameRate = PInvoke.MF_MT_FRAME_RATE;
-            mediaType.SetUINT64(&frameRate, PackPair((int)Math.Round(fps), 1));
 
             reader.SetCurrentMediaType(FirstVideoStream, null, mediaType);
         }

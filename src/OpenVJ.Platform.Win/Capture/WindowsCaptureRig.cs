@@ -7,18 +7,21 @@ using OpenVJ.Platform.Win.Encode;
 namespace OpenVJ.Platform.Win.Capture;
 
 /// <summary>
-/// Windows capture rig: one 11on12 bridge for the live camera/synthetic pool and one bridge per file geometry.
-/// The session owns the lifecycle through <see cref="ICaptureRig"/>; the decoder's bridge choice stays platform
-/// code (spec §3, §9.1), and a machine without a camera degrades to the synthetic source here.
+/// Windows capture rig: one 11on12 bridge for the live camera/synthetic pool and one dedicated bridge per open
+/// video file source (disposed with the source after its decode thread settles). The session owns the lifecycle
+/// through <see cref="ICaptureRig"/>; a machine without a camera degrades to the synthetic source here.
 /// </summary>
 public sealed class WindowsCaptureRig : ICaptureRig
 {
+    private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan HardwareOpenTimeout = TimeSpan.FromMilliseconds(3500);
+    private static readonly TimeSpan SoftwareOpenTimeout = TimeSpan.FromSeconds(4);
+
     private readonly nint _adapter;
     private readonly nint _device;
     private readonly nint _queue;
     private readonly D3D11On12Bridge _bridge;
     private readonly IVideoSource _source;
-    private readonly Dictionary<(int Width, int Height), D3D11On12Bridge> _fileBridges = new();
     private bool _disposed;
 
     public WindowsCaptureRig(nint adapter, nint device, nint queue)
@@ -41,25 +44,112 @@ public sealed class WindowsCaptureRig : ICaptureRig
         return new WindowsVideoEncoder(_bridge, backend, _adapter, preferHardware);
     }
 
-    public IVideoSource CreateFileSource(string path, bool offline, bool startPaused)
+    public async Task<IVideoSource> CreateFileSourceAsync(string path, bool offline, bool startPaused,
+        CancellationToken cancellationToken = default)
     {
+        ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        cancellationToken.ThrowIfCancellationRequested();
 
-        // The decoder configures its NV12 output type at the bridge geometry, so the bridge must match the file's
-        // native size; the geometry cache bounds the extra pool.
-        D3D11On12Bridge decodeBridge = GetOrCreateFileBridge(path);
-        MfVideoFileSource source = new(decodeBridge, path, offline: offline, startPaused: startPaused);
+        (int width, int height) = await ProbeSizeBoundedAsync(path, cancellationToken).ConfigureAwait(false);
+
+        // Try hardware-accelerated decode first under a short timeout so a wedged MFT triggers software fallback.
         try
         {
-            RunDetached(() => source.StartAsync(SourceSettings.Default720p, CancellationToken.None));
+            return await TryStartFileSourceAsync(
+                path, width, height, offline, startPaused,
+                useHardwareDecode: true, HardwareOpenTimeout, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception hardwareFailure)
+        {
+            Trace.WriteLine($"[capture] hardware file decode failed/timed out ({hardwareFailure.GetType().Name}: {hardwareFailure.Message}); falling back to software reader.");
+        }
+
+        // Software reader fallback (no IMFDXGIDeviceManager / hardware transforms; uploads via system-memory NV12).
+        return await TryStartFileSourceAsync(
+            path, width, height, offline, startPaused,
+            useHardwareDecode: false, SoftwareOpenTimeout, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<IVideoSource> TryStartFileSourceAsync(
+        string path, int width, int height, bool offline, bool startPaused,
+        bool useHardwareDecode, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        D3D11On12Bridge decodeBridge = new(_adapter, _device, _queue, width, height);
+        MfVideoFileSource source = new(
+            decodeBridge, path, offline: offline, startPaused: startPaused,
+            useHardwareDecode: useHardwareDecode, ownsBridge: true);
+
+        Task? startTask = null;
+        try
+        {
+            startTask = source.StartAsync(SourceSettings.Default720p, cancellationToken);
+            await startTask.WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            return source;
         }
         catch
         {
-            RunDetached(() => source.DisposeAsync().AsTask());
+            // Never dispose decodeBridge while a timed-out MF decode thread may still hold COM pointers to it:
+            // wait for startTask to settle on the pool, then DisposeAsync disposes source + owned bridge safely.
+            _ = CleanupFailedSourceAsync(startTask, source, decodeBridge);
             throw;
         }
+    }
 
-        return source;
+    private static async Task CleanupFailedSourceAsync(Task? startTask, MfVideoFileSource source, D3D11On12Bridge bridge)
+    {
+        if (startTask is not null)
+        {
+            try
+            {
+                await startTask.ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                // Observe late failure so no UnobservedTaskException fires.
+                Trace.WriteLine($"[capture] stale file open settled with error: {exception.Message}");
+            }
+        }
+
+        try
+        {
+            await source.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            Trace.WriteLine($"[capture] stale file source cleanup failed: {exception.Message}");
+            try { bridge.Dispose(); } catch { }
+        }
+    }
+
+    private static async Task<(int Width, int Height)> ProbeSizeBoundedAsync(string path, CancellationToken cancellationToken)
+    {
+        Task<(int Width, int Height)> probeTask = Task.Run(() =>
+            ProbeFileSize(path, out int nativeWidth, out int nativeHeight)
+                ? (nativeWidth, nativeHeight)
+                : (SourceSettings.Default720p.Width, SourceSettings.Default720p.Height),
+            cancellationToken);
+
+        try
+        {
+            return await probeTask.WaitAsync(ProbeTimeout, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            _ = probeTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+            throw;
+        }
+        catch (Exception exception)
+        {
+            _ = probeTask.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+            Trace.WriteLine($"[capture] bounded size probe fell back to 720p for {path}: {exception.Message}");
+            return (SourceSettings.Default720p.Width, SourceSettings.Default720p.Height);
+        }
     }
 
     public void ReleaseFileSource(IVideoSource source)
@@ -121,28 +211,7 @@ public sealed class WindowsCaptureRig : ICaptureRig
             Trace.WriteLine($"[capture] source teardown failed: {exception.Message}");
         }
 
-        foreach (D3D11On12Bridge fileBridge in _fileBridges.Values)
-            fileBridge.Dispose();
-        _fileBridges.Clear();
         _bridge.Dispose();
-    }
-
-    private D3D11On12Bridge GetOrCreateFileBridge(string path)
-    {
-        int width = SourceSettings.Default720p.Width;
-        int height = SourceSettings.Default720p.Height;
-        if (ProbeFileSize(path, out int nativeWidth, out int nativeHeight))
-        {
-            width = nativeWidth;
-            height = nativeHeight;
-        }
-
-        if (_fileBridges.TryGetValue((width, height), out D3D11On12Bridge? existing))
-            return existing;
-
-        D3D11On12Bridge created = new(_adapter, _device, _queue, width, height);
-        _fileBridges.Add((width, height), created);
-        return created;
     }
 
     /// <summary>

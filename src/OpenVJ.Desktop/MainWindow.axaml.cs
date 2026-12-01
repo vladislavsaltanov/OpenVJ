@@ -306,10 +306,23 @@ public sealed partial class MainWindow : Window
             return null;
 
         string path = files[0].Path.LocalPath;
-        _session.OpenFile(path);
-        RefreshSettingsDiagnostics();
-        _shell.Status.Hint = $"Видео: {Path.GetFileName(path)}";
-        return SceneRenderer.FileSourceId(path);
+        _shell.Status.Hint = $"Загрузка видео: {Path.GetFileName(path)}…";
+        try
+        {
+            await _session.OpenFileAsync(path).ConfigureAwait(true);
+            RefreshSettingsDiagnostics();
+            _shell.Status.Hint = $"Видео: {Path.GetFileName(path)}";
+            return SceneRenderer.FileSourceId(path);
+        }
+        catch (OperationCanceledException)
+        {
+            return null;
+        }
+        catch (Exception exception)
+        {
+            _shell.Status.Hint = $"Не удалось открыть видео: {exception.Message}";
+            return null;
+        }
     }
 
     private async Task OpenVideoFileAsync()
@@ -328,11 +341,26 @@ public sealed partial class MainWindow : Window
             return;
 
         string path = files[0].Path.LocalPath;
-        _session.OpenFile(path);
-        SceneGraph fileScene = SceneRenderer.CreateFileScene(path);
-        _session.SetScene(fileScene);
-        _shell.LoadScene(fileScene);
-        _shell.Status.Hint = $"Видео: {Path.GetFileName(path)}";
+        _shell.Status.Hint = $"Загрузка видео: {Path.GetFileName(path)}…";
+        try
+        {
+            await _session.OpenFileAsync(path).ConfigureAwait(true);
+            if (_session is null || !string.Equals(_session.CurrentFile, path, StringComparison.Ordinal))
+                return;
+
+            SceneGraph fileScene = SceneRenderer.CreateFileScene(path);
+            _session.SetScene(fileScene);
+            _shell.LoadScene(fileScene);
+            _shell.Status.Hint = $"Видео: {Path.GetFileName(path)}";
+        }
+        catch (OperationCanceledException)
+        {
+            // Superseded by a newer open or closed cleanly.
+        }
+        catch (Exception exception)
+        {
+            _shell.Status.Hint = $"Не удалось открыть видео: {exception.Message}";
+        }
     }
 
     private async Task SaveMidiMapAsync()

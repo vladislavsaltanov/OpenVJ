@@ -35,9 +35,12 @@ internal sealed class ViewportSession : IDisposable
     private readonly ControlRouter _controlRouter = new();
     private readonly IMidiAdapter? _midi;
     private readonly object _recordGate = new();
+    private readonly object _fileOpenGate = new();
     private readonly IAudioCapture _audio;
     private IVideoEncoder? _encoder;
     private volatile bool _recordingStopping;
+    private CancellationTokenSource? _activeFileOpenCts;
+    private long _fileOpenGeneration;
     private IVideoSource? _fileSource;
     private IAudioFileSource? _fileAudio;
     private IMediaPlayback? _playback;
@@ -189,25 +192,25 @@ internal sealed class ViewportSession : IDisposable
         // the decode path with a pixel probe instead of a click. A file that cannot be decoded keeps the camera.
         if (Environment.GetEnvironmentVariable("OPENVJ_OPEN_FILE") is { Length: > 0 } filePath)
         {
-            try
+            _ = Task.Run(async () =>
             {
-                OpenFile(filePath);
-                _loop.RequestScene(SceneRenderer.CreateFileScene(filePath));
-
-                // Harness: the decoder reports only through Trace, so its counters are printed once the file had time
-                // to decode. copied=0 with noTexture>0 means the reader is not delivering D3D11 buffers.
-                IVideoSource opened = _fileSource!;
-                _ = Task.Run(async () =>
+                try
                 {
+                    await OpenFileAsync(filePath).ConfigureAwait(false);
+                    _loop.RequestScene(SceneRenderer.CreateFileScene(filePath));
+
+                    // Harness: the decoder reports only through Trace, so its counters are printed once the file had time
+                    // to decode. copied=0 with noTexture>0 means the reader is not delivering D3D11 buffers.
+                    IVideoSource? opened = _fileSource;
                     await Task.Delay(3000).ConfigureAwait(false);
-                    Console.WriteLine($"[file] {Path.GetFileName(filePath)} {opened.Describe()}");
-                });
-            }
-            catch (Exception exception)
-            {
-                // Harness: a silent Trace is useless in an automated run, so the reason is printed.
-                Console.WriteLine($"[file] import failed, keeping the camera: {exception.GetType().Name}: {exception.Message}");
-            }
+                    Console.WriteLine($"[file] {Path.GetFileName(filePath)} {opened?.Describe() ?? "disposed"}");
+                }
+                catch (Exception exception)
+                {
+                    // Harness: a silent Trace is useless in an automated run, so the reason is printed.
+                    Console.WriteLine($"[file] import failed, keeping the camera: {exception.GetType().Name}: {exception.Message}");
+                }
+            });
         }
     }
 
@@ -508,19 +511,47 @@ internal sealed class ViewportSession : IDisposable
     }
 
     /// <summary>
-    /// [Command] Opens a video file as the live source (spec §9.1) and throws when it cannot be decoded, so the shell
-    /// can report it instead of showing a black frame. The decoder borrows this session's pool and bridge.
+    /// [Command] Opens a video file asynchronously as the live source (spec §9.1), cancelling any earlier open in
+    /// flight so a late or timed-out decoder is disposed cleanly and never overwrites a newer selection.
     /// </summary>
-    /// <param name="offline">True for a headless render: the source is put into the deterministic pull before the loop
-    /// can consume a frame, so the render covers the file from its first frame instead of losing a race.</param>
-    public void OpenFile(string path, bool offline = false)
+    public async Task OpenFileAsync(string path, bool offline = false, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
+        CancellationTokenSource cts;
+        long generation;
+        lock (_fileOpenGate)
+        {
+            _activeFileOpenCts?.Cancel();
+            _activeFileOpenCts?.Dispose();
+            cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            _activeFileOpenCts = cts;
+            generation = ++_fileOpenGeneration;
+        }
+
         // Interactive imports open paused on frame 0 so the user explicitly starts playback from the timeline.
-        // The rig returns the platform decoder; the file controls below use its neutral playback surface.
-        IVideoSource source = _capture.CreateFileSource(path, offline, startPaused: !offline);
+        IVideoSource source = await _capture.CreateFileSourceAsync(path, offline, startPaused: !offline, cts.Token)
+            .ConfigureAwait(false);
+
+        bool won;
+        lock (_fileOpenGate)
+        {
+            won = !_disposed && generation == _fileOpenGeneration && !cts.IsCancellationRequested;
+            if (ReferenceEquals(_activeFileOpenCts, cts))
+            {
+                _activeFileOpenCts = null;
+                cts.Dispose();
+            }
+        }
+
+        if (!won)
+        {
+            _capture.ReleaseFileSource(source);
+            cancellationToken.ThrowIfCancellationRequested();
+            return;
+        }
+
         if (offline)
             source.SetOffline(true);
 
@@ -551,7 +582,8 @@ internal sealed class ViewportSession : IDisposable
 
         // A render reads the file once from its first frame, so it gets its own reader in the deterministic pull.
         // SetCurrentPosition fails on an advanced-processing reader (measured E_INVALIDARG): a new reader is the rewind.
-        IVideoSource fresh = _capture.CreateFileSource(path, offline: true, startPaused: false);
+        IVideoSource fresh = await _capture.CreateFileSourceAsync(path, offline: true, startPaused: false, CancellationToken.None)
+            .ConfigureAwait(false);
         int fps = (int)Math.Round(fresh.Info.Fps > 0 ? fresh.Info.Fps : 30);
         string target = outputPath ?? DefaultRenderPath(path);
 
@@ -621,9 +653,17 @@ internal sealed class ViewportSession : IDisposable
         return Path.Combine(folder, name + "-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + ".mp4");
     }
 
-    /// <summary>[Command] Stops the decoder; the camera (or the generator) takes the viewport back.</summary>
+    /// <summary>[Command] Stops the decoder and cancels any in-flight open; the camera (or generator) takes the viewport back.</summary>
     public void CloseFile()
     {
+        lock (_fileOpenGate)
+        {
+            _fileOpenGeneration++;
+            _activeFileOpenCts?.Cancel();
+            _activeFileOpenCts?.Dispose();
+            _activeFileOpenCts = null;
+        }
+
         _loop.CloseFile();
         _fileSource = null;
         _playback = null;
@@ -679,6 +719,14 @@ internal sealed class ViewportSession : IDisposable
         if (_disposed)
             return;
         _disposed = true;
+
+        lock (_fileOpenGate)
+        {
+            _fileOpenGeneration++;
+            _activeFileOpenCts?.Cancel();
+            _activeFileOpenCts?.Dispose();
+            _activeFileOpenCts = null;
+        }
 
         _loop.Dispose();
         if (_loop.IsRunning)

@@ -10,8 +10,9 @@ public interface ICaptureRig : IAsyncDisposable
 {
     IVideoSource Source { get; }
 
-    /// <summary>Creates and starts a decoder for <paramref name="path"/>; throws when the file cannot be opened.</summary>
-    IVideoSource CreateFileSource(string path, bool offline, bool startPaused);
+    /// <summary>Creates and starts a decoder for <paramref name="path"/> off the caller thread; throws on failure/timeout.</summary>
+    Task<IVideoSource> CreateFileSourceAsync(string path, bool offline, bool startPaused,
+        CancellationToken cancellationToken = default);
 
     /// <summary>Disposes a decoder the caller created but never handed to the render loop.</summary>
     void ReleaseFileSource(IVideoSource source);
