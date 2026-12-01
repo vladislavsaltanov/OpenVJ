@@ -143,7 +143,8 @@ public sealed class GlitchStylizeCatalogTests
         AssertRange("fx.block_glitch", "blockSize", 4f, 64f);
         AssertRange("fx.pixel_sort", "maxRun", 16f, 32f);
         AssertRange("fx.ascii", "cell", 4f, 24f);
-        AssertRange("fx.dither", "bayerLevel", 2f, 8f);
+        AssertRange("fx.dither", "bayerLevel", 0f, 2f);
+        Assert.Equal(ParamType.Enum, Effect("fx.dither").Params.Single(p => p.Id == "bayerLevel").Type);
         AssertRange("fx.posterize", "levels", 2f, 16f);
         AssertRange("fx.kuwahara", "radius", 1f, 4f);
     }

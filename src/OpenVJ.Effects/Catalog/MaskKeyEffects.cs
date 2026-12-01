@@ -72,12 +72,13 @@ public static class MaskKeyEffects
             float2 res = max(uResolution, float2(1.0));
             float2 mSize = max(uMaskSize, float2(1.0));
             float m = float(maskTex.eval(clamp(p / res * mSize, float2(0.5), max(mSize - 0.5, float2(0.5)))).a);
-            // model: 0 = selfie segmentation (binary step), 1 = RVM (soft alpha kept as is).
-            m = mix(step(0.5, m), m, step(0.5, model));
-            // refine biases the matte towards the model's own confidence before the edge is feathered.
+            // refine biases mid-tone confidence before feather/threshold so model == 0 still responds to refine and feather.
             m = clamp(m + (refine - 0.5) * 0.4 * m * (1.0 - m), 0.0, 1.0);
-            float f = max(feather, 0.001) * 0.5;
-            m = smoothstep(0.5 - f, 0.5 + f, m);
+            float isSoft = step(0.5, model);
+            float f = max(feather, 0.001) * mix(0.25, 0.5, isSoft);
+            float feathered = smoothstep(0.5 - f, 0.5 + f, m);
+            float useHard = (1.0 - isSoft) * step(feather, 0.0001);
+            m = mix(feathered, step(0.5, m), useHard);
             // Pass targets are premultiplied (AlphaType.Premul), so the colour scales with the matte too —
             // an alpha-only cut would leave a bright halo for the merge's AlphaOver.
             return half4(half3(c.r * m, c.g * m, c.b * m), c.a * m);

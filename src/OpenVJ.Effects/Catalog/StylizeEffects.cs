@@ -26,7 +26,7 @@ public static class StylizeEffects
                 new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
 
             new SkSlEffect("fx.dither", "Dither", EffectCategory.Stylize, DitherSkSl,
-                new EffectParam("bayerLevel", ParamType.Float, "Bayer Level", 4f, 2f, 8f, 1f),
+                new EffectParam("bayerLevel", ParamType.Enum, "Bayer Level", 1, 0f, 2f, 1f),
                 new EffectParam("paletteSize", ParamType.Float, "Palette Size", 0.5f),
                 new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
 
@@ -96,7 +96,7 @@ public static class StylizeEffects
         }
         """;
 
-    /// <summary>Ordered Bayer dither (2x2 / 4x4 / 8x8 by <c>bayerLevel</c>) plus palette quantisation.</summary>
+    /// <summary>Ordered Bayer dither (2x2 / 4x4 / 8x8 by <c>bayerLevel</c> enum 0..2) plus palette quantisation.</summary>
     private const string DitherSkSl = """
         uniform shader srcTex;
         uniform float bayerLevel;
@@ -119,11 +119,11 @@ public static class StylizeEffects
         half4 main(float2 p) {
             // Fold to an 8 px tile first: raw pixel coordinates lose fract precision at 700+ (matrix degrades).
             float2 tile = p - floor(p / 8.0) * 8.0;
-            float level = clamp(bayerLevel, 2.0, 8.0);
-            float threshold = bayer4(tile);
-            threshold = mix(threshold, bayer8(tile), step(5.0, level));
-            threshold = mix(bayer2(tile), threshold, step(3.0, level));
-            float levels = floor(clamp(paletteSize, 0.0, 1.0) * 14.0) + 2.0;
+            // bayerLevel enum: 0 = 2x2, 1 = 4x4, 2 = 8x8.
+            float threshold = mix(bayer2(tile), bayer4(tile), step(0.5, bayerLevel));
+            threshold = mix(threshold, bayer8(tile), step(1.5, bayerLevel));
+            // Nearest integer palette steps 2..16 across the full [0..1] range.
+            float levels = floor(clamp(paletteSize, 0.0, 1.0) * 14.0 + 0.5) + 2.0;
             half4 c = srcTex.eval(p);
             float3 rgb = floor(float3(c.r, c.g, c.b) * levels + threshold) / levels;
             float3 clamped = clamp(rgb, 0.0, 1.0);

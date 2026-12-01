@@ -281,6 +281,75 @@ public sealed class Track2EffectsTests
         }
     }
 
+    [Fact]
+    public void Dither_BayerEnumAndPaletteQuantizationRespondWithoutDeadZones()
+    {
+        using EffectGoldenTests.CpuSkiaRenderHarness harness = new(Width, Height);
+        (IEffectInstance instance, ParamLayout layout, ParamValue[] values) =
+            Create("fx.dither", harness, Width, Height);
+        using (instance)
+        {
+            layout.Resolve(null, in FixedContext, values);
+            values[layout.IndexOf("paletteSize")] = ParamValue.Of(0.2f);
+
+            values[layout.IndexOf("bayerLevel")] = ParamValue.Of(0f);
+            byte[] bayer2 = ExecuteOnSlot(harness, instance, harness.SourceTexture, values);
+            values[layout.IndexOf("bayerLevel")] = ParamValue.Of(1f);
+            byte[] bayer4 = ExecuteOnSlot(harness, instance, harness.SourceTexture, values);
+            values[layout.IndexOf("bayerLevel")] = ParamValue.Of(2f);
+            byte[] bayer8 = ExecuteOnSlot(harness, instance, harness.SourceTexture, values);
+
+            Assert.NotEqual(bayer2, bayer4);
+            Assert.NotEqual(bayer4, bayer8);
+            Assert.NotEqual(bayer2, bayer8);
+
+            values[layout.IndexOf("paletteSize")] = ParamValue.Of(0.95f);
+            byte[] highPalette = ExecuteOnSlot(harness, instance, harness.SourceTexture, values);
+            Assert.NotEqual(bayer8, highPalette);
+        }
+    }
+
+    [Fact]
+    public void Cutout_ModelZeroRespondsToRefineAndFeather()
+    {
+        using EffectGoldenTests.CpuSkiaRenderHarness harness = new(Width, Height);
+        // Upload a 256x256 smooth horizontal alpha ramp onto the mask texture so mid-tone refine & feather exercise.
+        GpuTextureRef maskTex = harness.GetMaskTexture();
+        byte[] rampRgba = new byte[maskTex.Width * maskTex.Height * 4];
+        for (int y = 0; y < maskTex.Height; y++)
+        {
+            for (int x = 0; x < maskTex.Width; x++)
+            {
+                byte a = (byte)Math.Clamp((int)MathF.Round(x / (float)(maskTex.Width - 1) * 255f), 0, 255);
+                int idx = (y * maskTex.Width + x) * 4;
+                rampRgba[idx] = a;
+                rampRgba[idx + 1] = a;
+                rampRgba[idx + 2] = a;
+                rampRgba[idx + 3] = a;
+            }
+        }
+        harness.UploadRgba(maskTex, rampRgba, maskTex.Width, maskTex.Height);
+
+        (IEffectInstance instance, ParamLayout layout, ParamValue[] values) =
+            Create("fx.cutout", harness, Width, Height);
+        using (instance)
+        {
+            layout.Resolve(null, in FixedContext, values);
+            values[layout.IndexOf("model")] = ParamValue.Of(0f);
+            values[layout.IndexOf("refine")] = ParamValue.Of(0.2f);
+            values[layout.IndexOf("feather")] = ParamValue.Of(0.1f);
+            byte[] baseOut = ExecuteOnSlot(harness, instance, harness.SourceTexture, values);
+
+            values[layout.IndexOf("refine")] = ParamValue.Of(0.85f);
+            byte[] refined = ExecuteOnSlot(harness, instance, harness.SourceTexture, values);
+            Assert.NotEqual(baseOut, refined);
+
+            values[layout.IndexOf("feather")] = ParamValue.Of(0.8f);
+            byte[] feathered = ExecuteOnSlot(harness, instance, harness.SourceTexture, values);
+            Assert.NotEqual(refined, feathered);
+        }
+    }
+
     private static GpuTextureRef RenderSolidColor(EffectGoldenTests.CpuSkiaRenderHarness harness,
         float r, float g, float b, float a)
         => RenderToSlot(harness, "gen.solid", Width, Height,

@@ -34,8 +34,8 @@ public static class GeneratorEffects
                 new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
                 new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
 
-            new SkSlEffect("gen.solid", "Solid", EffectCategory.Generator, SolidSkSl,
-                new EffectParam("color", ParamType.Color, "Color", new ParamValue(0.18f, 0.42f, 0.85f, 1f)),
+            new SkSlEffect("gen.solid", "Solid Color", EffectCategory.Generator, SolidSkSl,
+                new EffectParam("color", ParamType.Color, "Color", new ParamValue(0f, 0f, 0f, 1f)),
                 new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
 
             new SkSlEffect("gen.checker", "Checker", EffectCategory.Generator, CheckerSkSl,

@@ -60,7 +60,7 @@ public sealed class EffectGoldenTests
         }
 
         Assert.True(nonZeroAlpha > 0, $"{effectId} produced completely transparent output");
-        Assert.True(nonZeroRgb > 0 || effectId == "fx.cutout", $"{effectId} produced all-black RGB");
+        Assert.True(nonZeroRgb > 0 || effectId is "fx.cutout" or "gen.solid", $"{effectId} produced all-black RGB");
 
         // 3. Cutout / mask key check: mask corner (0,0) must have lower alpha than center (32,32).
         if (effectId is "fx.cutout")
@@ -200,8 +200,8 @@ public sealed class EffectGoldenTests
 
     private static void AssertMatchesCommittedBaseline(string name, byte[] rendered)
     {
-        // Mirrors the determinism test's non-blank rule: fx.cutout legitimately emits black RGB.
-        bool allowBlackRgb = name == "fx.cutout";
+        // Mirrors the determinism test's non-blank rule: fx.cutout and default black gen.solid emit black RGB.
+        bool allowBlackRgb = name is "fx.cutout" or "gen.solid";
         AssertNotBlank(rendered, $"rendered frame '{name}'", allowBlackRgb);
 
         string path = BaselinePath(name);
