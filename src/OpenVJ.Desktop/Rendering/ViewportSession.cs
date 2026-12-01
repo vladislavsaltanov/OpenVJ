@@ -37,8 +37,6 @@ internal sealed class ViewportSession : IDisposable
     private readonly object _recordGate = new();
     private readonly IAudioCapture _audio;
     private IVideoEncoder? _encoder;
-    private IMonitorOutput? _monitor;
-    private IMonitorOutput? _outputWindow;
     private IVideoSource? _fileSource;
     private IAudioFileSource? _fileAudio;
     private IMediaPlayback? _playback;
@@ -94,7 +92,8 @@ internal sealed class ViewportSession : IDisposable
 
         _loop = new RenderLoop(_host, _backend, onMetrics, _capture.Source, _mask,
             _scene, Commands, _analyzer, _midi?.Input, _midiInput, _controlRouter,
-            kind => MidiShellAction?.Invoke(kind));
+            kind => MidiShellAction?.Invoke(kind),
+            _rig.CreateMonitorOutput);
 
         // Measurement harness (spec §17.1.4): OPENVJ_STRESS=1 arms the DoD chain for automated runs,
         // exactly like OPENVJ_METRICS_STDOUT does for the metrics echo. F9 stays the interactive toggle.
@@ -430,124 +429,29 @@ internal sealed class ViewportSession : IDisposable
         => _rig.CreateMonitorWindow(x, y, width, height);
 
     /// <summary>
-    /// [Command] UI thread: creates the second presentation surface over <paramref name="hwnd"/> and hands it to the
-    /// render loop. A factory that throws means "unavailable" (degrade, never fail), so the shell can report it.
+    /// [Command] UI thread: queues creation of the monitor swapchain on the render thread while the caller keeps
+    /// the HWND alive. Returns false on degrade/failure.
     /// </summary>
-    public bool AttachMonitor(nint hwnd, int width, int height)
-    {
-        DetachMonitor();
-
-        IMonitorOutput created;
-        try
-        {
-            created = _rig.CreateMonitorOutput(hwnd, width, height);
-        }
-        catch (Exception exception)
-        {
-            Trace.WriteLine($"[monitor] create failed: {exception.GetType().Name}: {exception.Message}");
-            return false;
-        }
-
-        IMonitorOutput? previous = _loop.SetMonitorOutput(created);
-        if (previous is not null && !ReferenceEquals(previous, created))
-            previous.Dispose();
-        _monitor = created;
-        return true;
-    }
+    public Task<bool> AttachMonitorAsync(nint hwnd, int width, int height)
+        => _disposed ? Task.FromResult(false) : _loop.AttachMonitorAsync(hwnd, width, height);
 
     /// <summary>
-    /// [Command] UI thread: detaches and disposes the monitor surface; safe when none is attached. The loop may
-    /// already have dropped a lost output, so the two references are disposed exactly once between them.
+    /// [Command] UI thread: queues monitor swapchain disposal on the render thread; await before destroying HWND.
     /// </summary>
-    public void DetachMonitor()
-    {
-        IMonitorOutput? previous = _loop.SetMonitorOutput(null);
-        IMonitorOutput? owned = _monitor;
-        _monitor = null;
-
-        try
-        {
-            owned?.Dispose();
-        }
-        catch (Exception exception)
-        {
-            // Teardown must continue: the rig still has to release the device the monitor borrowed.
-            Trace.WriteLine($"[monitor] teardown failed: {exception.Message}");
-        }
-
-        if (previous is null || ReferenceEquals(previous, owned))
-            return;
-
-        try
-        {
-            previous.Dispose();
-        }
-        catch (Exception exception)
-        {
-            Trace.WriteLine($"[monitor] teardown failed: {exception.Message}");
-        }
-    }
+    public Task DetachMonitorAsync() => _loop.DetachMonitorAsync();
 
     /// <summary>
-    /// [Command] UI thread: creates a second presentation surface over <paramref name="hwnd"/> (the clean output
-    /// window) and hands it to the render loop. A factory that throws means "unavailable" (degrade, never fail).
+    /// [Command] UI thread: queues creation of the clean output-window swapchain on the render thread.
     /// </summary>
-    public bool AttachOutputWindow(nint hwnd, int width, int height)
-    {
-        DetachOutputWindow();
-
-        IMonitorOutput created;
-        try
-        {
-            created = _rig.CreateMonitorOutput(hwnd, width, height);
-        }
-        catch (Exception exception)
-        {
-            Trace.WriteLine($"[output] create failed: {exception.GetType().Name}: {exception.Message}");
-            return false;
-        }
-
-        IMonitorOutput? previous = _loop.SetOutputWindow(created);
-        if (previous is not null && !ReferenceEquals(previous, created))
-            previous.Dispose();
-        _outputWindow = created;
-        return true;
-    }
+    public Task<bool> AttachOutputWindowAsync(nint hwnd, int width, int height)
+        => _disposed ? Task.FromResult(false) : _loop.AttachOutputWindowAsync(hwnd, width, height);
 
     /// <summary>
-    /// [Command] UI thread: detaches and disposes the output-window surface; safe when none is attached. The loop
-    /// may already have dropped a lost output, so the two references are disposed exactly once between them.
+    /// [Command] UI thread: queues output-window swapchain disposal on the render thread; await before closing HWND.
     /// </summary>
-    public void DetachOutputWindow()
-    {
-        IMonitorOutput? previous = _loop.SetOutputWindow(null);
-        IMonitorOutput? owned = _outputWindow;
-        _outputWindow = null;
+    public Task DetachOutputWindowAsync() => _loop.DetachOutputWindowAsync();
 
-        try
-        {
-            owned?.Dispose();
-        }
-        catch (Exception exception)
-        {
-            // Teardown must continue: the rig still has to release the device the surface borrowed.
-            Trace.WriteLine($"[output] teardown failed: {exception.Message}");
-        }
-
-        if (previous is null || ReferenceEquals(previous, owned))
-            return;
-
-        try
-        {
-            previous.Dispose();
-        }
-        catch (Exception exception)
-        {
-            Trace.WriteLine($"[output] teardown failed: {exception.Message}");
-        }
-    }
-
-    /// <summary>[Command] UI thread: forwards the output window's client size to the render thread.</summary>
+    /// <summary>[Command] UI thread: forwards the output window's client size to the render thread (non-blocking).</summary>
     public void ResizeOutputWindow(int width, int height) => _loop.ResizeOutputWindow(width, height);
 
     /// <summary>[Query] Where a recording lands when the shell does not name a file: the user's Videos folder.</summary>
@@ -744,9 +648,7 @@ internal sealed class ViewportSession : IDisposable
         }
 
         StopRecording();
-        // Both presentation swapchains borrow the preview device/queue: detach them before the rig tears either down.
-        DetachMonitor();
-        DetachOutputWindow();
+        // _loop.Dispose() already stopped the render thread and drained/disposed monitor + output-window swapchains.
         _midi?.Dispose();
         _audio.Dispose();
         // Instances only reference shaders the backend owns: drop them before the backend tears its cache down.

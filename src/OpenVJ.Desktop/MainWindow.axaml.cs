@@ -33,6 +33,8 @@ public sealed partial class MainWindow : Window
     private IMonitorWindow? _monitorWindow;
     private OutputWindow? _outputWindow;
     private bool _attachedOutput;
+    private bool _monitorTransitioning;
+    private bool _closing;
     private int _monitorAttachedIndex;
     private int _monitorFailedIndex;
     private int _monitorOverride;
@@ -78,7 +80,7 @@ public sealed partial class MainWindow : Window
             if (open)
                 OpenOutputWindow();
             else
-                CloseOutputWindow();
+                _ = CloseOutputWindowAsync();
         };
 
         KeyDown += OnKeyDown;
@@ -744,11 +746,11 @@ public sealed partial class MainWindow : Window
 
     /// <summary>
     /// [Command] UI thread: the Output node's monitor setting decides whether one native popup exists for one
-    /// display. Runs on every metrics tick, but attaches only when the desired setting changes.
+    /// display. Runs on every metrics tick, but triggers async attach/detach only when the desired setting changes.
     /// </summary>
     private void ReconcileMonitor(int desiredSetting)
     {
-        if (_session is null)
+        if (_session is null || _closing || _monitorTransitioning)
             return;
 
         int desired = _monitorOverride > 0 ? _monitorOverride : desiredSetting;
@@ -758,82 +760,117 @@ public sealed partial class MainWindow : Window
             _monitorFailedIndex = 0;
 
         int screen = MonitorDisplay.Resolve(desired, Screens.All.Count);
-        if (screen < 0)
-        {
-            CloseMonitor();
+        if (screen < 0 && _monitorWindow is null)
             return;
-        }
-
-        // The setting already owns a window: a lost output may show a frozen frame until the setting changes,
-        // but re-creating or retrying every tick would only churn the swapchain.
-        if (_monitorWindow is not null && _monitorAttachedIndex == desired)
+        if (screen >= 0 && _monitorWindow is not null && _monitorAttachedIndex == desired)
+            return;
+        if (screen >= 0 && _monitorFailedIndex == desired && _monitorWindow is null)
             return;
 
-        CloseMonitor();
-        if (_monitorFailedIndex == desired)
-            return;
-
-        Screen target = Screens.All[screen];
-        if (_monitorOverride == 0)
-        {
-            Screen? owner = Screens.ScreenFromWindow(this) ?? Screens.Primary;
-            if (owner is not null
-                && (ReferenceEquals(target, owner)
-                    || (target.DisplayName is { Length: > 0 } targetName
-                        && string.Equals(targetName, owner.DisplayName, StringComparison.Ordinal))))
-            {
-                // A topmost popup on the UI's own display would cover the editor: refuse it like a failed attach.
-                _monitorFailedIndex = desired;
-                _shell.Status.Hint = "Выберите дисплей, отличный от окна программы";
-                return;
-            }
-        }
-
-        IMonitorWindow window;
-        try
-        {
-            PixelRect bounds = target.Bounds;
-            window = _session.CreateMonitorWindow(bounds.X, bounds.Y, bounds.Width, bounds.Height);
-        }
-        catch (Exception exception)
-        {
-            System.Diagnostics.Trace.WriteLine($"[monitor] window creation failed: {exception}");
-            _monitorFailedIndex = desired;
-            _shell.Status.Hint = "Монитор недоступен";
-            return;
-        }
-
-        if (!_session.AttachMonitor(window.Handle, window.Size.Width, window.Size.Height))
-        {
-            _monitorFailedIndex = desired;
-            window.Dispose();
-            _shell.Status.Hint = "Монитор недоступен";
-            return;
-        }
-
-        _monitorWindow = window;
-        _monitorAttachedIndex = desired;
-        _shell.Status.Hint = $"Монитор: дисплей {desired} ({target.Bounds.Width}×{target.Bounds.Height}) — Ctrl+Alt+Shift+O отключит";
+        _ = ReconcileMonitorAsync(desired);
     }
 
-    /// <summary>[Command] UI thread: detaches the GPU surface, then destroys its popup; safe when none exists.</summary>
-    private void CloseMonitor()
+    private async Task ReconcileMonitorAsync(int desired)
     {
-        if (_monitorWindow is null)
+        if (_session is null || _closing || _monitorTransitioning)
             return;
 
-        _session?.DetachMonitor();
-        _monitorWindow.Dispose();
+        _monitorTransitioning = true;
+        try
+        {
+            int screen = MonitorDisplay.Resolve(desired, Screens.All.Count);
+            if (screen < 0)
+            {
+                await CloseMonitorAsync().ConfigureAwait(true);
+                return;
+            }
+
+            // The setting already owns a window: a lost output may show a frozen frame until the setting changes,
+            // but re-creating or retrying every tick would only churn the swapchain.
+            if (_monitorWindow is not null && _monitorAttachedIndex == desired)
+                return;
+
+            await CloseMonitorAsync().ConfigureAwait(true);
+            if (_closing || _session is null || _monitorFailedIndex == desired)
+                return;
+
+            Screen target = Screens.All[screen];
+            if (_monitorOverride == 0)
+            {
+                Screen? owner = Screens.ScreenFromWindow(this) ?? Screens.Primary;
+                if (owner is not null
+                    && (ReferenceEquals(target, owner)
+                        || (target.DisplayName is { Length: > 0 } targetName
+                            && string.Equals(targetName, owner.DisplayName, StringComparison.Ordinal))))
+                {
+                    // A topmost popup on the UI's own display would cover the editor: refuse it like a failed attach.
+                    _monitorFailedIndex = desired;
+                    _shell.Status.Hint = "Выберите дисплей, отличный от окна программы";
+                    return;
+                }
+            }
+
+            IMonitorWindow window;
+            try
+            {
+                PixelRect bounds = target.Bounds;
+                window = _session.CreateMonitorWindow(bounds.X, bounds.Y, bounds.Width, bounds.Height);
+            }
+            catch (Exception exception)
+            {
+                System.Diagnostics.Trace.WriteLine($"[monitor] window creation failed: {exception}");
+                _monitorFailedIndex = desired;
+                _shell.Status.Hint = "Монитор недоступен";
+                return;
+            }
+
+            bool attached = await _session.AttachMonitorAsync(window.Handle, window.Size.Width, window.Size.Height)
+                .ConfigureAwait(true);
+            if (!attached || _closing || _session is null)
+            {
+                if (attached && _session is not null)
+                    await _session.DetachMonitorAsync().ConfigureAwait(true);
+                window.Dispose();
+                if (!_closing)
+                {
+                    _monitorFailedIndex = desired;
+                    _shell.Status.Hint = "Монитор недоступен";
+                }
+                return;
+            }
+
+            _monitorWindow = window;
+            _monitorAttachedIndex = desired;
+            _shell.Status.Hint = $"Монитор: дисплей {desired} ({target.Bounds.Width}×{target.Bounds.Height}) — Ctrl+Alt+Shift+O отключит";
+        }
+        finally
+        {
+            _monitorTransitioning = false;
+        }
+    }
+
+    /// <summary>[Command] UI thread: detaches the GPU surface on the render thread, then destroys its popup.</summary>
+    private async Task CloseMonitorAsync()
+    {
+        IMonitorWindow? window = _monitorWindow;
+        if (window is null)
+            return;
+
         _monitorWindow = null;
         _monitorAttachedIndex = 0;
+        if (_session is { } session)
+            await session.DetachMonitorAsync().ConfigureAwait(true);
+        window.Dispose();
     }
 
     /// <summary>
     /// [Command] UI thread: opens the clean output window (a plain Window around a second viewport) and attaches
-    /// the GPU surface as soon as its child HWND exists. The session owns the surface; the window carries the HWND.
+    /// the GPU surface as soon as its child HWND exists. The render thread owns the swapchain; the window owns HWND.
     /// </summary>
     private void OpenOutputWindow()
     {
+        if (_closing)
+            return;
         if (_session is null)
         {
             _shell.Status.Hint = "GPU-сессия ещё не готова";
@@ -847,15 +884,16 @@ public sealed partial class MainWindow : Window
         try
         {
             OutputWindow window = new();
-            window.Ready += AttachOutput;
+            window.Ready += (hwnd, width, height) => _ = AttachOutputAsync(window, hwnd, width, height);
             window.Resized += (width, height) =>
             {
-                if (_attachedOutput)
+                if (_attachedOutput && ReferenceEquals(window, _outputWindow))
                     _session?.ResizeOutputWindow(width, height);
             };
-            window.DetachRequested += () =>
+            window.DetachRequestedAsync = async () =>
             {
-                _session?.DetachOutputWindow();
+                if (_session is { } session)
+                    await session.DetachOutputWindowAsync().ConfigureAwait(true);
                 _attachedOutput = false;
             };
             window.ClosedByUser += () =>
@@ -874,21 +912,26 @@ public sealed partial class MainWindow : Window
         catch (Exception exception)
         {
             System.Diagnostics.Trace.WriteLine($"[output] window creation failed: {exception}");
-            CloseOutputWindow();
+            _ = CloseOutputWindowAsync();
             _shell.Status.Hint = "Окно вывода недоступно";
         }
     }
 
-    private void AttachOutput(nint hwnd, int width, int height)
+    private async Task AttachOutputAsync(OutputWindow window, nint hwnd, int width, int height)
     {
-        if (_session is null || _outputWindow is null)
+        if (_closing || _session is null || !ReferenceEquals(window, _outputWindow))
             return;
 
-        if (!_session.AttachOutputWindow(hwnd, width, height))
+        bool attached = await _session.AttachOutputWindowAsync(hwnd, width, height).ConfigureAwait(true);
+        if (!attached || _closing || _session is null || !ReferenceEquals(window, _outputWindow))
         {
-            _shell.Status.Hint = "Окно вывода недоступно";
-            // Attach runs inside the window's own show: close after it returns instead of aborting it midway.
-            Dispatcher.UIThread.Post(CloseOutputWindow);
+            if (attached && _session is not null)
+                await _session.DetachOutputWindowAsync().ConfigureAwait(true);
+            if (!_closing && ReferenceEquals(window, _outputWindow))
+            {
+                _shell.Status.Hint = "Окно вывода недоступно";
+                Dispatcher.UIThread.Post(() => _ = CloseOutputWindowAsync());
+            }
             return;
         }
 
@@ -897,17 +940,21 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>
-    /// [Command] UI thread: the one path that closes the window and resets its state; safe when none exists. State
-    /// is cleared before the close so a stale close can never leave the shell showing an open window that is gone.
+    /// [Command] UI thread: detaches the swapchain on the render thread while the HWND stays alive, then closes the
+    /// window cleanly. Safe when none exists.
     /// </summary>
-    private void CloseOutputWindow()
+    private async Task CloseOutputWindowAsync()
     {
-        _session?.DetachOutputWindow();
-        _attachedOutput = false;
         OutputWindow? window = _outputWindow;
         _outputWindow = null;
+        _attachedOutput = false;
         _shell.SetOutputWindowOpen(false);
-        window?.Close();
+        if (window is null)
+            return;
+
+        if (_session is { } session)
+            await session.DetachOutputWindowAsync().ConfigureAwait(true);
+        window.CloseDetached();
     }
 
     /// <summary>
@@ -920,8 +967,8 @@ public sealed partial class MainWindow : Window
         if (desired > 0)
             _monitorFailedIndex = desired;
 
-        CloseMonitor();
-        CloseOutputWindow();
+        _ = CloseMonitorAsync();
+        _ = CloseOutputWindowAsync();
         _shell.Status.Hint = "Вывод отключён: Ctrl+Alt+Shift+O";
     }
 
@@ -947,10 +994,11 @@ public sealed partial class MainWindow : Window
         UpdateDisplaySuspended();
     }
 
-    // Teardown order: stop and join the render thread, release backend, then the swapchain, and only then
-    // does Avalonia destroy the child HWND (DestroyNativeControlCore).
+    // Teardown order: stop RenderLoop (its finally disposes monitor/output swapchains while HWNDs are still alive),
+    // release backend and primary swapchain, then destroy monitor/output HWNDs on the UI thread.
     private void OnClosing(object? sender, WindowClosingEventArgs e)
     {
+        _closing = true;
         _inspector?.AllowClose(); // the owned tool window must not cancel the app's shutdown
         _inspector?.Close();      // a hidden tool window must not outlive the main window
         _settingsWindow?.AllowClose();
@@ -965,13 +1013,19 @@ public sealed partial class MainWindow : Window
         Volatile.Write(ref _displaySuspended, true);
         Screens.Changed -= OnScreensChanged;
 
-        // Both presentation surfaces borrow the preview device/queue: they must be gone before the session tears down.
-        CloseMonitor();
-        CloseOutputWindow();
-
         ViewportSession? session = _session;
         _session = null;
         session?.Dispose();
+
+        IMonitorWindow? monitorWindow = _monitorWindow;
+        _monitorWindow = null;
+        _monitorAttachedIndex = 0;
+        monitorWindow?.Dispose();
+
+        OutputWindow? outputWindow = _outputWindow;
+        _outputWindow = null;
+        _attachedOutput = false;
+        outputWindow?.CloseDetached();
     }
 
     private void OnWindowOpened(object? sender, EventArgs e)

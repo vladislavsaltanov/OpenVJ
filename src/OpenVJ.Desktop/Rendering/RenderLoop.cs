@@ -1,4 +1,5 @@
-﻿using System.Diagnostics;
+﻿using System.Collections.Concurrent;
+using System.Diagnostics;
 using OpenVJ.Control.Commands;
 using OpenVJ.Core.Capture;
 using OpenVJ.Core.Inference;
@@ -65,14 +66,15 @@ internal sealed class RenderLoop : IDisposable
     private int _recordFrames;
     private volatile bool _recording;
 
-    // Monitor sink: installed and cleared by the shell on the UI thread, presented on the render thread under the
-    // same gate, so once SetMonitorOutput returns no Present is in flight on the reference it handed back.
+    // Monitor and output-window surfaces: created, resized, presented and disposed strictly on the render thread
+    // (ID3D12CommandQueue and Skia GRContext are not thread-safe). The UI thread owns only the IMonitorWindow HWND.
     private IMonitorOutput? _monitor;
-
-    // Clean output window sink: a second optional surface (a normal window OBS can capture). It shares the monitor
-    // gate, so a swap never leaves a Present in flight on the reference handed back.
     private IMonitorOutput? _outputWindow;
-    private readonly object _monitorGate = new();
+    private readonly Func<nint, int, int, IMonitorOutput>? _createMonitorOutput;
+    private readonly ConcurrentQueue<OutputCommand> _outputCommands = new();
+    private readonly object _shutdownDrainGate = new();
+    private long _pendingOutputResize = NoPendingResize;
+    private bool _loopExited;
     private OfflinePass? _offline;
     private readonly string _sourceSuffix;
     private readonly Action<FrameMetrics> _onMetrics;
@@ -141,7 +143,8 @@ internal sealed class RenderLoop : IDisposable
         OpenVJ.Audio.SpectrumAnalyzer? analyzer = null, OpenVJ.Core.Midi.IMidiIn? midi = null,
         OpenVJ.Control.Midi.MidiModulationInput? midiInput = null,
         OpenVJ.Control.Midi.IControlRouter? controlRouter = null,
-        Action<OpenVJ.Core.Midi.ControlTargetKind>? onMidiShellAction = null)
+        Action<OpenVJ.Core.Midi.ControlTargetKind>? onMidiShellAction = null,
+        Func<nint, int, int, IMonitorOutput>? createMonitorOutput = null)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
         _backend = backend ?? throw new ArgumentNullException(nameof(backend));
@@ -155,6 +158,7 @@ internal sealed class RenderLoop : IDisposable
         _midiInput = midiInput;
         _controlRouter = controlRouter;
         _onMidiShellAction = onMidiShellAction;
+        _createMonitorOutput = createMonitorOutput;
         _applyMidiCommand = ApplyMidiCommand;
         _sourceSuffix = BuildSourceSuffix(source);
 
@@ -211,117 +215,214 @@ internal sealed class RenderLoop : IDisposable
     }
 
     /// <summary>
-    /// [Command] UI thread: installs (or clears) the second presentation surface and returns the reference it
-    /// replaced. The caller disposes that reference: the gate guarantees no presentation is in flight on it.
+    /// [Command] UI thread: requests creation of the secondary monitor swapchain on the render thread while the
+    /// caller keeps the HWND alive. Completes false on degrade/failure or if the loop is stopped.
     /// </summary>
-    public IMonitorOutput? SetMonitorOutput(IMonitorOutput? output)
-    {
-        lock (_monitorGate)
-        {
-            IMonitorOutput? previous = _monitor;
-            _monitor = output;
-            return previous;
-        }
-    }
+    public Task<bool> AttachMonitorAsync(nint hwnd, int width, int height)
+        => EnqueueAttachAsync(OutputSlot.Monitor, hwnd, width, height);
 
     /// <summary>
-    /// Render thread: presents the program frame on the monitor. A surface that reports lost or breaks the
-    /// never-throw promise is dropped from the loop exactly once; the session still owns and disposes it.
+    /// [Command] UI thread: requests disposal of the secondary monitor swapchain on the render thread; the caller
+    /// must await this before destroying the monitor HWND (unless the render loop has already stopped).
     /// </summary>
-    private void PresentToMonitor(GpuTextureRef frame)
-    {
-        lock (_monitorGate)
-        {
-            IMonitorOutput? monitor = _monitor;
-            if (monitor is not { IsAvailable: true })
-                return;
-
-            bool presented;
-            try
-            {
-                presented = monitor.Present(frame);
-            }
-            catch (Exception exception)
-            {
-                Trace.WriteLine($"[monitor] present threw, detaching: {exception.GetType().Name}: {exception.Message}");
-                _monitor = null;
-                return;
-            }
-
-            if (presented)
-                return;
-
-            Trace.WriteLine("[monitor] output lost, detaching");
-            _monitor = null;
-        }
-    }
+    public Task DetachMonitorAsync() => EnqueueDetachAsync(OutputSlot.Monitor);
 
     /// <summary>
-    /// [Command] UI thread: installs (or clears) the clean output-window surface and returns the reference it
-    /// replaced. The caller disposes that reference: the gate guarantees no presentation is in flight on it.
+    /// [Command] UI thread: requests creation of the clean output-window swapchain on the render thread.
     /// </summary>
-    public IMonitorOutput? SetOutputWindow(IMonitorOutput? output)
-    {
-        lock (_monitorGate)
-        {
-            IMonitorOutput? previous = _outputWindow;
-            _outputWindow = output;
-            return previous;
-        }
-    }
+    public Task<bool> AttachOutputWindowAsync(nint hwnd, int width, int height)
+        => EnqueueAttachAsync(OutputSlot.OutputWindow, hwnd, width, height);
 
     /// <summary>
-    /// Render thread: presents the program frame in the output window. A surface that reports lost or breaks the
-    /// never-throw promise is dropped from the loop exactly once; the session still owns and disposes it.
+    /// [Command] UI thread: requests disposal of the clean output-window swapchain on the render thread; await
+    /// before destroying the window so GPU surfaces and GRContext flushes finish on the render thread.
     /// </summary>
-    private void PresentToOutputWindow(GpuTextureRef frame)
-    {
-        lock (_monitorGate)
-        {
-            IMonitorOutput? output = _outputWindow;
-            if (output is not { IsAvailable: true })
-                return;
+    public Task DetachOutputWindowAsync() => EnqueueDetachAsync(OutputSlot.OutputWindow);
 
-            bool presented;
-            try
-            {
-                presented = output.Present(frame);
-            }
-            catch (Exception exception)
-            {
-                Trace.WriteLine($"[output] present threw, detaching: {exception.GetType().Name}: {exception.Message}");
-                _outputWindow = null;
-                return;
-            }
-
-            if (presented)
-                return;
-
-            Trace.WriteLine("[output] output lost, detaching");
-            _outputWindow = null;
-        }
-    }
-
-    /// <summary>[Command] UI thread: resizes the output-window surface; a failure drops it without reaching the UI.</summary>
+    /// <summary>[Command] UI thread: coalesces the latest output-window size for the next frame boundary (non-blocking).</summary>
     public void ResizeOutputWindow(int width, int height)
     {
-        lock (_monitorGate)
+        if (width <= 0 || height <= 0)
+            return;
+
+        Interlocked.Exchange(ref _pendingOutputResize, ((long)width << 32) | (uint)height);
+    }
+
+    private Task<bool> EnqueueAttachAsync(OutputSlot slot, nint hwnd, int width, int height)
+    {
+        if (_createMonitorOutput is null || _disposed || !_started || Volatile.Read(ref _loopExited))
+            return Task.FromResult(false);
+
+        TaskCompletionSource<bool> tcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _outputCommands.Enqueue(new OutputCommand(slot, Attach: true, hwnd, width, height, tcs, null));
+        if (Volatile.Read(ref _loopExited) || _disposed)
+            DrainOutputCommandsOnShutdown();
+        return tcs.Task;
+    }
+
+    private Task EnqueueDetachAsync(OutputSlot slot)
+    {
+        if (!_started || Volatile.Read(ref _loopExited))
         {
-            IMonitorOutput? output = _outputWindow;
-            if (output is null)
-                return;
+            DrainOutputCommandsOnShutdown();
+            return Task.CompletedTask;
+        }
+
+        TaskCompletionSource tcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _outputCommands.Enqueue(new OutputCommand(slot, Attach: false, 0, 0, 0, null, tcs));
+        if (Volatile.Read(ref _loopExited) || _disposed)
+            DrainOutputCommandsOnShutdown();
+        return tcs.Task;
+    }
+
+    private void PresentToMonitor(GpuTextureRef frame)
+    {
+        IMonitorOutput? monitor = _monitor;
+        if (monitor is not { IsAvailable: true })
+            return;
+
+        bool presented;
+        try
+        {
+            presented = monitor.Present(frame);
+        }
+        catch (Exception exception)
+        {
+            Trace.WriteLine($"[monitor] present threw, detaching: {exception.GetType().Name}: {exception.Message}");
+            DisposeOutputSafe(ref _monitor, "monitor");
+            return;
+        }
+
+        if (presented)
+            return;
+
+        Trace.WriteLine("[monitor] output lost, detaching");
+        DisposeOutputSafe(ref _monitor, "monitor");
+    }
+
+    private void PresentToOutputWindow(GpuTextureRef frame)
+    {
+        IMonitorOutput? output = _outputWindow;
+        if (output is not { IsAvailable: true })
+            return;
+
+        bool presented;
+        try
+        {
+            presented = output.Present(frame);
+        }
+        catch (Exception exception)
+        {
+            Trace.WriteLine($"[output] present threw, detaching: {exception.GetType().Name}: {exception.Message}");
+            DisposeOutputSafe(ref _outputWindow, "output");
+            return;
+        }
+
+        if (presented)
+            return;
+
+        Trace.WriteLine("[output] output lost, detaching");
+        DisposeOutputSafe(ref _outputWindow, "output");
+    }
+
+    private void ProcessOutputCommands()
+    {
+        while (_outputCommands.TryDequeue(out OutputCommand cmd))
+        {
+            ref IMonitorOutput? target = ref (cmd.Slot == OutputSlot.Monitor ? ref _monitor : ref _outputWindow);
+            string label = cmd.Slot == OutputSlot.Monitor ? "monitor" : "output";
+            if (!cmd.Attach)
+            {
+                if (cmd.Slot == OutputSlot.OutputWindow)
+                    Interlocked.Exchange(ref _pendingOutputResize, NoPendingResize);
+                DisposeOutputSafe(ref target, label);
+                cmd.Detached?.TrySetResult();
+                continue;
+            }
+
+            DisposeOutputSafe(ref target, label);
+            if (_createMonitorOutput is null || _stopSignal.IsSet)
+            {
+                cmd.Attached?.TrySetResult(false);
+                continue;
+            }
 
             try
             {
-                output.Resize(width, height);
+                target = _createMonitorOutput(cmd.Hwnd, cmd.Width, cmd.Height);
+                if (cmd.Slot == OutputSlot.OutputWindow)
+                    Interlocked.Exchange(ref _pendingOutputResize, NoPendingResize);
+                cmd.Attached?.TrySetResult(true);
             }
             catch (Exception exception)
             {
-                Trace.WriteLine($"[output] resize failed, detaching: {exception.GetType().Name}: {exception.Message}");
-                _outputWindow = null;
+                Trace.WriteLine($"[{label}] create failed: {exception.GetType().Name}: {exception.Message}");
+                target = null;
+                cmd.Attached?.TrySetResult(false);
             }
         }
     }
+
+    private void ApplyPendingOutputResize()
+    {
+        long packed = Interlocked.Exchange(ref _pendingOutputResize, NoPendingResize);
+        if (packed == NoPendingResize || _outputWindow is not { IsAvailable: true } output)
+            return;
+
+        int width = (int)(packed >> 32);
+        int height = (int)(packed & 0xFFFF_FFFF);
+        try
+        {
+            output.Resize(width, height);
+        }
+        catch (Exception exception)
+        {
+            Trace.WriteLine($"[output] resize failed, detaching: {exception.GetType().Name}: {exception.Message}");
+            DisposeOutputSafe(ref _outputWindow, "output");
+        }
+    }
+
+    private void DrainOutputCommandsOnShutdown()
+    {
+        lock (_shutdownDrainGate)
+        {
+            DisposeOutputSafe(ref _monitor, "monitor");
+            DisposeOutputSafe(ref _outputWindow, "output");
+            while (_outputCommands.TryDequeue(out OutputCommand cmd))
+            {
+                cmd.Attached?.TrySetResult(false);
+                cmd.Detached?.TrySetResult();
+            }
+        }
+    }
+
+    private static void DisposeOutputSafe(ref IMonitorOutput? slot, string label)
+    {
+        IMonitorOutput? owned = slot;
+        slot = null;
+        if (owned is null)
+            return;
+
+        try
+        {
+            owned.Dispose();
+        }
+        catch (Exception exception)
+        {
+            Trace.WriteLine($"[{label}] teardown failed: {exception.Message}");
+        }
+    }
+
+    private enum OutputSlot { Monitor, OutputWindow }
+
+    private readonly record struct OutputCommand(
+        OutputSlot Slot,
+        bool Attach,
+        nint Hwnd,
+        int Width,
+        int Height,
+        TaskCompletionSource<bool>? Attached,
+        TaskCompletionSource? Detached);
 
     /// <summary>[Command] Render thread: forwards this frame's texture to the recorder, right before it is presented.</summary>
     private void RecordFrameIfArmed(GpuTextureRef frame, long frameIndex)
@@ -479,122 +580,134 @@ internal sealed class RenderLoop : IDisposable
         _lastAllocBytes = GC.GetAllocatedBytesForCurrentThread();
         _windowStart = clock.Elapsed.TotalSeconds;
 
-        while (!_stopSignal.IsSet)
+        try
         {
-            try
+            while (!_stopSignal.IsSet)
             {
-                ApplyPendingResize();
-                if (!WaitWhilePaused() || !WaitWhileOccludedOrSuspended())
-                    break;
-
-                ApplyPendingResize();
-                ApplySceneAndCommands();
-                DrainMidi();
-                ApplyOutputSettings();
-
-                // A headless pass replaces the presented frame entirely: no vsync pacing, no Present, fixed timestep.
-                if (_offline is { } pass)
-                {
-                    StepOffline(pass, clock);
-                    continue;
-                }
-
-                ApplyOutputPacing();
-                long frameStart = Stopwatch.GetTimestamp();
-                long frameNumber = _frameIndex++;
-                FrameContext ctx = new(frameNumber, clock.Elapsed.TotalSeconds);
-                IRenderContext render = _backend.BeginFrame();
-                VideoFrame frame = default;
-                VideoFrame fileFrame = default;
-                IVideoSource? fileSource = _fileSource;
-                bool acquired = false;
-                bool fileAcquired = false;
-                bool skipRender = false;
-                long renderEndTimestamp = frameStart;
                 try
                 {
-                    // Camera and video file decode onto independent bridges so both can stay live together.
-                    acquired = _source is not null && _source.TryAcquireLatestFrame(out frame);
-                    if (acquired && frame.IsValid)
+                    ApplyPendingResize();
+                    ProcessOutputCommands();
+                    ApplyPendingOutputResize();
+                    if (!WaitWhilePaused() || !WaitWhileOccludedOrSuspended())
+                        break;
+
+                    ApplyPendingResize();
+                    ProcessOutputCommands();
+                    ApplyPendingOutputResize();
+                    ApplySceneAndCommands();
+                    DrainMidi();
+                    ApplyOutputSettings();
+
+                    // A headless pass replaces the presented frame entirely: no vsync pacing, no Present, fixed timestep.
+                    if (_offline is { } pass)
                     {
-                        ConvertFrame(frame);
-                        _hasInput = true;
-                        PublishSceneSources();
+                        StepOffline(pass, clock);
+                        continue;
                     }
 
-                    // Non-blocking pull (spec §6.1): a slow renderer drops frames on the decoder side only.
-                    fileAcquired = fileSource is not null && fileSource.TryAcquireLatestFrame(out fileFrame);
-                    if (fileAcquired && fileFrame.IsValid)
+                    ApplyOutputPacing();
+                    long frameStart = Stopwatch.GetTimestamp();
+                    long frameNumber = _frameIndex++;
+                    FrameContext ctx = new(frameNumber, clock.Elapsed.TotalSeconds);
+                    IRenderContext render = _backend.BeginFrame();
+                    VideoFrame frame = default;
+                    VideoFrame fileFrame = default;
+                    IVideoSource? fileSource = _fileSource;
+                    bool acquired = false;
+                    bool fileAcquired = false;
+                    bool skipRender = false;
+                    long renderEndTimestamp = frameStart;
+                    try
                     {
-                        _backend.BlitExternal(WrapPlane(fileFrame), _fileTexture);
-                        _hasInput = true;
-                        _scene?.SetSource(_fileSourceId, _fileTexture);
+                        // Camera and video file decode onto independent bridges so both can stay live together.
+                        acquired = _source is not null && _source.TryAcquireLatestFrame(out frame);
+                        if (acquired && frame.IsValid)
+                        {
+                            ConvertFrame(frame);
+                            _hasInput = true;
+                            PublishSceneSources();
+                        }
+
+                        // Non-blocking pull (spec §6.1): a slow renderer drops frames on the decoder side only.
+                        fileAcquired = fileSource is not null && fileSource.TryAcquireLatestFrame(out fileFrame);
+                        if (fileAcquired && fileFrame.IsValid)
+                        {
+                            _backend.BlitExternal(WrapPlane(fileFrame), _fileTexture);
+                            _hasInput = true;
+                            _scene?.SetSource(_fileSourceId, _fileTexture);
+                        }
+
+                        // History 0 is the raw input: the scene overwrites the presentation target later in this frame.
+                        _backend.SetCurrentInput(fileSource is null ? _sourceTexture : _fileTexture);
+
+                        skipRender = _degrade.FrameDivisor > 1 && (frameNumber % _degrade.FrameDivisor) != 0 && _hasInput;
+                        if (!skipRender)
+                            RenderScene(ctx, render);
+
+                        // Mask bus runs before the stress chain, and off the RAW capture: the scene already applied the
+                        // cutout, so reading the composited frame back would feed the mask its own output.
+                        PublishMaskFrame(frameNumber, clock);
+                        ApplyLatestMask();
+
+                        _stress.Run(ctx, render, _frameTexture, _outputWidth, _outputHeight);
+
+                        ProbeOnce(frameNumber);
+
+                        // The recorder draws the presented frame a second time into its own surface: the second pass is the
+                        // supported path (a flip-model back buffer cannot be wrapped by 11on12).
+                        RecordFrameIfArmed(_frameTexture, frameNumber);
+
+                        renderEndTimestamp = Stopwatch.GetTimestamp();
+                        _backend.Present(_frameTexture, OutputTargets.Preview);
+                        PresentToMonitor(_frameTexture);
+                        PresentToOutputWindow(_frameTexture);
+                    }
+                    finally
+                    {
+                        _backend.EndFrame(render);
+                        // Spec §5: the pool entry stays busy until the frame has been submitted and presented.
+                        if (acquired && _source is not null)
+                            _source.ReleaseFrame(frame);
+                        if (fileAcquired && fileSource is not null)
+                            fileSource.ReleaseFrame(fileFrame);
                     }
 
-                    // History 0 is the raw input: the scene overwrites the presentation target later in this frame.
-                    _backend.SetCurrentInput(fileSource is null ? _sourceTexture : _fileTexture);
-
-                    skipRender = _degrade.FrameDivisor > 1 && (frameNumber % _degrade.FrameDivisor) != 0 && _hasInput;
-                    if (!skipRender)
-                        RenderScene(ctx, render);
-
-                    // Mask bus runs before the stress chain, and off the RAW capture: the scene already applied the
-                    // cutout, so reading the composited frame back would feed the mask its own output.
-                    PublishMaskFrame(frameNumber, clock);
-                    ApplyLatestMask();
-
-                    _stress.Run(ctx, render, _frameTexture, _outputWidth, _outputHeight);
-
-                    ProbeOnce(frameNumber);
-
-                    // The recorder draws the presented frame a second time into its own surface: the second pass is the
-                    // supported path (a flip-model back buffer cannot be wrapped by 11on12).
-                    RecordFrameIfArmed(_frameTexture, frameNumber);
-
-                    renderEndTimestamp = Stopwatch.GetTimestamp();
-                    _backend.Present(_frameTexture, OutputTargets.Preview);
-                    PresentToMonitor(_frameTexture);
-                    PresentToOutputWindow(_frameTexture);
+                    RecordFrame(clock, frameStart, renderEndTimestamp);
+                    if (frameNumber > 0 && (frameNumber % PurgeFrameInterval) == 0)
+                        _backend.PurgeUnlockedResources();
                 }
-                finally
+                catch (Exception exception)
                 {
-                    _backend.EndFrame(render);
-                    // Spec §5: the pool entry stays busy until the frame has been submitted and presented.
-                    if (acquired && _source is not null)
-                        _source.ReleaseFrame(frame);
-                    if (fileAcquired && fileSource is not null)
-                        fileSource.ReleaseFrame(fileFrame);
+                    Trace.WriteLine($"[render] loop frame error: {exception.GetType().Name}: {exception.Message}");
                 }
-
-                RecordFrame(clock, frameStart, renderEndTimestamp);
-                if (frameNumber > 0 && (frameNumber % PurgeFrameInterval) == 0)
-                    _backend.PurgeUnlockedResources();
-            }
-            catch (Exception exception)
-            {
-                Trace.WriteLine($"[render] loop frame error: {exception.GetType().Name}: {exception.Message}");
             }
         }
-
-        foreach (GpuTextureRef wrap in _planeWraps)
-            _backend.ReleaseExternalTexture(wrap);
-        _planeWraps.Clear();
-        _backend.ReleaseTexture(_frameTexture);
-        _frameTexture = default;
-        _backend.ReleaseTexture(_halfFrameTexture);
-        _halfFrameTexture = default;
-        _backend.ReleaseTexture(_sourceTexture);
-        _sourceTexture = default;
-        _backend.ReleaseTexture(_fileTexture);
-        _fileTexture = default;
-
-        IVideoSource? pendingFile = Interlocked.Exchange(ref _pendingFileSource, null);
-        if (pendingFile is not null)
-            DisposeSync(pendingFile);
-        if (_fileSource is { } file)
+        finally
         {
-            _fileSource = null;
-            DisposeSync(file);
+            Volatile.Write(ref _loopExited, true);
+            DrainOutputCommandsOnShutdown();
+
+            foreach (GpuTextureRef wrap in _planeWraps)
+                _backend.ReleaseExternalTexture(wrap);
+            _planeWraps.Clear();
+            _backend.ReleaseTexture(_frameTexture);
+            _frameTexture = default;
+            _backend.ReleaseTexture(_halfFrameTexture);
+            _halfFrameTexture = default;
+            _backend.ReleaseTexture(_sourceTexture);
+            _sourceTexture = default;
+            _backend.ReleaseTexture(_fileTexture);
+            _fileTexture = default;
+
+            IVideoSource? pendingFile = Interlocked.Exchange(ref _pendingFileSource, null);
+            if (pendingFile is not null)
+                DisposeSync(pendingFile);
+            if (_fileSource is { } file)
+            {
+                _fileSource = null;
+                DisposeSync(file);
+            }
         }
     }
 
@@ -1040,7 +1153,13 @@ internal sealed class RenderLoop : IDisposable
     private bool WaitWhilePaused()
     {
         while (_paused && !_stopSignal.IsSet)
+        {
+            if (!_outputCommands.IsEmpty)
+                ProcessOutputCommands();
+            if (Interlocked.Read(ref _pendingOutputResize) != NoPendingResize)
+                ApplyPendingOutputResize();
             _stopSignal.Wait(15);
+        }
 
         return !_stopSignal.IsSet;
     }
@@ -1065,6 +1184,11 @@ internal sealed class RenderLoop : IDisposable
                 _backend.PurgeUnlockedResources();
                 purged = true;
             }
+
+            if (!_outputCommands.IsEmpty)
+                ProcessOutputCommands();
+            if (Interlocked.Read(ref _pendingOutputResize) != NoPendingResize)
+                ApplyPendingOutputResize();
 
             _stopSignal.Wait(OccludedWaitMs);
             if (_stopSignal.IsSet)

@@ -6,11 +6,13 @@ namespace OpenVJ.Desktop;
 /// <summary>
 /// Normal resizable window that carries only the program picture: a <see cref="ViewportHost"/> and no chrome, so
 /// an external tool (OBS Window Capture) can take a clean feed. The owner wires the host to a GPU session; closing
-/// destroys the window, and reopening creates a new one.
+/// awaits render-thread swapchain disposal while the child HWND is still alive, then destroys the window.
 /// </summary>
 internal sealed class OutputWindow : Window
 {
     private bool _programmaticClose;
+    private bool _detached;
+    private bool _detaching;
 
     public OutputWindow()
     {
@@ -30,11 +32,24 @@ internal sealed class OutputWindow : Window
         viewport.Resized += (width, height) => Resized?.Invoke(width, height);
         Content = viewport;
 
-        // Detach while the child HWND is still alive; the window then closes normally, never cancelled or hidden.
+        // First close cancels once so the render thread can dispose its swapchain before the child HWND dies.
         Closing += (_, e) =>
         {
-            _programmaticClose = e.IsProgrammatic;
-            DetachRequested?.Invoke();
+            if (e.IsProgrammatic)
+                _programmaticClose = true;
+            if (_detached)
+                return;
+            if (DetachRequestedAsync is not { } detach)
+            {
+                _detached = true;
+                return;
+            }
+
+            e.Cancel = true;
+            if (_detaching)
+                return;
+            _detaching = true;
+            _ = CompleteDetachAndCloseAsync(detach);
         };
         Closed += (_, _) =>
         {
@@ -50,9 +65,32 @@ internal sealed class OutputWindow : Window
     /// <summary>Raised on the UI thread when the host is resized; size is in physical pixels.</summary>
     public new event Action<int, int>? Resized;
 
-    /// <summary>Raised while the child HWND is still alive, before the window is destroyed.</summary>
-    public event Action? DetachRequested;
+    /// <summary>Awaited on the UI thread while the child HWND is still alive, before the window closes.</summary>
+    public Func<Task>? DetachRequestedAsync { get; set; }
 
     /// <summary>Raised after the window closed; the owner clears its open state.</summary>
     public event Action? ClosedByUser;
+
+    /// <summary>Closes the window without re-running async detach (caller already detached or stopped the loop).</summary>
+    public void CloseDetached()
+    {
+        _detached = true;
+        _programmaticClose = true;
+        Close();
+    }
+
+    private async Task CompleteDetachAndCloseAsync(Func<Task> detach)
+    {
+        try
+        {
+            await detach().ConfigureAwait(true);
+        }
+        catch (Exception exception)
+        {
+            System.Diagnostics.Trace.WriteLine($"[output] async detach failed: {exception.Message}");
+        }
+
+        _detached = true;
+        Close();
+    }
 }
