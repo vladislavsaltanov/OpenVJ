@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Time.Testing;
+using OpenVJ.Control.Banks;
 using OpenVJ.Control.Commands;
 using OpenVJ.Core.Capture;
 using OpenVJ.Core.Inference;
@@ -198,7 +199,7 @@ public sealed class RenderLoopMetricsTests
         public GpuTextureRef CreateTexture(int width, int height, TexturePixelFormat format) => new(_nextSlot++, width, height, format);
         public void ReleaseTexture(GpuTextureRef texture) { }
         public ICompiledShader CompileShader(string shaderSource, ShaderLanguage lang, ReadOnlySpan<UniformField> layout) => new FakeShader();
-        public IRenderContext BeginFrame() => new FakeContext();
+        public IRenderContext BeginFrame() => new FakeContext(this);
         public void EndFrame(IRenderContext context) { }
 
         public void Present(GpuTextureRef frame, OutputTargets targets)
@@ -221,7 +222,8 @@ public sealed class RenderLoopMetricsTests
         public GpuTextureRef HistoryFrame(DeckSlot deck, int framesAgo) => default;
         public void ResetHistory() { }
         public void ReleaseHistory(DeckSlot deck) { }
-        public void DrawShader(ICompiledShader shader, GpuTextureRef target, ReadOnlySpan<byte> uniformBlock) { }
+        public void DrawShader(ICompiledShader shader, GpuTextureRef target, ReadOnlySpan<byte> uniformBlock)
+            => Interlocked.Increment(ref _drawShaders);
         public void Blit(GpuTextureRef source, GpuTextureRef target, BlendMode blend) { }
         public void Clear(GpuTextureRef target) { }
         public void Merge(GpuTextureRef target, ReadOnlySpan<GpuTextureRef> inputs, BlendMode blend, float opacity, bool swapInputs) { }
@@ -231,25 +233,105 @@ public sealed class RenderLoopMetricsTests
         public void ApplyMask(GpuTextureRef destination, GpuTextureRef mask) { }
         public void CaptureRgb256(GpuTextureRef source, Span<byte> rgb, int size) { }
         public void DebugCaptureRgba(GpuTextureRef source, Span<byte> rgba, int size) { }
-        public void DrawPass(ICompiledShader shader, GpuTextureRef source, GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock) { }
+        public void DrawPass(ICompiledShader shader, GpuTextureRef source, GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock)
+            => Interlocked.Increment(ref _drawPasses);
         public void DrawPass2(ICompiledShader shader, GpuTextureRef source, GpuTextureRef history, GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock) { }
         public void DrawPassHistory(ICompiledShader shader, GpuTextureRef source, ReadOnlySpan<GpuTextureRef> history, GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock) { }
         public void BlitExternal(GpuTextureRef source, GpuTextureRef destination) { }
         public void Dispose() { }
 
+        private int _drawShaders;
+        private int _drawPasses;
+        public int DrawCount => Volatile.Read(ref _drawShaders) + Volatile.Read(ref _drawPasses);
+
         private sealed class FakeShader : ICompiledShader { public void Dispose() { } }
-        private sealed class FakeContext : IRenderContext
+        private sealed class FakeContext(FakeBackend owner) : IRenderContext
         {
             public GpuTextureRef GetHistoryFrame(int framesAgo) => default;
             public GpuTextureRef GetMaskTexture() => default;
-            public GpuTextureRef RentTempTexture(int width, int height, TexturePixelFormat format = TexturePixelFormat.Rgba8) => default;
-            public void DrawShader(ICompiledShader shader, GpuTextureRef target, ReadOnlySpan<byte> uniformBlock) { }
+            public GpuTextureRef RentTempTexture(int width, int height, TexturePixelFormat format = TexturePixelFormat.Rgba8)
+                => owner.RentTempTexture(width, height, format);
+            public void DrawShader(ICompiledShader shader, GpuTextureRef target, ReadOnlySpan<byte> uniformBlock)
+                => owner.DrawShader(shader, target, uniformBlock);
             public void Blit(GpuTextureRef source, GpuTextureRef target, BlendMode blend = BlendMode.Normal) { }
             public void Clear(GpuTextureRef target) { }
-            public void DrawPass(ICompiledShader shader, GpuTextureRef source, GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock) { }
+            public void DrawPass(ICompiledShader shader, GpuTextureRef source, GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock)
+                => owner.DrawPass(shader, source, destination, uniformBlock);
             public void DrawPass2(ICompiledShader shader, GpuTextureRef source, GpuTextureRef history, GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock) { }
             public void DrawPassHistory(ICompiledShader shader, GpuTextureRef source, ReadOnlySpan<GpuTextureRef> history, GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock) { }
             public void Merge(GpuTextureRef target, ReadOnlySpan<GpuTextureRef> inputs, BlendMode blend, float opacity, bool swapInputs) { }
         }
+    }
+
+    [Fact]
+    public async Task RenderScene_RendersGeneratorWithoutVideoSource()
+    {
+        FakeTimeProvider time = new();
+        FakeFramePacer pacer = new(time);
+        FakeRenderHost host = new(640, 360);
+        FakeBackend backend = new(time);
+        EffectHost effectHost = new(backend);
+        EffectRegistry registry = new();
+        foreach (IEffect effect in EffectCatalog.CreateAll(effectHost))
+            registry.Register(effect);
+        SceneRenderer scene = new(backend, effectHost, registry);
+        SceneGraph solidScene = SceneGraph.Create(
+            [
+                new SceneNode("n_solid", NodeKind.Effect, "gen.solid", true, SceneNode.EmptyParams),
+                new SceneNode("n_out", NodeKind.Output, "core.output", true, SceneNode.EmptyParams),
+            ],
+            [new SceneEdge("n_solid", "n_out", 0)]);
+        scene.SetScene(solidScene);
+
+        CommandQueue queue = new(time);
+        using RenderLoop loop = new(
+            host, backend, _ => { },
+            source: null,
+            mask: null,
+            scene: scene,
+            commands: queue,
+            timeProvider: time,
+            framePacer: pacer);
+
+        loop.Start();
+        await WaitUntilAsync(() => backend.Presents >= 3 && backend.DrawCount > 0);
+        Assert.True(backend.DrawCount > 0);
+        Assert.True(loop.Stop());
+    }
+
+    [Fact]
+    public void SceneRenderer_PersistsEffectEditsAcrossBankSwitch()
+    {
+        FakeTimeProvider time = new();
+        FakeBackend backend = new(time);
+        EffectHost effectHost = new(backend);
+        EffectRegistry registry = new();
+        foreach (IEffect effect in EffectCatalog.CreateAll(effectHost))
+            registry.Register(effect);
+        using SceneRenderer scene = new(backend, effectHost, registry);
+
+        // Slot 1 on starter bank 0 is an effect (not Output); change param 0 and bypass, switch away and back.
+        SceneGraph initial = scene.GraphOf(Deck.A);
+        int effectSlot = -1;
+        for (int i = 0; i < initial.Nodes.Count; i++)
+        {
+            if (initial.Nodes[i].Kind == NodeKind.Effect)
+            {
+                effectSlot = i;
+                break;
+            }
+        }
+        Assert.True(effectSlot >= 0);
+
+        Assert.True(scene.ApplyCommand(new FrameCommand(CommandKind.SetParam, effectSlot, 0, 0.42f, float.NaN)));
+        Assert.True(scene.ApplyCommand(new FrameCommand(CommandKind.SetBypass, effectSlot, 0, 0f, float.NaN)));
+        scene.FlushEdits();
+
+        Assert.True(scene.ApplyCommand(new FrameCommand(CommandKind.SelectBank, 1, 0, 0f, float.NaN)));
+        Assert.True(scene.ApplyCommand(new FrameCommand(CommandKind.SelectBank, 0, 0, 0f, float.NaN)));
+
+        SceneNode restored = scene.GraphOf(Deck.A).Nodes[effectSlot];
+        Assert.False(restored.Enabled);
+        Assert.Contains(restored.Params.Values, v => MathF.Abs(v.X - 0.42f) < 1e-4f);
     }
 }

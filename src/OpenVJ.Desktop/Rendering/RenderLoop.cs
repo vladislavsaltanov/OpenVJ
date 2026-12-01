@@ -829,7 +829,7 @@ internal sealed class RenderLoop : IDisposable
     /// </summary>
     private void RenderScene(in FrameContext ctx, IRenderContext render, bool forceFullRes = false)
     {
-        if (_scene is not null && !_sceneBroken && _hasInput)
+        if (_scene is not null && !_sceneBroken)
         {
             bool drawn;
             try

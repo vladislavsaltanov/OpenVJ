@@ -167,4 +167,67 @@ public sealed class CommandQueueTests
         for (int i = 0; i < total; i++)
             Assert.Equal(i, received[i]);
     }
+
+    [Fact]
+    public void MultipleProducers_ConcurrentEnqueue_DeliveredWithoutLoss()
+    {
+        const int producers = 4;
+        const int perProducer = 2_000;
+        CommandQueue queue = new(256);
+        int[] counts = new int[producers * perProducer];
+        Exception? consumerFailure = null;
+        int totalReceived = 0;
+
+        Thread consumer = new(() =>
+        {
+            try
+            {
+                FrameCommand[] buffer = new FrameCommand[64];
+                while (Volatile.Read(ref totalReceived) < producers * perProducer)
+                {
+                    int drained = queue.Drain(buffer);
+                    for (int i = 0; i < drained; i++)
+                    {
+                        int id = buffer[i].Slot * perProducer + (int)buffer[i].Value;
+                        Interlocked.Increment(ref counts[id]);
+                        Interlocked.Increment(ref totalReceived);
+                    }
+
+                    if (drained == 0)
+                        Thread.SpinWait(4);
+                }
+            }
+            catch (Exception exception)
+            {
+                consumerFailure = exception;
+            }
+        }) { IsBackground = true };
+
+        consumer.Start();
+
+        Barrier barrier = new(producers);
+        Thread[] workers = new Thread[producers];
+        for (int p = 0; p < producers; p++)
+        {
+            int producerId = p;
+            workers[p] = new Thread(() =>
+            {
+                barrier.SignalAndWait();
+                for (int i = 0; i < perProducer; i++)
+                {
+                    FrameCommand cmd = Param(producerId, 0, i);
+                    while (!queue.TryEnqueue(cmd))
+                        Thread.SpinWait(2);
+                }
+            }) { IsBackground = true };
+            workers[p].Start();
+        }
+
+        for (int p = 0; p < producers; p++)
+            Assert.True(workers[p].Join(TimeSpan.FromSeconds(10)));
+        Assert.True(consumer.Join(TimeSpan.FromSeconds(10)));
+        Assert.Null(consumerFailure);
+        Assert.Equal(producers * perProducer, totalReceived);
+        Assert.All(counts, c => Assert.Equal(1, c));
+    }
 }

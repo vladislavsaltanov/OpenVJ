@@ -377,7 +377,12 @@ public sealed class SkSlEffect : IEffect
                 // Degrade, never fail: a pass scaled by tempDivisor > 1 (e.g. fx.kuwahara) expects a downscaled
                 // intermediate in pass 2, so running pass 2 on full-res src would crop/zoom — blit passthrough instead.
                 if (_owner._tempDivisor > 1)
-                    render.Blit(src, dst);
+                {
+                    if (src.IsValid)
+                        render.Blit(src, dst);
+                    else
+                        render.Clear(dst);
+                }
                 else
                     render.DrawPass(_shaders[1], src, dst, _block);
                 return;

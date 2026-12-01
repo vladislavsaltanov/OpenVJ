@@ -45,7 +45,8 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
     private IReadOnlyList<ModSource> _pendingSources = Array.Empty<ModSource>();
     private IReadOnlyList<ModRoute> _pendingRoutes = Array.Empty<ModRoute>();
     private bool _routesPending;
-    private bool _outputParamsPending;
+    private bool _bankEditsPendingA;
+    private bool _bankEditsPendingB;
     private int _sourceCount;
     private bool _disposed;
 
@@ -286,14 +287,22 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
             return false;
 
         if (command.Kind == CommandKind.SelectBank)
+        {
+            // Persist any parameter/bypass edits on the current edit deck before loading another bank.
+            FlushEdits();
             return SelectBank(command.Slot);
+        }
+
+        if (command.Kind == CommandKind.SelectDeck && (_bankEditsPendingA || _bankEditsPendingB))
+            FlushEdits();
 
         bool changed = _decks.ApplyCommand(in command);
         if (changed && command.Kind is CommandKind.SetParam or CommandKind.SetBypass)
         {
-            SceneGraph live = _decks.GraphOf(_decks.EditDeck);
-            if ((uint)command.Slot < (uint)live.Nodes.Count && live.Nodes[command.Slot].Kind == NodeKind.Output)
-                _outputParamsPending = true; // write the bank back once the staged edit survived FlushEdits
+            if (_decks.EditDeck == Deck.B)
+                _bankEditsPendingB = true;
+            else
+                _bankEditsPendingA = true;
         }
 
         return changed;
@@ -309,17 +318,8 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
             return;
 
         _decks.FlushEdits();
-
-        if (_outputParamsPending)
-        {
-            // Output settings are bank data too: the bank record must carry the value, otherwise switching banks
-            // or saving a preset would resurrect the previous resolution/FPS. Read after FlushEdits so a rejected
-            // edit stores the graph the deck actually runs.
-            _outputParamsPending = false;
-            SceneGraph live = _decks.GraphOf(_decks.EditDeck);
-            SceneBank outputBank = CurrentBank() with { Graph = live };
-            Volatile.Write(ref _banks[IndexOf(outputBank)], outputBank);
-        }
+        PersistDirtyDeck(Deck.A, ref _bankEditsPendingA);
+        PersistDirtyDeck(Deck.B, ref _bankEditsPendingB);
 
         if (!_routesPending)
             return;
@@ -330,6 +330,21 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
         SceneBank bank = CurrentBank() with { Sources = _pendingSources, Routes = _pendingRoutes };
         Volatile.Write(ref _banks[IndexOf(bank)], bank);
         _decks.Load(_decks.EditDeck, bank);
+    }
+
+    private void PersistDirtyDeck(Deck deck, ref bool dirty)
+    {
+        if (!dirty)
+            return;
+
+        dirty = false;
+        string? bankId = _decks.BankOf(deck)?.Id;
+        int index = bankId is null ? -1 : IndexOf(bankId);
+        if (index < 0)
+            return;
+
+        SceneBank updated = Volatile.Read(ref _banks[index]) with { Graph = _decks.GraphOf(deck) };
+        Volatile.Write(ref _banks[index], updated);
     }
 
     /// <summary>

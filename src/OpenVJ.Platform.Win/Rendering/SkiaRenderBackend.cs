@@ -99,10 +99,10 @@ public sealed class SkiaRenderBackend : IEngineRenderBackend
         _maskTexture = CreateSlot(1, 1, TexturePixelFormat.Rgba8, shared: true, temp: false);
         ClearSlot(_slots[_maskTexture.SlotId], SKColors.White);
 
-        // Neutral sampler for an unbound input port: a generator declares texSrc but never samples it, and a
-        // half-wired graph must render rather than throw out of the frame loop.
+        // Neutral sampler for an unbound input port: transparent black avoids washing out downstream passes when no
+        // source is attached, while still giving shaders a valid 1x1 sampler.
         _emptyTexture = CreateSlot(1, 1, TexturePixelFormat.Rgba8, shared: true, temp: false);
-        ClearSlot(_slots[_emptyTexture.SlotId], SKColors.White);
+        ClearSlot(_slots[_emptyTexture.SlotId], SKColors.Transparent);
     }
 
     /// <summary>
@@ -602,8 +602,16 @@ public sealed class SkiaRenderBackend : IEngineRenderBackend
 
     public void Blit(GpuTextureRef source, GpuTextureRef target, BlendMode blend)
     {
-        _blitPaint.BlendMode = ToSkBlendMode(blend);
-        BlitInto(source, target);
+        // Normal blit replaces pooled/stale pixels cleanly instead of alpha-compositing over recycled temps.
+        _blitPaint.BlendMode = blend == BlendMode.Normal ? SKBlendMode.Src : ToSkBlendMode(blend);
+        try
+        {
+            BlitInto(source, target);
+        }
+        finally
+        {
+            _blitPaint.BlendMode = SKBlendMode.SrcOver;
+        }
     }
 
     /// <summary>[Command] Clears a slot to transparent black; the pool recycles slots between frames.</summary>

@@ -134,7 +134,7 @@ public sealed class DeckPair : IDisposable
 
     /// <summary>
     /// [Command] Rebinds control edges and modulation tables in place when video topology and node ids are unchanged,
-    /// avoiding GPU shader/instance teardown while editing or wiring control cables.
+    /// preserving live parameter/bypass edits on the running deck and synchronizing the scheduler immediately.
     /// </summary>
     public bool TryUpdateControlEdges(Deck deck, SceneGraph updatedGraph)
     {
@@ -146,17 +146,34 @@ public sealed class DeckPair : IDisposable
         if (!HasIdenticalTopology(current, updatedGraph))
             return false;
 
+        // Preserve live Params/Enabled/Assets on the running deck (same P0-01 safeguard as TryUpdatePositions)
+        // so UI structural graphs never revert queued/MIDI edits before syncing the scheduler.
+        SceneNode[] mergedNodes = new SceneNode[current.Nodes.Count];
+        for (int i = 0; i < mergedNodes.Length; i++)
+        {
+            SceneNode live = current.Nodes[i];
+            CanvasPosition? pos = updatedGraph.Nodes[i].Position ?? live.Position;
+            mergedNodes[i] = live with { Position = pos };
+        }
+
+        SceneGraph next = SceneGraph.Create(mergedNodes, current.Edges, updatedGraph.ControlEdges);
         SceneBank? bank = Volatile.Read(ref slot.Bank);
         slot.Matrix.SetRoutes(
-            updatedGraph,
+            next,
             _compiler.Registry.All,
             bank?.Sources ?? Array.Empty<ModSource>(),
             bank?.Routes ?? Array.Empty<ModRoute>());
 
-        slot.AppliedGraph = updatedGraph;
-        Volatile.Write(ref slot.Graph, updatedGraph);
+        if (!slot.Scheduler.ApplyNodeEdits(next))
+            slot.Scheduler.Apply(next);
+        else
+            slot.Matrix.UpdateControlParams(next);
+
+        slot.AppliedGraph = next;
+        Volatile.Write(ref slot.Graph, next);
+        slot.EditsPending = false;
         if (bank is not null)
-            Volatile.Write(ref slot.Bank, bank with { Graph = updatedGraph });
+            Volatile.Write(ref slot.Bank, bank with { Graph = next });
         return true;
     }
 

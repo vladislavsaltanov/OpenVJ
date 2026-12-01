@@ -347,6 +347,46 @@ public sealed class DeckPairTests
         Assert.Equal(new CanvasPosition(240f, 180f), live.Position);
     }
 
+    [Fact]
+    public void TryUpdateControlEdges_PreservesLiveParamsAndUpdatesSchedulerImmediately()
+    {
+        FakeEffect effect = new("fx.a", parameters: [Gain()]);
+        using DeckPair pair = NewPair(effect);
+        SceneNode lfo = new("c_sin", NodeKind.ControlSource, ControlNodeCatalog.SineId, true, SceneNode.EmptyParams);
+        SceneNode gainNode = SceneFixtures.Effect("e", effect.Id);
+        SceneGraph initial = SceneGraph.Create(
+            [SceneFixtures.Source("s", CameraSource), gainNode, SceneFixtures.Output("out"), lfo],
+            [SceneFixtures.Edge("s", "e"), SceneFixtures.Edge("e", "out")]);
+
+        pair.Load(Deck.A, new SceneBank("edge", "Edge", initial));
+        pair.SetEditDeck(Deck.A);
+
+        // Edit parameter and bypass via command queue (slot 1 is "e").
+        Assert.True(pair.ApplyCommand(new FrameCommand(CommandKind.SetParam, 1, 0, 0.83f, float.NaN)));
+        Assert.True(pair.ApplyCommand(new FrameCommand(CommandKind.SetBypass, 1, 0, 0f, float.NaN)));
+        pair.FlushEdits();
+
+        // UI sends a structural control-edge edit built from stale node params/bypass and a moved position.
+        ControlEdge cable = new("c_sin", "value", "e", "gain", Amount: 0.5f, Bipolar: false);
+        SceneNode[] staleNodes = initial.Nodes.ToArray();
+        staleNodes[1] = staleNodes[1] with { Position = new CanvasPosition(120f, 90f) };
+        SceneGraph staleControlUpdate = SceneGraph.Create(staleNodes, initial.Edges, [cable]);
+
+        Assert.True(pair.TryUpdateControlEdges(Deck.A, staleControlUpdate));
+
+        SceneNode live = pair.GraphOf(Deck.A).Nodes[1];
+        Assert.Equal(0.83f, live.Params["gain"].X, 4);
+        Assert.False(live.Enabled);
+        Assert.Equal(new CanvasPosition(120f, 90f), live.Position);
+        Assert.Equal(cable, Assert.Single(pair.GraphOf(Deck.A).ControlEdges));
+
+        // Enable "e" and verify scheduler immediately runs with preserved param + new control modulation.
+        Assert.True(pair.ApplyCommand(new FrameCommand(CommandKind.SetBypass, 1, 0, 1f, float.NaN)));
+        pair.FlushEdits();
+        Assert.True(pair.Render(new FrameContext(1, 0.25), new FakeRenderContext(), Camera(), Target()));
+        Assert.InRange(effect.Instances[^1].LastParams[0].X, 0.83f, 1.0f);
+    }
+
     private const string CameraSource = "src.camera.1";
 
     private static DeckPair NewPair(params FakeEffect[] effects)
