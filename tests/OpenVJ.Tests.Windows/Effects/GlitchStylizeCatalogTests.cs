@@ -23,7 +23,8 @@ public sealed class GlitchStylizeCatalogTests
     private static readonly string[] ExpectedIds =
     [
         "fx.rgb_shift", "fx.chroma_bleed", "fx.scanlines", "fx.block_glitch", "fx.pixel_sort", "fx.vhs",
-        "fx.bad_tracking", "fx.ascii", "fx.dither", "fx.halftone", "fx.posterize", "fx.kuwahara",
+        "fx.bad_tracking", "fx.crt", "fx.ascii", "fx.dither", "fx.halftone", "fx.posterize", "fx.kuwahara",
+        "fx.edge_detect", "fx.invert_threshold",
     ];
 
     /// <summary>Every catalog id as theory data, so a broken shader names its effect instead of a line number.</summary>
@@ -98,13 +99,13 @@ public sealed class GlitchStylizeCatalogTests
         IReadOnlyList<IEffect> glitch = GlitchEffects.CreateAll(StubHost);
         IReadOnlyList<IEffect> stylize = StylizeEffects.CreateAll(StubHost);
 
-        Assert.Equal(7, glitch.Count);
-        Assert.Equal(5, stylize.Count);
+        Assert.Equal(8, glitch.Count);
+        Assert.Equal(7, stylize.Count);
         Assert.All(glitch, effect => Assert.Equal(EffectCategory.Glitch, effect.Category));
         Assert.All(stylize, effect => Assert.Equal(EffectCategory.Stylize, effect.Category));
 
         string[] actual = [.. CreateCatalog().Select(effect => effect.Id)];
-        Assert.Equal(12, actual.Length);
+        Assert.Equal(15, actual.Length);
         Assert.Equal(actual.Distinct(StringComparer.Ordinal).Count(), actual.Length);
         Assert.Equal(ExpectedIds.Order(StringComparer.Ordinal), actual.Order(StringComparer.Ordinal));
     }
@@ -121,11 +122,14 @@ public sealed class GlitchStylizeCatalogTests
             ["fx.pixel_sort"] = ["threshold", "direction", "maxRun", "uResolution"],
             ["fx.vhs"] = ["jitter", "bleed", "noise", "vignette", "uTime", "uResolution"],
             ["fx.bad_tracking"] = ["tearSize", "freq", "noise", "uTime", "uResolution"],
+            ["fx.crt"] = ["curvature", "scanlines", "chroma", "glow", "vignette", "uTime", "uResolution"],
             ["fx.ascii"] = ["cell", "charset", "colorMode", "uResolution"],
             ["fx.dither"] = ["bayerLevel", "paletteSize", "uResolution"],
             ["fx.halftone"] = ["dotSize", "angle", "frequency", "uResolution"],
             ["fx.posterize"] = ["levels", "uResolution"],
             ["fx.kuwahara"] = ["radius", "uResolution"],
+            ["fx.edge_detect"] = ["strength", "threshold", "edgeColor", "overlay", "uResolution"],
+            ["fx.invert_threshold"] = ["invert", "threshold", "softness", "thresholdMix", "uResolution"],
         };
 
         foreach ((string id, string[] ids) in expected)
@@ -148,6 +152,7 @@ public sealed class GlitchStylizeCatalogTests
     [InlineData("fx.block_glitch")]
     [InlineData("fx.vhs")]
     [InlineData("fx.bad_tracking")]
+    [InlineData("fx.crt")]
     public void AnimatedEffects_DeclareAutoDrivenTime(string id)
     {
         EffectParam time = Assert.Single(Effect(id).Params, parameter => parameter.Id == "uTime");
@@ -162,7 +167,7 @@ public sealed class GlitchStylizeCatalogTests
     [Fact]
     public void StaticEffects_DeclareNoTimeUniform()
     {
-        string[] animatedIds = ["fx.block_glitch", "fx.vhs", "fx.bad_tracking", "fx.scanlines"];
+        string[] animatedIds = ["fx.block_glitch", "fx.vhs", "fx.bad_tracking", "fx.scanlines", "fx.crt"];
 
         foreach (IEffect effect in CreateCatalog().Where(effect => !animatedIds.Contains(effect.Id)))
             Assert.DoesNotContain(effect.Params, parameter => parameter.Id == "uTime");

@@ -1,0 +1,351 @@
+using OpenVJ.Core.Scene;
+using OpenVJ.Effects;
+using OpenVJ.Plugin.Contract;
+using Xunit;
+
+namespace OpenVJ.Tests.Effects;
+
+/// <summary>
+/// Behavioral and boundary tests for Phase 1 Track 2 effects and procedural generators:
+/// uses <c>gen.solid</c>, <c>gen.checker</c>, and <c>gen.grid</c> as deterministic inputs under fixed
+/// <see cref="FrameContext"/>, verifying identity boundaries, premultiplied alpha (<c>R,G,B <= A</c>),
+/// Porter-Duff edges, chroma spill suppression, and CRT barrel boundaries.
+/// </summary>
+public sealed class Track2EffectsTests
+{
+    private const int Width = 64;
+    private const int Height = 64;
+    private static readonly FrameContext FixedContext = new(FrameIndex: 12, TimeSeconds: 0.25);
+
+    [Fact]
+    public void GenSolid_ProducesConstantPremultipliedFill()
+    {
+        using EffectGoldenTests.CpuSkiaRenderHarness harness = new(Width, Height);
+        (IEffectInstance instance, ParamLayout layout, ParamValue[] values) =
+            Create("gen.solid", harness, Width, Height);
+        using (instance)
+        {
+            layout.Resolve(null, in FixedContext, values);
+            values[layout.IndexOf("color")] = new ParamValue(0.4f, 0.8f, 0.2f, 0.5f);
+            byte[] rgba = harness.Execute(instance, in FixedContext, values);
+
+            AssertPremulInvariant(rgba);
+            // Expected premul RGBA: round(0.4*0.5*255)=51, round(0.8*0.5*255)=102, round(0.2*0.5*255)=26, round(0.5*255)=128
+            for (int i = 0; i < rgba.Length; i += 4)
+            {
+                AssertClose(51, rgba[i], 2);
+                AssertClose(102, rgba[i + 1], 2);
+                AssertClose(26, rgba[i + 2], 2);
+                AssertClose(128, rgba[i + 3], 2);
+            }
+        }
+    }
+
+    [Fact]
+    public void GenChecker_PreservesSquareAspectAndPremulOnPartialAlpha()
+    {
+        const int wideW = 128;
+        const int wideH = 64;
+        using EffectGoldenTests.CpuSkiaRenderHarness harness = new(wideW, wideH);
+        (IEffectInstance instance, ParamLayout layout, ParamValue[] values) =
+            Create("gen.checker", harness, wideW, wideH);
+        using (instance)
+        {
+            layout.Resolve(null, in FixedContext, values);
+            values[layout.IndexOf("cells")] = ParamValue.Of(4f);
+            values[layout.IndexOf("colorA")] = new ParamValue(1f, 0.8f, 0.4f, 0.5f);
+            values[layout.IndexOf("colorB")] = new ParamValue(0.1f, 0.2f, 0.3f, 0.5f);
+            byte[] rgba = harness.Execute(instance, in FixedContext, values);
+
+            AssertPremulInvariant(rgba);
+            // With 4 cells vertically across 64px, each square is 16x16px around center (64, 32).
+            byte cell00 = Pixel(rgba, 72, 24, 0, wideW);
+            byte cell10 = Pixel(rgba, 88, 24, 0, wideW);
+            byte cell01 = Pixel(rgba, 72, 40, 0, wideW);
+            Assert.NotEqual(cell00, cell10);
+            Assert.Equal(cell10, cell01);
+        }
+    }
+
+    [Fact]
+    public void GenGrid_ZeroSoftnessHandlesSmoothstepSafelyAndKeepsPremul()
+    {
+        using EffectGoldenTests.CpuSkiaRenderHarness harness = new(Width, Height);
+        (IEffectInstance instance, ParamLayout layout, ParamValue[] values) =
+            Create("gen.grid", harness, Width, Height);
+        using (instance)
+        {
+            layout.Resolve(null, in FixedContext, values);
+            values[layout.IndexOf("cells")] = ParamValue.Of(4f);
+            values[layout.IndexOf("softness")] = ParamValue.Of(0f);
+            values[layout.IndexOf("lineColor")] = new ParamValue(0.9f, 0.9f, 0.2f, 0.5f);
+            values[layout.IndexOf("bgColor")] = new ParamValue(0.1f, 0.1f, 0.2f, 0.5f);
+            byte[] rgba = harness.Execute(instance, in FixedContext, values);
+
+            AssertPremulInvariant(rgba);
+            // Grid line passes through center (32, 32), while cell interior sits around (40, 40).
+            byte onLine = Pixel(rgba, 32, 32, 0);
+            byte inCell = Pixel(rgba, 40, 40, 0);
+            Assert.True(onLine > inCell, $"Expected bright grid line at (32,32) ({onLine}) > cell ({inCell}).");
+        }
+    }
+
+    [Fact]
+    public void NoiseDisplace_ZeroAmountIsIdentityAndDisplacesCheckerSafely()
+    {
+        using EffectGoldenTests.CpuSkiaRenderHarness harness = new(Width, Height);
+        GpuTextureRef checker = RenderToSlot(harness, "gen.checker", Width, Height, (l, v) =>
+        {
+            v[l.IndexOf("cells")] = ParamValue.Of(6f);
+            v[l.IndexOf("colorA")] = new ParamValue(0.9f, 0.9f, 0.9f, 0.5f);
+            v[l.IndexOf("colorB")] = new ParamValue(0.1f, 0.2f, 0.3f, 0.5f);
+        });
+
+        (IEffectInstance instance, ParamLayout layout, ParamValue[] values) =
+            Create("fx.noise_displace", harness, Width, Height);
+        using (instance)
+        {
+            layout.Resolve(null, in FixedContext, values);
+            byte[] expected = harness.ReadRgba(checker);
+
+            values[layout.IndexOf("amount")] = ParamValue.Of(0f);
+            byte[] dry = ExecuteOnSlot(harness, instance, checker, values);
+            AssertMaxDiff(expected, dry, 2);
+
+            values[layout.IndexOf("amount")] = ParamValue.Of(0.15f);
+            byte[] wet = ExecuteOnSlot(harness, instance, checker, values);
+            Assert.NotEqual(expected, wet);
+            AssertPremulInvariant(wet);
+        }
+    }
+
+    [Fact]
+    public void EdgeDetect_FindsCheckerEdgesAndKeepsPorterDuffPremulInvariant()
+    {
+        using EffectGoldenTests.CpuSkiaRenderHarness harness = new(Width, Height);
+        GpuTextureRef solid = RenderSolidColor(harness, 0.3f, 0.6f, 0.8f, 0.5f);
+        GpuTextureRef checker = RenderToSlot(harness, "gen.checker", Width, Height, (l, v) =>
+        {
+            v[l.IndexOf("cells")] = ParamValue.Of(4f);
+            v[l.IndexOf("colorA")] = new ParamValue(1f, 1f, 1f, 1f);
+            v[l.IndexOf("colorB")] = new ParamValue(0f, 0f, 0f, 1f);
+        });
+
+        (IEffectInstance instance, ParamLayout layout, ParamValue[] values) =
+            Create("fx.edge_detect", harness, Width, Height);
+        using (instance)
+        {
+            layout.Resolve(null, in FixedContext, values);
+            values[layout.IndexOf("overlay")] = ParamValue.Of(0f);
+            byte[] solidEdges = ExecuteOnSlot(harness, instance, solid, values);
+            Assert.All(solidEdges, b => Assert.True(b <= 1));
+
+            byte[] checkerEdges = ExecuteOnSlot(harness, instance, checker, values);
+            AssertPremulInvariant(checkerEdges);
+            // Edge passes through (32, 24); cell center (40, 24) has zero gradient.
+            Assert.True(Pixel(checkerEdges, 32, 24, 3) > 100);
+            Assert.True(Pixel(checkerEdges, 40, 24, 3) <= 2);
+
+            values[layout.IndexOf("overlay")] = ParamValue.Of(1f);
+            values[layout.IndexOf("edgeColor")] = new ParamValue(1f, 0.4f, 0.2f, 0.5f);
+            byte[] semiComposite = ExecuteOnSlot(harness, instance, solid, values);
+            AssertPremulInvariant(semiComposite);
+            Assert.True(Pixel(semiComposite, 16, 16, 3) > 0);
+        }
+    }
+
+    [Fact]
+    public void InvertThreshold_UnpremultipliesCleanlyAndPreservesTransparentPixels()
+    {
+        using EffectGoldenTests.CpuSkiaRenderHarness harness = new(Width, Height);
+        GpuTextureRef solidSemi = RenderSolidColor(harness, 0.2f, 0.8f, 0.4f, 0.5f);
+        GpuTextureRef clearSlot = harness.CreateSolidSlot(0, 0, 0, 0);
+
+        (IEffectInstance instance, ParamLayout layout, ParamValue[] values) =
+            Create("fx.invert_threshold", harness, Width, Height);
+        using (instance)
+        {
+            layout.Resolve(null, in FixedContext, values);
+            byte[] input = harness.ReadRgba(solidSemi);
+
+            values[layout.IndexOf("invert")] = ParamValue.Of(0f);
+            values[layout.IndexOf("thresholdMix")] = ParamValue.Of(0f);
+            byte[] dry = ExecuteOnSlot(harness, instance, solidSemi, values);
+            AssertMaxDiff(input, dry, 2);
+
+            values[layout.IndexOf("invert")] = ParamValue.Of(1f);
+            byte[] inverted = ExecuteOnSlot(harness, instance, solidSemi, values);
+            AssertPremulInvariant(inverted);
+            // Straight (0.2, 0.8, 0.4) inverted -> (0.8, 0.2, 0.6) premultiplied by 0.5 => (102, 26, 77, 128).
+            AssertClose(102, Pixel(inverted, 16, 16, 0), 3);
+            AssertClose(26, Pixel(inverted, 16, 16, 1), 3);
+            AssertClose(77, Pixel(inverted, 16, 16, 2), 3);
+            AssertClose(128, Pixel(inverted, 16, 16, 3), 2);
+
+            byte[] clearOut = ExecuteOnSlot(harness, instance, clearSlot, values);
+            Assert.All(clearOut, b => Assert.Equal(0, b));
+        }
+    }
+
+    [Fact]
+    public void ChromaKey_KeysTargetDespillsFringeAndDisablesSpillWhenInverted()
+    {
+        using EffectGoldenTests.CpuSkiaRenderHarness harness = new(Width, Height);
+        GpuTextureRef green = RenderSolidColor(harness, 0f, 1f, 0f, 1f);
+        GpuTextureRef blueSemi = RenderSolidColor(harness, 0.1f, 0.2f, 0.9f, 0.5f);
+        // Yellow-green (~0.20 hue): outside tight key tolerance (0.02+0.01) so alpha stays 255, inside spill band.
+        GpuTextureRef fringe = RenderSolidColor(harness, 0.75f, 0.85f, 0.35f, 1f);
+        GpuTextureRef clearSlot = harness.CreateSolidSlot(0, 0, 0, 0);
+
+        (IEffectInstance instance, ParamLayout layout, ParamValue[] values) =
+            Create("fx.chroma_key", harness, Width, Height);
+        using (instance)
+        {
+            layout.Resolve(null, in FixedContext, values);
+            values[layout.IndexOf("keyHue")] = ParamValue.Of(0.333f);
+            values[layout.IndexOf("spill")] = ParamValue.Of(0f);
+
+            byte[] keyedGreen = ExecuteOnSlot(harness, instance, green, values);
+            Assert.True(Pixel(keyedGreen, 16, 16, 3) <= 2);
+
+            byte[] keptBlue = ExecuteOnSlot(harness, instance, blueSemi, values);
+            AssertPremulInvariant(keptBlue);
+            AssertClose(128, Pixel(keptBlue, 16, 16, 3), 2);
+
+            byte[] clearOut = ExecuteOnSlot(harness, instance, clearSlot, values);
+            Assert.All(clearOut, b => Assert.Equal(0, b));
+
+            // Spill suppression lowers green excess on greenish fringe pixels.
+            values[layout.IndexOf("tolerance")] = ParamValue.Of(0.02f);
+            values[layout.IndexOf("softness")] = ParamValue.Of(0.01f);
+            values[layout.IndexOf("spill")] = ParamValue.Of(0f);
+            byte[] noSpill = ExecuteOnSlot(harness, instance, fringe, values);
+            values[layout.IndexOf("spill")] = ParamValue.Of(1f);
+            byte[] withSpill = ExecuteOnSlot(harness, instance, fringe, values);
+            Assert.True(Pixel(withSpill, 16, 16, 1) < Pixel(noSpill, 16, 16, 1),
+                $"Expected spill suppression to lower G channel ({Pixel(withSpill, 16, 16, 1)} < {Pixel(noSpill, 16, 16, 1)}).");
+
+            // When invert is enabled, spill suppression must stay off so kept green remains intact.
+            values[layout.IndexOf("tolerance")] = ParamValue.Of(0.10f);
+            values[layout.IndexOf("softness")] = ParamValue.Of(0.08f);
+            values[layout.IndexOf("invert")] = ParamValue.Of(1f);
+            values[layout.IndexOf("spill")] = ParamValue.Of(1f);
+            byte[] inverted = ExecuteOnSlot(harness, instance, green, values);
+            AssertPremulInvariant(inverted);
+            AssertClose(255, Pixel(inverted, 16, 16, 1), 2);
+            AssertClose(255, Pixel(inverted, 16, 16, 3), 2);
+        }
+    }
+
+    [Fact]
+    public void Crt_ZeroIsIdentityHighCurvatureBlacksCornersAndSemiAlphaStaysPremul()
+    {
+        using EffectGoldenTests.CpuSkiaRenderHarness harness = new(Width, Height);
+        GpuTextureRef checkerSemi = RenderToSlot(harness, "gen.checker", Width, Height, (l, v) =>
+        {
+            v[l.IndexOf("cells")] = ParamValue.Of(4f);
+            v[l.IndexOf("colorA")] = new ParamValue(1f, 0.6f, 0.2f, 0.5f);
+            v[l.IndexOf("colorB")] = new ParamValue(0.2f, 0.4f, 0.9f, 0.5f);
+        });
+        GpuTextureRef whiteSolid = RenderSolidColor(harness, 1f, 1f, 1f, 1f);
+
+        (IEffectInstance instance, ParamLayout layout, ParamValue[] values) =
+            Create("fx.crt", harness, Width, Height);
+        using (instance)
+        {
+            layout.Resolve(null, in FixedContext, values);
+            byte[] expected = harness.ReadRgba(checkerSemi);
+
+            values[layout.IndexOf("curvature")] = ParamValue.Of(0f);
+            values[layout.IndexOf("scanlines")] = ParamValue.Of(0f);
+            values[layout.IndexOf("chroma")] = ParamValue.Of(0f);
+            values[layout.IndexOf("glow")] = ParamValue.Of(0f);
+            values[layout.IndexOf("vignette")] = ParamValue.Of(0f);
+            byte[] dry = ExecuteOnSlot(harness, instance, checkerSemi, values);
+            AssertMaxDiff(expected, dry, 2);
+
+            // Extreme chroma + glow on alpha=128 checker must never violate RGB <= A.
+            values[layout.IndexOf("chroma")] = ParamValue.Of(1f);
+            values[layout.IndexOf("glow")] = ParamValue.Of(1f);
+            values[layout.IndexOf("scanlines")] = ParamValue.Of(0.8f);
+            byte[] wetSemi = ExecuteOnSlot(harness, instance, checkerSemi, values);
+            AssertPremulInvariant(wetSemi);
+
+            // High curvature forces out-of-tube corners to opaque black (0, 0, 0, 255).
+            values[layout.IndexOf("curvature")] = ParamValue.Of(1f);
+            byte[] curved = ExecuteOnSlot(harness, instance, whiteSolid, values);
+            Assert.Equal(0, Pixel(curved, 0, 0, 0));
+            Assert.Equal(0, Pixel(curved, 0, 0, 1));
+            Assert.Equal(0, Pixel(curved, 0, 0, 2));
+            Assert.Equal(255, Pixel(curved, 0, 0, 3));
+        }
+    }
+
+    private static GpuTextureRef RenderSolidColor(EffectGoldenTests.CpuSkiaRenderHarness harness,
+        float r, float g, float b, float a)
+        => RenderToSlot(harness, "gen.solid", Width, Height,
+            (layout, values) => values[layout.IndexOf("color")] = new ParamValue(r, g, b, a));
+
+    private static GpuTextureRef RenderToSlot(EffectGoldenTests.CpuSkiaRenderHarness harness,
+        string generatorId, int width, int height, Action<ParamLayout, ParamValue[]> configure)
+    {
+        (IEffectInstance instance, ParamLayout layout, ParamValue[] values) = Create(generatorId, harness, width, height);
+        using (instance)
+        {
+            layout.Resolve(null, in FixedContext, values);
+            configure(layout, values);
+            GpuTextureRef dst = harness.CreateTexture(width, height, TexturePixelFormat.Rgba8);
+            harness.Clear(dst);
+            instance.SetParams(values);
+            instance.Process(in FixedContext, harness, harness.SourceTexture, dst);
+            return dst;
+        }
+    }
+
+    private static byte[] ExecuteOnSlot(EffectGoldenTests.CpuSkiaRenderHarness harness,
+        IEffectInstance instance, GpuTextureRef src, ReadOnlySpan<ParamValue> values)
+    {
+        GpuTextureRef dst = harness.CreateTexture(src.Width, src.Height, TexturePixelFormat.Rgba8);
+        harness.Clear(dst);
+        instance.SetParams(values);
+        instance.Process(in FixedContext, harness, src, dst);
+        return harness.ReadRgba(dst);
+    }
+
+    private static (IEffectInstance Instance, ParamLayout Layout, ParamValue[] Values) Create(
+        string id, EffectGoldenTests.CpuSkiaRenderHarness harness, int width, int height)
+    {
+        IEffect effect = EffectCatalog.CreateAll(harness).Single(e => e.Id == id);
+        IEffectInstance instance = effect.Create(harness);
+        instance.Initialize(new FrameInfo(width, height, 60, ColorMatrix.Bt709, ColorRange.Full));
+        ParamLayout layout = new(effect.Params);
+        return (instance, layout, layout.CreateBuffer());
+    }
+
+    private static byte Pixel(byte[] rgba, int x, int y, int channel, int width = Width)
+        => rgba[(y * width + x) * 4 + channel];
+
+    private static void AssertClose(byte expected, byte actual, int tolerance)
+        => Assert.True(Math.Abs(expected - actual) <= tolerance,
+            $"Expected {expected} ± {tolerance}, actual {actual}.");
+
+    private static void AssertMaxDiff(byte[] expected, byte[] actual, int maxAbsDiff)
+    {
+        Assert.Equal(expected.Length, actual.Length);
+        for (int i = 0; i < expected.Length; i++)
+        {
+            int diff = Math.Abs(expected[i] - actual[i]);
+            Assert.True(diff <= maxAbsDiff, $"Byte {i}: expected {expected[i]}, actual {actual[i]} (diff {diff} > {maxAbsDiff}).");
+        }
+    }
+
+    private static void AssertPremulInvariant(byte[] rgba)
+    {
+        for (int i = 0; i < rgba.Length; i += 4)
+        {
+            byte a = rgba[i + 3];
+            Assert.True(rgba[i] <= a && rgba[i + 1] <= a && rgba[i + 2] <= a,
+                $"Premultiplied invariant violated at pixel {i / 4}: ({rgba[i]}, {rgba[i + 1]}, {rgba[i + 2]}, {a}).");
+        }
+    }
+}

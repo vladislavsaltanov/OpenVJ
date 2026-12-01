@@ -43,6 +43,14 @@ public static class SpatialEffects
                 new EffectParam("centerX", ParamType.Float, "Center X", 0.5f, 0f, 1f, 0.01f),
                 new EffectParam("centerY", ParamType.Float, "Center Y", 0.5f, 0f, 1f, 0.01f),
                 new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+
+            new SkSlEffect("fx.noise_displace", "Noise Displace", EffectCategory.Stylize, NoiseDisplaceSkSl,
+                new EffectParam("amount", ParamType.Float, "Amount", 0.04f, 0f, 0.25f, 0.005f),
+                new EffectParam("scale", ParamType.Float, "Scale", 6f, 1f, 32f, 0.5f),
+                new EffectParam("speed", ParamType.Float, "Speed", 1f, 0f, 4f),
+                new EffectParam("octaves", ParamType.Float, "Octaves", 3f, 1f, 5f, 1f),
+                new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
         ];
     }
 
@@ -179,6 +187,64 @@ public static class SpatialEffects
                 total += w;
             }
             return half4(acc / max(total, 0.0001));
+        }
+        """;
+
+    /// <summary>Value-noise FBM XY displacement in aspect-corrected space with clamped source sampling.</summary>
+    private const string NoiseDisplaceSkSl = """
+        uniform shader srcTex;
+        uniform float amount;
+        uniform float scale;
+        uniform float speed;
+        uniform float octaves;
+        uniform float uTime;
+        uniform float2 uResolution;
+
+        float hash21(float2 p) {
+            float3 q = fract(float3(p.x, p.y, p.x) * 0.1031);
+            q += dot(q, q.yzx + 33.33);
+            return fract((q.x + q.y) * q.z);
+        }
+
+        float valueNoise(float2 p) {
+            float2 cell = floor(p);
+            float2 f = fract(p);
+            float2 w = f * f * (3.0 - 2.0 * f);
+            float a = hash21(cell);
+            float b = hash21(cell + float2(1.0, 0.0));
+            float c = hash21(cell + float2(0.0, 1.0));
+            float d = hash21(cell + float2(1.0, 1.0));
+            return mix(mix(a, b, w.x), mix(c, d, w.x), w.y);
+        }
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            float2 minCoord = float2(0.5);
+            float2 maxCoord = max(res - 0.5, minCoord);
+            float ampAmount = clamp(amount, 0.0, 0.25);
+            if (ampAmount <= 0.00001)
+                return srcTex.eval(clamp(p, minCoord, maxCoord));
+
+            float t = uTime * clamp(speed, 0.0, 4.0);
+            float oct = clamp(octaves, 1.0, 5.0);
+            float2 q = (p / res) * float2(res.x / res.y, 1.0) * clamp(scale, 1.0, 32.0)
+                + float2(t * 0.42, t * 0.27);
+
+            float nx = 0.0;
+            float ny = 0.0;
+            float amp = 0.5;
+            float norm = 0.0;
+            for (int i = 0; i < 5; i++) {
+                float w = step(float(i) + 0.5, oct) * amp;
+                nx += valueNoise(q) * w;
+                ny += valueNoise(q + float2(17.3, 9.7)) * w;
+                norm += w;
+                q *= 2.03;
+                amp *= 0.5;
+            }
+            float denom = max(norm, 0.0001);
+            float2 delta = (float2(nx / denom, ny / denom) - 0.5) * 2.0 * (ampAmount * res.y);
+            return srcTex.eval(clamp(p + delta, minCoord, maxCoord));
         }
         """;
 }

@@ -77,8 +77,22 @@ public sealed class EffectGoldenTests
         if (effectId is "fx.bg_replace" or "fx.luma_key")
             Assert.NotEqual(sourceBytes, first);
 
-        // 5. Time / parameter responsiveness for time-driven generators & non-static effects.
-        if (effectId.StartsWith("gen.", StringComparison.Ordinal))
+        // 5. Time / parameter responsiveness for time-driven vs static generators.
+        if (effectId is "gen.solid")
+        {
+            ParamValue[] mutated = (ParamValue[])paramBuffer.Clone();
+            mutated[layout.IndexOf("color")] = new ParamValue(0.95f, 0.15f, 0.25f, 1f);
+            byte[] modified = harness.Execute(instance, in ctx, mutated);
+            Assert.NotEqual(first, modified);
+        }
+        else if (effectId is "gen.checker" or "gen.grid")
+        {
+            ParamValue[] mutated = (ParamValue[])paramBuffer.Clone();
+            mutated[layout.IndexOf("cells")] = ParamValue.Of(20f);
+            byte[] modified = harness.Execute(instance, in ctx, mutated);
+            Assert.NotEqual(first, modified);
+        }
+        else if (effectId.StartsWith("gen.", StringComparison.Ordinal))
         {
             byte[] later = harness.Execute(instance, layout, paramBuffer, new FrameContext(FrameIndex: 90, TimeSeconds: 3.5));
             Assert.NotEqual(first, later);
@@ -91,7 +105,7 @@ public sealed class EffectGoldenTests
         using CpuSkiaRenderHarness harness = new(Width, Height);
         IReadOnlyList<IEffect> all = EffectCatalog.CreateAll(harness);
 
-        Assert.Equal(33, all.Count);
+        Assert.Equal(41, all.Count);
         Assert.Contains(all, e => e.Id == "core.merge");
         Assert.Contains(all, e => e.Id == "gen.plasma");
     }

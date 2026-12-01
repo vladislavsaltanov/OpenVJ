@@ -25,7 +25,11 @@ public sealed class ResolutionContractTests
     public static TheoryData<string> GeneratorIds()
     {
         TheoryData<string> data = new();
-        foreach (string id in new[] { "gen.plasma", "gen.noise", "gen.gradient", "gen.image", "gen.video_loop" })
+        foreach (string id in new[]
+                 {
+                     "gen.plasma", "gen.noise", "gen.gradient", "gen.solid", "gen.checker", "gen.grid",
+                     "gen.image", "gen.video_loop",
+                 })
             data.Add(id);
         return data;
     }
@@ -36,7 +40,8 @@ public sealed class ResolutionContractTests
         foreach (string id in new[]
                  {
                      "fx.chroma_bleed", "fx.block_glitch", "fx.pixel_sort", "fx.datamosh_lite", "fx.kuwahara", "fx.vhs",
-                     "fx.blur", "fx.kaleidoscope", "fx.pixelate", "fx.mirror_tile", "fx.zoom_blur",
+                     "fx.crt", "fx.blur", "fx.kaleidoscope", "fx.pixelate", "fx.mirror_tile", "fx.zoom_blur",
+                     "fx.noise_displace", "fx.edge_detect",
                  })
             data.Add(id);
         return data;

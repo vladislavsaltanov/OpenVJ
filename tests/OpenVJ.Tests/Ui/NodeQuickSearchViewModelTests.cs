@@ -35,6 +35,16 @@ public sealed class NodeQuickSearchViewModelTests
         Assert.Contains(entries, e => e.Id == ControlNodeCatalog.MathId && e.ControlGroup == ControlMenuGroup.Math);
         Assert.Contains(entries, e => e.Id == ControlNodeCatalog.BeatId && e.ControlGroup == ControlMenuGroup.Sources);
         Assert.Contains(entries, e => e.Id == ControlNodeCatalog.SmoothId && e.ControlGroup == ControlMenuGroup.Processors);
+
+        // Track 2 generators and priority-2 effects are visible and searchable in the palette.
+        foreach (string track2Id in new[]
+                 {
+                     "gen.solid", "gen.checker", "gen.grid",
+                     "fx.noise_displace", "fx.edge_detect", "fx.invert_threshold", "fx.chroma_key", "fx.crt",
+                 })
+        {
+            Assert.Contains(entries, e => e.Kind == NodePaletteKind.Effect && e.Id == track2Id);
+        }
     }
 
     [Fact]

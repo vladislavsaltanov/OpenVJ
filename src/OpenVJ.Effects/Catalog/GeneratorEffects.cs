@@ -3,8 +3,8 @@ using OpenVJ.Plugin.Contract;
 namespace OpenVJ.Effects.Catalog;
 
 /// <summary>
-/// Background generator pack (spec §7.4): four declaration-only SkSL generators. <c>gen.plasma</c> keeps its
-/// hand-written <see cref="GenPlasmaEffect"/>; these four go through <see cref="SkSlEffect"/>, so param ranges,
+/// Background generator pack (spec §7.4): declaration-only SkSL generators. <c>gen.plasma</c> keeps its
+/// hand-written <see cref="GenPlasmaEffect"/>; these go through <see cref="SkSlEffect"/>, so param ranges,
 /// the uniform layout and the packing all come from the declaration, including the engine-written frame size.
 /// </summary>
 public static class GeneratorEffects
@@ -31,6 +31,29 @@ public static class GeneratorEffects
                 new EffectParam("type", ParamType.Enum, "Type", 0, 0f, 2f, 1f),
                 new EffectParam("stops", ParamType.Float, "Stops", 3f, 2f, 4f, 1f),
                 new EffectParam("animate", ParamType.Float, "Animate", 0.5f),
+                new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+
+            new SkSlEffect("gen.solid", "Solid", EffectCategory.Generator, SolidSkSl,
+                new EffectParam("color", ParamType.Color, "Color", new ParamValue(0.18f, 0.42f, 0.85f, 1f)),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+
+            new SkSlEffect("gen.checker", "Checker", EffectCategory.Generator, CheckerSkSl,
+                new EffectParam("cells", ParamType.Float, "Cells", 8f, 2f, 64f, 1f),
+                new EffectParam("colorA", ParamType.Color, "Color A", new ParamValue(0.92f, 0.92f, 0.94f, 1f)),
+                new EffectParam("colorB", ParamType.Color, "Color B", new ParamValue(0.12f, 0.14f, 0.18f, 1f)),
+                new EffectParam("speed", ParamType.Float, "Speed", 0f, 0f, 4f),
+                new EffectParam("angle", ParamType.Float, "Angle", 0f, -0.5f, 0.5f, 0.005f),
+                new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+
+            new SkSlEffect("gen.grid", "Grid", EffectCategory.Generator, GridSkSl,
+                new EffectParam("cells", ParamType.Float, "Cells", 12f, 2f, 64f, 1f),
+                new EffectParam("thickness", ParamType.Float, "Thickness", 0.08f, 0.01f, 0.5f, 0.01f),
+                new EffectParam("lineColor", ParamType.Color, "Line Color", new ParamValue(0.20f, 0.90f, 0.95f, 1f)),
+                new EffectParam("bgColor", ParamType.Color, "Background", new ParamValue(0.04f, 0.05f, 0.08f, 1f)),
+                new EffectParam("softness", ParamType.Float, "Softness", 0.02f, 0f, 0.25f),
+                new EffectParam("speed", ParamType.Float, "Speed", 0f, 0f, 4f),
                 new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
                 new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
 
@@ -232,6 +255,84 @@ public static class GeneratorEffects
             rgb = mix(rgb, float3(0.98, 0.86, 0.24), playhead);
             // ponytail: phase 2 replaces this placeholder with the decoder-owned texture of `path`.
             return half4(half3(rgb.r * srcTick, rgb.g * srcTick, rgb.b * srcTick), 1.0);
+        }
+        """;
+
+    /// <summary>Constant premultiplied fill; static so golden and key tests get an exact solid canvas.</summary>
+    private const string SolidSkSl = """
+        uniform shader srcTex;
+        uniform half4 color;
+        uniform float2 uResolution;
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            float srcTick = 1.0 - max(0.0, -float(srcTex.eval(clamp(p, float2(0.5), max(res - 0.5, float2(0.5)))).a));
+            float a = clamp(float(color.a) * srcTick, 0.0, 1.0);
+            float3 rgb = clamp(float3(color.r, color.g, color.b), 0.0, 1.0) * a;
+            return half4(half3(rgb.r, rgb.g, rgb.b), half(a));
+        }
+        """;
+
+    /// <summary>Aspect-correct rotated checkerboard; static by default (speed = 0) for deterministic goldens.</summary>
+    private const string CheckerSkSl = """
+        uniform shader srcTex;
+        uniform float cells;
+        uniform half4 colorA;
+        uniform half4 colorB;
+        uniform float speed;
+        uniform float angle;
+        uniform float uTime;
+        uniform float2 uResolution;
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            float srcTick = 1.0 - max(0.0, -float(srcTex.eval(clamp(p, float2(0.5), max(res - 0.5, float2(0.5)))).a));
+            float2 q = (p - res * 0.5) / res.y;
+            float a = angle * 6.2831853;
+            float cs = cos(a);
+            float sn = sin(a);
+            float2 r = float2(q.x * cs - q.y * sn, q.x * sn + q.y * cs);
+            float2 grid = r * max(floor(cells + 0.5), 2.0) + float2(uTime * clamp(speed, 0.0, 4.0), 0.0);
+            float2 idx = floor(grid + 0.0001);
+            float parity = abs(fract((idx.x + idx.y) * 0.5) * 2.0 - 1.0);
+            float4 ca = clamp(float4(colorA), 0.0, 1.0);
+            float4 cb = clamp(float4(colorB), 0.0, 1.0);
+            float4 chosen = mix(cb, ca, step(0.5, parity));
+            float outA = clamp(chosen.a * srcTick, 0.0, 1.0);
+            float3 outRgb = chosen.rgb * outA;
+            return half4(half3(outRgb.r, outRgb.g, outRgb.b), half(outA));
+        }
+        """;
+
+    /// <summary>Aspect-correct grid in normalized cell units; softness clamped above zero to avoid smoothstep UB.</summary>
+    private const string GridSkSl = """
+        uniform shader srcTex;
+        uniform float cells;
+        uniform float thickness;
+        uniform half4 lineColor;
+        uniform half4 bgColor;
+        uniform float softness;
+        uniform float speed;
+        uniform float uTime;
+        uniform float2 uResolution;
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            float srcTick = 1.0 - max(0.0, -float(srcTex.eval(clamp(p, float2(0.5), max(res - 0.5, float2(0.5)))).a));
+            float2 q = (p - res * 0.5) / res.y * max(floor(cells + 0.5), 2.0)
+                + float2(uTime * clamp(speed, 0.0, 4.0), 0.0);
+            float2 f = abs(fract(q) - 0.5);
+            float distToLine = min(0.5 - f.x, 0.5 - f.y);
+            float halfWidth = clamp(thickness, 0.01, 0.5) * 0.5;
+            float feather = max(softness, 0.001) * 0.5;
+            float lineMask = 1.0 - smoothstep(max(halfWidth - feather, 0.0), halfWidth + feather, distToLine);
+            float4 bg = clamp(float4(bgColor), 0.0, 1.0);
+            float4 fg = clamp(float4(lineColor), 0.0, 1.0);
+            float3 bgPremul = bg.rgb * bg.a;
+            float3 fgPremul = fg.rgb * fg.a;
+            float outA = clamp(mix(bg.a, fg.a, lineMask) * srcTick, 0.0, 1.0);
+            float3 outRgb = clamp(mix(bgPremul, fgPremul, lineMask) * srcTick, 0.0, outA);
+            return half4(half3(outRgb.r, outRgb.g, outRgb.b), half(outA));
         }
         """;
 }

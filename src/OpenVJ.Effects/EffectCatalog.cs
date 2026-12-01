@@ -10,10 +10,10 @@ namespace OpenVJ.Effects;
 public static class EffectCatalog
 {
     /// <summary>
-    /// [Query] Declarations only, 33 entries: glitch 7, stylize 12 (MVP 5 + Stage-2 foundation 3 + spatial 4),
-    /// generators 5 (<c>gen.plasma</c> keeps its hand-written effect), feedback 5, mask/key 3, and the
-    /// metadata-only <c>core.merge</c>. Nothing compiles here — <paramref name="host"/> is forwarded so each pack
-    /// keeps the same factory shape.
+    /// [Query] Declarations only, 41 entries: glitch 8, stylize 15 (MVP 5 + Stage-2 foundation 3 + spatial 5 +
+    /// Track-2 edge/invert 2), generators 8 (<c>gen.plasma</c> keeps its hand-written effect), feedback 5,
+    /// mask/key 4, and the metadata-only <c>core.merge</c>. Nothing compiles here — <paramref name="host"/> is
+    /// forwarded so each pack keeps the same factory shape.
     /// </summary>
     public static IReadOnlyList<IEffect> CreateAll(IEffectHost host)
     {

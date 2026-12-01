@@ -70,6 +70,15 @@ public static class GlitchEffects
                 new EffectParam("noise", ParamType.Float, "Noise", 0.3f),
                 new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
                 new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+
+            new SkSlEffect("fx.crt", "CRT", EffectCategory.Glitch, CrtSkSl,
+                new EffectParam("curvature", ParamType.Float, "Curvature", 0.25f, 0f, 1f, 0.01f),
+                new EffectParam("scanlines", ParamType.Float, "Scanlines", 0.45f, 0f, 1f, 0.01f),
+                new EffectParam("chroma", ParamType.Float, "Chroma Shift", 0.35f, 0f, 1f, 0.01f),
+                new EffectParam("glow", ParamType.Float, "Phosphor Glow", 0.30f, 0f, 1f, 0.01f),
+                new EffectParam("vignette", ParamType.Float, "Vignette", 0.35f, 0f, 1f, 0.01f),
+                new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
         ];
     }
 
@@ -281,6 +290,72 @@ public static class GlitchEffects
             float shift = active * (hash11(band + tick * 5.71) - 0.5) * 2.0 * 0.19 * uResolution.x
                 * (0.25 + clamp(noise, 0.0, 1.0));
             return srcTex.eval(float2(p.x + shift, p.y));
+        }
+        """;
+
+    /// <summary>
+    /// CRT curvature + clamped chroma split + phosphor glow + Nyquist-capped scanlines + opaque black outside bounds.
+    /// </summary>
+    private const string CrtSkSl = """
+        uniform shader srcTex;
+        uniform float curvature;
+        uniform float scanlines;
+        uniform float chroma;
+        uniform float glow;
+        uniform float vignette;
+        uniform float uTime;
+        uniform float2 uResolution;
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            float2 minCoord = float2(0.5);
+            float2 maxCoord = max(res - 0.5, minCoord);
+            float2 uv = p / res;
+            float curv = clamp(curvature, 0.0, 1.0);
+            float2 d = uv - 0.5;
+            float2 warpedUv = uv + d * (curv * 0.45 * dot(d, d));
+
+            if (warpedUv.x < 0.0 || warpedUv.x > 1.0 || warpedUv.y < 0.0 || warpedUv.y > 1.0)
+                return half4(0.0, 0.0, 0.0, 1.0);
+
+            float2 basePx = clamp(warpedUv * res, minCoord, maxCoord);
+            half4 gSample = srcTex.eval(basePx);
+            float3 outRgb = float3(gSample.r, gSample.g, gSample.b);
+            float outA = float(gSample.a);
+
+            float ch = clamp(chroma, 0.0, 1.0);
+            if (ch > 0.0001) {
+                float chromaOff = ch * 0.006 * res.x;
+                half4 rSample = srcTex.eval(clamp(basePx - float2(chromaOff, 0.0), minCoord, maxCoord));
+                half4 bSample = srcTex.eval(clamp(basePx + float2(chromaOff, 0.0), minCoord, maxCoord));
+                outRgb = float3(rSample.r, gSample.g, bSample.b);
+                outA = clamp((float(rSample.a) + float(gSample.a) + float(bSample.a)) / 3.0, 0.0, 1.0);
+            }
+
+            float gl = clamp(glow, 0.0, 1.0);
+            if (gl > 0.0001) {
+                float gStep = max(res.y / 360.0, 1.0);
+                half4 g1 = srcTex.eval(clamp(basePx + float2(gStep, 0.0), minCoord, maxCoord));
+                half4 g2 = srcTex.eval(clamp(basePx - float2(gStep, 0.0), minCoord, maxCoord));
+                half4 g3 = srcTex.eval(clamp(basePx + float2(0.0, gStep), minCoord, maxCoord));
+                half4 g4 = srcTex.eval(clamp(basePx - float2(0.0, gStep), minCoord, maxCoord));
+                float4 glowMean = (float4(g1) + float4(g2) + float4(g3) + float4(g4)) * 0.25;
+                outRgb = outRgb + glowMean.rgb * (gl * 0.45);
+                outA = clamp(max(outA, glowMean.a), 0.0, 1.0);
+            }
+
+            // Cap virtual scanline count below Nyquist on small test targets while keeping 240 lines at HD/4K.
+            float sl = clamp(scanlines, 0.0, 1.0);
+            float effectiveLines = min(240.0, res.y * 0.45);
+            float wave = 0.5 + 0.5 * sin(warpedUv.y * effectiveLines * 6.2831853 + uTime * 1.5);
+            float scanFactor = 1.0 - sl * 0.45 * (1.0 - wave);
+
+            float vigAmt = clamp(vignette, 0.0, 1.0);
+            float2 centeredUv = warpedUv * 2.0 - 1.0;
+            float vigFactor = max(0.0, 1.0 - vigAmt * 0.45 * dot(centeredUv, centeredUv));
+
+            float3 finalRgb = clamp(outRgb * (scanFactor * vigFactor), 0.0, outA);
+            return half4(half3(finalRgb.r, finalRgb.g, finalRgb.b), half(outA));
         }
         """;
 }

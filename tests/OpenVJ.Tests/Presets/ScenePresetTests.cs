@@ -574,6 +574,56 @@ public sealed class ScenePresetTests
         Assert.False(param.Bipolar);
     }
 
+    [Fact]
+    public void RoundTrip_Scene3_PreservesTrack2EffectsAndGenerators()
+    {
+        ScenePreset preset = new()
+        {
+            Id = "track2-roundtrip",
+            Title = "Track 2 Suite",
+            Graph = SceneGraph.Create(
+                [
+                    new SceneNode("n_src", NodeKind.Source, "src.camera.1", true, SceneNode.EmptyParams),
+                    new SceneNode("n_solid", NodeKind.Effect, "gen.solid", true,
+                        Params(("color", new ParamValue(0.25f, 0.5f, 0.75f, 0.5f)))),
+                    new SceneNode("n_checker", NodeKind.Effect, "gen.checker", true,
+                        Params(("cells", ParamValue.Of(10f)), ("colorA", new ParamValue(1f, 0.9f, 0.8f, 1f)))),
+                    new SceneNode("n_grid", NodeKind.Effect, "gen.grid", true,
+                        Params(("cells", ParamValue.Of(16f)), ("softness", ParamValue.Of(0f)),
+                            ("lineColor", new ParamValue(0f, 1f, 0.5f, 1f)))),
+                    new SceneNode("n_disp", NodeKind.Effect, "fx.noise_displace", true,
+                        Params(("amount", ParamValue.Of(0.08f)), ("octaves", ParamValue.Of(4f)))),
+                    new SceneNode("n_edge", NodeKind.Effect, "fx.edge_detect", true,
+                        Params(("strength", ParamValue.Of(2.2f)), ("edgeColor", new ParamValue(1f, 0.2f, 0.4f, 0.75f)),
+                            ("overlay", ParamValue.Of(0.5f)))),
+                    new SceneNode("n_inv", NodeKind.Effect, "fx.invert_threshold", true,
+                        Params(("invert", ParamValue.Of(1f)), ("thresholdMix", ParamValue.Of(0.6f)))),
+                    new SceneNode("n_key", NodeKind.Effect, "fx.chroma_key", true,
+                        Params(("keyHue", ParamValue.Of(0.333f)), ("spill", ParamValue.Of(0.8f)),
+                            ("invert", ParamValue.Of(1f)))),
+                    new SceneNode("n_crt", NodeKind.Effect, "fx.crt", true,
+                        Params(("curvature", ParamValue.Of(0.4f)), ("scanlines", ParamValue.Of(0.7f)))),
+                    new SceneNode("n_out", NodeKind.Output, "core.output", true, SceneNode.EmptyParams),
+                ],
+                [
+                    new SceneEdge("n_src", "n_solid", 0),
+                    new SceneEdge("n_solid", "n_checker", 0),
+                    new SceneEdge("n_checker", "n_grid", 0),
+                    new SceneEdge("n_grid", "n_disp", 0),
+                    new SceneEdge("n_disp", "n_edge", 0),
+                    new SceneEdge("n_edge", "n_inv", 0),
+                    new SceneEdge("n_inv", "n_key", 0),
+                    new SceneEdge("n_key", "n_crt", 0),
+                    new SceneEdge("n_crt", "n_out", 0),
+                ]),
+        };
+
+        string json = ScenePresetSerializer.Serialize(preset);
+        ScenePreset loaded = ScenePresetSerializer.Deserialize(json);
+
+        AssertGraphEqual(preset.Graph, loaded.Graph);
+    }
+
     private static string EdgeDefaultsJson(string portFields, string paramFields) => $$"""
         {
           "schema": "scene/3",

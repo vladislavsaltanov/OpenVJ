@@ -47,6 +47,20 @@ public static class StylizeEffects
                     new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true),
                 ],
                 2),
+
+            new SkSlEffect("fx.edge_detect", "Edge Detect", EffectCategory.Stylize, EdgeDetectSkSl,
+                new EffectParam("strength", ParamType.Float, "Strength", 1.5f, 0f, 5f, 0.05f),
+                new EffectParam("threshold", ParamType.Float, "Threshold", 0.08f, 0f, 0.8f, 0.01f),
+                new EffectParam("edgeColor", ParamType.Color, "Edge Color", new ParamValue(1f, 1f, 1f, 1f)),
+                new EffectParam("overlay", ParamType.Float, "Source Mix", 0f, 0f, 1f, 0.01f),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+
+            new SkSlEffect("fx.invert_threshold", "Invert & Threshold", EffectCategory.Stylize, InvertThresholdSkSl,
+                new EffectParam("invert", ParamType.Float, "Invert", 1f, 0f, 1f, 0.01f),
+                new EffectParam("threshold", ParamType.Float, "Threshold", 0.5f, 0f, 1f, 0.01f),
+                new EffectParam("softness", ParamType.Float, "Softness", 0.1f, 0f, 1f, 0.01f),
+                new EffectParam("thresholdMix", ParamType.Float, "Threshold Mix", 0f, 0f, 1f, 0.01f),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
         ];
     }
 
@@ -215,6 +229,88 @@ public static class StylizeEffects
                 + srcTex.eval(q + float2(0.0, r)) + srcTex.eval(q - float2(0.0, r));
             float3 rgb = float3(sum.r, sum.g, sum.b) * 0.2;
             return half4(half3(rgb.r, rgb.g, rgb.b), c.a);
+        }
+        """;
+
+    /// <summary>3x3 Sobel contour filter over BT.709 luminance with clamped neighbor reads and Porter-Duff over mix.</summary>
+    private const string EdgeDetectSkSl = """
+        uniform shader srcTex;
+        uniform float strength;
+        uniform float threshold;
+        uniform half4 edgeColor;
+        uniform float overlay;
+        uniform float2 uResolution;
+
+        float sampleLuma(float2 pos, float2 minCoord, float2 maxCoord) {
+            half4 s = srcTex.eval(clamp(pos, minCoord, maxCoord));
+            float a = float(s.a);
+            if (a <= 0.0001)
+                return 0.0;
+            float3 rgb = clamp(float3(s.r, s.g, s.b) / a, 0.0, 1.0);
+            return dot(rgb, float3(0.299, 0.587, 0.114)) * a;
+        }
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            float2 minCoord = float2(0.5);
+            float2 maxCoord = max(res - 0.5, minCoord);
+            float stepPx = max(res.y / 360.0, 0.5);
+
+            float tl = sampleLuma(p + float2(-stepPx, -stepPx), minCoord, maxCoord);
+            float tc = sampleLuma(p + float2(0.0, -stepPx), minCoord, maxCoord);
+            float tr = sampleLuma(p + float2(stepPx, -stepPx), minCoord, maxCoord);
+            float ml = sampleLuma(p + float2(-stepPx, 0.0), minCoord, maxCoord);
+            float mr = sampleLuma(p + float2(stepPx, 0.0), minCoord, maxCoord);
+            float bl = sampleLuma(p + float2(-stepPx, stepPx), minCoord, maxCoord);
+            float bc = sampleLuma(p + float2(0.0, stepPx), minCoord, maxCoord);
+            float br = sampleLuma(p + float2(stepPx, stepPx), minCoord, maxCoord);
+
+            float gx = (tr + 2.0 * mr + br) - (tl + 2.0 * ml + bl);
+            float gy = (bl + 2.0 * bc + br) - (tl + 2.0 * tc + tr);
+            float mag = sqrt(gx * gx + gy * gy) * clamp(strength, 0.0, 5.0);
+            float th = clamp(threshold, 0.0, 0.8);
+            float edgeIntensity = smoothstep(th, th + 0.1, mag);
+
+            float4 ec = clamp(float4(edgeColor), 0.0, 1.0);
+            float edgeAlpha = clamp(edgeIntensity * ec.a, 0.0, 1.0);
+            float3 edgePremul = ec.rgb * edgeAlpha;
+
+            half4 c = srcTex.eval(clamp(p, minCoord, maxCoord));
+            float ov = clamp(overlay, 0.0, 1.0);
+            float3 bgRgb = float3(c.r, c.g, c.b) * ov;
+            float bgA = float(c.a) * ov;
+
+            // Premultiplied Porter-Duff over preserves RGB <= A even for semi-transparent edges/backgrounds.
+            float outA = clamp(edgeAlpha + bgA * (1.0 - edgeAlpha), 0.0, 1.0);
+            float3 outRgb = clamp(edgePremul + bgRgb * (1.0 - edgeAlpha), 0.0, outA);
+            return half4(half3(outRgb.r, outRgb.g, outRgb.b), half(outA));
+        }
+        """;
+
+    /// <summary>Premultiplied-safe channel invert and soft luminance threshold.</summary>
+    private const string InvertThresholdSkSl = """
+        uniform shader srcTex;
+        uniform float invert;
+        uniform float threshold;
+        uniform float softness;
+        uniform float thresholdMix;
+        uniform float2 uResolution;
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            half4 c = srcTex.eval(clamp(p, float2(0.5), max(res - 0.5, float2(0.5))));
+            float a = float(c.a);
+            if (a <= 0.0001)
+                return half4(0.0);
+
+            float3 straight = clamp(float3(c.r, c.g, c.b) / a, 0.0, 1.0);
+            float luma = dot(straight, float3(0.299, 0.587, 0.114));
+            float th = clamp(threshold, 0.0, 1.0);
+            float s = max(softness, 0.001) * 0.5;
+            float tMask = smoothstep(th - s, th + s, luma);
+            float3 rgb = mix(straight, float3(tMask), clamp(thresholdMix, 0.0, 1.0));
+            float3 outRgb = mix(rgb, 1.0 - rgb, clamp(invert, 0.0, 1.0));
+            return half4(half3(clamp(outRgb, 0.0, 1.0) * a), c.a);
         }
         """;
 }

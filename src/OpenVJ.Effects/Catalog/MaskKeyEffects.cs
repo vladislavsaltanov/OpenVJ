@@ -37,6 +37,16 @@ public static class MaskKeyEffects
                 new EffectParam("invert", ParamType.Toggle, "Invert", false, 0f, 1f, 1f),
                 new EffectParam("spill", ParamType.Float, "Spill", 0.3f),
                 new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+
+            new SkSlEffect("fx.chroma_key", "Chroma Key", EffectCategory.MaskKey, ChromaKeySkSl,
+                new EffectParam("keyHue", ParamType.Float, "Key Hue", 0.333f, 0f, 1f, 0.005f),
+                new EffectParam("tolerance", ParamType.Float, "Tolerance", 0.10f, 0f, 0.5f, 0.005f),
+                new EffectParam("softness", ParamType.Float, "Softness", 0.08f, 0f, 0.5f, 0.005f),
+                new EffectParam("satMin", ParamType.Float, "Sat Min", 0.20f, 0f, 1f, 0.01f),
+                new EffectParam("valMin", ParamType.Float, "Luma Min", 0.15f, 0f, 1f, 0.01f),
+                new EffectParam("spill", ParamType.Float, "Spill Suppress", 0.50f, 0f, 1f, 0.01f),
+                new EffectParam("invert", ParamType.Toggle, "Invert", false, 0f, 1f, 1f),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
         ];
     }
 
@@ -130,6 +140,74 @@ public static class MaskKeyEffects
             rgb = mix(rgb, float3(luma, luma, luma), clamp(spill, 0.0, 1.0) * 0.5);
             // Premultiplied output: the kept colour is scaled by the key, the way the surface expects it.
             return half4(half3(rgb.r * key, rgb.g * key, rgb.b * key), key);
+        }
+        """;
+
+    /// <summary>
+    /// Premultiplied-safe HSV chroma key with circular hue distance and fringe despill (disabled when inverted).
+    /// </summary>
+    private const string ChromaKeySkSl = """
+        uniform shader srcTex;
+        uniform float keyHue;
+        uniform float tolerance;
+        uniform float softness;
+        uniform float satMin;
+        uniform float valMin;
+        uniform float spill;
+        uniform float invert;
+        uniform float2 uResolution;
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            half4 c = srcTex.eval(clamp(p, float2(0.5), max(res - 0.5, float2(0.5))));
+            float srcA = float(c.a);
+            if (srcA <= 0.0001)
+                return half4(0.0);
+
+            float3 rgb = clamp(float3(c.r, c.g, c.b) / srcA, 0.0, 1.0);
+            float cmax = max(rgb.r, max(rgb.g, rgb.b));
+            float cmin = min(rgb.r, min(rgb.g, rgb.b));
+            float delta = cmax - cmin;
+            float h = 0.0;
+            if (delta > 0.0001) {
+                if (rgb.r >= rgb.g && rgb.r >= rgb.b) {
+                    float raw = (rgb.g - rgb.b) / delta;
+                    h = (raw < 0.0 ? raw + 6.0 : raw) / 6.0;
+                } else if (rgb.g >= rgb.b) {
+                    h = ((rgb.b - rgb.r) / delta + 2.0) / 6.0;
+                } else {
+                    h = ((rgb.r - rgb.g) / delta + 4.0) / 6.0;
+                }
+            }
+            float s = cmax > 0.0001 ? delta / cmax : 0.0;
+            float v = cmax;
+
+            float targetH = fract(keyHue);
+            float dh = abs(h - targetH);
+            dh = min(dh, 1.0 - dh);
+
+            float tol = clamp(tolerance, 0.0, 0.5);
+            float soft = max(softness, 0.001);
+            float hueMatch = 1.0 - smoothstep(tol, tol + soft, dh);
+
+            float sMin = clamp(satMin, 0.0, 1.0);
+            float vMin = clamp(valMin, 0.0, 1.0);
+            float sGate = sMin <= 0.001 ? 1.0 : smoothstep(max(sMin - 0.05, 0.0), sMin + 0.05, s);
+            float vGate = vMin <= 0.001 ? 1.0 : smoothstep(max(vMin - 0.05, 0.0), vMin + 0.05, v);
+
+            float keyedOut = clamp(hueMatch * sGate * vGate, 0.0, 1.0);
+            float inv = step(0.5, invert);
+            float key = mix(1.0 - keyedOut, keyedOut, inv);
+
+            // Disable spill suppression when invert >= 0.5 so kept target colors stay saturated.
+            float spillBand = 1.0 - smoothstep(tol, tol + 0.22, dh);
+            float spillAmt = clamp(spill, 0.0, 1.0) * (1.0 - inv) * spillBand * sGate;
+            float luma = dot(rgb, float3(0.299, 0.587, 0.114));
+            float3 despilled = mix(rgb, float3(luma), spillAmt);
+
+            float outA = clamp(srcA * key, 0.0, 1.0);
+            float3 outRgb = clamp(despilled, 0.0, 1.0) * outA;
+            return half4(half3(outRgb.r, outRgb.g, outRgb.b), half(outA));
         }
         """;
 }
