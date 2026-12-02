@@ -114,3 +114,12 @@ dotnet test tests/OpenVJ.Tests.Windows
 - `src/OpenVJ.Platform.Contract/` и `src/OpenVJ.Platform.Win/` — интерфейсы платформы и адаптеры Windows (D3D12, D3D11on12, Media Foundation, WASAPI, WinMM MIDI).
 - `src/OpenVJ.Host.Win/` — исполняемый файл для Windows.
 - `src/OpenVJ.VCam.Win/` — заготовка NativeAOT COM-прокси виртуальной камеры для Windows 11 (в разработке).
+
+
+## License
+
+**OpenVJ** is free and open-source software, created and maintained by **madebykowie**, licensed under the **GNU General Public License v3.0 (`GPL-3.0-only`)**.
+
+- You are free to use, study, share, and modify OpenVJ for personal or commercial live performances.
+- Any distributed modified version or fork must remain open source under GPL-3.0, preserve original author attribution, and clearly indicate that it is not an official OpenVJ release (see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE)).
+- Pull requests and issue reports are welcome; by submitting a contribution, you agree that your changes will be licensed under GPL-3.0.

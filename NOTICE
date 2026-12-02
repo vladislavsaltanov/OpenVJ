@@ -1,0 +1,45 @@
+OpenVJ
+Copyright (C) 2026 madebykowie
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, version 3 of the License only.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU General Public License in the LICENSE file for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+------------------------------------------------------------------------
+Additional Terms under Section 7 of the GNU General Public License v3.0
+------------------------------------------------------------------------
+
+1. Preservation of Attribution (Section 7(b)):
+   All copyright notices, author attributions, and this NOTICE file must
+   be preserved in all copies, redistributions, and derivative works,
+   including in any "About" dialog or legal notices displayed by the
+   application.
+
+2. Marking of Modified Versions (Section 7(c)):
+   Any modified version or fork distributed to others must be clearly
+   and prominently marked as modified from the original OpenVJ release,
+   and must not be misrepresented as an official release by the original
+   author.
+
+3. Trademarks and Branding (Section 7(e)):
+   This license does not grant permission to use the trade names,
+   trademarks, service marks, logos, or branding of OpenVJ or its
+   original author, except as required for reasonable and customary use
+   in describing the origin of the software and reproducing the content
+   of this NOTICE file.
+
+------------------------------------------------------------------------
+Third-Party Components and Optional Model Weights
+------------------------------------------------------------------------
+
+Third-party libraries and optional AI model weights downloaded
+separately at runtime or via helper scripts remain subject to their
+respective licenses.
