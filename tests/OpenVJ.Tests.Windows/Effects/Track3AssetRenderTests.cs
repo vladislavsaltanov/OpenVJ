@@ -3,6 +3,7 @@ using OpenVJ.Core.Scene;
 using OpenVJ.Effects;
 using OpenVJ.Platform.Contract;
 using OpenVJ.Platform.Win.Capture;
+using OpenVJ.Platform.Win.Decode;
 using OpenVJ.Plugin.Contract;
 using OpenVJ.Tests.Effects;
 using OpenVJ.Tests.Encode;
@@ -11,14 +12,20 @@ using Vortice.Direct3D;
 using Vortice.Direct3D12;
 using Vortice.DXGI;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace OpenVJ.Tests.Windows.Effects;
 
 public sealed class Track3AssetRenderTests : IDisposable
 {
+    private readonly ITestOutputHelper _output;
     private readonly string _tempDir = Path.Combine(Path.GetTempPath(), $"openvj_track3_render_{Guid.NewGuid():N}");
 
-    public Track3AssetRenderTests() => Directory.CreateDirectory(_tempDir);
+    public Track3AssetRenderTests(ITestOutputHelper output)
+    {
+        _output = output;
+        Directory.CreateDirectory(_tempDir);
+    }
 
     public void Dispose()
     {
@@ -113,12 +120,18 @@ public sealed class Track3AssetRenderTests : IDisposable
         // 16:9 dimensions divisible by 16 for software H.264 encode/decode compatibility on CI runners.
         string clipPath = Path.Combine(_tempDir, "testclip.mp4");
         SyntheticMp4Writer.CreateMp4(clipPath, width: 256, height: 144, fps: 30, frameCount: 30);
+        Assert.True(MfVideoFileSource.TryProbeFrameSize(clipPath, out int probedWidth, out int probedHeight));
+        Assert.Equal((256, 144), (probedWidth, probedHeight));
 
         using IDXGIFactory1 factory = DXGI.CreateDXGIFactory1<IDXGIFactory1>();
-        if (factory.EnumAdapters1(0, out IDXGIAdapter1 adapter).Failure || adapter is null)
+        using IDXGIAdapter1? adapter = FindHardwareAdapter(factory);
+        if (adapter is null)
+        {
+            _output.WriteLine("[track3] skipped D3D12/11on12 GPU decode: no hardware DXGI adapter present (CI/headless WARP).");
             return;
+        }
 
-        using IDXGIAdapter1 adapterGuard = adapter;
+        _output.WriteLine($"[track3] running D3D12/11on12 GPU decode on '{adapter.Description1.Description}'.");
         using ID3D12Device device12 = D3D12.D3D12CreateDevice<ID3D12Device>(adapter, FeatureLevel.Level_11_0);
         using ID3D12CommandQueue queue = device12.CreateCommandQueue(new CommandQueueDescription(CommandListType.Direct));
 
@@ -197,6 +210,25 @@ public sealed class Track3AssetRenderTests : IDisposable
             byte a = rgba[i + 3];
             Assert.True(rgba[i] <= a && rgba[i + 1] <= a && rgba[i + 2] <= a,
                 $"Premul invariant violated at px {i / 4}: ({rgba[i]}, {rgba[i + 1]}, {rgba[i + 2]}, {a})");
+        }
+    }
+
+    // [Query] Returns the first non-software DXGI adapter; disposes every skipped software/WARP adapter.
+    private static IDXGIAdapter1? FindHardwareAdapter(IDXGIFactory1 factory)
+    {
+        for (uint i = 0; ; i++)
+        {
+            if (factory.EnumAdapters1(i, out IDXGIAdapter1? candidate).Failure || candidate is null)
+                return null;
+
+            // D3D11On12Bridge queries ID3D11VideoDevice, which Basic Render Driver (AdapterFlags.Software) lacks.
+            if ((candidate.Description1.Flags & AdapterFlags.Software) != 0)
+            {
+                candidate.Dispose();
+                continue;
+            }
+
+            return candidate;
         }
     }
 }
