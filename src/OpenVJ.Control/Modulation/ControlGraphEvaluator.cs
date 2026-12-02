@@ -240,7 +240,12 @@ public sealed class ControlGraphEvaluator
             EvaluateStep(plan, ref step, in ctx, dt, input);
             if ((uint)s < (uint)telemetry.Length && step.OutputCount > 0)
             {
-                int primarySlot = step.OutputStart;
+                // AudioIn/AudioExtract/SourceAudio put spectrum gain marker at slot 0 and smoothed level at slot 1.
+                int slotOffset = step.Op is ControlNodeOp.AudioIn or ControlNodeOp.AudioExtract or ControlNodeOp.SourceAudio
+                    && step.OutputCount > 1
+                    ? 1
+                    : 0;
+                int primarySlot = step.OutputStart + slotOffset;
                 Volatile.Write(ref telemetry[s], plan.SlotValid[primarySlot] ? plan.SlotValues[primarySlot] : 0f);
             }
         }

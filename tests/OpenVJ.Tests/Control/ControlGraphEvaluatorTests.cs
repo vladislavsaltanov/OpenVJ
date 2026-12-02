@@ -371,6 +371,8 @@ public sealed class ControlGraphEvaluatorTests
         Assert.True(evaluator.TryGetPrimaryOutput("c_math", out float outValue));
         Assert.Equal(0.3f, outValue, 4); // 0.6 * 0.5; a div implementation would yield 1.2
         Assert.Equal(0.3f, values[0].X, 4);
+        Assert.True(evaluator.TryGetPrimaryOutput("c_audio", out float audioLevel));
+        Assert.Equal(0.5f, audioLevel, 2); // level slot (0.5), not gain marker slot (2.0)
     }
 
     [Fact]
@@ -981,6 +983,12 @@ public sealed class ControlGraphEvaluatorTests
 
         Assert.Equal(0, allocAfter - allocBefore);
         Assert.True(values[0].X > 0.5f);
+
+        // Telemetry must snapshot audio level (slot 1), not constant gain marker (slot 0), for AudioExtract/AudioIn.
+        Assert.True(evaluator.TryGetPrimaryOutput("c_ext", out float extLevel));
+        Assert.InRange(extLevel, 0.35f, 0.65f);
+        Assert.True(evaluator.TryGetPrimaryOutput("c_react", out float reactLevel));
+        Assert.True(reactLevel > 0.5f);
     }
 
     [Fact]

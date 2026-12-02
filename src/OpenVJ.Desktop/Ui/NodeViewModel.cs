@@ -284,7 +284,10 @@ public sealed class NodeViewModel : ObservableObject
             if (SetProperty(ref _liveSignal, clamped))
                 OnPropertyChanged(nameof(LiveMeterWidth));
             if (rawChanged)
+            {
                 OnPropertyChanged(nameof(LiveSignalText));
+                OnPropertyChanged(nameof(CardTelemetryText));
+            }
         }
     }
 

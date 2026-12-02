@@ -13,19 +13,19 @@ public sealed class AudioNodeUiTests
     private static readonly IReadOnlyList<IEffect> Catalog = EffectCatalog.CreateAll(new DeclarationHost());
 
     [Fact]
-    public void QuickSearch_FindsAudioExtractAndAudioInByRussianAndEnglishKeywords()
+    public void QuickSearch_ExcludesLegacyAudioExtractAndFindsAudioInAndAudioReact()
     {
         var search = new NodeQuickSearchViewModel();
         search.Open(Catalog, 100, 100);
 
         search.Query = "извлечь";
-        Assert.Contains(search.Results, r => r.Id == ControlNodeCatalog.AudioExtractId && r.Title == "Извлечь аудио");
-
-        search.Query = "extract";
-        Assert.Contains(search.Results, r => r.Id == ControlNodeCatalog.AudioExtractId);
+        Assert.DoesNotContain(search.Results, r => r.Id == ControlNodeCatalog.AudioExtractId);
 
         search.Query = "аудио вход";
         Assert.Contains(search.Results, r => r.Id == ControlNodeCatalog.AudioInId && r.Title == "Аудио вход (ОС)");
+
+        search.Query = "аудио реакция";
+        Assert.Contains(search.Results, r => r.Id == ControlNodeCatalog.AudioReactId);
     }
 
     [Fact]
@@ -201,6 +201,23 @@ public sealed class AudioNodeUiTests
         canvas.UpdateOutputAudioLevel(0.75f, -6f);
         Assert.Equal(0d, outVm.LiveSignal, precision: 3);
         Assert.Equal("выкл", outVm.CardTelemetryText);
+    }
+
+    [Fact]
+    public void ControlCard_LiveSignal_UpdatesCardTelemetryTextAndRaisesPropertyChanged()
+    {
+        var reactNode = new SceneNode("c_react", NodeKind.ControlProcessor, ControlNodeCatalog.AudioReactId, true, SceneNode.EmptyParams);
+        var vm = new NodeViewModel(0, reactNode, "Аудио реакция", true, _ => { }, _ => { });
+        List<string?> changed = [];
+        vm.PropertyChanged += (_, args) => changed.Add(args.PropertyName);
+
+        Assert.Equal("—", vm.CardTelemetryText);
+
+        vm.LiveSignal = 0.42;
+
+        Assert.Equal("0.42", vm.CardTelemetryText);
+        Assert.Contains(nameof(NodeViewModel.CardTelemetryText), changed);
+        Assert.Contains(nameof(NodeViewModel.LiveMeterWidth), changed);
     }
 
     private sealed class FakeCatalog : IAudioCaptureCatalog

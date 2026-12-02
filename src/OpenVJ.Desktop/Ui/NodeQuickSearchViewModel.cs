@@ -109,7 +109,8 @@ public sealed class NodeQuickSearchViewModel : ObservableObject
         for (int i = 0; i < ControlNodeCatalog.All.Count; i++)
         {
             ControlNodeDescriptor descriptor = ControlNodeCatalog.All[i];
-            if (string.Equals(descriptor.Id, ControlNodeCatalog.CombineId, StringComparison.Ordinal))
+            // Legacy ctrl.audio_extract stays supported for scene/3 presets, hidden from + Узел / quick search.
+            if (descriptor.Id is ControlNodeCatalog.CombineId or ControlNodeCatalog.AudioExtractId)
                 continue;
 
             ControlMenuGroup group = ClassifyControlGroup(descriptor);
