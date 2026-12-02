@@ -113,7 +113,7 @@ public sealed class WindowsAudioStreamHost : IAudioStreamHost
     private static bool Matches(AudioStreamRequest a, AudioStreamRequest b)
         => a.Kind == b.Kind
            && string.Equals(a.Target, b.Target, StringComparison.OrdinalIgnoreCase)
-           && Equals(a.ReadPlayback, b.ReadPlayback);
+           && (a.ReadPlayback is not null) == (b.ReadPlayback is not null);
 
     private static ManagedStream? StartStream(
         AudioStreamRequest request, SpectrumAnalyzer analyzer, TimeProvider time, AudioOutputMixer? outputMixer)

@@ -149,8 +149,25 @@ public sealed class WindowsAudioTests
             new AudioStreamRequest(procKey, AudioStreamKind.ProcessLoopback, "openvj-missing-999.exe"),
         ]);
 
-        Assert.True(registry.TryGet(videoKey, out _));
+        Assert.True(registry.TryGet(videoKey, out SpectrumAnalyzer? initialAnalyzer));
         Assert.True(registry.TryGet(procKey, out _));
+
+        // Repeated SyncStreams with fresh ReadPlayback delegate instances (as emitted on EndDrag/SetParam)
+        // must preserve the running LiveVideoAudioAnalyzer & SpectrumAnalyzer instead of restarting it.
+        bool producedFrames = SpinWait.SpinUntil(() => initialAnalyzer!.Frames > 0, TimeSpan.FromSeconds(3));
+        Assert.True(producedFrames, $"Expected initial analyzer frames > 0, got status='{host.DescribeStatus(videoKey)}'");
+        long framesBeforeResync = initialAnalyzer!.Frames;
+
+        host.SyncStreams(
+        [
+            new AudioStreamRequest(videoKey, AudioStreamKind.VideoFile, audioClip,
+                () => new AudioPlaybackState(0.55, IsPaused: false, HasVideo: true)),
+            new AudioStreamRequest(procKey, AudioStreamKind.ProcessLoopback, "openvj-missing-999.exe"),
+        ]);
+
+        Assert.True(registry.TryGet(videoKey, out SpectrumAnalyzer? afterResync));
+        Assert.Same(initialAnalyzer, afterResync);
+        Assert.True(afterResync!.Frames >= framesBeforeResync);
 
         // Switch video key target and drop process key; stale stream must be removed & disposed.
         host.SyncStreams(
@@ -159,7 +176,8 @@ public sealed class WindowsAudioTests
                 () => new AudioPlaybackState(0.1, IsPaused: false, HasVideo: true)),
         ]);
 
-        Assert.True(registry.TryGet(videoKey, out _));
+        Assert.True(registry.TryGet(videoKey, out SpectrumAnalyzer? replacedAnalyzer));
+        Assert.NotSame(initialAnalyzer, replacedAnalyzer);
         Assert.False(registry.TryGet(procKey, out _));
         bool silentStatusReported = SpinWait.SpinUntil(
             () => host.DescribeStatus(videoKey) == "Нет аудиодорожки",

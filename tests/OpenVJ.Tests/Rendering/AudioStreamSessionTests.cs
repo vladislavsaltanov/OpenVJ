@@ -142,6 +142,51 @@ public sealed class AudioStreamSessionTests
         Assert.Equal(1, host.SyncCount);
     }
 
+    [Fact]
+    public void AudioStreamSession_PositionOrParamEdits_DoNotResyncHost_AndDirectAudioReactStartsProducer()
+    {
+        var host = new FakeAudioStreamHost();
+        var mixer = new AudioOutputMixer();
+        var session = new AudioStreamSession(
+            host,
+            readFilePlayback: _ => new AudioPlaybackState(1.0, IsPaused: false, HasVideo: true),
+            readVideoLoopPlayback: _ => new AudioPlaybackState(0.5, IsPaused: false, HasVideo: true),
+            outputMixer: mixer);
+
+        string clipPath = @"C:\media\clip.mp4";
+        string fileId = SceneRenderer.FileSourceId(clipPath);
+        SceneNode src = new("n_file", NodeKind.Source, fileId, true, SceneNode.EmptyParams);
+        SceneNode react = new("c_react", NodeKind.ControlProcessor, ControlNodeCatalog.AudioReactId, true, SceneNode.EmptyParams);
+        SceneNode outMuted = new("n_out", NodeKind.Output, OutputNodeCatalog.EffectId, true,
+            new Dictionary<string, ParamValue>(StringComparer.Ordinal) { [OutputNodeCatalog.AudioParamId] = ParamValue.Of(0f) });
+
+        // Direct src.file -> ctrl.audio_react (with Output audio disabled & no ctrl.audio_extract) must start stream.
+        var initial = SceneGraph.Create(
+            [src, react, outMuted],
+            [new SceneEdge("n_file", "n_out", 0)],
+            [ControlEdge.ForPort("n_file", "spectrum", "c_react", "spectrum")]);
+
+        session.Reconcile((initial, null), fileId);
+        Assert.Equal(1, host.SyncCount);
+        Assert.Single(host.LastRequests);
+        Func<AudioPlaybackState>? firstDelegate = host.LastRequests[0].ReadPlayback;
+        Assert.NotNull(firstDelegate);
+
+        // Moving node positions or updating unrelated parameters produces a new SceneGraph ref, but must NOT call SyncStreams.
+        var movedAndTweaked = SceneGraph.Create(
+            [
+                src with { Position = new CanvasPosition(200f, 120f) },
+                react with { Params = new Dictionary<string, ParamValue> { ["threshold"] = ParamValue.Of(0.3f) } },
+                outMuted,
+            ],
+            initial.Edges,
+            initial.ControlEdges);
+
+        session.Reconcile((movedAndTweaked, null), fileId);
+        Assert.Equal(1, host.SyncCount);
+        Assert.Same(firstDelegate, host.LastRequests[0].ReadPlayback);
+    }
+
     private static void PushTone(SpectrumAnalyzer analyzer, float hz)
     {
         float[] samples = new float[4096];

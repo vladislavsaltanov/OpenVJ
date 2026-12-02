@@ -22,6 +22,10 @@ internal sealed class AudioStreamSession
     private readonly List<AudioOutputRoute> _routes = [];
     private readonly List<AudioOutputSlotSpec> _mixerSpecs = [];
     private readonly List<AudioStreamRequest> _requests = [];
+    private readonly List<AudioStreamRequest> _lastSyncedRequests = [];
+    private readonly Dictionary<string, (string LookupKey, Func<AudioPlaybackState> Callback)> _playbackDelegates =
+        new(StringComparer.Ordinal);
+    private readonly List<string> _staleDelegateKeys = [];
     private readonly Dictionary<string, SceneNode> _nodesA = new(StringComparer.Ordinal);
     private readonly Dictionary<string, SceneNode> _nodesB = new(StringComparer.Ordinal);
     private readonly HashSet<string> _seenKeys = new(StringComparer.Ordinal);
@@ -32,6 +36,7 @@ internal sealed class AudioStreamSession
     private string? _lastFileSourceId;
     private float _lastCrossfader = float.NaN;
     private bool _hasLastState;
+    private bool _hasSyncedHost;
 
     public AudioStreamSession(
         IAudioStreamHost? host,
@@ -103,6 +108,13 @@ internal sealed class AudioStreamSession
                 TryAddOutputRouteRequest(_routes[i]);
         }
 
+        PrunePlaybackDelegates();
+        if (_hasSyncedHost && RequestsMatch(_requests, _lastSyncedRequests))
+            return;
+
+        _lastSyncedRequests.Clear();
+        _lastSyncedRequests.AddRange(_requests);
+        _hasSyncedHost = true;
         _host.SyncStreams(_requests);
     }
 
@@ -110,12 +122,15 @@ internal sealed class AudioStreamSession
     public void ClearStreams()
     {
         _hasLastState = false;
+        _hasSyncedHost = false;
         _lastDeckA = null;
         _lastDeckB = null;
         _lastFileSourceId = null;
         _lastCrossfader = float.NaN;
         _routes.Clear();
         _mixerSpecs.Clear();
+        _lastSyncedRequests.Clear();
+        _playbackDelegates.Clear();
         _outputMixer?.SyncRoutes(_mixerSpecs);
 
         if (_host is null)
@@ -148,14 +163,14 @@ internal sealed class AudioStreamSession
                         string loopSourceKey = AssetPathKey.VideoLoopSourceKey(deckTag, instanceId, canonicalPath);
                         _requests.Add(new AudioStreamRequest(
                             key, AudioStreamKind.VideoFile, canonicalPath,
-                            () => _readVideoLoopPlayback(loopSourceKey)));
+                            GetOrAddPlaybackDelegate(key, loopSourceKey, isLoop: true)));
                     }
                 }
                 else
                 {
                     _requests.Add(new AudioStreamRequest(
                         key, AudioStreamKind.VideoFile, canonicalPath,
-                        () => _readFilePlayback(key)));
+                        GetOrAddPlaybackDelegate(key, key, isLoop: false)));
                 }
                 break;
             }
@@ -198,6 +213,10 @@ internal sealed class AudioStreamSession
                     TryAddOwnStreamRequest(deckTag, node);
                 else
                     TryAddUpstreamNodeRequest(deckTag, graph, nodeIndex, node);
+            }
+            else if (string.Equals(node.EffectId, ControlNodeCatalog.AudioReactId, StringComparison.Ordinal))
+            {
+                TryAddUpstreamNodeRequest(deckTag, graph, nodeIndex, node);
             }
         }
     }
@@ -254,7 +273,7 @@ internal sealed class AudioStreamSession
                     streamKey,
                     AudioStreamKind.VideoFile,
                     canonicalPath,
-                    () => _readFilePlayback(streamKey)));
+                    GetOrAddPlaybackDelegate(streamKey, streamKey, isLoop: false)));
             }
             return;
         }
@@ -286,7 +305,7 @@ internal sealed class AudioStreamSession
                     streamKey,
                     AudioStreamKind.VideoFile,
                     canonicalPath,
-                    () => _readVideoLoopPlayback(loopSourceKey)));
+                    GetOrAddPlaybackDelegate(streamKey, loopSourceKey, isLoop: true)));
             }
         }
     }
@@ -333,6 +352,58 @@ internal sealed class AudioStreamSession
         }
 
         return null;
+    }
+
+    private Func<AudioPlaybackState> GetOrAddPlaybackDelegate(string streamKey, string lookupKey, bool isLoop)
+    {
+        if (_playbackDelegates.TryGetValue(streamKey, out (string LookupKey, Func<AudioPlaybackState> Callback) cached)
+            && string.Equals(cached.LookupKey, lookupKey, StringComparison.Ordinal))
+        {
+            return cached.Callback;
+        }
+
+        Func<AudioPlaybackState> callback = isLoop
+            ? () => _readVideoLoopPlayback(lookupKey)
+            : () => _readFilePlayback(lookupKey);
+        _playbackDelegates[streamKey] = (lookupKey, callback);
+        return callback;
+    }
+
+    private void PrunePlaybackDelegates()
+    {
+        if (_playbackDelegates.Count == 0)
+            return;
+
+        _staleDelegateKeys.Clear();
+        foreach (string key in _playbackDelegates.Keys)
+        {
+            if (!_seenKeys.Contains(key))
+                _staleDelegateKeys.Add(key);
+        }
+
+        for (int i = 0; i < _staleDelegateKeys.Count; i++)
+            _playbackDelegates.Remove(_staleDelegateKeys[i]);
+    }
+
+    private static bool RequestsMatch(List<AudioStreamRequest> left, List<AudioStreamRequest> right)
+    {
+        if (left.Count != right.Count)
+            return false;
+
+        for (int i = 0; i < left.Count; i++)
+        {
+            AudioStreamRequest a = left[i];
+            AudioStreamRequest b = right[i];
+            if (!string.Equals(a.StreamKey, b.StreamKey, StringComparison.Ordinal)
+                || a.Kind != b.Kind
+                || !string.Equals(a.Target, b.Target, StringComparison.OrdinalIgnoreCase)
+                || (a.ReadPlayback is not null) != (b.ReadPlayback is not null))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static string? ReadTargetAsset(SceneNode node)

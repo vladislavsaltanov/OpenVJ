@@ -26,8 +26,9 @@ public sealed class LiveVideoAudioAnalyzer : IDisposable
     private const int MfEAtEndOfStream = unchecked((int)0xC00D36BB);
     private const int IdlePollMilliseconds = 15;
     private const int ShutdownTimeoutMilliseconds = 2000;
-    private const double LookaheadSeconds = 0.04;
+    private const double LookaheadSeconds = 0.08;
     private const double SeekThresholdSeconds = 0.25;
+    private const double SeekPrerollToleranceSeconds = 0.02;
 
     private readonly string _path;
     private readonly SpectrumAnalyzer _analyzer;
@@ -260,6 +261,7 @@ public sealed class LiveVideoAudioAnalyzer : IDisposable
         double audioCursorSeconds = 0;
         bool reachedEos = false;
         bool wasPaused = true;
+        double discardPrerollBeforeSeconds = -1;
         long lastIdleStamp = _time.GetTimestamp();
 
         while (!cancellation.IsCancellationRequested)
@@ -271,6 +273,7 @@ public sealed class LiveVideoAudioAnalyzer : IDisposable
                     ClearOutputRing();
                 wasPaused = true;
                 audioCursorSeconds = 0;
+                discardPrerollBeforeSeconds = -1;
                 AdvanceIdleStep(ref lastIdleStamp);
                 if (cancellation.WaitHandle.WaitOne(IdlePollMilliseconds))
                     return;
@@ -282,6 +285,7 @@ public sealed class LiveVideoAudioAnalyzer : IDisposable
                 SeekReader(reader, playback.PositionSeconds);
                 audioCursorSeconds = playback.PositionSeconds;
                 reachedEos = false;
+                discardPrerollBeforeSeconds = Math.Max(0, playback.PositionSeconds - SeekPrerollToleranceSeconds);
                 _analyzer.Reset();
                 ClearOutputRing();
             }
@@ -314,7 +318,8 @@ public sealed class LiveVideoAudioAnalyzer : IDisposable
 
             while (!cancellation.IsCancellationRequested && audioCursorSeconds < playback.PositionSeconds + LookaheadSeconds)
             {
-                int readResult = ReadOneSample(reader, format, bytesPerFrame, mono, stereoScratch, out double sampleDurationSeconds, out double sampleStartSeconds);
+                int readResult = ReadOneSample(reader, format, bytesPerFrame, mono, stereoScratch,
+                    discardPrerollBeforeSeconds, out double sampleDurationSeconds, out double sampleStartSeconds);
                 if (readResult < 0)
                 {
                     reachedEos = true;
@@ -323,6 +328,12 @@ public sealed class LiveVideoAudioAnalyzer : IDisposable
 
                 if (readResult == 0)
                     continue;
+
+                if (discardPrerollBeforeSeconds >= 0 && sampleStartSeconds >= 0
+                    && sampleStartSeconds + sampleDurationSeconds >= discardPrerollBeforeSeconds)
+                {
+                    discardPrerollBeforeSeconds = -1;
+                }
 
                 if (sampleStartSeconds >= 0 && Math.Abs(sampleStartSeconds - audioCursorSeconds) > 0.25)
                     audioCursorSeconds = sampleStartSeconds + sampleDurationSeconds;
@@ -361,7 +372,7 @@ public sealed class LiveVideoAudioAnalyzer : IDisposable
     }
 
     private unsafe int ReadOneSample(IMFSourceReader reader, AudioTrackOptions format, int bytesPerFrame, float[] mono,
-        float[] stereoScratch, out double sampleDurationSeconds, out double sampleStartSeconds)
+        float[] stereoScratch, double skipBeforeSeconds, out double sampleDurationSeconds, out double sampleStartSeconds)
     {
         sampleDurationSeconds = 0;
         sampleStartSeconds = -1;
@@ -388,10 +399,13 @@ public sealed class LiveVideoAudioAnalyzer : IDisposable
                     if (frames <= 0)
                         return 0;
 
-                    ReadOnlySpan<byte> bytes = new(data, frames * bytesPerFrame);
-                    PushDecodedFrames(bytes, frames, format, mono, stereoScratch);
                     sampleDurationSeconds = frames / (double)format.SampleRate;
                     sampleStartSeconds = timestamp >= 0 ? timestamp / 10_000_000.0 : -1;
+                    if (skipBeforeSeconds >= 0 && sampleStartSeconds >= 0 && sampleStartSeconds + sampleDurationSeconds < skipBeforeSeconds)
+                        return frames; // discard stale keyframe pre-roll before target position after explicit seek
+
+                    ReadOnlySpan<byte> bytes = new(data, frames * bytesPerFrame);
+                    PushDecodedFrames(bytes, frames, format, mono, stereoScratch);
                     return frames;
                 }
                 finally

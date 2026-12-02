@@ -14,7 +14,7 @@ public sealed class AudioOutputMixer
 {
     public const int SampleRate = 48_000;
     public const int Channels = 2;
-    public const int RingFrames = 8192; // ~170 ms bounded ring per stream to cap latency
+    public const int RingFrames = 12288; // 256 ms bounded ring per stream (>= 3x lookahead headroom)
     public const float MinMeterDb = -48f;
 
     private const int RingSamples = RingFrames * Channels;
