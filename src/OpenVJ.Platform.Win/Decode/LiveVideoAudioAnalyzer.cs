@@ -33,6 +33,8 @@ public sealed class LiveVideoAudioAnalyzer : IDisposable
     private readonly SpectrumAnalyzer _analyzer;
     private readonly Func<AudioPlaybackState> _readPlayback;
     private readonly TimeProvider _time;
+    private readonly AudioOutputMixer? _outputMixer;
+    private readonly string? _streamKey;
     private readonly object _gate = new();
 
     private CancellationTokenSource? _lifecycle;
@@ -42,13 +44,16 @@ public sealed class LiveVideoAudioAnalyzer : IDisposable
     private bool _disposed;
 
     public LiveVideoAudioAnalyzer(string path, SpectrumAnalyzer analyzer,
-        Func<AudioPlaybackState> readPlayback, TimeProvider? time = null)
+        Func<AudioPlaybackState> readPlayback, TimeProvider? time = null,
+        AudioOutputMixer? outputMixer = null, string? streamKey = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         _path = path;
         _analyzer = analyzer ?? throw new ArgumentNullException(nameof(analyzer));
         _readPlayback = readPlayback ?? throw new ArgumentNullException(nameof(readPlayback));
         _time = time ?? TimeProvider.System;
+        _outputMixer = outputMixer;
+        _streamKey = streamKey;
     }
 
     /// <summary>[Query] True once the file's audio stream is open and ready.</summary>
@@ -192,26 +197,42 @@ public sealed class LiveVideoAudioAnalyzer : IDisposable
     {
         configuredTarget = null;
         uint nativeRate = GetUint32(native, PInvoke.MF_MT_AUDIO_SAMPLES_PER_SECOND, (uint)desiredSampleRate);
-        int requestedRate = desiredSampleRate > 0 ? desiredSampleRate : checked((int)nativeRate);
+        int requestedRate = desiredSampleRate > 0 ? desiredSampleRate : AudioOutputMixer.SampleRate;
 
-        IMFMediaType target = CreatePcmType((uint)requestedRate, channels: 2, bitsPerSample: 16);
+        // Uniform 48 kHz 2 ch IEEE Float32 ensures clips of any native rate/channels mix cleanly without pitch shift.
+        IMFMediaType floatTarget = CreateAudioType(Audio.CoreAudioCom.SubTypeIeeeFloat, (uint)requestedRate, channels: 2, bitsPerSample: 32);
         try
         {
             unsafe
             {
-                reader.SetCurrentMediaType(FirstAudioStream, null, target);
+                reader.SetCurrentMediaType(FirstAudioStream, null, floatTarget);
             }
-            configuredTarget = target;
+            configuredTarget = floatTarget;
+            return new AudioTrackOptions(requestedRate, 2, 32);
+        }
+        catch (COMException)
+        {
+            ReleaseCom(floatTarget);
+        }
+
+        IMFMediaType pcm48Target = CreateAudioType(PInvoke.MFAudioFormat_PCM, (uint)requestedRate, channels: 2, bitsPerSample: 16);
+        try
+        {
+            unsafe
+            {
+                reader.SetCurrentMediaType(FirstAudioStream, null, pcm48Target);
+            }
+            configuredTarget = pcm48Target;
             return new AudioTrackOptions(requestedRate, 2, 16);
         }
         catch (COMException)
         {
-            ReleaseCom(target);
+            ReleaseCom(pcm48Target);
         }
 
         // Fall back to the stream's native sample rate if the MF resampler DSP rejects rate conversion.
         int fallbackRate = checked((int)nativeRate);
-        IMFMediaType nativeRateTarget = CreatePcmType(nativeRate, channels: 2, bitsPerSample: 16);
+        IMFMediaType nativeRateTarget = CreateAudioType(PInvoke.MFAudioFormat_PCM, nativeRate, channels: 2, bitsPerSample: 16);
         try
         {
             unsafe
@@ -234,6 +255,7 @@ public sealed class LiveVideoAudioAnalyzer : IDisposable
     private void SyncPlaybackLoop(IMFSourceReader reader, AudioTrackOptions format, CancellationToken cancellation)
     {
         float[] mono = new float[Math.Max(format.SampleRate / 5, 1024)];
+        float[] stereoScratch = _outputMixer is not null ? new float[mono.Length * AudioOutputMixer.Channels] : [];
         int bytesPerFrame = Math.Max(format.BlockAlign, format.Channels * (format.BitsPerSample / 8));
         double audioCursorSeconds = 0;
         bool reachedEos = false;
@@ -245,6 +267,9 @@ public sealed class LiveVideoAudioAnalyzer : IDisposable
             AudioPlaybackState playback = _readPlayback();
             if (!playback.HasVideo)
             {
+                if (!wasPaused)
+                    ClearOutputRing();
+                wasPaused = true;
                 audioCursorSeconds = 0;
                 AdvanceIdleStep(ref lastIdleStamp);
                 if (cancellation.WaitHandle.WaitOne(IdlePollMilliseconds))
@@ -258,6 +283,7 @@ public sealed class LiveVideoAudioAnalyzer : IDisposable
                 audioCursorSeconds = playback.PositionSeconds;
                 reachedEos = false;
                 _analyzer.Reset();
+                ClearOutputRing();
             }
 
             if (playback.IsPaused)
@@ -266,6 +292,7 @@ public sealed class LiveVideoAudioAnalyzer : IDisposable
                 {
                     wasPaused = true;
                     lastIdleStamp = _time.GetTimestamp();
+                    ClearOutputRing();
                 }
 
                 AdvanceIdleStep(ref lastIdleStamp);
@@ -287,7 +314,7 @@ public sealed class LiveVideoAudioAnalyzer : IDisposable
 
             while (!cancellation.IsCancellationRequested && audioCursorSeconds < playback.PositionSeconds + LookaheadSeconds)
             {
-                int readResult = ReadOneSample(reader, format, bytesPerFrame, mono, out double sampleDurationSeconds, out double sampleStartSeconds);
+                int readResult = ReadOneSample(reader, format, bytesPerFrame, mono, stereoScratch, out double sampleDurationSeconds, out double sampleStartSeconds);
                 if (readResult < 0)
                 {
                     reachedEos = true;
@@ -306,6 +333,12 @@ public sealed class LiveVideoAudioAnalyzer : IDisposable
             if (cancellation.WaitHandle.WaitOne(5))
                 return;
         }
+    }
+
+    private void ClearOutputRing()
+    {
+        if (_outputMixer is not null && !string.IsNullOrEmpty(_streamKey))
+            _outputMixer.ClearStream(_streamKey);
     }
 
     private void AdvanceIdleStep(ref long lastStamp)
@@ -328,7 +361,7 @@ public sealed class LiveVideoAudioAnalyzer : IDisposable
     }
 
     private unsafe int ReadOneSample(IMFSourceReader reader, AudioTrackOptions format, int bytesPerFrame, float[] mono,
-        out double sampleDurationSeconds, out double sampleStartSeconds)
+        float[] stereoScratch, out double sampleDurationSeconds, out double sampleStartSeconds)
     {
         sampleDurationSeconds = 0;
         sampleStartSeconds = -1;
@@ -356,7 +389,7 @@ public sealed class LiveVideoAudioAnalyzer : IDisposable
                         return 0;
 
                     ReadOnlySpan<byte> bytes = new(data, frames * bytesPerFrame);
-                    PushDecodedFrames(bytes, frames, format, mono);
+                    PushDecodedFrames(bytes, frames, format, mono, stereoScratch);
                     sampleDurationSeconds = frames / (double)format.SampleRate;
                     sampleStartSeconds = timestamp >= 0 ? timestamp / 10_000_000.0 : -1;
                     return frames;
@@ -381,11 +414,14 @@ public sealed class LiveVideoAudioAnalyzer : IDisposable
         }
     }
 
-    private void PushDecodedFrames(ReadOnlySpan<byte> interleaved, int frames, AudioTrackOptions format, float[] mono)
+    private void PushDecodedFrames(ReadOnlySpan<byte> interleaved, int frames, AudioTrackOptions format,
+        float[] mono, float[] stereoScratch)
     {
         int channels = Math.Max(format.Channels, 1);
         int frameBytes = Math.Max(format.BlockAlign, channels * (format.BitsPerSample / 8));
         float scale = 1f / channels;
+        bool forwardStereo = _outputMixer is not null && !string.IsNullOrEmpty(_streamKey)
+            && format.SampleRate == AudioOutputMixer.SampleRate;
         int offset = 0;
         int remaining = frames;
 
@@ -399,18 +435,58 @@ public sealed class LiveVideoAudioAnalyzer : IDisposable
                 Audio.CoreAudioCom.DownmixPcm16(slice, chunk, channels, scale, mono);
 
             _analyzer.Push(mono.AsSpan(0, chunk));
+
+            if (forwardStereo)
+            {
+                if (format.BitsPerSample == 32 && channels == 2)
+                {
+                    _outputMixer!.PushPcm(_streamKey!, MemoryMarshal.Cast<byte, float>(slice));
+                }
+                else if (stereoScratch.Length >= chunk * 2)
+                {
+                    ConvertToStereoFloat(slice, chunk, channels, format.BitsPerSample, stereoScratch);
+                    _outputMixer!.PushPcm(_streamKey!, stereoScratch.AsSpan(0, chunk * 2));
+                }
+            }
+
             offset += chunk;
             remaining -= chunk;
         }
     }
 
-    private static IMFMediaType CreatePcmType(uint sampleRate, int channels, int bitsPerSample)
+    private static void ConvertToStereoFloat(
+        ReadOnlySpan<byte> interleaved, int frames, int channels, int bitsPerSample, Span<float> dst)
+    {
+        if (bitsPerSample == 32)
+        {
+            ReadOnlySpan<float> src = MemoryMarshal.Cast<byte, float>(interleaved);
+            for (int f = 0; f < frames; f++)
+            {
+                int s = f * channels;
+                dst[f * 2] = src[s];
+                dst[f * 2 + 1] = channels > 1 ? src[s + 1] : src[s];
+            }
+            return;
+        }
+
+        ReadOnlySpan<short> pcm = MemoryMarshal.Cast<byte, short>(interleaved);
+        for (int f = 0; f < frames; f++)
+        {
+            int s = f * channels;
+            float l = pcm[s] * Audio.CoreAudioCom.PcmScale;
+            float r = channels > 1 ? pcm[s + 1] * Audio.CoreAudioCom.PcmScale : l;
+            dst[f * 2] = l;
+            dst[f * 2 + 1] = r;
+        }
+    }
+
+    private static IMFMediaType CreateAudioType(Guid subtype, uint sampleRate, int channels, int bitsPerSample)
     {
         PInvoke.MFCreateMediaType(out IMFMediaType type);
         try
         {
             type.SetGUID(PInvoke.MF_MT_MAJOR_TYPE, PInvoke.MFMediaType_Audio);
-            type.SetGUID(PInvoke.MF_MT_SUBTYPE, PInvoke.MFAudioFormat_PCM);
+            type.SetGUID(PInvoke.MF_MT_SUBTYPE, subtype);
             int blockAlign = channels * (bitsPerSample / 8);
             type.SetUINT32(PInvoke.MF_MT_AUDIO_SAMPLES_PER_SECOND, sampleRate);
             type.SetUINT32(PInvoke.MF_MT_AUDIO_NUM_CHANNELS, (uint)channels);

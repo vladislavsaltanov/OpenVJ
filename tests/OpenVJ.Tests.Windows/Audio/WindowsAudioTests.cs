@@ -171,6 +171,78 @@ public sealed class WindowsAudioTests
         Assert.False(registry.TryGet(videoKey, out _));
     }
 
+    [Fact]
+    public void WasapiAudioOutput_DrainsMixerQuietlyWhenMutedAndStopsPromptly()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        var mixer = new AudioOutputMixer();
+        mixer.SyncRoutes([new AudioOutputSlotSpec("test_out", OutputGain: 1f, ViewportGain: 1f)]);
+        mixer.SetHardwareMuted(true);
+
+        float[] chunk = new float[2400 * 2];
+        Array.Fill(chunk, 0.25f);
+        mixer.PushPcm("test_out", chunk);
+
+        using var output = new WasapiAudioOutput(mixer);
+        output.Start();
+
+        bool drained = SpinWait.SpinUntil(() => mixer.OutputMeterLevel > 0.3f, TimeSpan.FromSeconds(2));
+        Assert.True(drained, "Expected WasapiAudioOutput (or fallback meter tick) to drain AudioOutputMixer cleanly.");
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        output.Dispose();
+        sw.Stop();
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(2), $"Dispose took {sw.Elapsed}");
+    }
+
+    [Fact]
+    public void LiveVideoAudioAnalyzer_Feeds48kStereoFloatIntoMixerAndClearsOnPause()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        string clip = MediaPath("audio-test.mp4");
+        var analyzer = new SpectrumAnalyzer();
+        var mixer = new AudioOutputMixer();
+        const string streamKey = "src.file:audio-test";
+        mixer.SyncRoutes([new AudioOutputSlotSpec(streamKey, OutputGain: 1f, ViewportGain: 1f)]);
+        mixer.SetMaster(1f, muted: false);
+
+        double position = 0;
+        bool paused = false;
+        using var source = new LiveVideoAudioAnalyzer(
+            clip,
+            analyzer,
+            () => new AudioPlaybackState(position, paused, HasVideo: true),
+            outputMixer: mixer,
+            streamKey: streamKey);
+
+        source.Start();
+        Assert.True(SpinWait.SpinUntil(() => source.HasAudioTrack, TimeSpan.FromSeconds(3)));
+
+        float[] spk = new float[480 * 2];
+        float maxOutputPeak = 0f;
+        for (int step = 0; step < 30; step++)
+        {
+            position += 0.02;
+            Thread.Sleep(15);
+            mixer.RenderMix(spk, 480);
+            maxOutputPeak = MathF.Max(maxOutputPeak, mixer.OutputPeakLinear);
+            if (maxOutputPeak > 0.02f)
+                break;
+        }
+
+        Assert.True(maxOutputPeak > 0.02f, $"Expected 48 kHz float PCM from LiveVideoAudioAnalyzer, got peak={maxOutputPeak}");
+
+        // Pausing immediately flushes the mixer ring so stale audio stops cleanly.
+        paused = true;
+        Thread.Sleep(50);
+        mixer.RenderMix(spk, 480);
+        Assert.Equal(0f, mixer.OutputPeakLinear, 5);
+    }
+
     private static float MaxBand(ReadOnlySpan<float> bands)
     {
         float max = 0f;

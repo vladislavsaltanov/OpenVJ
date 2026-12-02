@@ -33,7 +33,7 @@ internal static partial class CoreAudioCom
     internal const float PcmScale = 1f / 32768f;
 
     private static readonly Guid MmDeviceEnumeratorClassId = new("BCDE0395-E52F-467C-8E3D-C4579291692E");
-    private static readonly Guid SubTypeIeeeFloat = new("00000003-0000-0010-8000-00AA00389B71");
+    internal static readonly Guid SubTypeIeeeFloat = new("00000003-0000-0010-8000-00AA00389B71");
     private static readonly Guid SubTypePcm = new("00000001-0000-0010-8000-00AA00389B71");
 
     /// <summary>[Query] Instantiates the Core Audio device enumerator via ole32.dll.</summary>
@@ -280,16 +280,22 @@ internal sealed class WasapiPcmPump
 
     private readonly SpectrumAnalyzer _analyzer;
     private readonly TimeProvider _time;
+    private readonly AudioOutputMixer? _outputMixer;
+    private readonly string? _streamKey;
 
     private float[] _mono = [];
+    private float[] _stereoFloat = [];
     private byte[] _stereo = [];
     private byte[] _silence = [];
     private volatile PcmTap? _tap;
 
-    internal WasapiPcmPump(SpectrumAnalyzer analyzer, TimeProvider time)
+    internal WasapiPcmPump(SpectrumAnalyzer analyzer, TimeProvider time,
+        AudioOutputMixer? outputMixer = null, string? streamKey = null)
     {
         _analyzer = analyzer ?? throw new ArgumentNullException(nameof(analyzer));
         _time = time ?? throw new ArgumentNullException(nameof(time));
+        _outputMixer = outputMixer;
+        _streamKey = streamKey;
     }
 
     internal PcmTap? Tap => _tap;
@@ -297,6 +303,7 @@ internal sealed class WasapiPcmPump
     internal void Prepare(int sampleRate, bool enableTap)
     {
         _mono = new float[Math.Max(sampleRate / 5, 1024)];
+        _stereoFloat = _outputMixer is not null ? new float[_mono.Length * AudioOutputMixer.Channels] : [];
         _stereo = enableTap ? new byte[_mono.Length * 4] : [];
         _silence = enableTap ? new byte[_mono.Length * 4] : [];
         _tap = enableTap ? new PcmTap(sampleRate) : null;
@@ -306,6 +313,7 @@ internal sealed class WasapiPcmPump
     {
         _tap = null;
         _mono = [];
+        _stereoFloat = [];
         _stereo = [];
         _silence = [];
     }
@@ -411,6 +419,12 @@ internal sealed class WasapiPcmPump
 
             _analyzer.Push(mono.AsSpan(0, chunk));
 
+            if (_outputMixer is not null && !string.IsNullOrEmpty(_streamKey)
+                && format.SampleRate == AudioOutputMixer.SampleRate)
+            {
+                ForwardStereoFloat(slice, chunk, format);
+            }
+
             if (tap is not null && stereo.Length >= chunk * 4)
             {
                 Span<byte> pcm = stereo.AsSpan(0, chunk * 4);
@@ -423,6 +437,46 @@ internal sealed class WasapiPcmPump
         }
 
         return frames;
+    }
+
+    private void ForwardStereoFloat(ReadOnlySpan<byte> interleaved, int frames, in MixFormat format)
+    {
+        if (format.IsFloat && format.Channels == 2)
+        {
+            _outputMixer!.PushPcm(_streamKey!, MemoryMarshal.Cast<byte, float>(interleaved));
+            return;
+        }
+
+        if (_stereoFloat.Length < frames * 2)
+            return;
+
+        Span<float> dst = _stereoFloat.AsSpan(0, frames * 2);
+        if (format.IsFloat)
+        {
+            ReadOnlySpan<float> src = MemoryMarshal.Cast<byte, float>(interleaved);
+            int ch = format.Channels;
+            for (int f = 0; f < frames; f++)
+            {
+                int s = f * ch;
+                dst[f * 2] = src[s];
+                dst[f * 2 + 1] = ch > 1 ? src[s + 1] : src[s];
+            }
+        }
+        else
+        {
+            ReadOnlySpan<short> src = MemoryMarshal.Cast<byte, short>(interleaved);
+            int ch = format.Channels;
+            for (int f = 0; f < frames; f++)
+            {
+                int s = f * ch;
+                float l = src[s] * CoreAudioCom.PcmScale;
+                float r = ch > 1 ? src[s + 1] * CoreAudioCom.PcmScale : l;
+                dst[f * 2] = l;
+                dst[f * 2 + 1] = r;
+            }
+        }
+
+        _outputMixer!.PushPcm(_streamKey!, dst);
     }
 
     private void PushSilence(int frames)

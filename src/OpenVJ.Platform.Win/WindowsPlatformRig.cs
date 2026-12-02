@@ -49,6 +49,12 @@ public sealed class WindowsPlatformRig : IPlatformRig
     public IAudioStreamHost? CreateAudioStreamHost(AudioStreamRegistry registry)
         => new WindowsAudioStreamHost(registry);
 
+    public IAudioStreamHost? CreateAudioStreamHost(AudioStreamRegistry registry, AudioOutputMixer? outputMixer)
+        => new WindowsAudioStreamHost(registry, outputMixer: outputMixer);
+
+    public IAudioMonitorOutput? CreateAudioMonitorOutput(AudioOutputMixer mixer)
+        => new WasapiAudioOutput(mixer);
+
     public IMidiAdapter CreateMidiAdapter() => new WinMmMidiAdapter();
 
     public IMonitorWindow CreateMonitorWindow(int x, int y, int width, int height)

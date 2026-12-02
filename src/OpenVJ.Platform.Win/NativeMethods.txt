@@ -71,6 +71,7 @@ EDataFlow
 ERole
 IAudioCaptureClient
 IAudioClient
+IAudioRenderClient
 IMMDevice
 IMMDeviceCollection
 IMMDeviceEnumerator

@@ -39,13 +39,14 @@ public sealed class WasapiProcessLoopbackSource : IDisposable
     /// <param name="analyzer">Target spectrum analyzer fed mono float blocks.</param>
     /// <param name="processName">Target executable name (with or without <c>.exe</c>, e.g. <c>chrome.exe</c>).</param>
     /// <param name="time">Clock for idle-silence decay pacing.</param>
-    public WasapiProcessLoopbackSource(SpectrumAnalyzer analyzer, string processName, TimeProvider? time = null)
+    public WasapiProcessLoopbackSource(SpectrumAnalyzer analyzer, string processName, TimeProvider? time = null,
+        AudioOutputMixer? outputMixer = null, string? streamKey = null)
     {
         _analyzer = analyzer ?? throw new ArgumentNullException(nameof(analyzer));
         ArgumentException.ThrowIfNullOrWhiteSpace(processName);
         _processName = NormalizeTargetName(processName);
         _time = time ?? TimeProvider.System;
-        _pump = new WasapiPcmPump(_analyzer, _time);
+        _pump = new WasapiPcmPump(_analyzer, _time, outputMixer, streamKey);
     }
 
     /// <summary>[Query] True while actively capturing packets from the target process tree.</summary>

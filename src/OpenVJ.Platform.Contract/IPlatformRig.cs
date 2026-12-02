@@ -32,6 +32,13 @@ public interface IPlatformRig : IDisposable
     /// <summary>Optional multi-stream audio host managing per-device, per-process, and video-file analyzers.</summary>
     IAudioStreamHost? CreateAudioStreamHost(AudioStreamRegistry registry) => null;
 
+    /// <summary>Optional multi-stream audio host wired to a live <see cref="AudioOutputMixer"/> for playback and metering.</summary>
+    IAudioStreamHost? CreateAudioStreamHost(AudioStreamRegistry registry, AudioOutputMixer? outputMixer)
+        => CreateAudioStreamHost(registry);
+
+    /// <summary>Optional OS speaker output draining <paramref name="mixer"/> at 48 kHz stereo float32.</summary>
+    IAudioMonitorOutput? CreateAudioMonitorOutput(AudioOutputMixer mixer) => null;
+
     /// <summary>Creates the platform MIDI input; it opens on construction and degrades to a silent input.</summary>
     IMidiAdapter CreateMidiAdapter();
 

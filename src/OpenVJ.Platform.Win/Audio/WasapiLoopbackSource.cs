@@ -32,12 +32,13 @@ public sealed class WasapiLoopbackSource : IDisposable
     /// <param name="deviceId">Optional explicit endpoint ID; null selects the default endpoint.</param>
     /// <param name="isCapture">True for microphone/line capture (<c>eCapture</c>); false for speaker loopback (<c>eRender</c>).</param>
     public WasapiLoopbackSource(SpectrumAnalyzer analyzer, TimeProvider? time = null,
-        string? deviceId = null, bool isCapture = false)
+        string? deviceId = null, bool isCapture = false,
+        AudioOutputMixer? outputMixer = null, string? streamKey = null)
     {
         _analyzer = analyzer ?? throw new ArgumentNullException(nameof(analyzer));
         _deviceId = string.IsNullOrWhiteSpace(deviceId) ? null : deviceId.Trim();
         _isCapture = isCapture;
-        _pump = new WasapiPcmPump(_analyzer, time ?? TimeProvider.System);
+        _pump = new WasapiPcmPump(_analyzer, time ?? TimeProvider.System, outputMixer, streamKey);
     }
 
     /// <summary>[Query] True while the capture thread holds a started client.</summary>
@@ -136,14 +137,36 @@ public sealed class WasapiLoopbackSource : IDisposable
             enumerator = CoreAudioCom.CreateDeviceEnumerator();
             device = CoreAudioCom.OpenEndpoint(enumerator, _deviceId, _isCapture);
             client = CoreAudioCom.ActivateClient(device);
-            client.GetMixFormat(&mixFormat);
-            MixFormat format = CoreAudioCom.Describe(mixFormat);
-            _pump.WarnOnRateMismatch(format);
 
-            // Capture endpoints reject AUDCLNT_STREAMFLAGS_LOOPBACK with E_INVALIDARG; only render endpoints use it.
-            uint streamFlags = _isCapture ? 0u : CoreAudioCom.StreamFlagLoopback;
-            client.Initialize(AUDCLNT_SHAREMODE.AUDCLNT_SHAREMODE_SHARED, streamFlags,
-                CoreAudioCom.BufferDuration, 0, mixFormat, null);
+            MixFormat format;
+            if (_isCapture)
+            {
+                // Request uniform 48 kHz stereo float32 with WASAPI autoconvert; never pass LOOPBACK on eCapture.
+                WAVEFORMATEX stereo48k = CoreAudioCom.CreateStereoFloatFormat(AudioOutputMixer.SampleRate);
+                uint captureFlags = CoreAudioCom.StreamFlagAutoConvert | CoreAudioCom.StreamFlagSrcQuality;
+                try
+                {
+                    client.Initialize(AUDCLNT_SHAREMODE.AUDCLNT_SHAREMODE_SHARED, captureFlags,
+                        CoreAudioCom.BufferDuration, 0, &stereo48k, null);
+                    format = CoreAudioCom.Describe(&stereo48k);
+                }
+                catch (COMException)
+                {
+                    client.GetMixFormat(&mixFormat);
+                    format = CoreAudioCom.Describe(mixFormat);
+                    client.Initialize(AUDCLNT_SHAREMODE.AUDCLNT_SHAREMODE_SHARED, 0u,
+                        CoreAudioCom.BufferDuration, 0, mixFormat, null);
+                }
+            }
+            else
+            {
+                client.GetMixFormat(&mixFormat);
+                format = CoreAudioCom.Describe(mixFormat);
+                client.Initialize(AUDCLNT_SHAREMODE.AUDCLNT_SHAREMODE_SHARED, CoreAudioCom.StreamFlagLoopback,
+                    CoreAudioCom.BufferDuration, 0, mixFormat, null);
+            }
+
+            _pump.WarnOnRateMismatch(format);
             capture = CoreAudioCom.GetCaptureClient(client);
             _pump.Prepare(format.SampleRate, enableTap: true);
             client.Start();

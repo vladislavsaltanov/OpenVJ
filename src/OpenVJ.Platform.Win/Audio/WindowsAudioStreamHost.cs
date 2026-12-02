@@ -12,15 +12,18 @@ namespace OpenVJ.Platform.Win.Audio;
 public sealed class WindowsAudioStreamHost : IAudioStreamHost
 {
     private readonly AudioStreamRegistry _registry;
+    private readonly AudioOutputMixer? _outputMixer;
     private readonly TimeProvider _time;
     private readonly Dictionary<string, ManagedStream> _active = new(StringComparer.Ordinal);
     private readonly object _gate = new();
     private bool _disposed;
 
-    public WindowsAudioStreamHost(AudioStreamRegistry registry, TimeProvider? time = null)
+    public WindowsAudioStreamHost(AudioStreamRegistry registry, TimeProvider? time = null,
+        AudioOutputMixer? outputMixer = null)
     {
         _registry = registry ?? throw new ArgumentNullException(nameof(registry));
         _time = time ?? TimeProvider.System;
+        _outputMixer = outputMixer;
     }
 
     public IAudioCaptureCatalog Catalog { get; } = new WindowsAudioCaptureCatalog();
@@ -63,7 +66,7 @@ public sealed class WindowsAudioStreamHost : IAudioStreamHost
                     continue;
 
                 SpectrumAnalyzer analyzer = _registry.GetOrAdd(key, static () => new SpectrumAnalyzer());
-                ManagedStream? created = StartStream(request, analyzer, _time);
+                ManagedStream? created = StartStream(request, analyzer, _time, _outputMixer);
                 if (created is not null)
                     _active[key] = created;
                 else
@@ -112,20 +115,23 @@ public sealed class WindowsAudioStreamHost : IAudioStreamHost
            && string.Equals(a.Target, b.Target, StringComparison.OrdinalIgnoreCase)
            && Equals(a.ReadPlayback, b.ReadPlayback);
 
-    private static ManagedStream? StartStream(AudioStreamRequest request, SpectrumAnalyzer analyzer, TimeProvider time)
+    private static ManagedStream? StartStream(
+        AudioStreamRequest request, SpectrumAnalyzer analyzer, TimeProvider time, AudioOutputMixer? outputMixer)
     {
         switch (request.Kind)
         {
             case AudioStreamKind.SystemLoopback:
             {
-                var source = new WasapiLoopbackSource(analyzer, time, request.Target, isCapture: false);
+                var source = new WasapiLoopbackSource(analyzer, time, request.Target, isCapture: false,
+                    outputMixer, request.StreamKey);
                 source.Start();
                 return new ManagedStream(request, () => source.Status, source);
             }
 
             case AudioStreamKind.CaptureDevice:
             {
-                var source = new WasapiLoopbackSource(analyzer, time, request.Target, isCapture: true);
+                var source = new WasapiLoopbackSource(analyzer, time, request.Target, isCapture: true,
+                    outputMixer, request.StreamKey);
                 source.Start();
                 return new ManagedStream(request, () => source.Status, source);
             }
@@ -135,7 +141,8 @@ public sealed class WindowsAudioStreamHost : IAudioStreamHost
                 if (string.IsNullOrWhiteSpace(request.Target))
                     return null;
 
-                var source = new WasapiProcessLoopbackSource(analyzer, request.Target, time);
+                var source = new WasapiProcessLoopbackSource(analyzer, request.Target, time,
+                    outputMixer, request.StreamKey);
                 source.Start();
                 return new ManagedStream(request, () => source.Status, source);
             }
@@ -145,7 +152,8 @@ public sealed class WindowsAudioStreamHost : IAudioStreamHost
                 if (string.IsNullOrWhiteSpace(request.Target) || request.ReadPlayback is null)
                     return null;
 
-                var source = new LiveVideoAudioAnalyzer(request.Target, analyzer, request.ReadPlayback, time);
+                var source = new LiveVideoAudioAnalyzer(request.Target, analyzer, request.ReadPlayback, time,
+                    outputMixer, request.StreamKey);
                 source.Start();
                 return new ManagedStream(request, () => source.Status, source);
             }
