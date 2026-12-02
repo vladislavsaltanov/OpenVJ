@@ -73,7 +73,7 @@
                 ToolTip.Tip="Мультивью (PGM/PST) — фаза 2" />
       </Grid>
 
-      <Grid Grid.Row="1" RowDefinitions="*,Auto,Auto">
+      <Grid Grid.Row="1" RowDefinitions="*,Auto,Auto,Auto">
         <Border Grid.Row="0" BorderBrush="#3A3A3A" BorderThickness="1" Margin="0,16,0,12">
           <local:ViewportHost x:Name="Viewport" MinWidth="320" MinHeight="180" />
         </Border>
@@ -118,10 +118,71 @@
           </Grid>
         </Border>
 
+        <!-- Viewport audio monitor bar: master mute, live Output VU meter (-48..0 dB), and speaker volume taper. -->
+        <Border Grid.Row="2"
+                Background="#101010"
+                BorderBrush="#3A3A3A"
+                BorderThickness="1"
+                Padding="10,6"
+                Margin="0,0,0,10">
+          <Grid ColumnDefinitions="Auto,Auto,Auto,*,Auto">
+            <Button Grid.Column="0"
+                    Classes="pill"
+                    Classes.on="{Binding IsAudioMuted}"
+                    Content="{Binding AudioMuteLabel}"
+                    MinWidth="96"
+                    Command="{Binding ToggleAudioMuteCommand}"
+                    ToolTip.Tip="Включить / выключить звук в динамики (на выход Output и запись не влияет)" />
+            <Border Grid.Column="1"
+                    Width="74"
+                    Height="8"
+                    Margin="10,0,0,0"
+                    Background="#181818"
+                    BorderBrush="#2E2E2E"
+                    BorderThickness="1"
+                    CornerRadius="2"
+                    VerticalAlignment="Center"
+                    ClipToBounds="True"
+                    ToolTip.Tip="Уровень звука на активном выходе (Output)">
+              <Border HorizontalAlignment="Left"
+                      Height="6"
+                      Width="{Binding OutputAudioMeterWidth}"
+                      Background="#E2B74F"
+                      CornerRadius="1" />
+            </Border>
+            <TextBlock Grid.Column="2"
+                       Classes="caption"
+                       Text="{Binding OutputAudioDbText}"
+                       Width="44"
+                       TextAlignment="Right"
+                       VerticalAlignment="Center"
+                       FontSize="11"
+                       FontFamily="Consolas"
+                       Foreground="#C8C8C8"
+                       Margin="6,0,12,0" />
+            <Slider Grid.Column="3"
+                    Minimum="0"
+                    Maximum="1"
+                    TickFrequency="0.01"
+                    VerticalAlignment="Center"
+                    Value="{Binding AudioVolume, Mode=TwoWay}"
+                    ToolTip.Tip="Громкость прослушивания во вьюпорте" />
+            <TextBlock Grid.Column="4"
+                       Classes="caption"
+                       Text="{Binding AudioVolumeText}"
+                       Width="40"
+                       TextAlignment="Right"
+                       VerticalAlignment="Center"
+                       FontSize="11"
+                       Foreground="#E8E8E8"
+                       Margin="10,0,0,0" />
+          </Grid>
+        </Border>
+
         <!-- VJ drawer (spec §11.4): docked at the bottom of the viewport row instead of floating over it — a
              NativeControlHost child HWND cannot be composited under Avalonia content. The Auto row collapses
              while closed, so the viewport keeps its full height. -->
-        <Border Grid.Row="2"
+        <Border Grid.Row="3"
                 IsVisible="{Binding Transport.IsOpen}"
                 VerticalAlignment="Bottom"
                 Background="#101010"

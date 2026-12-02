@@ -261,6 +261,13 @@ public sealed partial class NodeCard : UserControl
         bypass.Click += (_, _) => node.Enabled = !node.Enabled;
         flyout.Items.Add(bypass);
 
+        if (node.CanViewportMute)
+        {
+            MenuItem mute = new() { Header = node.IsViewportMuted ? "Включить звук во вьюпорте" : "Мьют во вьюпорте" };
+            mute.Click += (_, _) => node.IsViewportMuted = !node.IsViewportMuted;
+            flyout.Items.Add(mute);
+        }
+
         flyout.Items.Add(new Separator());
 
         MenuItem delete = new() { Header = "Удалить ноду (Del)" };

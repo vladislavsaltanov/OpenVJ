@@ -27,6 +27,10 @@ public sealed class ShellViewModel : ObservableObject
     private double _videoDurationSeconds;
     private bool _isVideoScrubbing;
     private bool _suppressVideoSeek;
+    private double _audioVolume = 1.0;
+    private bool _isAudioMuted;
+    private double _outputAudioLevel;
+    private float _outputAudioDb = -48f;
     private string _diagCapture = "—";
     private string _diagMask = "—";
     private string _diagAudio = "—";
@@ -72,6 +76,7 @@ public sealed class ShellViewModel : ObservableObject
         CloseVideoFileCommand = new RelayCommand(CloseVideoFileNow);
         ToggleVideoPlayPauseCommand = new RelayCommand(ToggleVideoPlayPauseNow);
         RestartVideoCommand = new RelayCommand(RestartVideoNow);
+        ToggleAudioMuteCommand = new RelayCommand(() => IsAudioMuted = !IsAudioMuted);
         SaveMidiMapCommand = new RelayCommand(SaveMidiMapNow);
         LoadMidiMapCommand = new RelayCommand(LoadMidiMapNow);
         MultiviewCommand = new RelayCommand(() => Status.Hint = "Вид мультивхода: фаза 2 (PGM/PST)");
@@ -226,6 +231,68 @@ public sealed class ShellViewModel : ObservableObject
     public ICommand ToggleVideoPlayPauseCommand { get; }
 
     public ICommand RestartVideoCommand { get; }
+
+    public ICommand ToggleAudioMuteCommand { get; }
+
+    /// <summary>Raised when viewport audio volume [0, 1] or mute toggle changes.</summary>
+    public event Action<float, bool>? AudioMonitorChanged;
+
+    public double AudioVolume
+    {
+        get => _audioVolume;
+        set
+        {
+            double clamped = double.IsFinite(value) ? Math.Clamp(value, 0d, 1d) : 0d;
+            if (!SetProperty(ref _audioVolume, clamped))
+                return;
+
+            OnPropertyChanged(nameof(AudioVolumeText));
+            AudioMonitorChanged?.Invoke((float)_audioVolume, _isAudioMuted);
+        }
+    }
+
+    public bool IsAudioMuted
+    {
+        get => _isAudioMuted;
+        set
+        {
+            if (!SetProperty(ref _isAudioMuted, value))
+                return;
+
+            OnPropertyChanged(nameof(AudioMuteLabel));
+            OnPropertyChanged(nameof(AudioVolumeText));
+            AudioMonitorChanged?.Invoke((float)_audioVolume, _isAudioMuted);
+        }
+    }
+
+    public string AudioMuteLabel => _isAudioMuted ? "🔇 Без звука" : "🔊 Звук";
+
+    public string AudioVolumeText => _isAudioMuted ? "MUTE" : $"{Math.Round(_audioVolume * 100):0}%";
+
+    public double OutputAudioLevel => _outputAudioLevel;
+
+    public double OutputAudioMeterWidth => _outputAudioLevel * 72d;
+
+    public string OutputAudioDbText => _outputAudioLevel <= 0.01d
+        ? "—"
+        : $"{_outputAudioDb:0} dB";
+
+    /// <summary>[Command] Updates the live Output VU indicator from frame metrics telemetry.</summary>
+    public void UpdateOutputAudio(float meterLevel, float db)
+    {
+        double clamped = float.IsFinite(meterLevel) ? Math.Clamp(meterLevel, 0d, 1d) : 0d;
+        float clampedDb = float.IsFinite(db) ? Math.Clamp(db, -48f, 0f) : -48f;
+        bool levelChanged = Math.Abs(clamped - _outputAudioLevel) > 0.005d;
+        bool dbChanged = Math.Abs(clampedDb - _outputAudioDb) > 0.25f;
+        if (!levelChanged && !dbChanged)
+            return;
+
+        _outputAudioLevel = clamped;
+        _outputAudioDb = clampedDb;
+        OnPropertyChanged(nameof(OutputAudioLevel));
+        OnPropertyChanged(nameof(OutputAudioMeterWidth));
+        OnPropertyChanged(nameof(OutputAudioDbText));
+    }
 
     public bool HasVideo
     {

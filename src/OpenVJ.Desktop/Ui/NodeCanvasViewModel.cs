@@ -279,7 +279,8 @@ public sealed class NodeCanvasViewModel : ObservableObject
             bool hasParams = effect is not null
                 || node.Kind == NodeKind.Output // output settings (resolution/FPS) ride on the terminal node
                 || (node.Kind.IsControl() && ControlNodeCatalog.TryGet(node.EffectId, out _));
-            Nodes.Add(new NodeViewModel(i, node, NodeLabels.For(node, TitleOf), hasParams, _send, OpenParams, SyncNodeBypass)
+            Nodes.Add(new NodeViewModel(i, node, NodeLabels.For(node, TitleOf), hasParams, _send, OpenParams, SyncNodeBypass,
+                (id, muted) => SetViewportMute(id, muted))
             {
                 X = x,
                 Y = y,
@@ -446,6 +447,16 @@ public sealed class NodeCanvasViewModel : ObservableObject
         }
     }
 
+    /// <summary>[Command] Updates live Output audio VU telemetry on <see cref="NodeKind.Output"/> cards.</summary>
+    public void UpdateOutputAudioLevel(float meterLevel, float db)
+    {
+        for (int i = 0; i < Nodes.Count; i++)
+        {
+            if (Nodes[i].Kind == NodeKind.Output)
+                Nodes[i].UpdateOutputAudio(meterLevel, db);
+        }
+    }
+
     /// <summary>
     /// [Command] Latest per-port control telemetry (<c>instanceId/portId</c>). Stored until the inspector
     /// wiring in the modulation-visuals slice reads it; the popup forwards it to its route view models.
@@ -541,6 +552,13 @@ public sealed class NodeCanvasViewModel : ObservableObject
     /// </summary>
     public bool SetAudioTargetAsset(string instanceId, string? target)
         => SetNodeAssetEntry(instanceId, AudioStreamKey.TargetAssetKey, target);
+
+    /// <summary>
+    /// [Command] Sets or clears per-node viewport monitor mute (<see cref="AudioStreamKey.ViewportMuteAssetKey"/>)
+    /// while leaving Output/recording audio untouched.
+    /// </summary>
+    public bool SetViewportMute(string instanceId, bool muted)
+        => SetNodeAssetEntry(instanceId, AudioStreamKey.ViewportMuteAssetKey, muted ? "1" : null);
 
     private bool SetNodeAssetEntry(string instanceId, string assetKey, string? value)
     {
@@ -1413,7 +1431,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
         for (int i = 0; i < Nodes.Count; i++)
         {
             NodeViewModel candidate = Nodes[i];
-            if (candidate.Kind is NodeKind.Source or NodeKind.Output)
+            if (candidate.Kind == NodeKind.Source || (candidate.Kind == NodeKind.Output && signalKind != PortKind.Spectrum))
                 continue;
             if (string.Equals(candidate.InstanceId, fromInstanceId, StringComparison.Ordinal))
                 continue;
@@ -1567,7 +1585,8 @@ public sealed class NodeCanvasViewModel : ObservableObject
                 pending.FromId, pending.FromPortId, to.InstanceId, explicitControlPin.PortId));
 
         if (pending.SignalKind == PortKind.Spectrum
-            && to.EffectId is ControlNodeCatalog.AudioReactId or ControlNodeCatalog.AudioExtractId)
+            && (to.EffectId is ControlNodeCatalog.AudioReactId or ControlNodeCatalog.AudioExtractId
+                || to.Kind == NodeKind.Output))
         {
             return CommitControlEdge(ControlEdge.ForPort(
                 pending.FromId, pending.FromPortId, to.InstanceId, "spectrum"));
@@ -1594,7 +1613,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
 
     private bool CanControlConnect(EdgeViewModel pending, NodeViewModel hover, ControlPortPin? hoverPin)
     {
-        if (hover.Kind is NodeKind.Source or NodeKind.Output)
+        if (hover.Kind == NodeKind.Source || (hover.Kind == NodeKind.Output && pending.SignalKind != PortKind.Spectrum))
             return false;
         if (SceneEdit.WouldControlCycle(_graph, pending.FromId, hover.InstanceId))
             return false;
@@ -1604,6 +1623,9 @@ public sealed class NodeCanvasViewModel : ObservableObject
 
         if (pending.SignalKind == PortKind.Spectrum)
         {
+            if (hover.Kind == NodeKind.Output)
+                return true;
+
             return hover.IsControlNode
                 && ControlNodeCatalog.TryGet(hover.EffectId, out ControlNodeDescriptor? desc)
                 && desc.FindInput("spectrum") is not null;

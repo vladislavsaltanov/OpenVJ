@@ -46,8 +46,12 @@ public sealed class NodeViewModel : ObservableObject
 {
     private readonly Action<FrameCommand> _send;
     private readonly Action<string, bool>? _onBypassChanged;
+    private readonly Action<string, bool>? _onViewportMuteChanged;
     private bool _enabled;
     private bool _isSelected;
+    private bool _isViewportMuted;
+    private bool _isOutputAudioActive;
+    private float _outputAudioDb = -48f;
     private double _x;
     private double _y;
     private double _liveSignal;
@@ -58,7 +62,8 @@ public sealed class NodeViewModel : ObservableObject
     /// <param name="slot">Index of the node in the scene graph the engine holds; the command address.</param>
     /// <param name="hasParams">True when the catalog declares editable params for this node kind.</param>
     public NodeViewModel(int slot, SceneNode node, string title, bool hasParams, Action<FrameCommand> send,
-        Action<NodeViewModel> openParams, Action<string, bool>? onBypassChanged = null)
+        Action<NodeViewModel> openParams, Action<string, bool>? onBypassChanged = null,
+        Action<string, bool>? onViewportMuteChanged = null)
     {
         ArgumentNullException.ThrowIfNull(node);
         ArgumentNullException.ThrowIfNull(send);
@@ -73,9 +78,12 @@ public sealed class NodeViewModel : ObservableObject
         Title = title;
         HasParams = hasParams;
         _enabled = node.Enabled;
+        _isViewportMuted = AudioStreamKey.IsViewportMuted(node);
         _send = send;
         _onBypassChanged = onBypassChanged;
+        _onViewportMuteChanged = onViewportMuteChanged;
         EditParamsCommand = new RelayCommand(() => openParams(this));
+        ToggleViewportMuteCommand = new RelayCommand(() => IsViewportMuted = !IsViewportMuted);
 
         Height = ComputeHeight(node);
         (ControlInputs, ControlOutputs) = BuildControlPins(node, Width, Height);
@@ -106,15 +114,86 @@ public sealed class NodeViewModel : ObservableObject
     }
 
     /// <summary>[Command] Updates cached asset bindings in place.</summary>
-    public void UpdateAssets(IReadOnlyDictionary<string, string>? assets) => Assets = assets;
+    public void UpdateAssets(IReadOnlyDictionary<string, string>? assets)
+    {
+        Assets = assets;
+        bool muted = assets is not null
+            && assets.TryGetValue(AudioStreamKey.ViewportMuteAssetKey, out string? v)
+            && (string.Equals(v, "1", StringComparison.Ordinal) || string.Equals(v, "true", StringComparison.OrdinalIgnoreCase));
+        if (SetProperty(ref _isViewportMuted, muted, nameof(IsViewportMuted)))
+        {
+            OnPropertyChanged(nameof(ViewportMuteGlyph));
+            OnPropertyChanged(nameof(ViewportMuteToolTip));
+        }
+    }
 
     /// <summary>[Command] Replaces the cached parameter overrides when the UI edits a slider, toggle, enum, or vector.</summary>
     internal void UpdateParams(IReadOnlyDictionary<string, ParamValue> parameters)
-        => Params = parameters ?? throw new ArgumentNullException(nameof(parameters));
+    {
+        Params = parameters ?? throw new ArgumentNullException(nameof(parameters));
+        if (Kind == NodeKind.Output)
+            OnPropertyChanged(nameof(CardTelemetryText));
+    }
 
     public bool IsControlNode => Kind.IsControl();
 
     public bool IsAudioControl => IsControlNode && EffectId.StartsWith("ctrl.audio", StringComparison.Ordinal);
+
+    public bool ShowAudioBar => IsControlNode || Kind == NodeKind.Output;
+
+    public bool ShowAudioBarAsAudio => IsAudioControl || Kind == NodeKind.Output;
+
+    public bool CanViewportMute
+        => Kind is NodeKind.Source or NodeKind.Output
+           || string.Equals(EffectId, AssetPathKey.VideoLoopEffectId, StringComparison.Ordinal)
+           || IsAudioControl;
+
+    public ICommand ToggleViewportMuteCommand { get; }
+
+    public bool IsViewportMuted
+    {
+        get => _isViewportMuted;
+        set
+        {
+            if (!SetProperty(ref _isViewportMuted, value))
+                return;
+
+            OnPropertyChanged(nameof(ViewportMuteGlyph));
+            OnPropertyChanged(nameof(ViewportMuteToolTip));
+            _onViewportMuteChanged?.Invoke(InstanceId, value);
+        }
+    }
+
+    public string ViewportMuteGlyph => _isViewportMuted ? "🔇" : "🔊";
+
+    public string ViewportMuteToolTip => _isViewportMuted
+        ? "Мьют во вьюпорте включён (в выход звук может идти)"
+        : "Мьют только для вьюпорта (в выход звук остаётся)";
+
+    public bool IsOutputAudioEnabled
+    {
+        get
+        {
+            if (Kind != NodeKind.Output || !Enabled)
+                return false;
+            if (Params is null || !Params.TryGetValue(OutputNodeCatalog.AudioParamId, out ParamValue v) || !float.IsFinite(v.X))
+                return true;
+            return v.X >= 0.5f;
+        }
+    }
+
+    /// <summary>[Command] Updates live Output audio VU level on <see cref="NodeKind.Output"/> cards.</summary>
+    public void UpdateOutputAudio(float meterLevel, float db)
+    {
+        if (Kind != NodeKind.Output)
+            return;
+
+        bool active = IsOutputAudioEnabled;
+        LiveSignal = active ? meterLevel : 0d;
+        _isOutputAudioActive = active && meterLevel > 0.01f;
+        _outputAudioDb = float.IsFinite(db) ? db : -48f;
+        OnPropertyChanged(nameof(CardTelemetryText));
+    }
 
     public string Glyph => Kind switch
     {
@@ -212,10 +291,15 @@ public sealed class NodeViewModel : ObservableObject
     /// <summary>Pixel width (0..Width-20) of the live signal bar rendered inside control cards.</summary>
     public double LiveMeterWidth => _liveSignal * Math.Max(0d, Width - 20.0);
 
-    /// <summary>Unclamped live numeric readout rendered on control cards.</summary>
+    /// <summary>Unclamped live numeric readout rendered on control and Output cards.</summary>
     public string LiveSignalText => _hasLiveSignal
         ? _rawLiveSignal.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)
         : "—";
+
+    /// <summary>Compact center readout shown on control cards (signal value) and Output cards (audio dB / off).</summary>
+    public string CardTelemetryText => Kind == NodeKind.Output
+        ? (!IsOutputAudioEnabled ? "выкл" : (_isOutputAudioActive ? $"{_outputAudioDb:0} dB" : "—"))
+        : LiveSignalText;
 
     /// <summary>[Query] Scene Y-coordinate of a right-edge control output pin.</summary>
     public double ControlOutputSceneY(string portId)

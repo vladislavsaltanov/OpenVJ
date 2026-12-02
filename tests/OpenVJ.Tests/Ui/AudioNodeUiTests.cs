@@ -139,6 +139,70 @@ public sealed class AudioNodeUiTests
         Assert.Contains(vm.AudioTargetOptions, o => o.TargetId == "mic-1");
     }
 
+    [Fact]
+    public void Canvas_SpectrumWireOntoOutputAndViewportMuteAndVuTelemetry_WorkCleanly()
+    {
+        var graph = SceneGraph.Create(
+            [
+                new SceneNode("n_file", NodeKind.Source, SceneRenderer.FileSourceId(@"C:\media\clip.mp4"), true, SceneNode.EmptyParams),
+                new SceneNode("c_ext", NodeKind.ControlProcessor, ControlNodeCatalog.AudioExtractId, true, SceneNode.EmptyParams),
+                new SceneNode("c_sine", NodeKind.ControlSource, ControlNodeCatalog.SineId, true, SceneNode.EmptyParams),
+                new SceneNode("n_out", NodeKind.Output, "core.output", true, SceneNode.EmptyParams),
+            ],
+            [],
+            []);
+
+        var canvas = new NodeCanvasViewModel(_ => { });
+        canvas.SetCatalog(Catalog);
+        canvas.Load(graph);
+
+        NodeViewModel extVm = canvas.Nodes.Single(n => n.InstanceId == "c_ext");
+        NodeViewModel sineVm = canvas.Nodes.Single(n => n.InstanceId == "c_sine");
+        NodeViewModel outVm = canvas.Nodes.Single(n => n.InstanceId == "n_out");
+
+        // Output exposes its spectrum audio input pin and rejects scalar control modulation.
+        Assert.Single(outVm.ControlInputs);
+        Assert.Equal("spectrum", outVm.ControlInputs[0].PortId);
+
+        canvas.BeginControlCable(sineVm, sineVm.ControlOutputs[0].PortId, PortKind.Scalar);
+        NodeViewModel? scalarTarget = canvas.FindNearestControlDropTarget(
+            outVm.X, outVm.Y + outVm.ControlInputs[0].CenterY, PortKind.Scalar, "c_sine", out _);
+        Assert.Null(scalarTarget);
+        Assert.False(canvas.TryCompleteControlCable(outVm, explicitControlPin: null, out _, out _));
+
+        canvas.BeginControlCable(extVm, "spectrum", PortKind.Spectrum);
+        NodeViewModel? spectrumTarget = canvas.FindNearestControlDropTarget(
+            outVm.X, outVm.Y + outVm.ControlInputs[0].CenterY, PortKind.Spectrum, "c_ext", out ControlPortPin? bestPin);
+        Assert.Same(outVm, spectrumTarget);
+        Assert.NotNull(bestPin);
+        Assert.Equal("spectrum", bestPin!.PortId);
+
+        Assert.True(canvas.TryCompleteControlCable(outVm, explicitControlPin: null, out _, out _));
+        Assert.Single(canvas.Graph.ControlEdges);
+        Assert.Equal("n_out", canvas.Graph.ControlEdges[0].ToInstanceId);
+        Assert.Equal("spectrum", canvas.Graph.ControlEdges[0].ToTargetId);
+
+        // Per-node viewport mute persists into SceneNode.Assets without disturbing control wires.
+        NodeViewModel fileVm = canvas.Nodes.Single(n => n.InstanceId == "n_file");
+        Assert.True(fileVm.CanViewportMute);
+        fileVm.ToggleViewportMuteCommand.Execute(null);
+        Assert.Equal("1", canvas.Graph.Nodes.Single(n => n.InstanceId == "n_file").AssetOf(AudioStreamKey.ViewportMuteAssetKey));
+        Assert.True(canvas.Nodes.Single(n => n.InstanceId == "n_file").IsViewportMuted);
+        Assert.Single(canvas.Graph.ControlEdges);
+
+        // Live Output VU readout shows dB while enabled, and "выкл" when audio param = 0.
+        outVm = canvas.Nodes.Single(n => n.InstanceId == "n_out");
+        Assert.True(outVm.ShowAudioBar);
+        canvas.UpdateOutputAudioLevel(0.75f, -6f);
+        Assert.Equal(0.75d, outVm.LiveSignal, precision: 3);
+        Assert.Equal("-6 dB", outVm.CardTelemetryText);
+
+        outVm.UpdateParams(new Dictionary<string, ParamValue> { [OutputNodeCatalog.AudioParamId] = ParamValue.Of(0f) });
+        canvas.UpdateOutputAudioLevel(0.75f, -6f);
+        Assert.Equal(0d, outVm.LiveSignal, precision: 3);
+        Assert.Equal("выкл", outVm.CardTelemetryText);
+    }
+
     private sealed class FakeCatalog : IAudioCaptureCatalog
     {
         public IReadOnlyList<AudioEndpointInfo> EnumerateEndpoints(bool capture)

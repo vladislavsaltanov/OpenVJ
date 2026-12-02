@@ -16,6 +16,9 @@
     <Style Selector="Button.gear:pointerover">
       <Setter Property="Foreground" Value="#F0F0F0" />
     </Style>
+    <Style Selector="Button.gear.muted">
+      <Setter Property="Foreground" Value="#E26A6A" />
+    </Style>
     <!-- Hand-drawn bypass square: the themed ToggleButton/CheckBox paints the accent colour in :checked and
          ignores a Background override, so the card owns the visual and the click goes through a command. -->
     <Style Selector="Border.bypass">
@@ -161,23 +164,32 @@
                      VerticalAlignment="Center" />
         </Grid>
 
-        <Grid Grid.Row="1" ColumnDefinitions="Auto,*,Auto">
+        <Grid Grid.Row="1" ColumnDefinitions="Auto,Auto,*,Auto">
           <Button Classes="gear"
                   Content="&#xE713;"
                   FontFamily="Segoe MDL2 Assets"
                   Command="{Binding EditParamsCommand}"
                   IsVisible="{Binding CanInspect}"
                   ToolTip.Tip="Параметры / источник узла (или двойной клик)" />
-          <TextBlock Grid.Column="1"
-                     Text="{Binding LiveSignalText}"
-                     IsVisible="{Binding IsControlNode}"
+          <Button Grid.Column="1"
+                  Classes="gear"
+                  Classes.muted="{Binding IsViewportMuted}"
+                  Content="{Binding ViewportMuteGlyph}"
+                  FontSize="11"
+                  Margin="4,0,0,0"
+                  Command="{Binding ToggleViewportMuteCommand}"
+                  IsVisible="{Binding CanViewportMute}"
+                  ToolTip.Tip="{Binding ViewportMuteToolTip}" />
+          <TextBlock Grid.Column="2"
+                     Text="{Binding CardTelemetryText}"
+                     IsVisible="{Binding ShowAudioBar}"
                      Foreground="#7DE8DC"
                      FontSize="10"
                      FontFamily="Consolas"
                      HorizontalAlignment="Center"
                      VerticalAlignment="Center"
                      IsHitTestVisible="False" />
-          <Border Grid.Column="2"
+          <Border Grid.Column="3"
                   Classes="bypass"
                   Classes.on="{Binding Enabled}"
                   ToolTip.Tip="Узел включён; клик — bypass"
@@ -186,15 +198,15 @@
           </Border>
         </Grid>
 
-        <!-- Compact live level indicator bar for control nodes (LFO / audio envelope / math). -->
+        <!-- Compact live level indicator bar for control nodes (LFO / audio envelope / math) and Output audio VU. -->
         <Border Grid.Row="2"
                 Height="2"
                 Background="#1A2626"
                 Margin="0,2,0,0"
-                IsVisible="{Binding IsControlNode}"
+                IsVisible="{Binding ShowAudioBar}"
                 HorizontalAlignment="Stretch">
           <Border Classes="meterFill"
-                  Classes.audio="{Binding IsAudioControl}"
+                  Classes.audio="{Binding ShowAudioBarAsAudio}"
                   HorizontalAlignment="Left"
                   Height="2"
                   Width="{Binding LiveMeterWidth}" />

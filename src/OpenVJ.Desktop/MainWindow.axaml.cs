@@ -77,6 +77,7 @@ public sealed partial class MainWindow : Window
             ? _session.Banks[index]
             : null;
         _shell.PauseChanged += paused => _session?.SetPaused(paused);
+        _shell.AudioMonitorChanged += (volume, muted) => _session?.SetAudioMonitor(volume, muted);
         _shell.SceneChanged += graph =>
         {
             if (_session is null)
@@ -175,6 +176,7 @@ public sealed partial class MainWindow : Window
             _session.RequestResize(startupWidth, startupHeight);
 
         _session.SetDisplaySuspended(Volatile.Read(ref _displaySuspended));
+        _session.SetAudioMonitor((float)_shell.AudioVolume, _shell.IsAudioMuted);
         // The palette lists what the engine actually registered: titles, params and categories come from there.
         _shell.LoadCatalog(_session.Effects);
 
@@ -767,6 +769,8 @@ public sealed partial class MainWindow : Window
                 metrics.VideoDurationSeconds);
             _shell.Nodes.UpdateControlLevels(metrics.ControlLevels);
             _shell.Nodes.UpdateControlPortLevels(metrics.ControlPortLevels);
+            _shell.UpdateOutputAudio(metrics.OutputAudioLevel, metrics.OutputAudioDb);
+            _shell.Nodes.UpdateOutputAudioLevel(metrics.OutputAudioLevel, metrics.OutputAudioDb);
             ReconcileMonitor(metrics.MonitorIndex);
         });
     }
