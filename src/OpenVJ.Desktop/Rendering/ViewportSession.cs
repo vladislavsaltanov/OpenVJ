@@ -32,6 +32,8 @@ internal sealed class ViewportSession : IDisposable
     private readonly IMaskSource? _mask;
     private readonly SceneRenderer _scene;
     private readonly SpectrumAnalyzer _analyzer;
+    private readonly AudioStreamRegistry _audioRegistry = new();
+    private readonly IAudioStreamHost? _audioStreams;
     private readonly MidiModulationInput _midiInput = new();
     private readonly ControlRouter _controlRouter = new();
     private readonly IMidiAdapter? _midi;
@@ -83,10 +85,11 @@ internal sealed class ViewportSession : IDisposable
         _scene = new SceneRenderer(_backend, host, registry);
         _scene.SetScene(SceneRenderer.DefaultScene);
 
-        // Audio reactivity (spec §13): one loopback analyzer feeds every band route. A machine without a render
-        // endpoint keeps the analyzer silent, which reads as "no modulation" — the show is unaffected.
+        // Audio reactivity (spec §13): keyed per-stream analyzers live in _audioRegistry and are reconciled
+        // from awake control graphs with zero global loopback bleed into unwired nodes.
         _analyzer = new SpectrumAnalyzer();
-        IModulationInput audioInput = new AudioModulationInput(_analyzer);
+        _audioStreams = _rig.CreateAudioStreamHost(_audioRegistry);
+        IModulationInput audioInput = new AudioModulationInput(_audioRegistry, _analyzer);
 
         // MIDI in (spec §12.5): WinMM carries Note/CC/PC byte-identically to MIDI 2.0 for this model. A machine
         // without a controller, or a driver that refuses to open, leaves the MIDI sources silent.
@@ -103,7 +106,8 @@ internal sealed class ViewportSession : IDisposable
             _rig.CreateMonitorOutput,
             _time,
             assetDecoder: _rig.Assets,
-            captureRig: _capture);
+            captureRig: _capture,
+            audioStreamHost: _audioStreams);
 
         // Measurement harness (spec §17.1.4): OPENVJ_STRESS=1 arms the DoD chain for automated runs,
         // exactly like OPENVJ_METRICS_STDOUT does for the metrics echo. F9 stays the interactive toggle.
@@ -576,6 +580,9 @@ internal sealed class ViewportSession : IDisposable
     /// <summary>[Query] Path of the file the session decodes, or null when the camera feeds the graph.</summary>
     public string? CurrentFile => _filePath;
 
+    /// <summary>[Query] Per-stream audio catalog and host for control nodes, or null on headless platforms.</summary>
+    public IAudioStreamHost? AudioStreams => _audioStreams;
+
     /// <summary>
     /// [Command] Headless render of the open file (spec §10.3): the same graph and the same writer as the record button,
     /// driven at a fixed 1/fps timestep so every file frame is rendered exactly once at its own rate. Nothing is
@@ -752,6 +759,7 @@ internal sealed class ViewportSession : IDisposable
         StopRecordingAfterLoopStopped();
         // _loop.Dispose() already stopped the render thread and drained/disposed monitor + output-window swapchains.
         _midi?.Dispose();
+        _audioStreams?.Dispose();
         _audio.Dispose();
         // Instances only reference shaders the backend owns: drop them before the backend tears its cache down.
         _scene.Dispose();

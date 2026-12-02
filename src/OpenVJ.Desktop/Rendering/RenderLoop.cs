@@ -77,6 +77,8 @@ internal sealed class RenderLoop : IDisposable
     private IMonitorOutput? _outputWindow;
     private readonly Func<nint, int, int, IMonitorOutput>? _createMonitorOutput;
     private readonly AssetSession _assets;
+    private readonly AudioStreamSession _audioStreams;
+    private readonly FileAudioPlaybackSnapshot _filePlayback = new();
     private readonly ConcurrentQueue<OutputCommand> _outputCommands = new();
     private readonly ConcurrentQueue<(Action Cleanup, TaskCompletionSource Done)> _gpuCleanups = new();
     private readonly object _shutdownDrainGate = new();
@@ -163,7 +165,8 @@ internal sealed class RenderLoop : IDisposable
         TimeProvider? timeProvider = null,
         IFramePacer? framePacer = null,
         IAssetDecoder? assetDecoder = null,
-        ICaptureRig? captureRig = null)
+        ICaptureRig? captureRig = null,
+        IAudioStreamHost? audioStreamHost = null)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
         _backend = backend ?? throw new ArgumentNullException(nameof(backend));
@@ -184,6 +187,7 @@ internal sealed class RenderLoop : IDisposable
         _applyMidiCommand = ApplyMidiCommand;
         _setSceneSource = scene is not null ? scene.SetSource : static (_, _) => { };
         _assets = new AssetSession(backend, assetDecoder, captureRig);
+        _audioStreams = new AudioStreamSession(audioStreamHost, ReadFilePlaybackState, _assets.GetVideoPlaybackState);
         _sourceSuffix = BuildSourceSuffix(source);
 
         // Pass shaders compile through the same backend cache generators use; nothing is compiled here.
@@ -686,6 +690,8 @@ internal sealed class RenderLoop : IDisposable
                     // A headless pass replaces the presented frame entirely: no vsync pacing, no Present, fixed timestep.
                     if (_offline is { } pass)
                     {
+                        if (!_wasInOfflinePass)
+                            _audioStreams.ClearStreams();
                         _wasInOfflinePass = true;
                         StepOffline(pass);
                         continue;
@@ -703,6 +709,7 @@ internal sealed class RenderLoop : IDisposable
                     if (_scene is not null)
                     {
                         _assets.Reconcile(_scene.AwakeGraphs, _setSceneSource);
+                        _audioStreams.Reconcile(_scene.AwakeGraphs, _fileSourceId);
                         if (_assets.HasReadyAsset)
                             _hasInput = true;
                     }
@@ -732,6 +739,7 @@ internal sealed class RenderLoop : IDisposable
                         }
 
                         // Non-blocking pull (spec §6.1): a slow renderer drops frames on the decoder side only.
+                        _filePlayback.Write(_fileSourceId, fileSource);
                         fileAcquired = fileSource is not null && fileSource.TryAcquireLatestFrame(out fileFrame);
                         if (fileAcquired && fileFrame.IsValid)
                         {
@@ -796,6 +804,8 @@ internal sealed class RenderLoop : IDisposable
         {
             Volatile.Write(ref _loopExited, true);
             DrainOutputCommandsOnShutdown();
+            _audioStreams.ClearStreams();
+            _filePlayback.Clear();
             _assets.DisposeGpuResources(_setSceneSource);
 
             foreach (GpuTextureRef wrap in _planeWraps)
@@ -965,6 +975,7 @@ internal sealed class RenderLoop : IDisposable
                     _mask?.ResetState();
                     DisposeDetached(closed);
                 }
+                _filePlayback.Clear();
             }
             return;
         }
@@ -972,6 +983,7 @@ internal sealed class RenderLoop : IDisposable
         _fileCloseRequested = false;
         IVideoSource? replaced = _fileSource;
         _fileSource = requested;
+        _filePlayback.Write(_fileSourceId, requested);
         if (!ReferenceEquals(replaced, requested))
             _mask?.ResetState();
         if (replaced is not null && !ReferenceEquals(replaced, requested))
@@ -1708,5 +1720,70 @@ internal sealed class RenderLoop : IDisposable
 
         int index = Math.Max((int)Math.Ceiling(0.95 * _ringCount) - 1, 0);
         return _sortScratch[index];
+    }
+
+    private AudioPlaybackState ReadFilePlaybackState(string streamKey)
+    {
+        if (Volatile.Read(ref _offline) is not null)
+            return new AudioPlaybackState(0, IsPaused: true, HasVideo: false);
+
+        return _filePlayback.Read(streamKey, _paused);
+    }
+
+    private sealed class FileAudioPlaybackSnapshot
+    {
+        private readonly object _gate = new();
+        private string _streamKey = string.Empty;
+        private double _positionSeconds;
+        private bool _isPaused = true;
+        private bool _hasVideo;
+        private float _speed = 1f;
+
+        public void Write(string fileSourceId, IVideoSource? source)
+        {
+            string key = string.Empty;
+            if (!string.IsNullOrEmpty(fileSourceId))
+            {
+                string rawPath = fileSourceId.StartsWith(SceneRenderer.FileSourcePrefix, StringComparison.Ordinal)
+                    ? fileSourceId[SceneRenderer.FileSourcePrefix.Length..]
+                    : fileSourceId;
+                key = AudioStreamKey.ForVideoFile(rawPath);
+            }
+
+            if (source is IMediaPlayback playback)
+            {
+                lock (_gate)
+                {
+                    _streamKey = key;
+                    _positionSeconds = playback.PositionSeconds;
+                    _isPaused = playback.IsPaused;
+                    _hasVideo = true;
+                    _speed = 1f;
+                }
+                return;
+            }
+
+            lock (_gate)
+            {
+                _streamKey = key;
+                _positionSeconds = 0;
+                _isPaused = true;
+                _hasVideo = false;
+                _speed = 1f;
+            }
+        }
+
+        public void Clear() => Write(string.Empty, null);
+
+        public AudioPlaybackState Read(string requestedStreamKey, bool transportPaused)
+        {
+            lock (_gate)
+            {
+                if (!_hasVideo || !string.Equals(_streamKey, requestedStreamKey, StringComparison.Ordinal))
+                    return new AudioPlaybackState(0, IsPaused: true, HasVideo: false);
+
+                return new AudioPlaybackState(_positionSeconds, transportPaused || _isPaused, HasVideo: true, _speed);
+            }
+        }
     }
 }

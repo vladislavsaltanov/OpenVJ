@@ -37,6 +37,18 @@ internal sealed class CompositeModulationInput : IModulationInput
         return _audio.TryGetBands(out bands);
     }
 
+    /// <summary>[Query] Strictly keyed band snapshot forwarded to the audio half without falling back to global bands.</summary>
+    public bool TryGetBands(string streamKey, out ReadOnlySpan<float> bands)
+    {
+        if (_audio is null)
+        {
+            bands = default;
+            return false;
+        }
+
+        return _audio.TryGetBands(streamKey, out bands);
+    }
+
     /// <summary>[Query] Controller values from the MIDI half; false when no controller is open or it never moved that control.</summary>
     public bool TryGetController(int channel, int controller, out float value)
     {

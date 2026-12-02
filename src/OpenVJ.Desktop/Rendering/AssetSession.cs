@@ -40,6 +40,7 @@ internal sealed class AssetSession
     private readonly Dictionary<string, ImageEntry> _images = new(StringComparer.Ordinal);
     private readonly Dictionary<string, VideoEntry> _videos = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, AssetStatus> _statuses = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, VideoPlaybackSnapshot> _audioPlayback = new(StringComparer.Ordinal);
 
     private readonly List<DesiredAsset> _desired = [];
     private readonly HashSet<string> _activeImageKeys = new(StringComparer.Ordinal);
@@ -86,6 +87,17 @@ internal sealed class AssetSession
         }
 
         return _statuses.TryGetValue(sourceKey, out status);
+    }
+
+    /// <summary>[Query] Thread-safe playback snapshot for a live <c>gen.video_loop</c> key (<c>asset.vid:...</c>).</summary>
+    public AudioPlaybackState GetVideoPlaybackState(string sourceKey)
+    {
+        if (string.IsNullOrEmpty(sourceKey) || _disposed || _offlineActive)
+            return new AudioPlaybackState(0, IsPaused: true, HasVideo: false);
+
+        return _audioPlayback.TryGetValue(sourceKey, out VideoPlaybackSnapshot? snapshot)
+            ? snapshot.Read()
+            : new AudioPlaybackState(0, IsPaused: true, HasVideo: false);
     }
 
     /// <summary>
@@ -195,6 +207,8 @@ internal sealed class AssetSession
             if (entry.Source is not { } source || !entry.Target.IsValid)
                 continue;
 
+            UpdatePlaybackSnapshot(key, source, entry.LastSpeed);
+
             if (!source.TryAcquireLatestFrame(out VideoFrame frame))
                 continue;
 
@@ -289,6 +303,7 @@ internal sealed class AssetSession
         _desired.Clear();
         _activeImageKeys.Clear();
         _activeVideoKeys.Clear();
+        _audioPlayback.Clear();
         _hasReadyAsset = false;
     }
 
@@ -506,6 +521,7 @@ internal sealed class AssetSession
         if (entry.Source is not null)
         {
             ApplyVideoControls(entry, asset.Speed, asset.Loop, force: false);
+            UpdatePlaybackSnapshot(asset.SourceKey, entry.Source, entry.LastSpeed);
             if (entry.HasUploadedFrame && entry.Target.IsValid)
                 bindSource(asset.SourceKey, entry.Target);
         }
@@ -600,6 +616,7 @@ internal sealed class AssetSession
             entry.HasHeldFrame = false;
         }
 
+        ClearPlaybackSnapshot(key);
         bindSource(key, default);
 
         // Spec §4 & Track 3 safeguard: unwrap cached plane refs and drain GPU commands BEFORE releasing D3D11On12 bridge.
@@ -768,5 +785,48 @@ internal sealed class AssetSession
         public bool HasUploadedFrame { get; set; }
         public bool LastLoop { get; set; } = true;
         public float LastSpeed { get; set; } = 1f;
+    }
+
+    private void UpdatePlaybackSnapshot(string key, IVideoSource source, float speed)
+    {
+        if (source is not IMediaPlayback playback)
+            return;
+
+        VideoPlaybackSnapshot holder = _audioPlayback.GetOrAdd(key, static _ => new VideoPlaybackSnapshot());
+        holder.Write(playback.PositionSeconds, playback.IsPaused, hasVideo: true, speed);
+    }
+
+    private void ClearPlaybackSnapshot(string key)
+    {
+        if (_audioPlayback.TryRemove(key, out VideoPlaybackSnapshot? holder))
+            holder.Clear();
+    }
+
+    private sealed class VideoPlaybackSnapshot
+    {
+        private readonly object _gate = new();
+        private double _positionSeconds;
+        private bool _isPaused = true;
+        private bool _hasVideo;
+        private float _speed = 1f;
+
+        public void Write(double positionSeconds, bool isPaused, bool hasVideo, float speed)
+        {
+            lock (_gate)
+            {
+                _positionSeconds = positionSeconds;
+                _isPaused = isPaused;
+                _hasVideo = hasVideo;
+                _speed = speed;
+            }
+        }
+
+        public void Clear() => Write(0, isPaused: true, hasVideo: false, speed: 1f);
+
+        public AudioPlaybackState Read()
+        {
+            lock (_gate)
+                return new AudioPlaybackState(_positionSeconds, _isPaused, _hasVideo, _speed);
+        }
     }
 }
