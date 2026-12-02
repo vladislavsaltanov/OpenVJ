@@ -109,4 +109,92 @@ public sealed class NodeQuickSearchViewModelTests
 
         Assert.Contains(vm.Results, entry => entry.Id == "gen.solid" && entry.Title == "Solid Color");
     }
+
+    [Fact]
+    public void BuildEntriesForInput_Video_IncludesConsumersAndExcludesSourcesGeneratorsAndControl()
+    {
+        IReadOnlyList<NodePaletteEntry> entries = NodeQuickSearchViewModel.BuildEntriesForInput(Catalog, PortKind.Video);
+
+        Assert.Contains(entries, e => e.Id == "core.merge");
+        Assert.Contains(entries, e => e.Id == "core.output");
+        Assert.Contains(entries, e => e.Id == "fx.blur");
+        Assert.Contains(entries, e => e.Id == "fx.rgb_shift");
+
+        Assert.DoesNotContain(entries, e => e.Kind is NodePaletteKind.Source or NodePaletteKind.PickVideo);
+        Assert.DoesNotContain(entries, e => e.Kind == NodePaletteKind.Control);
+        Assert.DoesNotContain(entries, e => e.EffectCategory == EffectCategory.Generator);
+    }
+
+    [Fact]
+    public void BuildEntriesForInput_Spectrum_IncludesOnlyOutputAndAudioReact()
+    {
+        IReadOnlyList<NodePaletteEntry> entries = NodeQuickSearchViewModel.BuildEntriesForInput(Catalog, PortKind.Spectrum);
+
+        Assert.Equal(2, entries.Count);
+        Assert.Contains(entries, e => e.Id == "core.output");
+        Assert.Contains(entries, e => e.Id == ControlNodeCatalog.AudioReactId);
+    }
+
+    [Theory]
+    [InlineData(PortKind.Scalar)]
+    [InlineData(PortKind.Trigger)]
+    public void BuildEntriesForInput_ScalarAndTrigger_PrioritizesControlNodesAndIncludesGenerators(PortKind kind)
+    {
+        IReadOnlyList<NodePaletteEntry> entries = NodeQuickSearchViewModel.BuildEntriesForInput(Catalog, kind);
+
+        // Compatible control processors appear before Merge and Effects.
+        int firstMergeOrEffect = -1;
+        int lastNonLegacyControl = -1;
+        for (int i = 0; i < entries.Count; i++)
+        {
+            NodePaletteEntry e = entries[i];
+            if (e.Kind == NodePaletteKind.Control && e.ControlGroup != ControlMenuGroup.MathLegacy)
+                lastNonLegacyControl = i;
+            else if (firstMergeOrEffect < 0 && e.Kind is NodePaletteKind.Merge or NodePaletteKind.Effect)
+                firstMergeOrEffect = i;
+        }
+
+        Assert.True(lastNonLegacyControl >= 0);
+        Assert.True(firstMergeOrEffect > lastNonLegacyControl);
+
+        // Compatible control nodes present; pure sources/spectrum-only/video-sources/output excluded.
+        Assert.Contains(entries, e => e.Id == ControlNodeCatalog.CombineId);
+        Assert.Contains(entries, e => e.Id == ControlNodeCatalog.SmoothId);
+        Assert.Contains(entries, e => e.Id == ControlNodeCatalog.MathId);
+        Assert.Contains(entries, e => e.Id == ControlNodeCatalog.GateId);
+        Assert.Contains(entries, e => e.Id == ControlNodeCatalog.RandomId);
+        Assert.Contains(entries, e => e.Id == "core.merge");
+        Assert.Contains(entries, e => e.Id == "fx.blur");
+        Assert.Contains(entries, e => e.Id == "gen.checker");
+        Assert.Contains(entries, e => e.Id == "gen.plasma");
+
+        Assert.DoesNotContain(entries, e => e.Kind is NodePaletteKind.Source or NodePaletteKind.PickVideo);
+        Assert.DoesNotContain(entries, e => e.Kind == NodePaletteKind.Output);
+        Assert.DoesNotContain(entries, e => e.Id == ControlNodeCatalog.AudioInId);
+        Assert.DoesNotContain(entries, e => e.Id == ControlNodeCatalog.AudioReactId);
+        Assert.DoesNotContain(entries, e => e.Id == ControlNodeCatalog.MidiInId);
+        Assert.DoesNotContain(entries, e => e.Id == ControlNodeCatalog.ValueId);
+        Assert.DoesNotContain(entries, e => e.Id == ControlNodeCatalog.BeatId);
+    }
+
+    [Fact]
+    public void Open_WithoutFilter_ResetsPreviousPortKindFilter()
+    {
+        NodeQuickSearchViewModel vm = new();
+        vm.Open(Catalog, 10, 20, PortKind.Spectrum);
+        Assert.Equal(PortKind.Spectrum, vm.FilterInputKind);
+        Assert.Equal(2, vm.Results.Count);
+
+        vm.Close();
+        Assert.Null(vm.FilterInputKind);
+
+        vm.Open(Catalog, 10, 20, PortKind.Video);
+        Assert.Equal(PortKind.Video, vm.FilterInputKind);
+
+        // Re-opening without filter (Tab / + Узел) resets filter and restores full catalog.
+        vm.Open(Catalog, 30, 40);
+        Assert.Null(vm.FilterInputKind);
+        Assert.Contains(vm.Results, e => e.Id == "src.camera.1");
+        Assert.Contains(vm.Results, e => e.Id == "gen.solid");
+    }
 }

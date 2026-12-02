@@ -15,6 +15,7 @@ namespace OpenVJ.Desktop.Ui;
 public sealed partial class NodeCanvas : UserControl
 {
     private const double PanThresholdPx = 3.0;
+    private const double CableDropMenuThresholdPx = 8.0;
 
     /// <summary>Data payload of a palette drag: the effect id travels as text so no type is shared across controls.</summary>
     public const string EffectDragFormat = "openvj.effect-id";
@@ -249,6 +250,9 @@ public sealed partial class NodeCanvas : UserControl
         _lastPointerScreen = screen;
         _hasPointerScreen = true;
         (double x, double y) = model.ScreenToScene(screen.X, screen.Y);
+        if (_quickSearch.IsOpen)
+            return;
+
         if (model.PendingEdge is not null)
         {
             if (!e.GetCurrentPoint(Viewport).Properties.IsLeftButtonPressed)
@@ -306,6 +310,15 @@ public sealed partial class NodeCanvas : UserControl
 
             if (consumer is null)
             {
+                if (IsRealCableDrag(model, model.PendingEdge, releaseScreen))
+                {
+                    PortKind signalKind = model.PendingEdge.SignalKind;
+                    model.DragCable(rx, ry, null, null);
+                    OpenQuickSearch(rx, ry, releaseScreen, signalKind);
+                    e.Handled = true;
+                    return;
+                }
+
                 model.CancelCable();
                 return;
             }
@@ -327,16 +340,37 @@ public sealed partial class NodeCanvas : UserControl
                 explicitPort = snappedPort;
         }
 
-        int port = consumer is null
-            ? -1
-            : (explicitPort >= 0 ? explicitPort : model.NextFreePort(consumer));
-        if (consumer is null || port < 0)
+        if (consumer is null)
+        {
+            if (IsRealCableDrag(model, model.PendingEdge, releaseScreen))
+            {
+                model.DragCable(rx, ry, null, null);
+                OpenQuickSearch(rx, ry, releaseScreen, PortKind.Video);
+                e.Handled = true;
+                return;
+            }
+
+            model.CancelCable();
+            return;
+        }
+
+        int port = explicitPort >= 0 ? explicitPort : model.NextFreePort(consumer);
+        if (port < 0)
         {
             model.CancelCable();
             return;
         }
 
         model.CompleteCable(consumer, port);
+    }
+
+    private static bool IsRealCableDrag(NodeCanvasViewModel model, EdgeViewModel pending, Point releaseScreen)
+    {
+        double startScreenX = (pending.X1 * model.Zoom) + model.PanX;
+        double startScreenY = (pending.Y1 * model.Zoom) + model.PanY;
+        double dx = releaseScreen.X - startScreenX;
+        double dy = releaseScreen.Y - startScreenY;
+        return (dx * dx) + (dy * dy) >= CableDropMenuThresholdPx * CableDropMenuThresholdPx;
     }
 
     private static void OpenControlTargetPicker(
@@ -355,6 +389,8 @@ public sealed partial class NodeCanvas : UserControl
             flyout.Items.Add(item);
         }
 
+        // Guarantee no preview wire remains stuck if the user dismisses the flyout via Esc or outside click.
+        flyout.Closed += (_, _) => model.CancelCable();
         flyout.ShowAt(anchor, showAtPointer: true);
     }
 
@@ -526,15 +562,19 @@ public sealed partial class NodeCanvas : UserControl
         return item;
     }
 
-    private void OpenQuickSearch(double sceneX, double sceneY, Point? screenHint)
+    private void OpenQuickSearch(double sceneX, double sceneY, Point? screenHint, PortKind? filterInputKind = null)
     {
         if (Model is not { } model || _quickSearchOverlay is null || _quickSearchCard is null || _quickSearchBox is null)
             return;
 
-        _quickSearch.Open(model.Catalog, sceneX, sceneY);
+        if (filterInputKind is null && model.PendingEdge is not null)
+            model.CancelCable();
 
-        double maxX = Math.Max(8, Viewport.Bounds.Width - 308);
-        double maxY = Math.Max(8, Viewport.Bounds.Height - 320);
+        _quickSearch.Open(model.Catalog, sceneX, sceneY, filterInputKind);
+        _quickSearchBox.PlaceholderText = _quickSearch.SearchPlaceholder;
+
+        double maxX = Math.Max(8, Viewport.Bounds.Width - 312);
+        double maxY = Math.Max(8, Viewport.Bounds.Height - 324);
         Point pos = screenHint ?? new Point(Viewport.Bounds.Width * 0.5 - 150, Viewport.Bounds.Height * 0.25);
         double x = Math.Clamp(pos.X, 8, maxX);
         double y = Math.Clamp(pos.Y, 8, maxY);
@@ -549,11 +589,13 @@ public sealed partial class NodeCanvas : UserControl
             Avalonia.Threading.DispatcherPriority.Input);
     }
 
-    private void CloseQuickSearch()
+    private void CloseQuickSearch(bool cancelPendingCable = true)
     {
         _quickSearch.Close();
         if (_quickSearchOverlay is not null)
             _quickSearchOverlay.IsVisible = false;
+        if (cancelPendingCable)
+            Model?.CancelCable();
         Viewport.Focus();
     }
 
@@ -577,8 +619,31 @@ public sealed partial class NodeCanvas : UserControl
 
         double x = _quickSearch.TargetSceneX;
         double y = _quickSearch.TargetSceneY;
-        CloseQuickSearch();
-        ExecutePaletteEntry(entry, x, y);
+        bool forCableDrop = _quickSearch.FilterInputKind is not null;
+        CloseQuickSearch(cancelPendingCable: !forCableDrop);
+
+        if (forCableDrop)
+            ExecuteCableDropEntry(entry, x, y);
+        else
+            ExecutePaletteEntry(entry, x, y);
+    }
+
+    private void ExecuteCableDropEntry(NodePaletteEntry entry, double sceneX, double sceneY)
+    {
+        if (Model is not { } model)
+            return;
+
+        if (!model.TryCreateAndConnectFromPendingCable(
+                entry, sceneX, sceneY,
+                out NodeViewModel? createdNode,
+                out EdgeViewModel? pending,
+                out IReadOnlyList<ControlTargetCandidate> candidates)
+            && createdNode is not null
+            && pending is not null
+            && candidates.Count > 0)
+        {
+            OpenControlTargetPicker(model, pending, createdNode, Viewport, candidates);
+        }
     }
 
     private async void ExecutePaletteEntry(NodePaletteEntry entry, double sceneX, double sceneY)

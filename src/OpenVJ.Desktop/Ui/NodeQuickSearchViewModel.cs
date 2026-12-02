@@ -46,6 +46,7 @@ public sealed class NodeQuickSearchViewModel : ObservableObject
     private string _query = string.Empty;
     private int _selectedIndex = -1;
     private bool _isOpen;
+    private PortKind? _filterInputKind;
 
     public ObservableCollection<NodePaletteEntry> Results => _results;
 
@@ -54,6 +55,25 @@ public sealed class NodeQuickSearchViewModel : ObservableObject
         get => _isOpen;
         private set => SetProperty(ref _isOpen, value);
     }
+
+    /// <summary>When set, the picker is restricted to nodes that accept this outgoing cable domain as an input.</summary>
+    public PortKind? FilterInputKind
+    {
+        get => _filterInputKind;
+        private set
+        {
+            if (SetProperty(ref _filterInputKind, value))
+                OnPropertyChanged(nameof(SearchPlaceholder));
+        }
+    }
+
+    public string SearchPlaceholder => _filterInputKind switch
+    {
+        PortKind.Video => "Подключить к видео-входу (blur, merge, output)...",
+        PortKind.Spectrum => "Подключить спектр (аудио реакция, output)...",
+        PortKind.Scalar or PortKind.Trigger => "Подключить сигнал (smooth, math, эффект)...",
+        _ => "Поиск узла (blur, комбайн, lfo)...",
+    };
 
     public string Query
     {
@@ -190,21 +210,133 @@ public sealed class NodeQuickSearchViewModel : ObservableObject
         _ => category.ToString(),
     };
 
-    /// <summary>[Command] Populates entries, records insertion coordinates, and opens the picker.</summary>
-    public void Open(IReadOnlyList<IEffect> effects, double sceneX, double sceneY)
+    /// <summary>[Query] Filters the node catalog to entries that can legally consume an incoming cable of <paramref name="inputKind"/>.</summary>
+    public static IReadOnlyList<NodePaletteEntry> BuildEntriesForInput(IReadOnlyList<IEffect> effects, PortKind inputKind)
+    {
+        IReadOnlyList<NodePaletteEntry> all = BuildEntries(effects);
+        Dictionary<string, IEffect> effectsById = new(effects.Count, StringComparer.Ordinal);
+        for (int i = 0; i < effects.Count; i++)
+            effectsById[effects[i].Id] = effects[i];
+
+        List<NodePaletteEntry> filtered = new();
+        for (int i = 0; i < all.Count; i++)
+        {
+            NodePaletteEntry entry = all[i];
+            if (AcceptsInput(entry, effectsById, inputKind))
+                filtered.Add(entry);
+        }
+
+        // For Scalar/Trigger cables, place compatible control processors ahead of Merge and Effects
+        // so signal nodes (Smooth, Math, Gate) are immediately visible above 40+ visual effects.
+        if (inputKind is PortKind.Scalar or PortKind.Trigger)
+        {
+            List<(NodePaletteEntry Entry, int Bucket, int Order)> ordered = new(filtered.Count);
+            for (int i = 0; i < filtered.Count; i++)
+                ordered.Add((filtered[i], InputSortBucket(filtered[i]), i));
+            ordered.Sort(static (a, b) =>
+            {
+                int cmp = a.Bucket.CompareTo(b.Bucket);
+                return cmp != 0 ? cmp : a.Order.CompareTo(b.Order);
+            });
+            for (int i = 0; i < ordered.Count; i++)
+                filtered[i] = ordered[i].Entry;
+        }
+
+        return filtered;
+    }
+
+    /// <summary>[Command] Populates entries (optionally filtered for a dragged cable input), records insertion coordinates, and opens the picker.</summary>
+    public void Open(IReadOnlyList<IEffect> effects, double sceneX, double sceneY, PortKind? filterInputKind = null)
     {
         TargetSceneX = sceneX;
         TargetSceneY = sceneY;
+        FilterInputKind = filterInputKind;
         _all.Clear();
-        _all.AddRange(BuildEntries(effects));
+        _all.AddRange(filterInputKind is { } kind
+            ? BuildEntriesForInput(effects, kind)
+            : BuildEntries(effects));
         _query = string.Empty;
         OnPropertyChanged(nameof(Query));
         Refresh();
         IsOpen = true;
     }
 
-    /// <summary>[Command] Closes the picker without adding a node.</summary>
-    public void Close() => IsOpen = false;
+    private static int InputSortBucket(NodePaletteEntry entry) => entry.Kind switch
+    {
+        NodePaletteKind.Control when entry.ControlGroup != ControlMenuGroup.MathLegacy => 0,
+        NodePaletteKind.Merge => 1,
+        NodePaletteKind.Effect => 2,
+        NodePaletteKind.Control => 3,
+        _ => 4,
+    };
+
+    private static bool AcceptsInput(
+        NodePaletteEntry entry,
+        Dictionary<string, IEffect> effectsById,
+        PortKind inputKind)
+    {
+        if (inputKind == PortKind.Video)
+        {
+            return entry.Kind switch
+            {
+                NodePaletteKind.Merge or NodePaletteKind.Output => true,
+                NodePaletteKind.Effect => entry.EffectCategory != EffectCategory.Generator,
+                _ => false,
+            };
+        }
+
+        if (inputKind == PortKind.Spectrum)
+        {
+            if (entry.Kind == NodePaletteKind.Output)
+                return true;
+            if (entry.Kind != NodePaletteKind.Control)
+                return false;
+
+            return ControlNodeCatalog.TryGet(entry.Id, out ControlNodeDescriptor? desc)
+                && HasCompatibleControlInput(desc, PortKind.Spectrum);
+        }
+
+        // Scalar and Trigger can feed control signal inputs or modulate non-auto-driven node parameters.
+        return entry.Kind switch
+        {
+            NodePaletteKind.Control => ControlNodeCatalog.TryGet(entry.Id, out ControlNodeDescriptor? desc)
+                && HasCompatibleControlInput(desc, inputKind),
+            NodePaletteKind.Merge => true,
+            NodePaletteKind.Effect => effectsById.TryGetValue(entry.Id, out IEffect? effect)
+                && HasModulatableParams(effect.Params),
+            _ => false,
+        };
+    }
+
+    private static bool HasCompatibleControlInput(ControlNodeDescriptor descriptor, PortKind inputKind)
+    {
+        for (int i = 0; i < descriptor.Inputs.Count; i++)
+        {
+            if (ControlNodeCatalog.ArePortsCompatible(inputKind, descriptor.Inputs[i].Kind))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool HasModulatableParams(IReadOnlyList<EffectParam> parameters)
+    {
+        for (int i = 0; i < parameters.Count; i++)
+        {
+            EffectParam p = parameters[i];
+            if (!p.AutoDriven && ParamValue.SlotCountOf(p.Type) > 0)
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>[Command] Closes the picker without adding a node and resets any cable-input filter.</summary>
+    public void Close()
+    {
+        IsOpen = false;
+        FilterInputKind = null;
+    }
 
     /// <summary>[Command] Moves keyboard highlight across visible search results.</summary>
     public void MoveSelection(int delta)

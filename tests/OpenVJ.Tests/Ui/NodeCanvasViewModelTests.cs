@@ -1052,4 +1052,134 @@ public sealed class NodeCanvasViewModelTests
         canvas.SetHoveredNode(null);
         Assert.Equal(ditherFinal.InstanceId, canvas.ActiveNodeId);
     }
+
+    [Fact]
+    public void TryCreateAndConnectFromPendingCable_Video_CreatesNodeAtPortAndPreservesControlEdges()
+    {
+        NodeCanvasViewModel canvas = new(_ => { });
+        canvas.SetCatalog(Catalog);
+        canvas.Load(SceneRenderer.DefaultScene);
+
+        // Add an existing control edge to verify it survives node creation + video wiring.
+        canvas.AddControlNode(ControlNodeCatalog.SineId, 40, 80);
+        NodeViewModel sine = canvas.Nodes.Single(n => n.EffectId == ControlNodeCatalog.SineId);
+        NodeViewModel dither = Node(canvas, "n_dither");
+        canvas.BeginControlCable(sine, "value", PortKind.Scalar);
+        Assert.False(canvas.TryCompleteControlCable(dither, null, out EdgeViewModel? pCtrl, out IReadOnlyList<ControlTargetCandidate> cCtrl));
+        Assert.True(canvas.CompleteControlCableToTarget(pCtrl!, dither, cCtrl[0]));
+        int controlCountBefore = canvas.Graph.ControlEdges.Count;
+
+        NodeViewModel cam = Node(canvas, "n_cam1");
+        canvas.BeginCable(cam);
+
+        NodePaletteEntry blurEntry = NodeQuickSearchViewModel.BuildEntriesForInput(Catalog, PortKind.Video)
+            .Single(e => e.Id == "fx.blur");
+
+        bool wired = canvas.TryCreateAndConnectFromPendingCable(
+            blurEntry, 420, 260,
+            out NodeViewModel? created, out _, out IReadOnlyList<ControlTargetCandidate> candidates);
+
+        Assert.True(wired);
+        Assert.NotNull(created);
+        Assert.Empty(candidates);
+        Assert.Null(canvas.PendingEdge);
+        Assert.Equal(420 - NodeCanvasViewModel.NodeWidth / 2d, created!.X, 1);
+        Assert.Equal(260, created.Y, 1);
+        Assert.Contains(canvas.Graph.Edges,
+            e => e.FromInstanceId == cam.InstanceId && e.ToInstanceId == created.InstanceId && e.ToPort == 0);
+        Assert.Equal(controlCountBefore, canvas.Graph.ControlEdges.Count);
+    }
+
+    [Fact]
+    public void TryCreateAndConnectFromPendingCable_Spectrum_WiresDirectlyToAudioReactOrOutput()
+    {
+        NodeCanvasViewModel canvas = new(_ => { });
+        canvas.SetCatalog(Catalog);
+        canvas.Load(SceneRenderer.DefaultScene);
+
+        NodeViewModel cam = Node(canvas, "n_cam1");
+        canvas.BeginControlCable(cam, "spectrum", PortKind.Spectrum);
+
+        NodePaletteEntry reactEntry = NodeQuickSearchViewModel.BuildEntriesForInput(Catalog, PortKind.Spectrum)
+            .Single(e => e.Id == ControlNodeCatalog.AudioReactId);
+
+        bool wired = canvas.TryCreateAndConnectFromPendingCable(
+            reactEntry, 380, 180,
+            out NodeViewModel? created, out _, out IReadOnlyList<ControlTargetCandidate> candidates);
+
+        Assert.True(wired);
+        Assert.NotNull(created);
+        Assert.Empty(candidates);
+        Assert.Null(canvas.PendingEdge);
+        Assert.Equal(380, created!.X, 1);
+        Assert.Equal(180 - NodeCanvasViewModel.NodeHeight / 2d, created.Y, 1);
+        Assert.Contains(canvas.Graph.ControlEdges,
+            e => e.FromInstanceId == cam.InstanceId
+                 && e.FromPortId == "spectrum"
+                 && e.ToInstanceId == created.InstanceId
+                 && e.ToTargetId == "spectrum");
+    }
+
+    [Fact]
+    public void TryCreateAndConnectFromPendingCable_ScalarAndTrigger_WiresControlPortOrReturnsEffectCandidates()
+    {
+        NodeCanvasViewModel canvas = new(_ => { });
+        canvas.SetCatalog(Catalog);
+        canvas.Load(SceneRenderer.DefaultScene);
+
+        canvas.AddControlNode(ControlNodeCatalog.BeatId, 40, 80);
+        NodeViewModel beat = canvas.Nodes.Single(n => n.EffectId == ControlNodeCatalog.BeatId);
+
+        // Trigger -> ctrl.sine prefers exact Trigger port ("reset") over Scalar ("rateMod").
+        canvas.BeginControlCable(beat, "beat", PortKind.Trigger);
+        NodePaletteEntry sineEntry = NodeQuickSearchViewModel.BuildEntriesForInput(Catalog, PortKind.Trigger)
+            .Single(e => e.Id == ControlNodeCatalog.SineId);
+
+        bool wiredSine = canvas.TryCreateAndConnectFromPendingCable(
+            sineEntry, 240, 100,
+            out NodeViewModel? createdSine, out _, out _);
+
+        Assert.True(wiredSine);
+        Assert.NotNull(createdSine);
+        Assert.Contains(canvas.Graph.ControlEdges,
+            e => e.FromInstanceId == beat.InstanceId && e.ToInstanceId == createdSine!.InstanceId && e.ToTargetId == "reset");
+
+        // Scalar -> single-param generator (gen.plasma: speed) wires automatically in one step.
+        NodeViewModel sineLatest = Node(canvas, createdSine!.InstanceId);
+        canvas.BeginControlCable(sineLatest, "value", PortKind.Scalar);
+        NodePaletteEntry plasmaEntry = NodeQuickSearchViewModel.BuildEntriesForInput(Catalog, PortKind.Scalar)
+            .Single(e => e.Id == "gen.plasma");
+
+        bool wiredPlasma = canvas.TryCreateAndConnectFromPendingCable(
+            plasmaEntry, 440, 120,
+            out NodeViewModel? createdPlasma, out _, out IReadOnlyList<ControlTargetCandidate> plasmaCandidates);
+
+        Assert.True(wiredPlasma);
+        Assert.NotNull(createdPlasma);
+        Assert.Empty(plasmaCandidates);
+        Assert.Contains(canvas.Graph.ControlEdges,
+            e => e.FromInstanceId == sineLatest.InstanceId && e.ToInstanceId == createdPlasma!.InstanceId && e.ToTargetId == "speed");
+
+        // Scalar -> multi-param effect (fx.blur) creates node and returns candidates for picker, preserving PendingEdge until picked/cancelled.
+        NodeViewModel sineForBlur = Node(canvas, createdSine.InstanceId);
+        canvas.BeginControlCable(sineForBlur, "value", PortKind.Scalar);
+        NodePaletteEntry blurEntry = NodeQuickSearchViewModel.BuildEntriesForInput(Catalog, PortKind.Scalar)
+            .Single(e => e.Id == "fx.blur");
+
+        bool wiredBlur = canvas.TryCreateAndConnectFromPendingCable(
+            blurEntry, 440, 260,
+            out NodeViewModel? createdBlur, out EdgeViewModel? pendingForPicker, out IReadOnlyList<ControlTargetCandidate> blurCandidates);
+
+        Assert.False(wiredBlur);
+        Assert.NotNull(createdBlur);
+        Assert.NotNull(pendingForPicker);
+        Assert.NotNull(canvas.PendingEdge);
+        Assert.True(blurCandidates.Count > 1);
+        Assert.True(canvas.CompleteControlCableToTarget(pendingForPicker!, createdBlur!, blurCandidates[0]));
+        Assert.Null(canvas.PendingEdge);
+        Assert.Contains(canvas.Graph.ControlEdges,
+            e => e.FromInstanceId == sineForBlur.InstanceId
+                 && e.ToInstanceId == createdBlur!.InstanceId
+                 && e.ToTargetId == blurCandidates[0].TargetId);
+    }
 }

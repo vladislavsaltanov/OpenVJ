@@ -492,15 +492,14 @@ public sealed class NodeCanvasViewModel : ObservableObject
 
     /// <summary>[Command] Creates a new 4-input merge compositor node.</summary>
     public SceneGraph AddMergeNode(double x = double.NaN, double y = double.NaN)
+        => AddStandaloneNode(NodeKind.Merge, "core.merge", DefaultMergeParams(), x, y);
+
+    private static Dictionary<string, ParamValue> DefaultMergeParams() => new(StringComparer.Ordinal)
     {
-        Dictionary<string, ParamValue> defaults = new(StringComparer.Ordinal)
-        {
-            ["blendMode"] = 0f,
-            ["opacity"] = 1f,
-            ["swapInputs"] = 0f,
-        };
-        return AddStandaloneNode(NodeKind.Merge, "core.merge", defaults, x, y);
-    }
+        ["blendMode"] = 0f,
+        ["opacity"] = 1f,
+        ["swapInputs"] = 0f,
+    };
 
     /// <summary>[Command] Creates a new output sink node.</summary>
     public SceneGraph AddOutputNode(double x = double.NaN, double y = double.NaN)
@@ -1603,12 +1602,266 @@ public sealed class NodeCanvasViewModel : ObservableObject
         ArgumentNullException.ThrowIfNull(to);
         ArgumentNullException.ThrowIfNull(choice);
 
+        PendingEdge = null;
+        PendingEdgeInvalid = false;
+
         ControlEdge edge = choice.IsSignalPort
             ? ControlEdge.ForPort(pending.FromId, pending.FromPortId, to.InstanceId, choice.TargetId)
             : ControlEdge.ForParam(pending.FromId, pending.FromPortId, to.InstanceId, choice.TargetId,
                 choice.Component);
 
         return CommitControlEdge(edge);
+    }
+
+    /// <summary>
+    /// [Command] Creates a new node from <paramref name="entry"/> at the drop coordinates and wires the active
+    /// <see cref="PendingEdge"/> into its compatible input. Returns true when fully wired; returns false with
+    /// populated <paramref name="candidates"/> when an Effect/Merge node has multiple modulatable parameters
+    /// requiring the caller to open the parameter picker.
+    /// </summary>
+    public bool TryCreateAndConnectFromPendingCable(
+        NodePaletteEntry entry,
+        double sceneX,
+        double sceneY,
+        out NodeViewModel? createdNode,
+        out EdgeViewModel? capturedPending,
+        out IReadOnlyList<ControlTargetCandidate> candidates)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+
+        createdNode = null;
+        candidates = Array.Empty<ControlTargetCandidate>();
+        EdgeViewModel? pending = PendingEdge;
+        capturedPending = pending;
+        if (pending is null)
+            return false;
+
+        if (!TryResolveEntrySpec(entry, out NodeKind kind, out string effectId,
+                out IReadOnlyDictionary<string, ParamValue> parameters, out IEffect? catalogEffect))
+        {
+            CancelCable();
+            return false;
+        }
+
+        SceneGraph baseGraph = PinMissingPositions(_graph);
+        string newId = NextInstanceId();
+        CanvasPosition pos = ComputeDropPosition(kind, pending.IsControl, sceneX, sceneY);
+        SceneNode added = new(newId, kind, effectId, Enabled: true, parameters, pos);
+
+        if (!pending.IsControl)
+        {
+            if (kind is not (NodeKind.Effect or NodeKind.Merge or NodeKind.Output)
+                || (catalogEffect is not null && catalogEffect.Category == EffectCategory.Generator))
+            {
+                CancelCable();
+                return false;
+            }
+
+            SceneGraph updated;
+            try
+            {
+                SceneGraph withNode = SceneEdit.AppendNode(baseGraph, added);
+                updated = SceneEdit.Connect(withNode, pending.FromId, newId, 0);
+            }
+            catch (SceneValidationException)
+            {
+                CancelCable();
+                return false;
+            }
+
+            PendingEdge = null;
+            PendingEdgeInvalid = false;
+            Load(updated);
+            SceneChanged?.Invoke(updated);
+            createdNode = FindNodeView(newId);
+            return true;
+        }
+
+        // Control cable drop onto Output (Spectrum only) or a Control node: wire directly to the best matching input port.
+        if (kind == NodeKind.Output || kind.IsControl())
+        {
+            string? targetPortId = ResolveCompatibleControlPortId(kind, effectId, pending.SignalKind);
+            if (targetPortId is null)
+            {
+                CancelCable();
+                return false;
+            }
+
+            ControlEdge controlEdge = ControlEdge.ForPort(pending.FromId, pending.FromPortId, newId, targetPortId);
+            SceneGraph updated;
+            try
+            {
+                SceneGraph withNode = SceneEdit.AppendNode(baseGraph, added);
+                updated = SceneEdit.ConnectControl(withNode, controlEdge);
+            }
+            catch (SceneValidationException)
+            {
+                CancelCable();
+                return false;
+            }
+
+            PendingEdge = null;
+            PendingEdgeInvalid = false;
+            Load(updated);
+            SceneChanged?.Invoke(updated);
+            createdNode = FindNodeView(newId);
+            return true;
+        }
+
+        // Control cable drop onto Effect or Merge: Spectrum cannot modulate parameters.
+        if (pending.SignalKind == PortKind.Spectrum || kind is not (NodeKind.Effect or NodeKind.Merge))
+        {
+            CancelCable();
+            return false;
+        }
+
+        SceneGraph appended;
+        try
+        {
+            appended = SceneEdit.AppendNode(baseGraph, added);
+        }
+        catch (SceneValidationException)
+        {
+            CancelCable();
+            return false;
+        }
+
+        // Probe candidates on the appended graph before deciding whether to auto-wire a single param or prompt.
+        Load(appended);
+        createdNode = FindNodeView(newId);
+        if (createdNode is null)
+        {
+            CancelCable();
+            return false;
+        }
+
+        candidates = BuildControlTargetCandidates(createdNode, pending.SignalKind);
+        if (candidates.Count == 0)
+        {
+            // Roll back the unmodulatable node so no orphan card is left behind.
+            Load(baseGraph);
+            createdNode = null;
+            CancelCable();
+            return false;
+        }
+
+        if (candidates.Count == 1)
+        {
+            ControlTargetCandidate only = candidates[0];
+            ControlEdge singleEdge = ControlEdge.ForParam(
+                pending.FromId, pending.FromPortId, newId, only.TargetId, only.Component);
+            try
+            {
+                SceneGraph wired = SceneEdit.ConnectControl(appended, singleEdge);
+                PendingEdge = null;
+                PendingEdgeInvalid = false;
+                Load(wired);
+                SceneChanged?.Invoke(wired);
+                createdNode = FindNodeView(newId);
+                candidates = Array.Empty<ControlTargetCandidate>();
+                return true;
+            }
+            catch (SceneValidationException)
+            {
+                Load(baseGraph);
+                createdNode = null;
+                candidates = Array.Empty<ControlTargetCandidate>();
+                CancelCable();
+                return false;
+            }
+        }
+
+        // Multiple modulatable parameters: commit the node, keep PendingEdge aimed at its left pin until
+        // the caller's parameter picker commits or cancels.
+        PendingEdge = new EdgeViewModel(
+            pending.X1, pending.Y1, createdNode.X, createdNode.Y + createdNode.Height / 2d,
+            fromId: pending.FromId, isControl: true, fromPortId: pending.FromPortId, signalKind: pending.SignalKind);
+        PendingEdgeInvalid = false;
+        SceneChanged?.Invoke(appended);
+        return false;
+    }
+
+    private bool TryResolveEntrySpec(
+        NodePaletteEntry entry,
+        out NodeKind kind,
+        out string effectId,
+        out IReadOnlyDictionary<string, ParamValue> parameters,
+        out IEffect? catalogEffect)
+    {
+        catalogEffect = null;
+        switch (entry.Kind)
+        {
+            case NodePaletteKind.Merge:
+                kind = NodeKind.Merge;
+                effectId = "core.merge";
+                parameters = DefaultMergeParams();
+                return true;
+
+            case NodePaletteKind.Output:
+                kind = NodeKind.Output;
+                effectId = OutputNodeCatalog.EffectId;
+                parameters = SceneNode.EmptyParams;
+                return true;
+
+            case NodePaletteKind.Control when ControlNodeCatalog.TryGet(entry.Id, out ControlNodeDescriptor? desc):
+                kind = desc.Kind;
+                effectId = desc.Id;
+                parameters = ControlNodeCatalog.DefaultParamsFor(desc.Id);
+                return true;
+
+            case NodePaletteKind.Effect when Find(entry.Id) is { } effect:
+                kind = NodeKind.Effect;
+                effectId = effect.Id;
+                parameters = SceneNode.EmptyParams;
+                catalogEffect = effect;
+                return true;
+
+            default:
+                kind = default;
+                effectId = string.Empty;
+                parameters = SceneNode.EmptyParams;
+                return false;
+        }
+    }
+
+    private static CanvasPosition ComputeDropPosition(NodeKind kind, bool isControlCable, double sceneX, double sceneY)
+    {
+        if (!double.IsFinite(sceneX) || !double.IsFinite(sceneY))
+            return new CanvasPosition((float)Padding, (float)Padding);
+
+        if (isControlCable)
+        {
+            // Align the card's left-edge control input pin vertically with the drop point.
+            return new CanvasPosition((float)sceneX, (float)(sceneY - NodeHeight / 2d));
+        }
+
+        // Align the top video input pin (port 0) with the drop point so the cable lands straight down.
+        double portOffsetX = kind == NodeKind.Merge ? NodeWidth / 5.0 : NodeWidth / 2.0;
+        return new CanvasPosition((float)(sceneX - portOffsetX), (float)sceneY);
+    }
+
+    private static string? ResolveCompatibleControlPortId(NodeKind kind, string effectId, PortKind signalKind)
+    {
+        if (kind == NodeKind.Output)
+            return signalKind == PortKind.Spectrum ? "spectrum" : null;
+
+        if (!ControlNodeCatalog.TryGet(effectId, out ControlNodeDescriptor? desc))
+            return null;
+
+        // Prefer an exact PortKind match (e.g. Trigger -> reset, Scalar -> rateMod) before falling back to Scalar<->Trigger bus compatibility.
+        for (int i = 0; i < desc.Inputs.Count; i++)
+        {
+            if (desc.Inputs[i].Kind == signalKind)
+                return desc.Inputs[i].Id;
+        }
+
+        for (int i = 0; i < desc.Inputs.Count; i++)
+        {
+            if (ControlNodeCatalog.ArePortsCompatible(signalKind, desc.Inputs[i].Kind))
+                return desc.Inputs[i].Id;
+        }
+
+        return null;
     }
 
     private bool CanControlConnect(EdgeViewModel pending, NodeViewModel hover, ControlPortPin? hoverPin)
