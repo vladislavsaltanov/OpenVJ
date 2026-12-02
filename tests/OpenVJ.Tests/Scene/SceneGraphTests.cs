@@ -291,5 +291,18 @@ public sealed class SceneGraphTests
             [src, react, output],
             [SceneFixtures.Edge("s", "out")],
             [new ControlEdge("c_react", "envelope", "s", "level")]));
+
+        // gen.video_loop can feed ctrl.audio_extract.spectrum -> ctrl.audio_react.spectrum.
+        SceneNode loop = new("v_loop", NodeKind.Effect, AssetPathKey.VideoLoopEffectId, true, SceneNode.EmptyParams,
+            Assets: new Dictionary<string, string> { [AssetPathKey.PathParamId] = "loop.mp4" });
+        SceneNode extract = new("c_ext", NodeKind.ControlProcessor, ControlNodeCatalog.AudioExtractId, true, SceneNode.EmptyParams);
+        SceneGraph loopValid = SceneGraph.Create(
+            [loop, extract, react, output],
+            [SceneFixtures.Edge("v_loop", "out")],
+            [
+                ControlEdge.ForPort("v_loop", "spectrum", "c_ext", "spectrum"),
+                ControlEdge.ForPort("c_ext", "spectrum", "c_react", "spectrum"),
+            ]);
+        Assert.Equal(2, loopValid.ControlEdges.Count);
     }
 }

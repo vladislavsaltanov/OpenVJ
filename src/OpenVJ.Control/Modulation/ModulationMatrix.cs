@@ -29,10 +29,10 @@ public sealed class ModulationMatrix : IParamModulator
     private CompiledTable _table = CompiledTable.Empty;
     private IReadOnlyList<ModRoute> _routeSource = Array.Empty<ModRoute>();
 
-    public ModulationMatrix(ITransportClock clock)
+    public ModulationMatrix(ITransportClock clock, string deckTag = "A")
     {
         _resolver = new SourceResolver(clock);
-        _controlGraph = new ControlGraphEvaluator(clock);
+        _controlGraph = new ControlGraphEvaluator(clock, deckTag);
     }
 
     /// <summary>[Query] The sources in index order, sanitised, exactly as the frame path reads them.</summary>

@@ -890,4 +890,146 @@ public sealed class ControlGraphEvaluatorTests
         Assert.True(ports.ContainsKey("s/level"));
         Assert.True(ports["s/level"] > 0.05f);
     }
+
+    [Fact]
+    public void AudioReact_Unwired_DoesNotFallbackToGlobalSystemAudio()
+    {
+        FakeTimeProvider time = new();
+        using TransportClock clock = new(time);
+        FakeEffect effect = new("fx.a", parameters: [new EffectParam("amount", ParamType.Float, "Amount", 0f, 0f, 1f)]);
+        SceneGraph graph = SceneGraph.Create(
+            [
+                new SceneNode("c_react", NodeKind.ControlProcessor, ControlNodeCatalog.AudioReactId, true,
+                    new Dictionary<string, ParamValue> { ["band"] = 2f, ["threshold"] = 0.05f }),
+                SceneFixtures.Source("s", "src.camera.1"),
+                SceneFixtures.Effect("e", "fx.a"),
+                SceneFixtures.Output("out"),
+            ],
+            [SceneFixtures.Edge("s", "e"), SceneFixtures.Edge("e", "out")],
+            [
+                new ControlEdge("c_react", "envelope", "e", "amount", Amount: 1f, Bipolar: false),
+            ]);
+
+        ControlGraphEvaluator evaluator = new(clock)
+        {
+            Input = new FakeProbe { Bands = [0.9f, 0.9f, 0.9f, 0.9f, 0.9f] },
+        };
+        evaluator.Compile(graph, [effect]);
+
+        ParamLayout layout = new(effect.Params);
+        ParamValue[] values = layout.CreateBuffer();
+        FrameContext f1 = new(1, 0.1);
+        layout.Resolve(null, in f1, values);
+        evaluator.ModulateVideoNode(2, layout, values, in f1);
+
+        Assert.Equal(0f, values[0].X);
+        Assert.True(evaluator.TryGetPrimaryOutput("c_react", out float level));
+        Assert.Equal(0f, level);
+    }
+
+    [Fact]
+    public void AudioExtract_IsolatesVideoSourceFromSystemLoopback_ZeroAlloc()
+    {
+        FakeTimeProvider time = new();
+        using TransportClock clock = new(time);
+        FakeEffect effect = new("fx.a", parameters: [new EffectParam("amount", ParamType.Float, "Amount", 0f, 0f, 1f)]);
+        string fileKey = AudioStreamKey.ForVideoFile("clip.mp4");
+        SceneGraph graph = SceneGraph.Create(
+            [
+                SceneFixtures.Source("s", "src.file:clip.mp4"),
+                new SceneNode("c_ext", NodeKind.ControlProcessor, ControlNodeCatalog.AudioExtractId, true,
+                    new Dictionary<string, ParamValue> { ["sourceMode"] = 0f, ["gain"] = 1f, ["smooth"] = 0f }),
+                new SceneNode("c_react", NodeKind.ControlProcessor, ControlNodeCatalog.AudioReactId, true,
+                    new Dictionary<string, ParamValue> { ["band"] = 2f, ["threshold"] = 0.1f, ["attackMs"] = 1f, ["releaseMs"] = 50f }),
+                SceneFixtures.Effect("e", "fx.a"),
+                SceneFixtures.Output("out"),
+            ],
+            [SceneFixtures.Edge("s", "e"), SceneFixtures.Edge("e", "out")],
+            [
+                ControlEdge.ForPort("s", "spectrum", "c_ext", "spectrum"),
+                ControlEdge.ForPort("c_ext", "spectrum", "c_react", "spectrum"),
+                new ControlEdge("c_react", "envelope", "e", "amount", Amount: 1f, Bipolar: false),
+            ]);
+
+        FakeProbe probe = new() { StrictStreams = true };
+        probe.StreamBands[AudioStreamKey.DefaultLoopback] = [0.95f, 0.95f, 0.95f, 0.95f, 0.95f];
+        // Video stream starts silent -> even with loud system loopback, AudioReact must stay silent.
+        ControlGraphEvaluator evaluator = new(clock) { Input = probe };
+        evaluator.Compile(graph, [effect]);
+
+        ParamLayout layout = new(effect.Params);
+        ParamValue[] values = layout.CreateBuffer();
+        FrameContext f1 = new(1, 0.1);
+        layout.Resolve(null, in f1, values);
+        evaluator.ModulateVideoNode(3, layout, values, in f1);
+        Assert.Equal(0f, values[0].X);
+
+        // Now publish audio on the video file's stream key and verify zero-alloc propagation.
+        probe.StreamBands[fileKey] = [0.1f, 0.1f, 0.8f, 0.8f, 0.8f];
+        FrameContext warm = new(2, 0.2);
+        layout.Resolve(null, in warm, values);
+        evaluator.ModulateVideoNode(3, layout, values, in warm);
+
+        long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (int frame = 3; frame <= 10; frame++)
+        {
+            FrameContext ctx = new(frame, frame * 0.1);
+            layout.Resolve(null, in ctx, values);
+            evaluator.ModulateVideoNode(3, layout, values, in ctx);
+        }
+        long allocAfter = GC.GetAllocatedBytesForCurrentThread();
+
+        Assert.Equal(0, allocAfter - allocBefore);
+        Assert.True(values[0].X > 0.5f);
+    }
+
+    [Fact]
+    public void AudioExtract_FromVideoLoopAndProcessModes_IsolateByKeyAndDeck()
+    {
+        FakeTimeProvider time = new();
+        using TransportClock clock = new(time);
+        FakeEffect effect = new("fx.a", parameters: [new EffectParam("amount", ParamType.Float, "Amount", 0f, 0f, 1f)]);
+        FakeEffect videoLoop = new(AssetPathKey.VideoLoopEffectId);
+        string loopKey = AudioStreamKey.ForVideoLoop("B", "v_loop", "beat.mp4");
+        string procKey = AudioStreamKey.ForProcess("Chrome.exe");
+
+        SceneGraph graph = SceneGraph.Create(
+            [
+                new SceneNode("v_loop", NodeKind.Effect, AssetPathKey.VideoLoopEffectId, true, SceneNode.EmptyParams,
+                    Assets: new Dictionary<string, string> { [AssetPathKey.PathParamId] = "beat.mp4" }),
+                new SceneNode("c_ext_node", NodeKind.ControlProcessor, ControlNodeCatalog.AudioExtractId, true,
+                    new Dictionary<string, ParamValue> { ["sourceMode"] = 0f, ["gain"] = 1f, ["smooth"] = 0f }),
+                new SceneNode("c_ext_proc", NodeKind.ControlProcessor, ControlNodeCatalog.AudioExtractId, true,
+                    new Dictionary<string, ParamValue> { ["sourceMode"] = 2f, ["gain"] = 1f, ["smooth"] = 0f },
+                    Assets: new Dictionary<string, string> { [AudioStreamKey.TargetAssetKey] = "Chrome.exe" }),
+                new SceneNode("c_ext_unwired_proc", NodeKind.ControlProcessor, ControlNodeCatalog.AudioExtractId, true,
+                    new Dictionary<string, ParamValue> { ["sourceMode"] = 2f, ["gain"] = 1f, ["smooth"] = 0f }),
+                SceneFixtures.Effect("e", "fx.a"),
+                SceneFixtures.Output("out"),
+            ],
+            [SceneFixtures.Edge("v_loop", "e"), SceneFixtures.Edge("e", "out")],
+            [
+                ControlEdge.ForPort("v_loop", "spectrum", "c_ext_node", "spectrum"),
+                new ControlEdge("c_ext_node", "level", "e", "amount", Amount: 1f, Bipolar: false),
+            ]);
+
+        FakeProbe probe = new() { StrictStreams = true };
+        probe.StreamBands[loopKey] = [0.6f, 0.6f];
+        probe.StreamBands[procKey] = [0.4f, 0.4f];
+
+        ControlGraphEvaluator evaluator = new(clock, "B") { Input = probe };
+        evaluator.Compile(graph, [videoLoop, effect]);
+
+        ParamLayout layout = new(effect.Params);
+        ParamValue[] values = layout.CreateBuffer();
+        FrameContext ctx = new(1, 0.1);
+        layout.Resolve(null, in ctx, values);
+        evaluator.ModulateVideoNode(4, layout, values, in ctx);
+
+        Assert.Equal(0.6f, values[0].X, 3);
+        Dictionary<string, float> ports = new();
+        evaluator.SnapshotPortOutputs(ports);
+        Assert.Equal(0.4f, ports["c_ext_proc/level"], 3);
+        Assert.False(ports.ContainsKey("c_ext_unwired_proc/level"));
+    }
 }

@@ -68,6 +68,8 @@ public sealed class ControlNodeCatalogTests
     }
 
     [Theory]
+    [InlineData(ControlNodeCatalog.AudioInId, NodeKind.ControlSource, 0, 2)]
+    [InlineData(ControlNodeCatalog.AudioExtractId, NodeKind.ControlProcessor, 1, 2)]
     [InlineData(ControlNodeCatalog.ValueId, NodeKind.ControlSource, 0, 1)]
     [InlineData(ControlNodeCatalog.BeatId, NodeKind.ControlSource, 0, 3)]
     [InlineData(ControlNodeCatalog.SmoothId, NodeKind.ControlProcessor, 1, 1)]
@@ -82,5 +84,18 @@ public sealed class ControlNodeCatalogTests
         Assert.Equal(inputs, descriptor.Inputs.Count);
         Assert.Equal(outputs, descriptor.Outputs.Count);
         Assert.NotEmpty(descriptor.Params);
+    }
+
+    [Fact]
+    public void AudioExtract_DefaultsToFromNodeMode_AndAudioInReflectsOsLabel()
+    {
+        Assert.True(ControlNodeCatalog.TryGet(ControlNodeCatalog.AudioInId, out ControlNodeDescriptor audioIn));
+        Assert.Equal("Аудио вход (ОС)", audioIn.Title);
+
+        Assert.True(ControlNodeCatalog.TryGet(ControlNodeCatalog.AudioExtractId, out ControlNodeDescriptor extract));
+        Assert.Equal("Извлечь аудио", extract.Title);
+        Assert.Equal(PortKind.Spectrum, extract.Inputs[0].Kind);
+        IReadOnlyDictionary<string, ParamValue> defaults = ControlNodeCatalog.DefaultParamsFor(ControlNodeCatalog.AudioExtractId);
+        Assert.Equal(0f, defaults["sourceMode"].X);
     }
 }

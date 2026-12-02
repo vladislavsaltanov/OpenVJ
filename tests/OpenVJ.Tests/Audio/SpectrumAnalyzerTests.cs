@@ -177,6 +177,24 @@ public sealed class SpectrumAnalyzerTests
     }
 
     [Fact]
+    public void AdvanceIdle_DecaysLoudBandsTowardZeroWithoutAllocating()
+    {
+        SpectrumAnalyzer analyzer = Primed();
+        analyzer.Push(Sine(1000f, 12 * HopSize, 0.8f));
+        int hotBand = analyzer.Layout.BandContaining(1000f);
+        float before = analyzer.Bands[hotBand];
+        Assert.True(before > 0.4f);
+
+        long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (int step = 0; step < 6; step++)
+            analyzer.AdvanceIdle(0.25);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+
+        Assert.Equal(0L, allocated);
+        Assert.True(analyzer.Bands[hotBand] < 0.05f, $"expected idle decay near zero, got {analyzer.Bands[hotBand]}");
+    }
+
+    [Fact]
     public void Constructor_RejectsEnvelopeTimesOutsideTheSpecRange()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() => new SpectrumAnalyzer(attackMilliseconds: 1f));

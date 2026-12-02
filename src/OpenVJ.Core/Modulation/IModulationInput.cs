@@ -15,6 +15,12 @@ public interface IModulationInput
     /// <summary>[Query] Normalized 0..1 energy per band; false when no analyzer is running.</summary>
     bool TryGetBands(out ReadOnlySpan<float> bands);
 
+    /// <summary>
+    /// [Query] Normalized 0..1 energy per band for a specific <paramref name="streamKey"/>; defaults to
+    /// <see cref="TryGetBands(out ReadOnlySpan{float})"/> only for legacy/test probes that do not partition streams.
+    /// </summary>
+    bool TryGetBands(string streamKey, out ReadOnlySpan<float> bands) => TryGetBands(out bands);
+
     /// <summary>[Query] Normalized 0..1 controller value; false when no such controller is bound or seen.</summary>
     bool TryGetController(int channel, int controller, out float value);
 

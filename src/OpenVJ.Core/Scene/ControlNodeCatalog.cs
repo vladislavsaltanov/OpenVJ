@@ -85,6 +85,7 @@ public sealed class ControlNodeDescriptor
 public static class ControlNodeCatalog
 {
     public const string AudioInId = "ctrl.audio_in";
+    public const string AudioExtractId = "ctrl.audio_extract";
     public const string AudioReactId = "ctrl.audio_react";
     public const string SineId = "ctrl.sine";
     public const string RandomId = "ctrl.random";
@@ -125,10 +126,15 @@ public static class ControlNodeCatalog
     /// <summary>[Query] All built-in modular control nodes in menu order.</summary>
     public static IReadOnlyList<ControlNodeDescriptor> All => AllDescriptors;
 
-    /// <summary>[Query] Resolves a control descriptor for either a modular control node or a <see cref="NodeKind.Source"/>.</summary>
+    /// <summary>[Query] True for video nodes that expose audio control outputs (<c>NodeKind.Source</c> and <c>gen.video_loop</c>).</summary>
+    public static bool IsVideoAudioProducer(SceneNode node)
+        => node.Kind == NodeKind.Source
+            || (node.Kind == NodeKind.Effect && string.Equals(node.EffectId, AssetPathKey.VideoLoopEffectId, StringComparison.Ordinal));
+
+    /// <summary>[Query] Resolves a control descriptor for either a modular control node or a video/source audio producer.</summary>
     public static bool TryGetForNode(SceneNode node, out ControlNodeDescriptor descriptor)
     {
-        if (node.Kind == NodeKind.Source)
+        if (IsVideoAudioProducer(node))
         {
             descriptor = SourceAudioDescriptor;
             return true;
@@ -195,7 +201,7 @@ public static class ControlNodeCatalog
         [
             new ControlNodeDescriptor(
                 AudioInId,
-                "Аудио вход",
+                "Аудио вход (ОС)",
                 NodeKind.ControlSource,
                 inputs: [],
                 outputs:
@@ -205,10 +211,38 @@ public static class ControlNodeCatalog
                 ],
                 parameters:
                 [
+                    new EffectParam("sourceMode", ParamType.Enum, "Источник", 0, 0f, 2f, 1f),
                     new EffectParam("gain", ParamType.Float, "Усиление", 1f, 0f, 4f, 0.05f),
                     new EffectParam("smooth", ParamType.Float, "Сглаживание", 0.25f, 0f, 0.95f, 0.01f),
                 ],
-                enumLabels: new Dictionary<string, string[]>(0)),
+                enumLabels: new Dictionary<string, string[]>(StringComparer.Ordinal)
+                {
+                    ["sourceMode"] = ["Loopback (ОС)", "Процесс", "Микрофон / вход"],
+                }),
+
+            new ControlNodeDescriptor(
+                AudioExtractId,
+                "Извлечь аудио",
+                NodeKind.ControlProcessor,
+                inputs:
+                [
+                    new ControlPortDescriptor("spectrum", "Источник / Спектр", PortKind.Spectrum),
+                ],
+                outputs:
+                [
+                    new ControlPortDescriptor("spectrum", "Спектр", PortKind.Spectrum),
+                    new ControlPortDescriptor("level", "Уровень", PortKind.Scalar),
+                ],
+                parameters:
+                [
+                    new EffectParam("sourceMode", ParamType.Enum, "Источник", 0, 0f, 3f, 1f),
+                    new EffectParam("gain", ParamType.Float, "Усиление", 1f, 0f, 4f, 0.05f),
+                    new EffectParam("smooth", ParamType.Float, "Сглаживание", 0.25f, 0f, 0.95f, 0.01f),
+                ],
+                enumLabels: new Dictionary<string, string[]>(StringComparer.Ordinal)
+                {
+                    ["sourceMode"] = ["Из ноды", "Loopback (ОС)", "Процесс", "Микрофон / камера"],
+                }),
 
             new ControlNodeDescriptor(
                 AudioReactId,

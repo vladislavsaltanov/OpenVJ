@@ -556,7 +556,7 @@ public sealed class DeckPair : IDisposable
         public DeckSlot(SceneCompiler compiler, ITransportClock clock, string deckTag)
         {
             Scheduler = new GraphScheduler(compiler, deckTag);
-            Matrix = new ModulationMatrix(clock);
+            Matrix = new ModulationMatrix(clock, deckTag);
             Scheduler.Modulator = Matrix;
         }
 

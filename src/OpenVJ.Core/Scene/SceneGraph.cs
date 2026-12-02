@@ -172,7 +172,7 @@ public sealed class SceneGraph
 
             SceneNode fromNode = nodeArray[from];
             SceneNode toNode = nodeArray[to];
-            if (!fromNode.Kind.IsControl() && fromNode.Kind != NodeKind.Source)
+            if (!fromNode.Kind.IsControl() && !ControlNodeCatalog.IsVideoAudioProducer(fromNode))
                 throw new SceneValidationException($"video node '{edge.FromInstanceId}' cannot produce control edges");
             if (toNode.Kind is NodeKind.Source or NodeKind.Output)
                 throw new SceneValidationException($"node '{edge.ToInstanceId}' cannot accept control edges");

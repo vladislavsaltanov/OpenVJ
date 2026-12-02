@@ -197,6 +197,63 @@ public sealed class SpectrumAnalyzer
     }
 
     /// <summary>
+    /// [Command] Pushes <paramref name="sampleCount"/> zero samples without allocating so envelopes and peak
+    /// holds decay smoothly toward zero when a capture endpoint or paused video produces no packets.
+    /// </summary>
+    public void PushSilence(int sampleCount)
+    {
+        if (sampleCount <= 0)
+            return;
+
+        // Bound work per call to ~1 window + 32 hops so long pauses decay smoothly in bounded time without
+        // blocking the caller thread.
+        int capped = Math.Min(sampleCount, _windowSize + (_hopSize * 32));
+        float[] ring = _ring;
+        int mask = _ringMask;
+        int windowSize = _windowSize;
+        int hopSize = _hopSize;
+        int write = _write;
+        int sinceHop = _sinceHop;
+        int warmup = _warmup;
+
+        for (int index = 0; index < capped; index++)
+        {
+            ring[write] = 0f;
+            write = (write + 1) & mask;
+
+            if (warmup < windowSize)
+            {
+                warmup++;
+                continue;
+            }
+
+            if (++sinceHop < hopSize)
+                continue;
+
+            sinceHop = 0;
+            _write = write;
+            AnalyzeFrame();
+        }
+
+        _write = write;
+        _sinceHop = sinceHop;
+        _warmup = warmup;
+    }
+
+    /// <summary>
+    /// [Command] Advances silent decay by <paramref name="elapsedSeconds"/> when no audio packets arrive
+    /// (idle WASAPI loopback or paused video file). No-op until at least one analysis frame was produced.
+    /// </summary>
+    public void AdvanceIdle(double elapsedSeconds)
+    {
+        if (Frames <= 0 || !double.IsFinite(elapsedSeconds) || elapsedSeconds <= 0d)
+            return;
+
+        int samples = (int)Math.Clamp(Math.Round(elapsedSeconds * _sampleRate), 0d, _sampleRate * 0.5);
+        PushSilence(samples);
+    }
+
+    /// <summary>
     /// [Command] Drops the ring, the envelopes, the sliding peaks and the frame counter, so a source switch
     /// (live loopback to a decoded file track, §10.3) restarts from silence instead of inheriting the old level.
     /// </summary>
