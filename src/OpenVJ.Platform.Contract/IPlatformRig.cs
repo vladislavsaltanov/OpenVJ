@@ -1,0 +1,58 @@
+using OpenVJ.Audio;
+using OpenVJ.Core.Inference;
+
+namespace OpenVJ.Platform.Contract;
+
+/// <summary>
+/// Platform composition root for one native viewport: owns the render host, the engine backend and the capture rig
+/// over a single GPU, and creates the per-take and per-device services the shell asks for. The desktop shell names
+/// this interface only, so a macOS host can supply the same seams without the Windows stack.
+/// </summary>
+public interface IPlatformRig : IDisposable
+{
+    IRenderHost Host { get; }
+
+    IEngineRenderBackend Backend { get; }
+
+    ICaptureRig Capture { get; }
+
+    /// <summary>Optional off-thread image asset decoder; null on rigs without image decoding support.</summary>
+    IAssetDecoder? Assets => null;
+
+    /// <summary>
+    /// Creates the record path for one take. An offline/headless pass asks for <paramref name="preferHardware"/> false:
+    /// the frame-exact CPU writer is the only path that cannot reorder or drop the head of a paced pass, because the
+    /// asynchronous hardware MFT buffers its own output.
+    /// </summary>
+    IVideoEncoder CreateVideoEncoder(bool preferHardware = true);
+
+    /// <summary>Creates the loopback capture that feeds <paramref name="analyzer"/>; start it separately.</summary>
+    IAudioCapture CreateAudioCapture(SpectrumAnalyzer analyzer);
+
+    /// <summary>Optional multi-stream audio host managing per-device, per-process, and video-file analyzers.</summary>
+    IAudioStreamHost? CreateAudioStreamHost(AudioStreamRegistry registry) => null;
+
+    /// <summary>Optional multi-stream audio host wired to a live <see cref="AudioOutputMixer"/> for playback and metering.</summary>
+    IAudioStreamHost? CreateAudioStreamHost(AudioStreamRegistry registry, AudioOutputMixer? outputMixer)
+        => CreateAudioStreamHost(registry);
+
+    /// <summary>Optional OS speaker output draining <paramref name="mixer"/> at 48 kHz stereo float32.</summary>
+    IAudioMonitorOutput? CreateAudioMonitorOutput(AudioOutputMixer mixer) => null;
+
+    /// <summary>Creates the platform MIDI input; it opens on construction and degrades to a silent input.</summary>
+    IMidiAdapter CreateMidiAdapter();
+
+    /// <summary>
+    /// Creates a borderless monitor popup window on the UI thread at the target display's physical bounds.
+    /// </summary>
+    IMonitorWindow CreateMonitorWindow(int x, int y, int width, int height);
+
+    /// <summary>
+    /// Creates the second presentation surface over <paramref name="hwnd"/>, sharing the preview's GPU.
+    /// Same degrade contract as the other factories: a throw means "unavailable".
+    /// </summary>
+    IMonitorOutput CreateMonitorOutput(nint hwnd, int width, int height);
+
+    /// <summary>Creates and starts the mask bus, or null when the model or the inference runtime is unavailable.</summary>
+    IMaskSource? CreateMaskSource();
+}

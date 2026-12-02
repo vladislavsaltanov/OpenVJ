@@ -1,0 +1,205 @@
+using OpenVJ.Plugin.Contract;
+
+namespace OpenVJ.Effects.Catalog;
+
+/// <summary>
+/// Stage-2 foundational VJ operations: 2D affine transform, primary color grading, and separable Gaussian blur.
+/// User-facing controls stay scalar (<c>Float</c>/<c>Enum</c>) so the inspector gives every control a slider,
+/// modulation band, and MIDI Learn target.
+/// </summary>
+public static class FoundationEffects
+{
+    /// <summary>
+    /// [Query] Declarations only: SkSL compiles on <see cref="SkSlEffect.Create"/>, never here.
+    /// </summary>
+    public static IReadOnlyList<IEffect> CreateAll(IEffectHost host)
+    {
+        ArgumentNullException.ThrowIfNull(host);
+
+        return
+        [
+            new SkSlEffect("fx.transform", "Transform", EffectCategory.Stylize, TransformSkSl,
+                new EffectParam("translateX", ParamType.Float, "Translate X", 0f, -1f, 1f, 0.01f),
+                new EffectParam("translateY", ParamType.Float, "Translate Y", 0f, -1f, 1f, 0.01f),
+                new EffectParam("scale", ParamType.Float, "Scale", 1f, 0.1f, 4f, 0.01f),
+                new EffectParam("rotate", ParamType.Float, "Rotate", 0f, -0.5f, 0.5f, 0.005f),
+                new EffectParam("anchorX", ParamType.Float, "Anchor X", 0.5f, 0f, 1f, 0.01f),
+                new EffectParam("anchorY", ParamType.Float, "Anchor Y", 0.5f, 0f, 1f, 0.01f),
+                new EffectParam("edgeMode", ParamType.Enum, "Edge Mode", 0, 0f, 2f, 1f),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+
+            new SkSlEffect("fx.color_grade", "Color Grade", EffectCategory.Stylize, ColorGradeSkSl,
+                new EffectParam("brightness", ParamType.Float, "Brightness", 0f, -0.5f, 0.5f, 0.01f),
+                new EffectParam("contrast", ParamType.Float, "Contrast", 1f, 0f, 2f, 0.01f),
+                new EffectParam("saturation", ParamType.Float, "Saturation", 1f, 0f, 2f, 0.01f),
+                new EffectParam("hue", ParamType.Float, "Hue", 0f, -0.5f, 0.5f, 0.01f),
+                new EffectParam("temperature", ParamType.Float, "Temperature", 0f, -1f, 1f, 0.01f),
+                new EffectParam("gamma", ParamType.Float, "Gamma", 1f, 0.2f, 3f, 0.01f),
+                new EffectParam("lift", ParamType.Float, "Lift", 0f, -0.5f, 0.5f, 0.01f),
+                new EffectParam("gain", ParamType.Float, "Gain", 1f, 0f, 2f, 0.01f),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+
+            new SkSlEffect("fx.blur", "Blur", EffectCategory.Stylize,
+                [BlurHorizontalSkSl, BlurVerticalSkSl],
+                [
+                    new EffectParam("radius", ParamType.Float, "Radius", 8f, 0f, 48f, 0.5f),
+                    new EffectParam("horizontal", ParamType.Float, "Horizontal", 1f, 0f, 2f, 0.01f),
+                    new EffectParam("vertical", ParamType.Float, "Vertical", 1f, 0f, 2f, 0.01f),
+                    new EffectParam("quality", ParamType.Enum, "Quality", 1, 0f, 1f, 1f),
+                    new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true),
+                ],
+                2),
+        ];
+    }
+
+    /// <summary>Inverse 2D affine UV transform with aspect-preserving rotation and Transparent/Clamp/Mirror edges.</summary>
+    private const string TransformSkSl = """
+        uniform shader srcTex;
+        uniform float translateX;
+        uniform float translateY;
+        uniform float scale;
+        uniform float rotate;
+        uniform float anchorX;
+        uniform float anchorY;
+        uniform float edgeMode;
+        uniform float2 uResolution;
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            float2 uv = p / res;
+            float2 anchor = float2(anchorX, anchorY);
+            // Rotate in height-normalized isotropic space so wide frames do not shear.
+            float2 aspect = float2(res.x / res.y, 1.0);
+            float2 q = (uv - float2(translateX, translateY) - anchor) * aspect;
+            float angle = -rotate * 6.2831853;
+            float cs = cos(angle);
+            float sn = sin(angle);
+            float2 rotated = float2(q.x * cs - q.y * sn, q.x * sn + q.y * cs);
+            float2 srcUv = (rotated / aspect) / max(scale, 0.001) + anchor;
+
+            if (edgeMode < 0.5) {
+                if (srcUv.x < 0.0 || srcUv.x > 1.0 || srcUv.y < 0.0 || srcUv.y > 1.0)
+                    return half4(0.0);
+                return srcTex.eval(srcUv * res);
+            }
+
+            if (edgeMode < 1.5)
+                return srcTex.eval(clamp(srcUv, 0.0, 1.0) * res);
+
+            // Ping-pong mirror fold handles both negative and >1 UVs without mod() sign pitfalls.
+            float2 m = srcUv - 2.0 * floor(srcUv * 0.5);
+            m = min(m, 2.0 - m);
+            return srcTex.eval(m * res);
+        }
+        """;
+
+    /// <summary>Primary colour grade operating in straight RGB so premultiplied alpha edges stay valid.</summary>
+    private const string ColorGradeSkSl = """
+        uniform shader srcTex;
+        uniform float brightness;
+        uniform float contrast;
+        uniform float saturation;
+        uniform float hue;
+        uniform float temperature;
+        uniform float gamma;
+        uniform float lift;
+        uniform float gain;
+        uniform float2 uResolution;
+
+        half4 main(float2 p) {
+            half4 c = srcTex.eval(p);
+            float a = float(c.a);
+            if (a <= 0.0001)
+                return half4(0.0);
+
+            float3 rgb = clamp(float3(c.r, c.g, c.b) / a, 0.0, 1.0);
+            rgb = clamp(rgb * gain + lift * (1.0 - rgb), 0.0, 1.0);
+            rgb = pow(max(rgb, float3(0.0)), float3(1.0 / max(gamma, 0.01)));
+            rgb = clamp(rgb * float3(1.0 + temperature * 0.25, 1.0, 1.0 - temperature * 0.25), 0.0, 1.0);
+            rgb = (rgb - 0.5) * contrast + 0.5 + brightness;
+
+            // Rodrigues rotation around the achromatic diagonal preserves greyscale neutrals.
+            float angle = hue * 6.2831853;
+            float cs = cos(angle);
+            float sn = sin(angle);
+            float3 k = float3(0.57735027);
+            float3 kCross = float3(
+                k.y * rgb.z - k.z * rgb.y,
+                k.z * rgb.x - k.x * rgb.z,
+                k.x * rgb.y - k.y * rgb.x);
+            rgb = rgb * cs + kCross * sn + k * dot(k, rgb) * (1.0 - cs);
+
+            float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+            rgb = clamp(mix(float3(luma), rgb, saturation), 0.0, 1.0);
+            return half4(half3(rgb * a), c.a);
+        }
+        """;
+
+    /// <summary>Pass 1: horizontal Gaussian into a half-res intermediate (<c>tempDivisor = 2</c>).</summary>
+    private const string BlurHorizontalSkSl = """
+        uniform shader srcTex;
+        uniform float radius;
+        uniform float horizontal;
+        uniform float vertical;
+        uniform float quality;
+        uniform float2 uResolution;
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            float2 centre = p * 2.0;
+            float use9 = step(0.5, quality);
+            float r = clamp(radius, 0.0, 48.0) * clamp(horizontal, 0.0, 2.0) * (res.y / 720.0);
+            float stepPx = r / mix(2.0, 4.0, use9);
+            float sigma = mix(1.1, 2.0, use9);
+            float maxTap = mix(2.5, 4.5, use9);
+            float2 maxCoord = max(res - 0.5, float2(0.5));
+
+            float4 acc = float4(0.0);
+            float total = 0.0;
+            for (int i = -4; i <= 4; i++) {
+                float d = abs(float(i));
+                float active = step(d, maxTap);
+                float w = exp(-0.5 * (d * d) / (sigma * sigma)) * active;
+                float2 pos = clamp(centre + float2(float(i) * stepPx, 0.0), float2(0.5), maxCoord);
+                half4 s = srcTex.eval(pos);
+                acc += float4(s.r, s.g, s.b, s.a) * w;
+                total += w;
+            }
+            return half4(acc / max(total, 0.0001));
+        }
+        """;
+
+    /// <summary>Pass 2: vertical Gaussian reading the half-res intermediate back into the full-res target.</summary>
+    private const string BlurVerticalSkSl = """
+        uniform shader srcTex;
+        uniform float radius;
+        uniform float horizontal;
+        uniform float vertical;
+        uniform float quality;
+        uniform float2 uResolution;
+
+        half4 main(float2 p) {
+            float2 halfRes = max(uResolution * 0.5, float2(1.0));
+            float2 centre = p * 0.5;
+            float use9 = step(0.5, quality);
+            float r = clamp(radius, 0.0, 48.0) * clamp(vertical, 0.0, 2.0) * (max(uResolution.y, 1.0) / 720.0) * 0.5;
+            float stepPx = r / mix(2.0, 4.0, use9);
+            float sigma = mix(1.1, 2.0, use9);
+            float maxTap = mix(2.5, 4.5, use9);
+            float2 maxCoord = max(halfRes - 0.5, float2(0.5));
+
+            float4 acc = float4(0.0);
+            float total = 0.0;
+            for (int i = -4; i <= 4; i++) {
+                float d = abs(float(i));
+                float active = step(d, maxTap);
+                float w = exp(-0.5 * (d * d) / (sigma * sigma)) * active;
+                float2 pos = clamp(centre + float2(0.0, float(i) * stepPx), float2(0.5), maxCoord);
+                half4 s = srcTex.eval(pos);
+                acc += float4(s.r, s.g, s.b, s.a) * w;
+                total += w;
+            }
+            return half4(acc / max(total, 0.0001));
+        }
+        """;
+}

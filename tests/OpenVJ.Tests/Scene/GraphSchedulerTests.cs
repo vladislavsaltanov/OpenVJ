@@ -1,0 +1,724 @@
+using OpenVJ.Core.Scene;
+using OpenVJ.Plugin.Contract;
+using Xunit;
+
+namespace OpenVJ.Tests.Scene;
+
+/// <summary>
+/// Frame-path behaviour of the scheduler (plan task 1): the degrade rules first (missing source, bypass,
+/// partially wired merge), then the once-per-frame parameter and lifecycle contracts. Every double is
+/// headless by design: Core never sees a device.
+/// </summary>
+public sealed class GraphSchedulerTests
+{
+    private static readonly FrameContext Frame = new(1, 0.5);
+
+    [Fact]
+    public void Execute_WithoutAppliedScene_ReturnsInvalidFrame()
+    {
+        using GraphScheduler scheduler = new(SceneFixtures.Compiler());
+        FakeRenderContext render = new();
+
+        GpuTextureRef frame = scheduler.Execute(Frame, render, new FakeSourceProvider());
+
+        Assert.False(frame.IsValid);
+        Assert.Empty(render.Rented);
+    }
+
+    [Fact]
+    public void SourceAliasesItsCaptureTexture_WithoutABlit()
+    {
+        using GraphScheduler scheduler = new(SceneFixtures.Compiler());
+        scheduler.Apply(SceneGraph.Create(
+            [SceneFixtures.Source("s", "src.camera.1"), SceneFixtures.Output("out")],
+            [SceneFixtures.Edge("s", "out")]));
+
+        FakeRenderContext render = new();
+        FakeSourceProvider sources = new();
+        sources.Sources["src.camera.1"] = FakeRenderContext.Texture(7, 64, 64);
+
+        GpuTextureRef frame = scheduler.Execute(Frame, render, sources);
+
+        Assert.Equal(7, frame.SlotId);
+        Assert.Empty(render.Blits);
+        Assert.Empty(render.Rented);
+    }
+
+    [Fact]
+    public void BypassedEffect_BlitsInputToOutput_AndNeverProcesses()
+    {
+        FakeEffect effect = new("fx.glitch");
+        using GraphScheduler scheduler = new(SceneFixtures.Compiler(effect));
+        scheduler.Apply(SceneGraph.Create(
+            [
+                SceneFixtures.Source("s", "src.camera.1"),
+                SceneFixtures.Effect("e", "fx.glitch", enabled: false),
+                SceneFixtures.Output("out"),
+            ],
+            [SceneFixtures.Edge("s", "e"), SceneFixtures.Edge("e", "out")]));
+
+        FakeRenderContext render = new();
+        FakeSourceProvider sources = new();
+        GpuTextureRef camera = FakeRenderContext.Texture(7, 64, 64);
+        sources.Sources["src.camera.1"] = camera;
+
+        GpuTextureRef frame = scheduler.Execute(Frame, render, sources);
+
+        Assert.True(frame.IsValid);
+        (int Source, int Target) blit = Assert.Single(render.Blits);
+        Assert.Equal((camera.SlotId, frame.SlotId), blit);
+        FakeEffectInstance instance = effect.Instances[0];
+        Assert.Equal(0, instance.ProcessCount);
+        Assert.Equal(1, instance.SetParamsCount); // the once-per-frame param contract holds on a bypass too
+    }
+
+    [Fact]
+    public void BrokenEffectNode_FallsBackToPassthroughAndKeepsTheBank()
+    {
+        FakeEffect broken = new("fx.broken", requiresMask: true, historyFrames: 4) { ThrowOnCreate = true };
+        FakeEffectHost host = new();
+        EffectRegistry registry = new();
+        registry.Register(broken);
+        using GraphScheduler scheduler = new(new SceneCompiler(registry, host));
+        scheduler.Apply(SceneGraph.Create(
+            [
+                SceneFixtures.Source("s", "src.camera.1"),
+                SceneFixtures.Effect("e", "fx.broken"),
+                SceneFixtures.Output("out"),
+            ],
+            [SceneFixtures.Edge("s", "e"), SceneFixtures.Edge("e", "out")]));
+
+        FakeRenderContext render = new();
+        FakeSourceProvider sources = new();
+        GpuTextureRef camera = FakeRenderContext.Texture(7, 64, 64);
+        sources.Sources["src.camera.1"] = camera;
+        GpuTextureRef frame = scheduler.Execute(Frame, render, sources);
+
+        Assert.True(frame.IsValid);
+        Assert.Contains(render.Blits, blit => blit.Source == camera.SlotId && blit.Target == frame.SlotId);
+        Assert.Contains(host.Logs, log => log.Contains("fx.broken", StringComparison.Ordinal));
+        Assert.False(scheduler.Plan.RequiresPersonMask);
+        Assert.Equal(0, scheduler.Plan.HistoryFramesRequired);
+    }
+
+    [Fact]
+    public void BrokenEffectWithUnboundInput_ClearsInsteadOfBlittingAnInvalidTexture()
+    {
+        FakeEffectHost host = new();
+        EffectRegistry registry = new();
+        registry.Register(new FakeEffect("fx.broken") { ThrowOnCreate = true });
+        using GraphScheduler scheduler = new(new SceneCompiler(registry, host));
+        scheduler.Apply(SceneGraph.Create(
+            [
+                SceneFixtures.Source("s", "src.camera.1"),
+                SceneFixtures.Effect("broken", "fx.broken"),
+                SceneFixtures.Output("out"),
+            ],
+            [SceneFixtures.Edge("s", "out")]));
+
+        FakeRenderContext render = new();
+        FakeSourceProvider sources = new();
+        sources.Sources["src.camera.1"] = FakeRenderContext.Texture(7, 64, 64);
+        GpuTextureRef frame = scheduler.Execute(Frame, render, sources);
+
+        Assert.True(frame.IsValid);
+        Assert.Empty(render.Blits); // Blit(invalid) throws on the real backend
+        Assert.Single(render.Cleared); // the broken node's rented slot is cleared instead
+    }
+
+    [Fact]
+    public void BrokenEffectDoesNotStopALaterHealthyNode()
+    {
+        FakeEffect healthy = new("fx.healthy");
+        FakeEffectHost host = new();
+        EffectRegistry registry = new();
+        registry.Register(new FakeEffect("fx.broken") { ThrowOnCreate = true });
+        registry.Register(healthy);
+        using GraphScheduler scheduler = new(new SceneCompiler(registry, host));
+        scheduler.Apply(SceneGraph.Create(
+            [
+                SceneFixtures.Source("s", "src.camera.1"),
+                SceneFixtures.Effect("broken", "fx.broken"),
+                SceneFixtures.Effect("later", "fx.healthy"),
+                SceneFixtures.Output("out"),
+            ],
+            [SceneFixtures.Edge("s", "broken"), SceneFixtures.Edge("broken", "later"), SceneFixtures.Edge("later", "out")]));
+
+        FakeRenderContext render = new();
+        FakeSourceProvider sources = new();
+        sources.Sources["src.camera.1"] = FakeRenderContext.Texture(7, 64, 64);
+
+        GpuTextureRef frame = scheduler.Execute(Frame, render, sources);
+
+        Assert.True(frame.IsValid);
+        Assert.Equal(1, healthy.Instances[0].ProcessCount);
+    }
+
+    [Fact]
+    public void PartialMerge_OneBoundPort_PassesASingleElementSpan()
+    {
+        using GraphScheduler scheduler = new(SceneFixtures.Compiler());
+        scheduler.Apply(SceneGraph.Create(
+            [SceneFixtures.Source("s", "src.camera.1"), SceneFixtures.Merge("m"), SceneFixtures.Output("out")],
+            [SceneFixtures.Edge("s", "m", 0), SceneFixtures.Edge("m", "out")]));
+
+        FakeRenderContext render = new();
+        FakeSourceProvider sources = new();
+        sources.Sources["src.camera.1"] = FakeRenderContext.Texture(7, 64, 64);
+
+        scheduler.Execute(Frame, render, sources);
+
+        MergeCall merge = Assert.Single(render.Merges);
+        Assert.Equal(1, merge.InputCount);
+        Assert.Equal(new[] { 7 }, merge.InputSlots);
+        Assert.Empty(render.Blits); // one wired port is a one-element span, never a manual copy
+    }
+
+    [Fact]
+    public void MergeWithoutBoundPorts_StillExecutes()
+    {
+        using GraphScheduler scheduler = new(SceneFixtures.Compiler());
+        // The source is a dead branch: it only gives the frame its size, the merge has no input at all.
+        scheduler.Apply(SceneGraph.Create(
+            [SceneFixtures.Source("s", "src.camera.1"), SceneFixtures.Merge("m"), SceneFixtures.Output("out")],
+            [SceneFixtures.Edge("m", "out")]));
+
+        FakeRenderContext render = new();
+        FakeSourceProvider sources = new();
+        sources.Sources["src.camera.1"] = FakeRenderContext.Texture(7, 64, 64);
+
+        scheduler.Execute(Frame, render, sources);
+
+        // A merge with no bound port renders black: a rented slot still holds the previous frame's pixels, so
+        // "leave the target untouched" would present stale garbage as the graph output.
+        Assert.Empty(render.Merges);
+        Assert.Single(render.Cleared);
+    }
+
+    [Fact]
+    public void BypassedMerge_PassesItsFirstPortThrough()
+    {
+        using GraphScheduler scheduler = new(SceneFixtures.Compiler());
+        scheduler.Apply(SceneGraph.Create(
+            [
+                SceneFixtures.Source("bg", "src.camera.bg"),
+                SceneFixtures.Source("cam", "src.camera.1"),
+                SceneFixtures.Merge("m", enabled: false),
+                SceneFixtures.Output("out"),
+            ],
+            [
+                SceneFixtures.Edge("bg", "m", 0),
+                SceneFixtures.Edge("cam", "m", 1),
+                SceneFixtures.Edge("m", "out"),
+            ]));
+
+        FakeRenderContext render = new();
+        FakeSourceProvider sources = new();
+        sources.Sources["src.camera.bg"] = FakeRenderContext.Texture(4, 64, 64);
+        sources.Sources["src.camera.1"] = FakeRenderContext.Texture(7, 64, 64);
+
+        GpuTextureRef frame = scheduler.Execute(Frame, render, sources);
+
+        Assert.Empty(render.Merges);
+        (int Source, int Target) blit = Assert.Single(render.Blits);
+        Assert.Equal((4, frame.SlotId), blit); // port 0 is the identity of a bypassed merge
+    }
+
+    [Fact]
+    public void MergeParams_ReachTheRenderContext()
+    {
+        Dictionary<string, ParamValue> parameters = new(StringComparer.Ordinal)
+        {
+            ["blendMode"] = 3f, // BlendMode.Multiply
+            ["opacity"] = 0.5f,
+            ["swapInputs"] = 1f,
+        };
+        using GraphScheduler scheduler = new(SceneFixtures.Compiler());
+        scheduler.Apply(SceneGraph.Create(
+            [
+                SceneFixtures.Source("bg", "src.camera.bg"),
+                SceneFixtures.Source("cam", "src.camera.1"),
+                SceneFixtures.Merge("m", parameters: parameters),
+                SceneFixtures.Output("out"),
+            ],
+            [
+                SceneFixtures.Edge("bg", "m", 0),
+                SceneFixtures.Edge("cam", "m", 1),
+                SceneFixtures.Edge("m", "out"),
+            ]));
+
+        FakeRenderContext render = new();
+        FakeSourceProvider sources = new();
+        sources.Sources["src.camera.bg"] = FakeRenderContext.Texture(4, 64, 64);
+        sources.Sources["src.camera.1"] = FakeRenderContext.Texture(7, 64, 64);
+
+        scheduler.Execute(Frame, render, sources);
+
+        MergeCall merge = Assert.Single(render.Merges);
+        Assert.Equal(2, merge.InputCount);
+        Assert.Equal(new[] { 4, 7 }, merge.InputSlots); // port order, not plan order
+        Assert.Equal(BlendMode.Multiply, merge.Blend);
+        Assert.Equal(0.5f, merge.Opacity);
+        Assert.True(merge.SwapInputs);
+    }
+
+    [Fact]
+    public void MissingSource_KeepsTheLastTexture_AndNeverThrows()
+    {
+        FakeEffect effect = new("fx.glitch");
+        using GraphScheduler scheduler = new(SceneFixtures.Compiler(effect));
+        scheduler.Apply(SceneGraph.Create(
+            [
+                SceneFixtures.Source("bg", "src.camera.bg"),
+                SceneFixtures.Source("cam", "src.camera.1"),
+                SceneFixtures.Effect("e", "fx.glitch"),
+                SceneFixtures.Output("out"),
+            ],
+            [SceneFixtures.Edge("bg", "e"), SceneFixtures.Edge("e", "out")]));
+
+        FakeRenderContext render = new();
+        FakeSourceProvider sources = new();
+        sources.Sources["src.camera.1"] = FakeRenderContext.Texture(7, 64, 64);
+        sources.Sources["src.camera.bg"] = FakeRenderContext.Texture(9, 64, 64);
+
+        scheduler.Execute(Frame, render, sources);
+        Assert.Equal(9, effect.Instances[0].LastSource.SlotId);
+
+        sources.Sources.Remove("src.camera.bg"); // camera unplugged mid-session
+        scheduler.Execute(Frame, render, sources);
+
+        Assert.Equal(2, effect.Instances[0].ProcessCount);
+        Assert.Equal(9, effect.Instances[0].LastSource.SlotId);
+    }
+
+    [Fact]
+    public void MissingSourceOnTheFirstFrame_RendersBlackWithoutThrowing()
+    {
+        FakeEffect effect = new("fx.glitch");
+        using GraphScheduler scheduler = new(SceneFixtures.Compiler(effect));
+        scheduler.Apply(SceneGraph.Create(
+            [
+                SceneFixtures.Source("bg", "src.camera.bg"),
+                SceneFixtures.Source("cam", "src.camera.1"),
+                SceneFixtures.Effect("e", "fx.glitch"),
+                SceneFixtures.Output("out"),
+            ],
+            [SceneFixtures.Edge("bg", "e"), SceneFixtures.Edge("e", "out")]));
+
+        FakeRenderContext render = new();
+        FakeSourceProvider sources = new();
+        sources.Sources["src.camera.1"] = FakeRenderContext.Texture(7, 64, 64);
+
+        scheduler.Execute(Frame, render, sources);
+
+        Assert.Equal(1, effect.Instances[0].ProcessCount);
+        Assert.False(effect.Instances[0].LastSource.IsValid); // no fallback texture: downstream draws black
+    }
+
+    [Fact]
+    public void SourceThatNeverProduced_ReturnsInvalidFrame_WithoutThrowing()
+    {
+        using GraphScheduler scheduler = new(SceneFixtures.Compiler());
+        scheduler.Apply(SceneGraph.Create(
+            [SceneFixtures.Source("cam", "src.camera.1"), SceneFixtures.Output("out")],
+            [SceneFixtures.Edge("cam", "out")]));
+
+        FakeRenderContext render = new();
+
+        GpuTextureRef frame = scheduler.Execute(Frame, render, new FakeSourceProvider());
+
+        Assert.False(frame.IsValid);
+        Assert.Empty(render.Rented); // no known frame size yet, so nothing is rented
+    }
+
+    [Fact]
+    public void Requirements_AreOrEdAcrossEnabledNodesOnly()
+    {
+        FakeEffect mask = new("fx.cutout", requiresMask: true, historyFrames: 4);
+        FakeEffect ghost = new("fx.ghost", historyFrames: 8);
+        FakeEffect parked = new("fx.trails", historyFrames: 16);
+        using GraphScheduler scheduler = new(SceneFixtures.Compiler(mask, ghost, parked));
+        scheduler.Apply(SceneGraph.Create(
+            [
+                SceneFixtures.Source("s", "src.camera.1"),
+                SceneFixtures.Effect("cut", "fx.cutout"),
+                SceneFixtures.Effect("g", "fx.ghost"),
+                SceneFixtures.Effect("p", "fx.trails", enabled: false),
+                SceneFixtures.Output("out"),
+            ],
+            [
+                SceneFixtures.Edge("s", "cut"),
+                SceneFixtures.Edge("cut", "g"),
+                SceneFixtures.Edge("g", "p"),
+                SceneFixtures.Edge("p", "out"),
+            ]));
+
+        Assert.True(scheduler.Plan.RequiresPersonMask);
+        Assert.Equal(8, scheduler.Plan.HistoryFramesRequired);
+    }
+
+    [Fact]
+    public void AutoDrivenParam_ReachesTheInstanceEveryFrame()
+    {
+        FakeEffect effect = new(
+            "fx.animated",
+            parameters: [new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true)]);
+        using GraphScheduler scheduler = new(SceneFixtures.Compiler(effect));
+        scheduler.Apply(SceneGraph.Create(
+            [
+                SceneFixtures.Source("s", "src.camera.1"),
+                SceneFixtures.Effect("e", "fx.animated"),
+                SceneFixtures.Output("out"),
+            ],
+            [SceneFixtures.Edge("s", "e"), SceneFixtures.Edge("e", "out")]));
+
+        FakeRenderContext render = new();
+        FakeSourceProvider sources = new();
+        sources.Sources["src.camera.1"] = FakeRenderContext.Texture(7, 64, 64);
+
+        scheduler.Execute(new FrameContext(10, 1.25), render, sources);
+        Assert.Equal(1.25f, effect.Instances[0].LastParams[0].X);
+
+        scheduler.Execute(new FrameContext(11, 2.5), render, sources);
+        Assert.Equal(2.5f, effect.Instances[0].LastParams[0].X);
+        Assert.Equal(2, effect.Instances[0].SetParamsCount);
+    }
+
+    [Fact]
+    public void Apply_KeepsThePreviousPlan_WhenTheNewSceneIsRejected()
+    {
+        FakeEffect effect = new("fx.glitch");
+        using GraphScheduler scheduler = new(SceneFixtures.Compiler(effect));
+        scheduler.Apply(SceneGraph.Create(
+            [
+                SceneFixtures.Source("s", "src.camera.1"),
+                SceneFixtures.Effect("e", "fx.glitch"),
+                SceneFixtures.Output("out"),
+            ],
+            [SceneFixtures.Edge("s", "e"), SceneFixtures.Edge("e", "out")]));
+        int steps = scheduler.Plan.Steps.Count;
+
+        SceneGraph broken = SceneGraph.Create(
+            [SceneFixtures.Source("s", "src.camera.1")], Array.Empty<SceneEdge>());
+
+        Assert.Throws<SceneValidationException>(() => { scheduler.Apply(broken); });
+
+        Assert.Equal(steps, scheduler.Plan.Steps.Count);
+        Assert.Equal(1, effect.Instances.Count); // the old instances were not torn down
+    }
+
+    [Fact]
+    public void Apply_RebuildsInstances_AndDisposesTheOldOnes()
+    {
+        FakeEffect effect = new("fx.glitch");
+        using GraphScheduler scheduler = new(SceneFixtures.Compiler(effect));
+        SceneGraph graph = SceneGraph.Create(
+            [
+                SceneFixtures.Source("s", "src.camera.1"),
+                SceneFixtures.Effect("e", "fx.glitch"),
+                SceneFixtures.Output("out"),
+            ],
+            [SceneFixtures.Edge("s", "e"), SceneFixtures.Edge("e", "out")]);
+
+        scheduler.Apply(graph);
+        FakeEffectInstance first = effect.Instances[0];
+        scheduler.Apply(graph);
+
+        Assert.Equal(1, first.DisposeCount);
+        Assert.Equal(2, effect.Instances.Count);
+    }
+
+    [Fact]
+    public void Dispose_DisposesInstancesOnce()
+    {
+        FakeEffect effect = new("fx.glitch");
+        GraphScheduler scheduler = new(SceneFixtures.Compiler(effect));
+        scheduler.Apply(SceneGraph.Create(
+            [
+                SceneFixtures.Source("s", "src.camera.1"),
+                SceneFixtures.Effect("e", "fx.glitch"),
+                SceneFixtures.Output("out"),
+            ],
+            [SceneFixtures.Edge("s", "e"), SceneFixtures.Edge("e", "out")]));
+
+        scheduler.Dispose();
+        scheduler.Dispose();
+
+        Assert.Equal(1, effect.Instances[0].DisposeCount);
+    }
+    [Fact]
+    public void DisabledSource_StopsPresentingItsLastFrame()
+    {
+        using GraphScheduler scheduler = new(SceneFixtures.Compiler());
+        scheduler.Apply(SceneGraph.Create(
+            [
+                new SceneNode("s", NodeKind.Source, "src.camera.1", false, SceneNode.EmptyParams),
+                SceneFixtures.Output("out"),
+            ],
+            [SceneFixtures.Edge("s", "out")]));
+
+        FakeRenderContext render = new();
+        FakeSourceProvider sources = new();
+        sources.Sources["src.camera.1"] = FakeRenderContext.Texture(7, 64, 64);
+
+        GpuTextureRef frame = scheduler.Execute(Frame, render, sources);
+
+        // A disabled camera must render black, never freeze the frame it delivered before the toggle.
+        Assert.False(frame.IsValid);
+    }
+
+    [Fact]
+    public void BypassedEffectWithUnboundInput_ClearsInsteadOfBlittingGarbage()
+    {
+        FakeEffect effect = new("fx.glitch");
+        using GraphScheduler scheduler = new(SceneFixtures.Compiler(effect));
+        scheduler.Apply(SceneGraph.Create(
+            [
+                SceneFixtures.Source("s", "src.camera.1"),
+                SceneFixtures.Effect("e", "fx.glitch", enabled: false),
+                SceneFixtures.Output("out"),
+            ],
+            [SceneFixtures.Edge("e", "out")])); // the effect has no producer on port 0
+
+        FakeRenderContext render = new();
+        FakeSourceProvider sources = new();
+        sources.Sources["src.camera.1"] = FakeRenderContext.Texture(7, 64, 64);
+
+        GpuTextureRef frame = scheduler.Execute(Frame, render, sources);
+
+        Assert.True(frame.IsValid);
+        Assert.Empty(render.Blits);            // Blit(invalid) would take the frame loop down
+        Assert.Equal([frame.SlotId], render.Cleared);
+    }
+
+    [Fact]
+    public void MergeWithoutInputs_ClearsItsOutput()
+    {
+        using GraphScheduler scheduler = new(SceneFixtures.Compiler());
+        scheduler.Apply(SceneGraph.Create(
+            [SceneFixtures.Source("s", "src.camera.1"), SceneFixtures.Merge("m"), SceneFixtures.Output("out")],
+            [SceneFixtures.Edge("m", "out")])); // no port wired
+
+        FakeRenderContext render = new();
+        FakeSourceProvider sources = new();
+        sources.Sources["src.camera.1"] = FakeRenderContext.Texture(7, 64, 64);
+
+        GpuTextureRef frame = scheduler.Execute(Frame, render, sources);
+
+        Assert.True(frame.IsValid);
+        Assert.Empty(render.Merges);
+        Assert.Equal([frame.SlotId], render.Cleared); // a rented slot still holds the previous frame's pixels
+    }
+}
+
+// Shared headless doubles for the Scene suite live in this file so the plan's file list stays exact.
+internal static class SceneFixtures
+{
+    public static SceneCompiler Compiler(params IEffect[] effects)
+    {
+        EffectRegistry registry = new();
+        foreach (IEffect effect in effects)
+            registry.Register(effect);
+        return new SceneCompiler(registry, new FakeEffectHost());
+    }
+
+    public static SceneNode Source(string instanceId, string sourceId)
+        => new(instanceId, NodeKind.Source, sourceId, true, SceneNode.EmptyParams);
+
+    public static SceneNode Effect(string instanceId, string effectId, bool enabled = true,
+        Dictionary<string, ParamValue>? parameters = null)
+        => new(instanceId, NodeKind.Effect, effectId, enabled, parameters ?? SceneNode.EmptyParams);
+
+    public static SceneNode Merge(string instanceId, bool enabled = true,
+        Dictionary<string, ParamValue>? parameters = null)
+        => new(instanceId, NodeKind.Merge, "core.merge", enabled, parameters ?? SceneNode.EmptyParams);
+
+    public static SceneNode Output(string instanceId)
+        => new(instanceId, NodeKind.Output, "core.output", true, SceneNode.EmptyParams);
+
+    public static SceneEdge Edge(string from, string to, int toPort = 0) => new(from, to, toPort);
+}
+
+internal sealed class FakeEffect : IEffect
+{
+    private readonly EffectParam[] _parameters;
+    private readonly bool _requiresMask;
+    private readonly int _historyFrames;
+
+    public FakeEffect(string id, bool requiresMask = false, int historyFrames = 0,
+        params EffectParam[] parameters)
+    {
+        Id = id;
+        _requiresMask = requiresMask;
+        _historyFrames = historyFrames;
+        _parameters = parameters;
+    }
+
+    public string Id { get; }
+
+    public string Title => Id;
+
+    public EffectCategory Category => EffectCategory.Glitch;
+
+    public IReadOnlyList<EffectParam> Params => _parameters;
+
+    public List<FakeEffectInstance> Instances { get; } = [];
+
+    public bool ThrowOnCreate { get; init; }
+
+    public IEffectInstance Create(IEffectHost host)
+    {
+        if (ThrowOnCreate)
+            throw new InvalidOperationException($"shader for {Id} failed to compile");
+        FakeEffectInstance instance = new(_requiresMask, _historyFrames);
+        Instances.Add(instance);
+        return instance;
+    }
+}
+
+internal sealed class FakeEffectInstance : IEffectInstance
+{
+    private readonly bool _requiresMask;
+    private readonly int _historyFrames;
+
+    public FakeEffectInstance(bool requiresMask, int historyFrames)
+    {
+        _requiresMask = requiresMask;
+        _historyFrames = historyFrames;
+    }
+
+    public int ProcessCount { get; private set; }
+
+    public int SetParamsCount { get; private set; }
+
+    public int InitializeCount { get; private set; }
+
+    public int DisposeCount { get; private set; }
+
+    public FrameInfo LastFrame { get; private set; }
+
+    public GpuTextureRef LastSource { get; private set; }
+
+    public GpuTextureRef LastTarget { get; private set; }
+
+    /// <summary>Ring frame 1 as this instance saw it during <see cref="Process"/>; proves deck-scoped history.</summary>
+    public GpuTextureRef LastHistory { get; private set; }
+
+    public ParamValue[] LastParams { get; private set; } = [];
+
+    public int HistoryFramesRequired => _historyFrames;
+
+    public bool RequiresPersonMask => _requiresMask;
+
+    public void SetParams(ReadOnlySpan<ParamValue> values)
+    {
+        SetParamsCount++;
+        LastParams = values.ToArray();
+    }
+
+    public void Initialize(in FrameInfo frame)
+    {
+        InitializeCount++;
+        LastFrame = frame;
+    }
+
+    public void Process(in FrameContext ctx, IRenderContext render, GpuTextureRef src, GpuTextureRef dst)
+    {
+        ProcessCount++;
+        LastSource = src;
+        LastTarget = dst;
+        LastHistory = render.GetHistoryFrame(1);
+    }
+
+    public void Dispose() => DisposeCount++;
+}
+
+internal sealed class FakeEffectHost : IEffectHost
+{
+    public List<string> Logs { get; } = [];
+
+    public string ResolveAssetPath(string relativePath) => relativePath;
+
+    public void Log(string message) => Logs.Add(message);
+
+    public bool SupportsShaderLanguage(ShaderLanguage language) => true;
+
+    public ICompiledShader CompileShader(string source, ShaderLanguage language, ReadOnlySpan<UniformField> layout)
+        => new StubShader();
+
+    public GpuTextureRef CreateTexture(int width, int height, TexturePixelFormat format) => default;
+    public void ReleaseTexture(GpuTextureRef texture) { }
+}
+
+internal sealed class StubShader : ICompiledShader
+{
+}
+
+internal sealed class FakeSourceProvider : ISourceFrameProvider
+{
+    public Dictionary<string, GpuTextureRef> Sources { get; } = new(StringComparer.Ordinal);
+
+    public bool TryGetSource(string sourceId, out GpuTextureRef texture)
+        => Sources.TryGetValue(sourceId, out texture);
+}
+
+internal readonly record struct MergeCall(int InputCount, int[] InputSlots, BlendMode Blend, float Opacity,
+    bool SwapInputs);
+
+internal sealed class FakeRenderContext : IRenderContext
+{
+    private int _nextSlot = 1;
+
+    public GpuTextureRef MaskTexture { get; set; } = Texture(900, 256, 256);
+
+    public List<GpuTextureRef> Rented { get; } = [];
+
+    public List<(int Source, int Target)> Blits { get; } = [];
+
+    public List<MergeCall> Merges { get; } = [];
+    public List<int> Cleared { get; } = [];
+
+    public int PassCount { get; private set; }
+
+    public GpuTextureRef GetHistoryFrame(int framesAgo) => default;
+
+    public GpuTextureRef GetMaskTexture() => MaskTexture;
+
+    public GpuTextureRef RentTempTexture(int width, int height,
+        TexturePixelFormat format = TexturePixelFormat.Rgba8)
+    {
+        GpuTextureRef texture = Texture(_nextSlot++, width, height);
+        Rented.Add(texture);
+        return texture;
+    }
+
+    public void DrawShader(ICompiledShader shader, GpuTextureRef target, ReadOnlySpan<byte> uniformBlock)
+        => PassCount++;
+
+    public void DrawPass(ICompiledShader shader, GpuTextureRef source, GpuTextureRef destination,
+        ReadOnlySpan<byte> uniformBlock) => PassCount++;
+
+    public void DrawPass2(ICompiledShader shader, GpuTextureRef source, GpuTextureRef history,
+        GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock) => PassCount++;
+
+    public void DrawPassHistory(ICompiledShader shader, GpuTextureRef source,
+        ReadOnlySpan<GpuTextureRef> history, GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock)
+        => PassCount++;
+
+    public void Clear(GpuTextureRef target) => Cleared.Add(target.SlotId);
+
+    public void Blit(GpuTextureRef source, GpuTextureRef target, BlendMode blend = BlendMode.Normal)
+        => Blits.Add((source.SlotId, target.SlotId));
+
+    public void Merge(GpuTextureRef target, ReadOnlySpan<GpuTextureRef> inputs, BlendMode blend, float opacity,
+        bool swapInputs)
+    {
+        int[] slots = new int[inputs.Length];
+        for (int i = 0; i < inputs.Length; i++)
+            slots[i] = inputs[i].SlotId;
+        Merges.Add(new MergeCall(inputs.Length, slots, blend, opacity, swapInputs));
+    }
+
+    public static GpuTextureRef Texture(int slotId, int width, int height)
+        => new(slotId, width, height, TexturePixelFormat.Rgba8);
+}

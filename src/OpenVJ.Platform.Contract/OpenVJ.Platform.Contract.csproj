@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- Pure net10.0: the seams a macOS host must implement without any Skia/Vortice/Windows package. -->
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>OpenVJ.Platform.Contract</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\OpenVJ.Plugin.Contract\OpenVJ.Plugin.Contract.csproj" />
+    <ProjectReference Include="..\OpenVJ.Core\OpenVJ.Core.csproj" />
+    <ProjectReference Include="..\OpenVJ.Audio\OpenVJ.Audio.csproj" />
+  </ItemGroup>
+
+</Project>

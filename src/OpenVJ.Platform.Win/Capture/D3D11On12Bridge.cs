@@ -39,6 +39,10 @@ public sealed class D3D11On12Bridge : IDisposable
     // STEP 2 discipline: a wedged device must surface as a bounded failure, never an infinite stall.
     private const uint FenceTimeoutMilliseconds = 2000;
 
+    // Temporary probe (OPENVJ_PROBE_ROUTING): a 16x16 grid per stage separates a zero plane from a wrong
+    // row pitch or a shifted ramp, and is cheap enough to never matter on a two-shot diagnostic.
+    private const int ProbeSamples = 16;
+
     // Plane slots are entry-parity encoded (luma = 2n + 1, chroma = 2n + 2) so a released frame maps back to
     // its entry without a side table, and every slot id stays positive for GpuTextureRef.IsValid.
     // External wraps are keyed by entry: one converted texture per pool slot, slot ids stay positive.
@@ -56,13 +60,29 @@ public sealed class D3D11On12Bridge : IDisposable
     private readonly ID3D11VideoProcessor _videoProcessor;
     private readonly ID3D11Texture2D _bltTarget;
     private readonly ID3D11VideoProcessorOutputView _bltTargetView;
+
     private readonly ID3D12Fence _fence;
     private readonly nint _fenceEvent;
     private readonly PoolEntry[] _entries;
     private readonly FramePool _pool;
     private readonly int _width;
     private readonly int _height;
+    private readonly int _stagingWidth;
+    private readonly int _stagingHeight;
 
+    // TEMPORARY diagnostic state (OPENVJ_PROBE_ROUTING / OPENVJ_PROBE_ROUTING_DUMP): staging readbacks that
+    // split the NV12 -> Rgba8 conversion into its three GPU stages. The dump flag implies the probe.
+    private readonly bool _probeRouting =
+        Environment.GetEnvironmentVariable("OPENVJ_PROBE_ROUTING") is not null ||
+        Environment.GetEnvironmentVariable("OPENVJ_PROBE_ROUTING_DUMP") is not null;
+    private readonly bool _probeRoutingDump = Environment.GetEnvironmentVariable("OPENVJ_PROBE_ROUTING_DUMP") is not null;
+    private ID3D11Texture2D? _probeLumaStaging;
+    private ID3D11Texture2D? _probeRgbaStaging;
+    private ID3D11Texture2D? _uploadStaging;
+    private long _uploadsSeen;
+    private long _conversionsSeen;
+
+    private readonly object _fenceLock = new();
     private ulong _fenceValue;
     private bool _disposed;
 
@@ -87,6 +107,9 @@ public sealed class D3D11On12Bridge : IDisposable
 
         _width = width;
         _height = height;
+        // Hardware VideoProcessor / 11on12 align NV12 subresource plane offsets to 16-pixel macroblocks.
+        _stagingWidth = StrideMath.AlignUp16(width);
+        _stagingHeight = StrideMath.AlignUp16(height);
 
         // Borrowed handles: the swapchain owns these D3D12 objects, so the wrappers take no reference and are
         // never disposed by the bridge.
@@ -108,9 +131,12 @@ public sealed class D3D11On12Bridge : IDisposable
         if (created.Failure)
             throw new InvalidOperationException($"D3D11On12CreateDevice failed: {created}");
 
-        _device11 = device11;
-        _context11 = context11;
-        _device11On12 = _device11.QueryInterface<ID3D11On12Device>();
+        try
+        {
+            _device11 = device11;
+            _context11 = context11;
+            EnableMultithreadProtection(_context11.NativePointer);
+            _device11On12 = _device11.QueryInterface<ID3D11On12Device>();
         _device11On12V2 = _device11.QueryInterface<ID3D11On12Device2>();
 
         // Hardware conversion (spec §5 F1): the 11on12 device exposes the video pipeline, so NV12
@@ -121,8 +147,8 @@ public sealed class D3D11On12Bridge : IDisposable
         VideoProcessorContentDescription content = new()
         {
             InputFrameFormat = VideoFrameFormat.Progressive,
-            InputWidth = (uint)_width,
-            InputHeight = (uint)_height,
+            InputWidth = (uint)_stagingWidth,
+            InputHeight = (uint)_stagingHeight,
             InputFrameRate = new Rational(60, 1),
             OutputWidth = (uint)_width,
             OutputHeight = (uint)_height,
@@ -147,6 +173,16 @@ public sealed class D3D11On12Bridge : IDisposable
             YCbCr_xvYCC = 0,
             Nominal_Range = 2, // 0-255
         });
+        // Geometry is processor state that is NOT defaulted to the surface: an unset stream/output rectangle
+        // blits nothing and leaves the target untouched, which reads back as a black frame. Pin both to the
+        // frame, and pin the output rate to Normal (no rate conversion; only Custom/Half depend on the caps).
+        // RawRect exposes readonly fields only, so the documented Rectangle -> RawRect conversion builds it.
+        RawRect frameRect = new System.Drawing.Rectangle(0, 0, _width, _height);
+        _videoContext.VideoProcessorSetStreamSourceRect(_videoProcessor, 0, new RawBool(true), frameRect);
+        _videoContext.VideoProcessorSetOutputTargetRect(_videoProcessor, new RawBool(true), frameRect);
+        _videoContext.VideoProcessorSetStreamDestRect(_videoProcessor, 0, new RawBool(true), frameRect);
+        _videoContext.VideoProcessorSetStreamOutputRate(_videoProcessor, 0, VideoProcessorOutputRate.Normal,
+            new RawBool(false), null);
         // The processor cannot render into a wrapped resource (output views need RenderTarget bind),
         // so frames land on this plain D3D11 target and are copied into the sampled texture below.
         _bltTarget = _device11.CreateTexture2D(new Texture2DDescription(
@@ -164,10 +200,16 @@ public sealed class D3D11On12Bridge : IDisposable
         if (_fenceEvent == 0)
             throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateEvent failed for the capture fence.");
 
-        _pool = new FramePool(PoolDepth);
-        _entries = new PoolEntry[PoolDepth];
-        for (int i = 0; i < _entries.Length; i++)
-            _entries[i] = CreateEntry();
+            _pool = new FramePool(PoolDepth);
+            _entries = new PoolEntry[PoolDepth];
+            for (int i = 0; i < _entries.Length; i++)
+                _entries[i] = CreateEntry();
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
     }
 
     public int Width => _width;
@@ -228,7 +270,9 @@ public sealed class D3D11On12Bridge : IDisposable
             throw new InvalidOperationException($"VideoProcessorBlt failed: {blt}");
 
         // Same-queue GPU copy into the wrapped texture Skia samples; ordered by the EndD3D11 fence.
-        CopyPlane(_bltTarget, 0, _width, _height, target.Rgba.View11, _width, _height);
+        CopyPlane(_bltTarget, 0, _width, _height, target.Rgba.View11, 0, _width, _height);
+
+        ProbeConversion(entry); // TEMPORARY (OPENVJ_PROBE_ROUTING)
     }
 
     /// <summary>
@@ -246,8 +290,8 @@ public sealed class D3D11On12Bridge : IDisposable
         int sourceWidth = (int)description.Width;
         int sourceHeight = (int)description.Height;
 
-        CopyPlane(source, StrideMath.LumaSubresource, sourceWidth, sourceHeight, target.Staging, _width, _height);
-        CopyPlane(source, StrideMath.ChromaSubresource, sourceWidth / 2, sourceHeight / 2, target.Staging, _width / 2, _height / 2);
+        CopyPlane(source, StrideMath.LumaSubresource, sourceWidth, sourceHeight, target.Staging, StrideMath.LumaSubresource, _width, _height);
+        CopyPlane(source, StrideMath.ChromaSubresource, sourceWidth / 2, sourceHeight / 2, target.Staging, StrideMath.ChromaSubresource, _width / 2, _height / 2);
     }
 
     /// <summary>[Query] Native ID3D12Resource* of the entry's converted RGBA plane, for Skia's Ganesh wrap.</summary>
@@ -255,6 +299,205 @@ public sealed class D3D11On12Bridge : IDisposable
     {
         ThrowIfDisposed();
         return EntryAt(entry).Rgba.Resource12.NativePointer;
+    }
+
+    /// <summary>
+    /// [Command] DEGRADATION, the import counterpart of the encoder readback: fills a claimed pool entry from one
+    /// NV12 frame that Media Foundation decoded into system memory. The source reader hands back no D3D11 textures on
+    /// this machine (measured: 89 of 90 samples), so the planes are uploaded with UpdateSubresource — the pool's
+    /// staging texture is a DEFAULT resource created for exactly this primitive. Presentation stays a GPU texture.
+    /// </summary>
+    public void UploadEntry(int entry, nint luma, uint lumaPitch, nint chroma, uint chromaPitch)
+    {
+        ThrowIfDisposed();
+        if (luma == 0 || chroma == 0)
+            throw new ArgumentException("An upload needs both NV12 planes.", nameof(luma));
+
+        PoolEntry target = EntryAt(entry);
+        // Upload via Map(Write) + CopyResource on a 16-aligned NV12 staging surface: 11on12 UpdateSubresource
+        // on subresource 1 misaligns chroma rows when srcRowPitch != width or height is non-16-aligned.
+        _uploadStaging ??= _device11.CreateTexture2D(new Texture2DDescription(
+            Format.NV12, (uint)_stagingWidth, (uint)_stagingHeight, 1, 1,
+            BindFlags.None, ResourceUsage.Staging, CpuAccessFlags.Write, 1, 0, ResourceOptionFlags.None));
+
+        unsafe
+        {
+            MappedSubresource mapped = _context11.Map(_uploadStaging, 0, MapMode.Write, Vortice.Direct3D11.MapFlags.None);
+            try
+            {
+                byte* dst = (byte*)mapped.DataPointer;
+                uint dstPitch = mapped.RowPitch;
+                byte* srcY = (byte*)luma;
+                for (int y = 0; y < _height; y++)
+                    Buffer.MemoryCopy(srcY + (long)y * lumaPitch, dst + (long)y * dstPitch, _width, _width);
+
+                byte* dstUv = dst + (long)_stagingHeight * dstPitch;
+                byte* srcUv = (byte*)chroma;
+                int uvHeight = _height / 2;
+                for (int y = 0; y < uvHeight; y++)
+                    Buffer.MemoryCopy(srcUv + (long)y * chromaPitch, dstUv + (long)y * dstPitch, _width, _width);
+            }
+            finally
+            {
+                _context11.Unmap(_uploadStaging, 0);
+            }
+
+            _context11.CopyResource(target.Staging, _uploadStaging);
+        }
+    }
+
+    /// <summary>[Command] Creates the encoder pair: a D3D12 resource Skia draws into and its 11on12 wrapped view. The
+    /// zero-copy path copies that view into a shared texture the hardware MFT reads; the fallback reads it back.</summary>
+    public EncoderSurface CreateEncoderSurface(int width, int height)
+    {
+        ThrowIfDisposed();
+        if (width <= 0 || height <= 0)
+            throw new ArgumentOutOfRangeException(nameof(width), width, "Encoder dimensions must be positive.");
+
+        // ALLOW_RENDER_TARGET is what makes the pair usable: D3D12 refuses an RTV on a resource without it. B8G8R8A8
+        // because Media Foundation's RGB32 input type is B8G8R8A8 in memory, so the readback copies bytes 1:1 under
+        // no channel swap. The view is only ever a copy source, so 11on12 acquires it straight into COPY_SOURCE.
+        WrappedTexture texture = CreateTexture(
+            Format.B8G8R8A8_UNorm, width, height, ResourceStates.Common,
+            Vortice.Direct3D12.ResourceFlags.AllowRenderTarget, ResourceStates.CopySource);
+
+        return new EncoderSurface(texture.Resource12, texture.View11, width, height);
+    }
+
+    /// <summary>
+    /// [Command] CPU FALLBACK, used only when no hardware encoder MFT is available (spec §2.3.2 "degrade, never
+    /// fail"). Media Foundation's SinkWriter rejects every texture sample on the tested hardware — RGB32 and NV12,
+    /// an 11on12 view, a plain 11on12 texture, a shared one and a texture of a native D3D11 device all return
+    /// E_INVALIDARG from WriteSample, while system-memory samples encode correctly — so the fallback records the
+    /// composite through a staging texture. Presentation never takes this path.
+    /// </summary>
+    public void ReadbackEncoderSurface(in EncoderSurface surface, nint destination, int destinationStride)
+    {
+        ThrowIfDisposed();
+        if (destination == 0)
+            throw new ArgumentException("A readback needs a destination pointer.", nameof(destination));
+
+        int rowBytes = surface.Width * 4;
+        if (destinationStride < rowBytes)
+            throw new ArgumentOutOfRangeException(nameof(destinationStride), destinationStride,
+                $"A {surface.Width}-pixel row is {rowBytes} bytes.");
+
+        ID3D11Texture2D staging = EnsureReadbackStaging(surface.Width, surface.Height);
+        ID3D11Resource[] wrapped = [surface.View11];
+        _device11On12.AcquireWrappedResources(wrapped, 1);
+        try
+        {
+            _context11.CopyResource(staging, surface.View11);
+        }
+        finally
+        {
+            _device11On12.ReleaseWrappedResources(wrapped, 1);
+        }
+
+        // Map blocks until the copy lands: the caller reads finished pixels, not a partial frame.
+        Result mappedResult = _context11.Map(staging, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.None,
+            out MappedSubresource mapped);
+        if (mappedResult.Failure)
+            throw new InvalidOperationException($"Mapping the encoder staging texture failed: {mappedResult}");
+
+        try
+        {
+            unsafe
+            {
+                for (int y = 0; y < surface.Height; y++)
+                {
+                    byte* source = (byte*)mapped.DataPointer + (long)y * (int)mapped.RowPitch;
+                    byte* target = (byte*)destination + (long)y * destinationStride;
+                    Buffer.MemoryCopy(source, target, destinationStride, rowBytes);
+                }
+            }
+        }
+        finally
+        {
+            _context11.Unmap(staging, 0);
+        }
+    }
+
+    /// <summary>
+    /// [Command] Copies the encoder surface into a shared texture opened on this bridge's 11on12 device. The producer
+    /// half of the zero-copy record path: the hardware MFT reads that texture through its own device, so the frame is
+    /// never mapped on the CPU. The caller holds the shared texture's keyed mutex; this copy is ordered before its
+    /// release on the same immediate context.
+    /// </summary>
+    public void CopyEncoderSurfaceToShared(in EncoderSurface surface, ID3D11Texture2D sharedTarget)
+    {
+        ThrowIfDisposed();
+        ArgumentNullException.ThrowIfNull(sharedTarget);
+
+        ID3D11Resource[] wrapped = [surface.View11];
+        _device11On12.AcquireWrappedResources(wrapped, 1);
+        try
+        {
+            _context11.CopyResource(sharedTarget, surface.View11);
+        }
+        finally
+        {
+            _device11On12.ReleaseWrappedResources(wrapped, 1);
+        }
+
+        // Flush the 11on12 immediate context before the caller releases the keyed mutex to the encoder device.
+        _context11.Flush();
+    }
+
+    private ID3D11Texture2D? _readbackStaging;
+    private int _readbackWidth;
+    private int _readbackHeight;
+
+    // [Query] One staging texture per encoder geometry; recording recreates its surface on every Start, not per frame.
+    private ID3D11Texture2D EnsureReadbackStaging(int width, int height)
+    {
+        if (_readbackStaging is not null && _readbackWidth == width && _readbackHeight == height)
+            return _readbackStaging;
+
+        _readbackStaging?.Dispose();
+        _readbackStaging = _device11.CreateTexture2D(new Texture2DDescription(
+            Format.B8G8R8A8_UNorm, (uint)width, (uint)height, 1, 1,
+            BindFlags.None, ResourceUsage.Staging, CpuAccessFlags.Read, 1, 0, ResourceOptionFlags.None));
+        _readbackWidth = width;
+        _readbackHeight = height;
+        return _readbackStaging;
+    }
+
+    /// <summary>
+    /// One encoder destination: the D3D12 resource the composite is drawn into, its 11on12 view (the copy source of
+    /// the readback) and the geometry the readback and the encoder agree on. Ownership passes to the caller, which
+    /// must dispose the surface before this bridge: the 11on12 wrap registration lives on this device.
+    /// </summary>
+    public readonly struct EncoderSurface : IDisposable
+    {
+        private readonly ID3D12Resource _resource12;
+
+        internal EncoderSurface(ID3D12Resource resource12, ID3D11Texture2D view11, int width, int height)
+        {
+            _resource12 = resource12;
+            View11 = view11;
+            Width = width;
+            Height = height;
+        }
+
+        /// <summary>[Query] Native ID3D12Resource* for the backend's external-texture wrap.</summary>
+        public nint Resource12 => _resource12.NativePointer;
+
+        /// <summary>[Query] 11on12 wrapped view; the copy source of the readback.</summary>
+        public ID3D11Texture2D View11 { get; }
+
+        /// <summary>[Query] Encoder width in pixels (even, so 4:2:0 chroma is whole).</summary>
+        public int Width { get; }
+
+        /// <summary>[Query] Encoder height in pixels (even, so 4:2:0 chroma is whole).</summary>
+        public int Height { get; }
+
+        /// <summary>[Command] Drops the wrapped view first (that releases the 11on12 registration), then the resource.</summary>
+        public void Dispose()
+        {
+            View11?.Dispose();
+            _resource12?.Dispose();
+        }
     }
 
 
@@ -327,7 +570,20 @@ public sealed class D3D11On12Bridge : IDisposable
         ThrowIfDisposed();
         PoolEntry target = AcquiredEntry(entry);
 
-        _context11.UpdateSubresource(bytes, target.Staging, (uint)StrideMath.Subresource(plane), (uint)rowPitch, 0u, null);
+        Box planeBox = plane == Nv12Plane.Luma
+            ? new Box(0, 0, 0, _width, _height, 1)
+            : new Box(0, 0, 0, _width / 2, _height / 2, 1);
+        _context11.UpdateSubresource(bytes, target.Staging, (uint)StrideMath.Subresource(plane), (uint)rowPitch, 0u, planeBox);
+
+        // Every Vortice UpdateSubresource overload is void, so a rejected upload is silent. The device removal
+        // reason is the one HRESULT the upload can surface; the staging readback in ProbeConversion is the proof.
+        _uploadsSeen++;
+        if (_probeRouting && _uploadsSeen == 1)
+        {
+            Result removed = _device11.DeviceRemovedReason;
+            if (removed.Failure)
+                Console.WriteLine($"[gpu] upload device-removed hr=0x{removed.Code:X8}");
+        }
     }
 
     /// <summary>[Query] Newest Ready entry for the renderer, or false when capture has not published one.</summary>
@@ -356,8 +612,8 @@ public sealed class D3D11On12Bridge : IDisposable
         ThrowIfDisposed();
         PoolEntry target = EntryAt(entry);
 
-        var texture = new GpuTextureRef(entry + RgbaSlotBase, target.Rgba.Resource12.NativePointer, _width, _height, TexturePixelFormat.Rgba8);
-        return new VideoFrame(texture, frameIndex, timestampSeconds, matrix, range, _width, _height);
+        var texture = new GpuTextureRef(entry + RgbaSlotBase, _width, _height, TexturePixelFormat.Rgba8);
+        return new VideoFrame(texture, target.Rgba.Resource12.NativePointer, frameIndex, timestampSeconds, matrix, range, _width, _height);
     }
 
     public void Dispose()
@@ -367,27 +623,41 @@ public sealed class D3D11On12Bridge : IDisposable
         _disposed = true;
 
         // Bounded drain first: unwrapping hands the D3D12 resources back and requires an idle 11 batch.
-        _context11.Flush();
-        WaitForFenceValue(SignalFence(), FenceTimeoutMilliseconds);
+        if (_context11 is not null && _fence is not null && _fenceEvent != 0)
+        {
+            _context11.Flush();
+            WaitForFenceValue(SignalFence(), FenceTimeoutMilliseconds);
+        }
 
-        foreach (PoolEntry entry in _entries)
-            Unwrap(entry);
+        if (_entries is not null)
+        {
+            foreach (PoolEntry entry in _entries)
+            {
+                if (entry is null)
+                    continue;
+                if (_device11On12V2 is not null)
+                    Unwrap(entry);
+                entry.Dispose();
+            }
+        }
 
-        foreach (PoolEntry entry in _entries)
-            entry.Dispose();
-
-        _bltTargetView.Dispose();
-        _bltTarget.Dispose();
-        _videoProcessor.Dispose();
-        _videoEnumerator.Dispose();
-        _videoContext.Dispose();
-        _videoDevice.Dispose();
-        _device11On12V2.Dispose();
-        _device11On12.Dispose();
-        _context11.Dispose();
-        _device11.Dispose();
-        _fence.Dispose();
-        CloseHandle(_fenceEvent);
+        _probeLumaStaging?.Dispose();
+        _probeRgbaStaging?.Dispose();
+        _uploadStaging?.Dispose();
+        _readbackStaging?.Dispose();
+        _bltTargetView?.Dispose();
+        _bltTarget?.Dispose();
+        _videoProcessor?.Dispose();
+        _videoEnumerator?.Dispose();
+        _videoContext?.Dispose();
+        _videoDevice?.Dispose();
+        _device11On12V2?.Dispose();
+        _device11On12?.Dispose();
+        _context11?.Dispose();
+        _device11?.Dispose();
+        _fence?.Dispose();
+        if (_fenceEvent != 0)
+            CloseHandle(_fenceEvent);
     }
 
     private PoolEntry CreateEntry()
@@ -397,7 +667,7 @@ public sealed class D3D11On12Bridge : IDisposable
         // The converted plane lives on the D3D12 default heap because Skia samples it; it is created in
         // the sampled state, which is also the 11on12 acquire/release boundary.
         ID3D11Texture2D staging = _device11.CreateTexture2D(new Texture2DDescription(
-            Format.NV12, (uint)_width, (uint)_height, 1, 1,
+            Format.NV12, (uint)_stagingWidth, (uint)_stagingHeight, 1, 1,
             BindFlags.None, ResourceUsage.Default, CpuAccessFlags.None, 1, 0, ResourceOptionFlags.None));
         WrappedTexture rgba = CreateTexture(Format.R8G8B8A8_UNorm, _width, _height, ResourceStates.PixelShaderResource);
 
@@ -414,6 +684,14 @@ public sealed class D3D11On12Bridge : IDisposable
     }
 
     private WrappedTexture CreateTexture(Format format, int width, int height, ResourceStates state)
+        => CreateTexture(format, width, height, state, Vortice.Direct3D12.ResourceFlags.None);
+
+    // [Command] Same pair with the resource flags spelled out: the capture pool samples its planes (no flag), an
+    // encoder destination is drawn into (ALLOW_RENDER_TARGET), and 11on12 derives the 11 bind flags from them.
+    // acquireState is the D3D12 state 11on12 transitions to while the wrapped view is in use; null means "same as
+    // the resting state", which is right for a copy destination and wrong for a copy source.
+    private WrappedTexture CreateTexture(Format format, int width, int height, ResourceStates state,
+        Vortice.Direct3D12.ResourceFlags flags, ResourceStates? acquireState = null)
     {
         // Tight sampled planes only: default heap, unknown layout, PixelShaderResource boundary state.
         ResourceDescription description = new(
@@ -427,7 +705,7 @@ public sealed class D3D11On12Bridge : IDisposable
             1,
             0,
             TextureLayout.Unknown,
-            Vortice.Direct3D12.ResourceFlags.None);
+            flags);
 
         // Verified overload (Vortice 3.8.3): 5-arg HeapType form returns the resource directly.
         ID3D12Resource resource12 = _device12.CreateCommittedResource(
@@ -438,11 +716,13 @@ public sealed class D3D11On12Bridge : IDisposable
             null);
 
         // Generic form returns T directly; inference from args is impossible, so the type is explicit.
-        ID3D11Resource resource11 = _device11On12.CreateWrappedResource<ID3D11Resource>(resource12, default, state, state);
+        ID3D11Resource resource11 = _device11On12.CreateWrappedResource<ID3D11Resource>(
+            resource12, default, acquireState ?? state, state);
         return new WrappedTexture(resource12, resource11.QueryInterface<ID3D11Texture2D>());
     }
 
-    private void CopyPlane(ID3D11Texture2D source, int sourceSubresource, int sourceWidth, int sourceHeight, ID3D11Texture2D destination, int targetWidth, int targetHeight)
+    private void CopyPlane(ID3D11Texture2D source, int sourceSubresource, int sourceWidth, int sourceHeight,
+        ID3D11Texture2D destination, int destinationSubresource, int targetWidth, int targetHeight)
     {
         PlaneBox box = StrideMath.IntersectBox(sourceWidth, sourceHeight, targetWidth, targetHeight);
         if (box.IsEmpty)
@@ -450,13 +730,109 @@ public sealed class D3D11On12Bridge : IDisposable
 
         _context11.CopySubresourceRegion(
             destination,
-            0,
+            (uint)destinationSubresource,
             0,
             0,
             0,
             source,
             (uint)sourceSubresource,
             new Box(box.Left, box.Top, 0, box.Right, box.Bottom, 1));
+    }
+
+    /// <summary>
+    /// [Command] TEMPORARY (OPENVJ_PROBE_ROUTING): reads the three conversion stages back on the first and the
+    /// 61st converted frame, so a black frame is attributed to the upload, the blt or the 11on12 copy instead
+    /// of guessed. A staging copy plus Map is a CPU readback: probe only, never on the shipped frame path.
+    /// </summary>
+    private void ProbeConversion(int entry)
+    {
+        _conversionsSeen++;
+        if (!_probeRouting || (_conversionsSeen != 1 && _conversionsSeen != 61))
+            return;
+
+        PoolEntry target = EntryAt(entry);
+        EnsureProbeStaging();
+        Console.WriteLine($"[gpu] probe frame={_conversionsSeen - 1} {_width}x{_height}");
+
+        // Stage 1: did the CPU upload land in the NV12 staging luma plane?
+        CopyPlane(target.Staging, StrideMath.LumaSubresource, _width, _height, _probeLumaStaging!, 0, _width, _height);
+        ReadMean("nv12-luma", _probeLumaStaging!, 0, _width, _height, 1, _probeRoutingDump);
+
+        // Stage 2: did VideoProcessorBlt write its output target?
+        CopyPlane(_bltTarget, 0, _width, _height, _probeRgbaStaging!, 0, _width, _height);
+        ReadMean("blt-target", _probeRgbaStaging!, 0, _width, _height, 4, false);
+
+        // Stage 3: did the 11on12 copy land in the plane Skia samples?
+        CopyPlane(target.Rgba.View11, 0, _width, _height, _probeRgbaStaging!, 0, _width, _height);
+        ReadMean("wrapped-rgba", _probeRgbaStaging!, 0, _width, _height, 4, false);
+    }
+
+    // Staging mirrors of the three stages, created on the first probe only.
+    private void EnsureProbeStaging()
+    {
+        _probeLumaStaging ??= _device11.CreateTexture2D(new Texture2DDescription(
+            Format.NV12, (uint)_stagingWidth, (uint)_stagingHeight, 1, 1,
+            BindFlags.None, ResourceUsage.Staging, CpuAccessFlags.Read, 1, 0, ResourceOptionFlags.None));
+        _probeRgbaStaging ??= _device11.CreateTexture2D(new Texture2DDescription(
+            Format.R8G8B8A8_UNorm, (uint)_width, (uint)_height, 1, 1,
+            BindFlags.None, ResourceUsage.Staging, CpuAccessFlags.Read, 1, 0, ResourceOptionFlags.None));
+    }
+
+    // Maps a staging subresource, averages a ProbeSamples grid and always unmaps, so the probe never leaves a
+    // surface mapped behind it. `hr` stays on the line: Map is the one call here that can refuse.
+    private void ReadMean(string stage, ID3D11Texture2D staging, uint subresource, int width, int height,
+        int bytesPerTexel, bool dumpRow)
+    {
+        // Vortice.DXGI.MapFlags shares the name, so the D3D11 enum is spelled out here.
+        Result mappedHr = _context11.Map(staging, subresource, MapMode.Read, Vortice.Direct3D11.MapFlags.None,
+            out MappedSubresource mapped);
+        if (mappedHr.Failure)
+        {
+            Console.WriteLine($"[gpu] {stage} {width}x{height} map-failed hr=0x{mappedHr.Code:X8}");
+            return;
+        }
+
+        long r = 0, g = 0, b = 0, a = 0;
+        for (int row = 0; row < ProbeSamples; row++)
+        {
+            nint rowStart = IntPtr.Add(mapped.DataPointer, (int)((long)(row * height / ProbeSamples) * mapped.RowPitch));
+            for (int col = 0; col < ProbeSamples; col++)
+            {
+                nint texel = IntPtr.Add(rowStart, col * width / ProbeSamples * bytesPerTexel);
+                byte first = Marshal.ReadByte(texel);
+                if (bytesPerTexel == 1)
+                {
+                    // Single plane: the luma value is mirrored into RGB so a non-zero mean is unambiguous.
+                    r += first;
+                    g += first;
+                    b += first;
+                    a += 255;
+                    continue;
+                }
+
+                r += first;
+                g += Marshal.ReadByte(texel, 1);
+                b += Marshal.ReadByte(texel, 2);
+                a += Marshal.ReadByte(texel, 3);
+            }
+        }
+
+        string row0 = dumpRow && bytesPerTexel == 1 ? $" row0={DumpRow(mapped, width)}" : string.Empty;
+        _context11.Unmap(staging, subresource);
+
+        int pixels = ProbeSamples * ProbeSamples;
+        Console.WriteLine($"[gpu] {stage} {width}x{height} mean=({r / pixels},{g / pixels},{b / pixels},{a / pixels}) hr=0x{mappedHr.Code:X8}{row0}");
+    }
+
+    // First bytes of the top-left row: a wrong row pitch or a shifted ramp shows up here immediately.
+    private static string DumpRow(in MappedSubresource mapped, int width)
+    {
+        const int DumpBytes = 8;
+        string[] hex = new string[Math.Min(DumpBytes, width)];
+        for (int i = 0; i < hex.Length; i++)
+            hex[i] = Marshal.ReadByte(mapped.DataPointer, i).ToString("x2");
+
+        return string.Join(' ', hex);
     }
 
     private void Unwrap(PoolEntry entry)
@@ -477,9 +853,27 @@ public sealed class D3D11On12Bridge : IDisposable
         }
     }
 
+    private static void EnableMultithreadProtection(nint context11)
+    {
+        Guid multithreadId = new("9b7e4e00-342c-4106-a19f-4f2704f689f0");
+        if (Marshal.QueryInterface(context11, in multithreadId, out nint ptr) != 0 || ptr == 0)
+            return;
+
+        var multithread = (Windows.Win32.Graphics.Direct3D10.ID3D10Multithread)Marshal.GetObjectForIUnknown(ptr);
+        Marshal.Release(ptr);
+        try
+        {
+            multithread.SetMultithreadProtected(true);
+        }
+        finally
+        {
+            Marshal.ReleaseComObject(multithread);
+        }
+    }
+
     private ulong SignalFence()
     {
-        ulong value = ++_fenceValue;
+        ulong value = Interlocked.Increment(ref _fenceValue);
         _queue12.Signal(_fence, value);
         return value;
     }
@@ -491,8 +885,11 @@ public sealed class D3D11On12Bridge : IDisposable
         if (fenceValue == 0)
             return true;
 
-        _fence.SetEventOnCompletion(fenceValue, _fenceEvent);
-        return WaitForSingleObject(_fenceEvent, timeoutMilliseconds) == 0; // WAIT_OBJECT_0
+        lock (_fenceLock)
+        {
+            _fence.SetEventOnCompletion(fenceValue, _fenceEvent);
+            return WaitForSingleObject(_fenceEvent, timeoutMilliseconds) == 0; // WAIT_OBJECT_0
+        }
     }
 
     private PoolEntry EntryAt(int entry)

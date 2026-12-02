@@ -1,5 +1,5 @@
-using System.Diagnostics;
 using OpenVJ.Effects;
+using OpenVJ.Platform.Contract;
 using OpenVJ.Plugin.Contract;
 
 namespace OpenVJ.Desktop.Rendering;
@@ -14,9 +14,9 @@ internal sealed class StressChain
     private const int RingSize = 120;
     private const double PhaseSpeed = 0.25;
     private const double PhaseStep = 0.1;
-    private static readonly double MillisecondsPerTick = 1000.0 / Stopwatch.Frequency;
 
-    private readonly SkiaRenderBackend _backend;
+    private readonly IEngineRenderBackend _backend;
+    private readonly TimeProvider _time;
     private readonly PassEffect.Instance[] _instances;
     private readonly double[] _frameMs = new double[RingSize];
     private volatile bool _enabled;
@@ -24,15 +24,17 @@ internal sealed class StressChain
     private int _ringCount;
     private double _totalMs;
 
-    public StressChain(SkiaRenderBackend backend,
-        Func<string, ShaderLanguage, UniformField[], ICompiledShader> compileShader)
+    public StressChain(IEngineRenderBackend backend,
+        Func<string, ShaderLanguage, UniformField[], ICompiledShader> compileShader,
+        TimeProvider? timeProvider = null)
     {
         _backend = backend ?? throw new ArgumentNullException(nameof(backend));
+        _time = timeProvider ?? TimeProvider.System;
 
         PassEffect[] passes = PassEffects.CreatePasses(compileShader, DrawPass);
         _instances = new PassEffect.Instance[passes.Length];
 
-        EffectHost host = new();
+        EffectHost host = new(backend);
         for (int i = 0; i < passes.Length; i++)
             _instances[i] = (PassEffect.Instance)passes[i].Create(host);
     }
@@ -58,15 +60,17 @@ internal sealed class StressChain
 
         ArgumentNullException.ThrowIfNull(render);
 
-        long start = Stopwatch.GetTimestamp();
+        long start = _time.GetTimestamp();
         GpuTextureRef first = render.RentTempTexture(width, height);
         GpuTextureRef second = render.RentTempTexture(width, height);
         GpuTextureRef source = frame;
         GpuTextureRef target = first;
+        FrameInfo frameInfo = new(width, height, 60, ColorMatrix.Bt709, ColorRange.Full);
 
         for (int i = 0; i < _instances.Length; i++)
         {
             PassEffect.Instance pass = _instances[i];
+            pass.Initialize(frameInfo);
             pass.Phase = (float)((ctx.TimeSeconds * PhaseSpeed + i * PhaseStep) % 1.0);
             pass.Process(ctx, render, source, target);
 
@@ -81,7 +85,7 @@ internal sealed class StressChain
         render.Blit(source, frame, BlendMode.Normal);
 
         // ponytail: this is issue time on the render thread; the GPU cost surfaces as an FPS drop instead.
-        Record((Stopwatch.GetTimestamp() - start) * MillisecondsPerTick);
+        Record(_time.GetElapsedTime(start).TotalMilliseconds);
     }
 
     // The instance already packed its phase into the block, so the delegate's phase argument is redundant.

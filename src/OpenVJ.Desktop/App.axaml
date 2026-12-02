@@ -1,7 +1,26 @@
 <Application xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             x:Class="OpenVJ.Desktop.App">
+             x:Class="OpenVJ.Desktop.App"
+             RequestedThemeVariant="Dark">
   <Application.Styles>
     <FluentTheme />
+    <!-- Drawer pads (decks, bank slots): hairline chips whose active state inverts to light-on-dark. Shared by
+         the shell and the floating settings window. -->
+    <Style Selector="Button.pill">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderBrush" Value="#3A3A3A" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Foreground" Value="#C8C8C8" />
+      <Setter Property="FontSize" Value="11" />
+      <Setter Property="Padding" Value="6,3" />
+      <Setter Property="MinWidth" Value="0" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.pill.on">
+      <Setter Property="Background" Value="#E8E8E8" />
+      <Setter Property="BorderBrush" Value="#E8E8E8" />
+      <Setter Property="Foreground" Value="#0A0A0A" />
+    </Style>
   </Application.Styles>
 </Application>

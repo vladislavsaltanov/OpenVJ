@@ -1,23 +1,22 @@
-﻿using System.Buffers;
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using Microsoft.ML.OnnxRuntime;
-using Microsoft.ML.OnnxRuntime.Tensors;
 using OpenVJ.Core.Inference;
 
 namespace OpenVJ.Inference;
 
 /// <summary>
-/// Async person-mask service (step-4 §2). StartAsync resolves the EP (cached machine profile, else a first-run
-/// race), then one MTA worker infers the newest submitted frame off the render thread. The frame path never
-/// waits: a submit copies into a single slot that collapses to the newest frame, and the render loop pulls the
-/// newest mask (spec §6.1 pull model).
+/// Async person-mask service: resolves the best parity-verified execution provider, maintains pre-allocated
+/// zero-alloc ORT buffers (including static-shape recurrent <c>r1..r4</c> ping-pong banks for RVM MobileNetV3),
+/// strips letterbox bars into tight active coverage, and publishes immutable <see cref="PersonMask"/> frames.
 /// </summary>
 public sealed class OrtMaskSource : IMaskSource
 {
     private const int ShutdownTimeoutMilliseconds = 2000;
 
     private readonly string _modelPath;
+    private readonly string _modelId;
     private readonly int _inputSize;
+    private readonly float _downsampleRatio;
     private readonly string? _forcedProvider;
     private readonly TimeProvider _time;
     private readonly SingleSlotChannel<PersonMask> _masks = new();
@@ -25,33 +24,37 @@ public sealed class OrtMaskSource : IMaskSource
     private readonly object _gate = new();
 
     private volatile bool _enabled = true;
-    private bool _disposed;
+    private int _lifecycleState; // 0 = idle, 1 = starting, 2 = running, 3 = disposing/disposed
+    private int _resetRequested;
 
-    // Submission slot: TrySubmit writes _submitRgb, the worker swaps it for _workRgb under _gate, so the render
-    // thread never touches a buffer inference is reading and no frame is copied twice.
+    // Submission slot: TrySubmit writes _submitRgb, the worker swaps it for _workRgb under _gate.
     private byte[]? _submitRgb;
     private byte[]? _workRgb;
     private bool _pending;
     private long _pendingFrameIndex;
     private double _pendingTimestampSeconds;
+    private int _pendingSourceWidth;
+    private int _pendingSourceHeight;
     private long _submitDrops;
 
-    // Worker-owned inference state, built once in StartAsync.
-    private float[]? _inputFloats;
-    private NamedOnnxValue[]? _inputs;
-    private string[]? _outputNames;
+    // Worker-owned inference state built once during StartAsync.
     private int _pixels;
     private InferenceSession? _session;
+    private MaskSessionRunner? _runner;
+    private MaskContentRect _lastContentRect;
+    private bool _hasLastContentRect;
     private CancellationTokenSource? _lifecycle;
     private Thread? _worker;
 
     private MaskBackendInfo _backend = new("not started", 0, 0, "StartAsync has not run");
 
-    /// <param name="modelPath">ONNX segmentation model, 1x3xSxS float32 RGB in [0,1] to 1x1xSxS sigmoid.</param>
-    /// <param name="inputSize">Model input edge; the submitted frame must match it exactly.</param>
-    /// <param name="forcedProvider">Diagnostic override: skips both the profile and the race.</param>
-    /// <param name="time">Clock for the race; defaults to <see cref="TimeProvider.System"/>.</param>
-    public OrtMaskSource(string modelPath, int inputSize = 256, string? forcedProvider = null, TimeProvider? time = null)
+    public OrtMaskSource(
+        string modelPath,
+        int inputSize = 256,
+        string? forcedProvider = null,
+        TimeProvider? time = null,
+        string? modelId = null,
+        float downsampleRatio = 1.0f)
     {
         if (string.IsNullOrWhiteSpace(modelPath))
             throw new ArgumentException("The segmentation model path is required.", nameof(modelPath));
@@ -62,22 +65,28 @@ public sealed class OrtMaskSource : IMaskSource
         _inputSize = inputSize;
         _forcedProvider = forcedProvider;
         _time = time ?? TimeProvider.System;
+        _modelId = string.IsNullOrWhiteSpace(modelId) ? Path.GetFileNameWithoutExtension(modelPath) : modelId;
+        _downsampleRatio = downsampleRatio > 0f ? downsampleRatio : 1.0f;
     }
 
     /// <summary>[Query] Resolved provider and measured cost; a placeholder until StartAsync returns.</summary>
     public MaskBackendInfo Backend => _backend;
 
     /// <summary>
-    /// [Command] False makes <see cref="TrySubmit"/> refuse before it copies, so a disabled cutout costs neither
-    /// the downscale nor the inference (spec §6.2). Enabled with no submitter already costs nothing.
+    /// [Command] False stops inference cost; transitioning false -> true requests clean recurrent reset.
     /// </summary>
     public bool Enabled
     {
         get => _enabled;
-        set => _enabled = value;
+        set
+        {
+            if (!_enabled && value)
+                ResetState();
+            _enabled = value;
+        }
     }
 
-    /// <summary>[Query] Frames that never reached inference plus masks that were never acquired (HUD counter).</summary>
+    /// <summary>[Query] Frames superseded before inference plus unconsumed masks.</summary>
     public long DroppedFrames
     {
         get
@@ -90,75 +99,75 @@ public sealed class OrtMaskSource : IMaskSource
         }
     }
 
+    /// <summary>[Command] Requests clearing temporal RVM buffers on the next inferred frame.</summary>
+    public void ResetState() => Interlocked.Exchange(ref _resetRequested, 1);
+
     /// <summary>
-    /// [Command] Resolves the EP, builds the session and starts the worker. Throws only when the model cannot be
-    /// loaded at all: an unusable preferred EP degrades to the default CPU EP (invariant 8).
+    /// [Command] Resolves the EP with DirectML vs CPU parity verification, allocates static ping-pong runners,
+    /// and starts the MTA worker thread.
     /// </summary>
     public async Task StartAsync(CancellationToken cancellationToken)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        if (_lifecycle is not null)
+        int prev = Interlocked.CompareExchange(ref _lifecycleState, 1, 0);
+        if (prev == 3)
+            throw new ObjectDisposedException(nameof(OrtMaskSource));
+        if (prev != 0)
             throw new InvalidOperationException("The mask source is already started.");
         cancellationToken.ThrowIfCancellationRequested();
 
         (string provider, MaskBackendInfo backend) = await ResolveBackendAsync(cancellationToken).ConfigureAwait(false);
+        if (Volatile.Read(ref _lifecycleState) == 3)
+            return;
 
-        InferenceSession? session = TryCreateSession(provider);
-        if (session is null)
+        if (!TryBuildRunner(provider, out InferenceSession? session, out MaskSessionRunner? runner))
         {
-            // A cached or forced EP disappears with a driver update or an unplugged GPU. The default CPU EP
-            // always exists in this package, so a dead EP costs frame rate, never the mask. The cache keeps the
-            // preferred EP on purpose: the next start retries it once the hardware is back.
             backend = new MaskBackendInfo(MachineProfile.CpuProvider, 0, 0, $"preferred {provider} unusable; default CPU EP");
-            session = TryCreateSession(MachineProfile.CpuProvider)
-                ?? throw new InvalidOperationException($"The segmentation model '{_modelPath}' could not be loaded by any execution provider.");
+            if (!TryBuildRunner(MachineProfile.CpuProvider, out session, out runner))
+                throw new InvalidOperationException($"The segmentation model '{_modelPath}' could not be loaded by any execution provider.");
         }
 
-        _backend = backend;
-        _session = session;
+        lock (_gate)
+        {
+            if (Volatile.Read(ref _lifecycleState) == 3)
+            {
+                runner!.Dispose();
+                session!.Dispose();
+                return;
+            }
 
-        // Everything the worker touches exists before the thread starts, so it never races the start.
-        _pixels = _inputSize * _inputSize;
-        _submitRgb = new byte[_pixels * 3];
-        _workRgb = new byte[_pixels * 3];
+            _backend = backend;
+            _session = session;
+            _runner = runner;
 
-        // One rented float plane wrapped by one DenseTensor for the whole session: only its contents change
-        // per frame, never the tensor (step-4 §2).
-        float[] inputFloats = ArrayPool<float>.Shared.Rent(_pixels * 3);
-        _inputFloats = inputFloats;
-        DenseTensor<float> input = new(
-            inputFloats.AsMemory(0, _pixels * 3),
-            new[] { 1, 3, _inputSize, _inputSize });
-        _inputs = [NamedOnnxValue.CreateFromTensor(session.InputMetadata.Keys.First(), input)];
-        _outputNames = [session.OutputMetadata.Keys.First()];
+            _pixels = _inputSize * _inputSize;
+            _submitRgb = new byte[_pixels * 3];
+            _workRgb = new byte[_pixels * 3];
 
-        _lifecycle = new CancellationTokenSource();
-        _worker = new Thread(Run) { IsBackground = true, Name = "OpenVJ mask inference" };
-        _worker.SetApartmentState(ApartmentState.MTA);
-        _worker.Start();
+            _lifecycle = new CancellationTokenSource();
+            _worker = new Thread(Run) { IsBackground = true, Name = "OpenVJ mask inference" };
+            if (OperatingSystem.IsWindows())
+                _worker.SetApartmentState(ApartmentState.MTA);
+            Interlocked.CompareExchange(ref _lifecycleState, 2, 1);
+            _worker.Start();
+        }
     }
 
     public bool TrySubmit(ReadOnlySpan<byte> rgb, int size, long frameIndex, double timestampSeconds)
+        => TrySubmit(rgb, size, frameIndex, timestampSeconds, size, size);
+
+    public bool TrySubmit(ReadOnlySpan<byte> rgb, int size, long frameIndex, double timestampSeconds,
+        int sourceWidth, int sourceHeight)
     {
-        if (!_enabled)
-            return false;
-
-        // The caller reuses its buffer next frame, so the copy has to happen here. A frame that is not the model's
-        // input geometry is refused: the GPU downscale of spec §6.1 owns every resize.
-        if (size != _inputSize)
-            return false;
-
-        int bytes = _pixels * 3;
-        if (rgb.Length < bytes)
+        if (!_enabled || size != _inputSize)
             return false;
 
         lock (_gate)
         {
             byte[]? target = _submitRgb;
-            if (_disposed || target is null)
+            int bytes = _pixels * 3;
+            if (Volatile.Read(ref _lifecycleState) != 2 || target is null || bytes <= 0 || rgb.Length < bytes)
                 return false;
 
-            // Depth 1: a frame the worker has not taken yet is replaced here, so only the newest is ever inferred.
             if (_pending)
                 _submitDrops++;
             else
@@ -167,8 +176,9 @@ public sealed class OrtMaskSource : IMaskSource
             rgb[..bytes].CopyTo(target);
             _pendingFrameIndex = frameIndex;
             _pendingTimestampSeconds = timestampSeconds;
+            _pendingSourceWidth = sourceWidth;
+            _pendingSourceHeight = sourceHeight;
 
-            // The semaphore is a wakeup, not a queue: a pending wakeup already covers this newest frame.
             if (_submitted.CurrentCount == 0)
                 _submitted.Release();
         }
@@ -180,29 +190,21 @@ public sealed class OrtMaskSource : IMaskSource
 
     public async ValueTask DisposeAsync()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _lifecycleState, 3) == 3)
             return;
 
-        _disposed = true;
         _lifecycle?.Cancel();
 
         Thread? worker = _worker;
         if (worker is not null && worker != Thread.CurrentThread)
             await Task.Run(() => worker.Join(ShutdownTimeoutMilliseconds)).ConfigureAwait(false);
 
-        // A worker wedged in native inference cannot be torn down from here: disposing the session under it would
-        // crash the process, so its buffers and the EP leak with the broken provider instead.
         if (worker is null || !worker.IsAlive)
         {
+            _runner?.Dispose();
+            _runner = null;
             _session?.Dispose();
             _session = null;
-
-            if (_inputFloats is not null)
-                ArrayPool<float>.Shared.Return(_inputFloats);
-
-            _inputFloats = null;
-            _inputs = null;
-            _outputNames = null;
 
             lock (_gate)
             {
@@ -210,64 +212,68 @@ public sealed class OrtMaskSource : IMaskSource
                 _submitRgb = null;
                 _workRgb = null;
             }
+
+            _lifecycle?.Dispose();
+            _lifecycle = null;
         }
         else
         {
             Trace.WriteLine("[mask] worker did not stop within 2 s; leaving its session and buffers alive");
         }
 
-        _lifecycle?.Dispose();
-        _lifecycle = null;
         _worker = null;
     }
 
-    // [Query] Forced provider beats the cache, the cache beats a fresh race. Only the race writes the cache.
     private async Task<(string Provider, MaskBackendInfo Backend)> ResolveBackendAsync(CancellationToken cancellationToken)
     {
         if (_forcedProvider is not null)
             return (_forcedProvider, new MaskBackendInfo(_forcedProvider, 0, 0, "forced by the caller; not measured"));
 
-        if (MachineProfile.TryLoad(MachineProfile.DefaultPath, out MachineProfile cached))
+        if (MachineProfile.TryLoad(MachineProfile.DefaultPath, _modelId, out MachineProfile cached))
         {
             return (cached.MaskProvider, new MaskBackendInfo(
                 cached.MaskProvider,
                 cached.MeasuredMs,
                 cached.MeasuredMs > 0 ? 1000.0 / cached.MeasuredMs : 0,
-                "cached openvj.machine.json"));
+                $"cached openvj.machine.json ({_modelId})"));
         }
 
-        MaskBackendInfo raced = await EpBenchmark.SelectAsync(_modelPath, _inputSize, _time, cancellationToken).ConfigureAwait(false);
-        // A read-only install folder only costs a re-race on the next start, so the result is kept in memory.
-        new MachineProfile(raced.Provider, raced.MillisecondsPerFrame).TrySave(MachineProfile.DefaultPath);
+        MaskBackendInfo raced = await EpBenchmark.SelectAsync(
+            _modelPath, _inputSize, _modelId, _downsampleRatio, _time, cancellationToken).ConfigureAwait(false);
+        new MachineProfile(raced.Provider, raced.MillisecondsPerFrame, _modelId).TrySave(MachineProfile.DefaultPath);
         return (raced.Provider, raced);
     }
 
-    // [Command] One session attempt; null when the EP or the model refuses, so the caller can degrade.
-    private InferenceSession? TryCreateSession(string provider)
+    private bool TryBuildRunner(string provider, out InferenceSession? session, out MaskSessionRunner? runner)
     {
-        SessionOptions options = new();
+        session = null;
+        runner = null;
+        SessionOptions? options = null;
         try
         {
-            if (provider != MachineProfile.CpuProvider)
-                options.AppendExecutionProvider(provider);
-
-            return new InferenceSession(_modelPath, options);
+            options = MaskExecutionProviderFactory.CreateSessionOptions(provider);
+            session = new InferenceSession(_modelPath, options);
+            runner = new MaskSessionRunner(session, _inputSize, _downsampleRatio);
+            return true;
         }
         catch (Exception exception)
         {
             Trace.WriteLine($"[mask] {provider} session failed: {exception.GetType().Name}: {exception.Message}");
-            return null;
+            runner?.Dispose();
+            session?.Dispose();
+            runner = null;
+            session = null;
+            return false;
         }
         finally
         {
-            options.Dispose();
+            options?.Dispose();
         }
     }
 
-    // [Command] The worker: wait for a wakeup, take the newest frame, infer, publish. Nothing escapes this loop.
     private void Run()
     {
-        InferenceSession session = _session!;
+        MaskSessionRunner runner = _runner!;
         CancellationToken cancellation = _lifecycle!.Token;
 
         while (true)
@@ -285,24 +291,25 @@ public sealed class OrtMaskSource : IMaskSource
                 return;
             }
 
-            if (!TryTakePending(out byte[] rgb, out long frameIndex, out double timestampSeconds))
+            if (!TryTakePending(out byte[] rgb, out long frameIndex, out double timestampSeconds,
+                    out int srcWidth, out int srcHeight))
+            {
                 continue;
+            }
 
             try
             {
-                Infer(session, rgb, frameIndex, timestampSeconds);
+                Infer(runner, rgb, frameIndex, timestampSeconds, srcWidth, srcHeight);
             }
             catch (Exception exception)
             {
-                // A failed inference (EP reset, unexpected model output) must never kill the worker: the last
-                // published mask keeps serving until a good frame arrives (invariant 8).
                 Trace.WriteLine($"[mask] inference failed: {exception.GetType().Name}: {exception.Message}");
             }
         }
     }
 
-    // [Command] Hands the newest submitted frame to the worker by swapping buffers under the gate.
-    private bool TryTakePending(out byte[] rgb, out long frameIndex, out double timestampSeconds)
+    private bool TryTakePending(out byte[] rgb, out long frameIndex, out double timestampSeconds,
+        out int srcWidth, out int srcHeight)
     {
         lock (_gate)
         {
@@ -311,6 +318,8 @@ public sealed class OrtMaskSource : IMaskSource
                 rgb = [];
                 frameIndex = 0;
                 timestampSeconds = 0;
+                srcWidth = 0;
+                srcHeight = 0;
                 return false;
             }
 
@@ -321,24 +330,27 @@ public sealed class OrtMaskSource : IMaskSource
             rgb = taken;
             frameIndex = _pendingFrameIndex;
             timestampSeconds = _pendingTimestampSeconds;
+            srcWidth = _pendingSourceWidth;
+            srcHeight = _pendingSourceHeight;
             _pending = false;
             return true;
         }
     }
 
-    // [Command] One inference: planar NCHW into the reused tensor, one Run, publish an immutable mask.
-    private void Infer(InferenceSession session, byte[] rgb, long frameIndex, double timestampSeconds)
+    private void Infer(MaskSessionRunner runner, byte[] rgb, long frameIndex, double timestampSeconds,
+        int srcWidth, int srcHeight)
     {
-        MaskTransforms.ToNchw(rgb, _inputFloats!.AsSpan(0, _pixels * 3), _inputSize);
+        MaskContentRect rect = MaskLetterbox.ComputeContentRect(srcWidth, srcHeight, _inputSize);
+        bool reset = Interlocked.Exchange(ref _resetRequested, 0) != 0
+            || (_hasLastContentRect && rect != _lastContentRect);
+        _lastContentRect = rect;
+        _hasLastContentRect = true;
 
-        using IDisposableReadOnlyCollection<DisposableNamedOnnxValue> results = session.Run(_inputs!, _outputNames!);
+        MaskTransforms.ToNchw(rgb, runner.SrcBuffer.AsSpan(0, _pixels * 3), _inputSize);
+        ReadOnlySpan<float> alphaBox = runner.RunStep(resetState: reset);
 
-        // A fresh R8 array per mask: the record is handed to the render thread, so its bytes must never be
-        // rewritten under a reader. Together with the output ToArray() (the tensor cannot be read in place) it is
-        // the worker's only per-frame allocation — the input tensor and its float plane live for the whole session.
-        byte[] mask = new byte[_pixels];
-        MaskTransforms.ToMaskBytes(results.First().AsTensor<float>().ToArray(), mask);
-
-        _masks.TryPublish(new PersonMask(mask, _inputSize, _inputSize, frameIndex, timestampSeconds));
+        byte[] mask = new byte[rect.PixelCount];
+        MaskTransforms.ExtractContentMask(alphaBox, _inputSize, rect, mask);
+        _masks.TryPublish(new PersonMask(mask, rect.ContentWidth, rect.ContentHeight, frameIndex, timestampSeconds));
     }
 }

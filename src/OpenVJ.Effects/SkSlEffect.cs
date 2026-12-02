@@ -1,0 +1,432 @@
+using System.Buffers.Binary;
+using System.Text.RegularExpressions;
+using OpenVJ.Plugin.Contract;
+
+namespace OpenVJ.Effects;
+
+/// <summary>
+/// Generic param-driven catalog effect: one or two fullscreen SkSL passes plus a uniform block derived from
+/// the declared params (declaration order, std140-aligned slot widths). Skia stays out of this assembly:
+/// compilation arrives as <see cref="IEffectHost.CompileShader"/> when a node is instantiated, drawing as
+/// <see cref="IRenderContext.DrawPass"/> once per frame.
+/// </summary>
+public sealed class SkSlEffect : IEffect
+{
+    /// <summary>Child slot every pass source declares and <c>DrawPass</c> binds.</summary>
+    private const string SourceChild = "srcTex";
+    private const int MaxHistoryFrames = HistoryShaderChildren.MaxFrames;
+    private static readonly Regex ShaderComments = new(@"//[^\r\n]*|/\*[\s\S]*?\*/", RegexOptions.Compiled);
+
+    private readonly string[] _passes;
+    private readonly UniformField[] _layout;
+    private readonly int _uniformSize;
+    private readonly int _tempDivisor;
+    private readonly int[] _resolutionSlots;
+    private readonly int[] _assetSizeSlots;
+    private int _historyFrames;
+
+    /// <summary>Declares a single-pass effect; compilation happens in <see cref="Create"/>.</summary>
+    public SkSlEffect(string id, string title, EffectCategory category, string sksl, params EffectParam[] parameters)
+        : this(id, title, category, [sksl], parameters, 1)
+    {
+    }
+
+    /// <summary>
+    /// Two-pass declaration. <paramref name="tempDivisor"/> resizes the intermediate: 1 keeps the destination
+    /// size, 2 rents a half-res texture (the pass sources scale their samples by the inverse factor).
+    /// </summary>
+    internal SkSlEffect(string id, string title, EffectCategory category, string[] passes,
+        EffectParam[] parameters, int tempDivisor)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(id);
+        ArgumentException.ThrowIfNullOrEmpty(title);
+        ArgumentNullException.ThrowIfNull(passes);
+        ArgumentNullException.ThrowIfNull(parameters);
+        if (passes.Length is < 1 or > 2)
+            throw new ArgumentException("An SkSL effect has one or two passes.", nameof(passes));
+        if (tempDivisor < 1)
+            throw new ArgumentOutOfRangeException(nameof(tempDivisor), tempDivisor, "Temp divisor must be positive.");
+
+        foreach (string? pass in passes)
+        {
+            ArgumentException.ThrowIfNullOrEmpty(pass);
+            // Fail at declaration time instead of rendering a black frame: DrawPass only binds this child.
+            if (!pass.Contains(SourceChild, StringComparison.Ordinal))
+            {
+                throw new ArgumentException(
+                    $"Every pass source must declare and use the '{SourceChild}' shader child: {id}.",
+                    nameof(passes));
+            }
+        }
+
+        HashSet<string> ids = new(StringComparer.Ordinal);
+        foreach (EffectParam parameter in parameters)
+        {
+            ArgumentNullException.ThrowIfNull(parameter);
+            if (!ids.Add(parameter.Id))
+                throw new ArgumentException($"Duplicate parameter id '{parameter.Id}' in {id}.", nameof(parameters));
+        }
+
+        Id = id;
+        Title = title;
+        Category = category;
+        Params = [.. parameters];
+        _passes = [.. passes];
+        _tempDivisor = tempDivisor;
+        _layout = BuildLayout(Params, out int uniformSize);
+        _uniformSize = uniformSize;
+        _resolutionSlots = AutoDrivenVec2SlotsOf(Params, ResolutionId);
+        _assetSizeSlots = AutoDrivenVec2SlotsOf(Params, AssetSizeId);
+        _maskSizeSlots = AutoDrivenVec2SlotsOf(Params, MaskSizeId);
+    }
+
+    /// <summary>
+    /// Declarations the instance keeps in sync with the frame size: <c>uResolution</c> is a Vec2 the engine
+    /// cannot derive from <c>FrameContext</c> alone, so the node writes it on <c>Initialize</c>. A pixel-space
+    /// effect that normalises by it stays resolution-independent instead of baking 720p constants.
+    /// </summary>
+    public const string ResolutionId = "uResolution";
+
+    /// <summary>
+    /// Auto-driven Vec2 uniform updated on each pass with the bound input texture pixel dimensions, or (0, 0) when
+    /// no valid asset texture is bound so media generators fall back cleanly to their procedural placeholder.
+    /// </summary>
+    public const string AssetSizeId = "uAssetSize";
+
+    /// <summary>
+    /// Auto-driven Vec2 uniform updated on each pass with the active R8 mask bus slot pixel dimensions so
+    /// unletterboxed masks from any aspect ratio sample 1:1 onto the composite canvas.
+    /// </summary>
+    public const string MaskSizeId = "uMaskSize";
+
+    private readonly int[] _maskSizeSlots;
+
+    private static int[] AutoDrivenVec2SlotsOf(IReadOnlyList<EffectParam> parameters, string id)
+    {
+        List<int> slots = [];
+        for (int i = 0; i < parameters.Count; i++)
+        {
+            if (parameters[i] is { Type: ParamType.Vec2, AutoDriven: true } parameter
+                && string.Equals(parameter.Id, id, StringComparison.Ordinal))
+            {
+                slots.Add(i);
+            }
+        }
+
+        return [.. slots];
+    }
+
+    public string Id { get; }
+
+    public string Title { get; }
+
+    public EffectCategory Category { get; }
+
+    public bool IsVisible { get; init; } = true;
+
+    public IReadOnlyList<EffectParam> Params { get; }
+
+    /// <summary>First pass source; the headless catalog test compiles it with <c>SKRuntimeEffect</c>.</summary>
+    public string SkSl => _passes[0];
+
+    /// <summary>
+    /// Every pass source in draw order. A two-pass effect whose second stage fails to compile would ship
+    /// uncaught if the tests only looked at <see cref="SkSl"/>, so the catalog test walks this list.
+    /// </summary>
+    public IReadOnlyList<string> Passes => _passes;
+
+    /// <summary>
+    /// Uniform fields in declaration order. Offsets use the std140 alignment SkSL applies to runtime-effect
+    /// uniforms (float 4, float2 8, float3/float4 16); Texture/Curve params own no field.
+    /// </summary>
+    public ReadOnlySpan<UniformField> Layout => _layout;
+
+    /// <summary>
+    /// [Command] Declares that this effect reads the history ring (spec §7.4 feedback pack), so the engine
+    /// keeps <paramref name="frames"/> frames alive and the draw seam binds <c>histTex</c> .. <c>histTexN</c>.
+    /// Call it at declaration time, before the first <see cref="Create"/>; the instance reads it once at construction.
+    /// </summary>
+    public SkSlEffect WithHistory(int frames)
+    {
+        if (frames is < 1 or > MaxHistoryFrames)
+            throw new ArgumentOutOfRangeException(nameof(frames), frames, "History depth must be 1..16 frames.");
+        if (_passes.Length != 1)
+            throw new InvalidOperationException("History is supported on single-pass effects only.");
+        string shader = ShaderComments.Replace(_passes[0], string.Empty);
+        for (int i = 1; i <= frames; i++)
+        {
+            string child = HistoryChildName(i);
+            if (!DeclaresShaderChild(shader, child))
+            {
+                throw new ArgumentException(
+                    $"A {frames}-frame history effect must declare the '{child}' shader child: {Id}.",
+                    nameof(frames));
+            }
+        }
+
+        _historyFrames = frames;
+        return this;
+    }
+
+    /// <summary>Child slot a feedback pass reads its previous frame through; bound by <c>DrawPass2</c>.</summary>
+    public const string HistoryChild = "histTex";
+
+    /// <summary>[Query] Stable child name for a committed history frame, where 1 is the newest frame.</summary>
+    public static string HistoryChildName(int framesAgo) => HistoryShaderChildren.Name(framesAgo);
+
+    private static bool DeclaresShaderChild(string shader, string child)
+        => Regex.IsMatch(shader, $@"\buniform\s+shader\s+{Regex.Escape(child)}\s*;");
+
+    /// <summary>Child slot a cutout pass reads the mask bus through; bound by every pass when declared.</summary>
+    public const string MaskChild = "maskTex";
+
+    /// <summary>[Command] Compiles every pass through the host and returns the per-node instance.</summary>
+    public IEffectInstance Create(IEffectHost host)
+    {
+        ArgumentNullException.ThrowIfNull(host);
+        if (!host.SupportsShaderLanguage(ShaderLanguage.SkSl))
+            throw new NotSupportedException($"The active backend cannot compile SkSL, so {Id} cannot run.");
+
+        ICompiledShader[] shaders = new ICompiledShader[_passes.Length];
+        for (int i = 0; i < shaders.Length; i++)
+            shaders[i] = host.CompileShader(_passes[i], ShaderLanguage.SkSl, _layout);
+
+        return new Instance(this, shaders);
+    }
+
+    private static UniformField[] BuildLayout(IReadOnlyList<EffectParam> parameters, out int size)
+    {
+        List<UniformField> fields = new(parameters.Count);
+        int offset = 0;
+        foreach (EffectParam parameter in parameters)
+        {
+            int slots = ParamValue.SlotCountOf(parameter.Type);
+            if (slots == 0)
+                continue;
+
+            int alignment = AlignmentOf(parameter.Type);
+            offset = (offset + alignment - 1) / alignment * alignment;
+            fields.Add(new UniformField(parameter.Id, parameter.Type, offset, slots * sizeof(float)));
+            offset += slots * sizeof(float);
+        }
+
+        size = offset;
+        return [.. fields];
+    }
+
+    /// <summary>
+    /// Skia's runtime-effect uniforms pack tight: every declared slot starts where the previous one ended, with no
+    /// std140 padding (a float3 after a float sits at offset 4, not 16). Verified against
+    /// <c>SKRuntimeEffect.UniformSize</c> by <c>Layout_AlignsVec3AndColorPerStd140</c> — padding here would shift
+    /// every later field and feed the shader garbage.
+    /// </summary>
+    private static int AlignmentOf(ParamType type) => sizeof(float);
+
+    /// <summary>
+    /// Per-node instance: one cached uniform block, repacked only when a declared slot actually changed, so the
+    /// frame path allocates nothing.
+    /// </summary>
+    private sealed class Instance : IEffectInstance
+    {
+        private readonly SkSlEffect _owner;
+        private readonly ICompiledShader[] _shaders;
+        private readonly ParamValue[] _values;
+        private readonly byte[] _block;
+        private int _width = 1;
+        private int _height = 1;
+
+        public Instance(SkSlEffect owner, ICompiledShader[] shaders)
+        {
+            _owner = owner;
+            _shaders = shaders;
+            _values = new ParamValue[owner.Params.Count];
+            for (int i = 0; i < _values.Length; i++)
+                _values[i] = ToValue(owner.Params[i]);
+
+            _block = new byte[owner._uniformSize];
+            Repack();
+        }
+
+        public int HistoryFramesRequired => _owner._historyFrames;
+
+        // Derived from the declaration: any pass that samples the mask bus pays for the inference gate.
+        public bool RequiresPersonMask
+        {
+            get
+            {
+                foreach (string pass in _owner._passes)
+                {
+                    if (pass.Contains(MaskChild, StringComparison.Ordinal))
+                        return true;
+                }
+
+                return false;
+            }
+        }
+
+        /// <summary>[Command] Declared order; a short span leaves the remaining params on their defaults.</summary>
+        public void SetParams(ReadOnlySpan<ParamValue> values)
+        {
+            int count = Math.Min(values.Length, _values.Length);
+            bool changed = false;
+            for (int i = 0; i < count; i++)
+            {
+                if (IsAutoEngineSlot(i))
+                    continue; // Initialize owns uResolution; ParamLayout defaults must never clobber it to (1,1)
+
+                ParamValue value = values[i];
+                ParamValue current = _values[i];
+                if (current.X == value.X && current.Y == value.Y && current.Z == value.Z && current.W == value.W)
+                    continue;
+
+                _values[i] = value;
+                changed = true;
+            }
+
+            if (changed)
+                Repack();
+        }
+
+        private bool IsAutoEngineSlot(int index)
+            => ContainsSlot(_owner._resolutionSlots, index)
+                || ContainsSlot(_owner._assetSizeSlots, index)
+                || ContainsSlot(_owner._maskSizeSlots, index);
+
+        private static bool ContainsSlot(int[] slots, int index)
+        {
+            foreach (int slot in slots)
+            {
+                if (slot == index)
+                    return true;
+            }
+
+            return false;
+        }
+
+        public void Initialize(in FrameInfo frame)
+        {
+            _width = Math.Max(1, frame.Width);
+            _height = Math.Max(1, frame.Height);
+
+            if (UpdateVec2Slots(_owner._resolutionSlots, new ParamValue(_width, _height)))
+                Repack();
+        }
+
+        private bool UpdateVec2Slots(int[] slots, ParamValue value)
+        {
+            bool changed = false;
+            foreach (int slot in slots)
+            {
+                if (_values[slot].X == value.X && _values[slot].Y == value.Y)
+                    continue;
+
+                _values[slot] = value;
+                changed = true;
+            }
+
+            return changed;
+        }
+
+        public void Process(in FrameContext ctx, IRenderContext render, GpuTextureRef src, GpuTextureRef dst)
+        {
+            ArgumentNullException.ThrowIfNull(render);
+
+            if (_owner._assetSizeSlots.Length > 0)
+            {
+                ParamValue assetSize = src.IsValid ? new ParamValue(src.Width, src.Height) : default;
+                if (UpdateVec2Slots(_owner._assetSizeSlots, assetSize))
+                    Repack();
+            }
+
+            if (_owner._maskSizeSlots.Length > 0)
+            {
+                GpuTextureRef mask = render.GetMaskTexture();
+                ParamValue maskSize = mask.IsValid ? new ParamValue(mask.Width, mask.Height) : new ParamValue(1f, 1f);
+                if (UpdateVec2Slots(_owner._maskSizeSlots, maskSize))
+                    Repack();
+            }
+
+            if (_shaders.Length == 1)
+            {
+                if (_owner._historyFrames > 0)
+                {
+                    // The engine owns the ring; an unusable ref is bound as the source by the backend, so a
+                    // feedback node's first frame renders its input instead of failing.
+                    if (_owner._historyFrames == 1)
+                    {
+                        render.DrawPass2(_shaders[0], src, render.GetHistoryFrame(1), dst, _block);
+                        return;
+                    }
+
+                    Span<GpuTextureRef> history = stackalloc GpuTextureRef[MaxHistoryFrames];
+                    for (int i = 0; i < _owner._historyFrames; i++)
+                        history[i] = render.GetHistoryFrame(i + 1);
+                    render.DrawPassHistory(_shaders[0], src, history[.._owner._historyFrames], dst, _block);
+                    return;
+                }
+
+                render.DrawPass(_shaders[0], src, dst, _block);
+                return;
+            }
+
+            int width = Math.Max(1, _width / _owner._tempDivisor);
+            int height = Math.Max(1, _height / _owner._tempDivisor);
+            GpuTextureRef temp = render.RentTempTexture(width, height);
+            if (!temp.IsValid)
+            {
+                // Degrade, never fail: a pass scaled by tempDivisor > 1 (e.g. fx.kuwahara) expects a downscaled
+                // intermediate in pass 2, so running pass 2 on full-res src would crop/zoom — blit passthrough instead.
+                if (_owner._tempDivisor > 1)
+                {
+                    if (src.IsValid)
+                        render.Blit(src, dst);
+                    else
+                        render.Clear(dst);
+                }
+                else
+                    render.DrawPass(_shaders[1], src, dst, _block);
+                return;
+            }
+
+            render.DrawPass(_shaders[0], src, temp, _block);
+            render.DrawPass(_shaders[1], temp, dst, _block);
+        }
+
+        // Shaders are owned by the backend's compile cache; the instance owns nothing disposable.
+        public void Dispose()
+        {
+        }
+
+        private static ParamValue ToValue(EffectParam parameter) => parameter.Default switch
+        {
+            ParamValue value => value,
+            float value => ParamValue.Of(value),
+            int value => ParamValue.Of(value),
+            double value => ParamValue.Of((float)value),
+            bool value => ParamValue.Of(value ? 1f : 0f),
+            _ => default,
+        };
+
+        private void Repack()
+        {
+            ReadOnlySpan<UniformField> layout = _owner._layout;
+            int field = 0;
+            for (int i = 0; i < _values.Length; i++)
+            {
+                int bytes = ParamValue.SlotCountOf(_owner.Params[i].Type) * sizeof(float);
+                if (bytes == 0)
+                    continue;
+
+                int offset = layout[field++].ByteOffset;
+                ParamValue value = _values[i];
+                BinaryPrimitives.WriteSingleLittleEndian(_block.AsSpan(offset), value.X);
+                if (bytes >= 2 * sizeof(float))
+                    BinaryPrimitives.WriteSingleLittleEndian(_block.AsSpan(offset + sizeof(float)), value.Y);
+                if (bytes >= 3 * sizeof(float))
+                    BinaryPrimitives.WriteSingleLittleEndian(_block.AsSpan(offset + 2 * sizeof(float)), value.Z);
+                if (bytes >= 4 * sizeof(float))
+                    BinaryPrimitives.WriteSingleLittleEndian(_block.AsSpan(offset + 3 * sizeof(float)), value.W);
+            }
+        }
+    }
+}

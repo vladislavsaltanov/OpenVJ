@@ -1,0 +1,384 @@
+using System.Windows.Input;
+using OpenVJ.Control.Commands;
+using OpenVJ.Core.Scene;
+using OpenVJ.Plugin.Contract;
+
+namespace OpenVJ.Desktop.Ui;
+
+/// <summary>Visual pin descriptor rendered on the left or right edge of a node card.</summary>
+public sealed class ControlPortPin
+{
+    public const double HitRadius = 11d;
+
+    public ControlPortPin(string portId, string title, PortKind kind, double centerY, double centerX = 0d)
+    {
+        PortId = portId;
+        Title = title;
+        Kind = kind;
+        CenterY = centerY;
+        CanvasLeft = centerX - HitRadius;
+        CanvasTop = centerY - HitRadius;
+        ToolTip = $"{title} ({kind})";
+    }
+
+    public string PortId { get; }
+
+    public string Title { get; }
+
+    public PortKind Kind { get; }
+
+    public double CenterY { get; }
+
+    public double CanvasLeft { get; }
+
+    public double CanvasTop { get; }
+
+    public string ToolTip { get; }
+
+    public bool IsSpectrum => Kind == PortKind.Spectrum;
+}
+
+/// <summary>
+/// One card on the DAG canvas. Video nodes flow top-to-bottom; control nodes flow left-to-right with side
+/// signal pins and a live output level bar.
+/// </summary>
+public sealed class NodeViewModel : ObservableObject
+{
+    private readonly Action<FrameCommand> _send;
+    private readonly Action<string, bool>? _onBypassChanged;
+    private readonly Action<string, bool>? _onViewportMuteChanged;
+    private bool _enabled;
+    private bool _isSelected;
+    private bool _isViewportMuted;
+    private bool _isOutputAudioActive;
+    private float _outputAudioDb = -48f;
+    private double _x;
+    private double _y;
+    private double _liveSignal;
+    private double _rawLiveSignal;
+    private bool _hasLiveSignal;
+    private int _incomingControlCount;
+
+    /// <param name="slot">Index of the node in the scene graph the engine holds; the command address.</param>
+    /// <param name="hasParams">True when the catalog declares editable params for this node kind.</param>
+    public NodeViewModel(int slot, SceneNode node, string title, bool hasParams, Action<FrameCommand> send,
+        Action<NodeViewModel> openParams, Action<string, bool>? onBypassChanged = null,
+        Action<string, bool>? onViewportMuteChanged = null)
+    {
+        ArgumentNullException.ThrowIfNull(node);
+        ArgumentNullException.ThrowIfNull(send);
+        ArgumentNullException.ThrowIfNull(openParams);
+
+        Slot = slot;
+        InstanceId = node.InstanceId;
+        EffectId = node.EffectId;
+        Kind = node.Kind;
+        Params = node.Params;
+        Assets = node.Assets;
+        Title = title;
+        HasParams = hasParams;
+        _enabled = node.Enabled;
+        _isViewportMuted = AudioStreamKey.IsViewportMuted(node);
+        _send = send;
+        _onBypassChanged = onBypassChanged;
+        _onViewportMuteChanged = onViewportMuteChanged;
+        EditParamsCommand = new RelayCommand(() => openParams(this));
+        ToggleViewportMuteCommand = new RelayCommand(() => IsViewportMuted = !IsViewportMuted);
+
+        Height = ComputeHeight(node);
+        (ControlInputs, ControlOutputs) = BuildControlPins(node, Width, Height);
+    }
+
+    public int Slot { get; }
+
+    public string InstanceId { get; }
+
+    public string EffectId { get; }
+
+    public NodeKind Kind { get; }
+
+    public string Title { get; }
+
+    /// <summary>Node parameter overrides as the scene declared them, updated in place on UI edits.</summary>
+    public IReadOnlyDictionary<string, ParamValue> Params { get; private set; }
+
+    /// <summary>Asset path bindings (e.g., <c>"path"</c>) for media generators, or null when unbound.</summary>
+    public IReadOnlyDictionary<string, string>? Assets { get; private set; }
+
+    /// <summary>[Query] Non-empty bound asset path for <paramref name="paramId"/>, or null when unset.</summary>
+    public string? AssetOf(string paramId)
+    {
+        if (Assets is null || !Assets.TryGetValue(paramId, out string? value) || string.IsNullOrWhiteSpace(value))
+            return null;
+        return value;
+    }
+
+    /// <summary>[Command] Updates cached asset bindings in place.</summary>
+    public void UpdateAssets(IReadOnlyDictionary<string, string>? assets)
+    {
+        Assets = assets;
+        bool muted = assets is not null
+            && assets.TryGetValue(AudioStreamKey.ViewportMuteAssetKey, out string? v)
+            && (string.Equals(v, "1", StringComparison.Ordinal) || string.Equals(v, "true", StringComparison.OrdinalIgnoreCase));
+        if (SetProperty(ref _isViewportMuted, muted, nameof(IsViewportMuted)))
+            OnPropertyChanged(nameof(ViewportMuteToolTip));
+    }
+
+    /// <summary>[Command] Replaces the cached parameter overrides when the UI edits a slider, toggle, enum, or vector.</summary>
+    internal void UpdateParams(IReadOnlyDictionary<string, ParamValue> parameters)
+    {
+        Params = parameters ?? throw new ArgumentNullException(nameof(parameters));
+        if (Kind == NodeKind.Output)
+            OnPropertyChanged(nameof(CardTelemetryText));
+    }
+
+    public bool IsControlNode => Kind.IsControl();
+
+    public bool IsAudioControl => IsControlNode && EffectId.StartsWith("ctrl.audio", StringComparison.Ordinal);
+
+    public bool ShowAudioBar => IsControlNode || Kind == NodeKind.Output;
+
+    public bool ShowAudioBarAsAudio => IsAudioControl || Kind == NodeKind.Output;
+
+    public bool CanViewportMute
+        => Kind is NodeKind.Source or NodeKind.Output
+           || string.Equals(EffectId, AssetPathKey.VideoLoopEffectId, StringComparison.Ordinal)
+           || IsAudioControl;
+
+    public ICommand ToggleViewportMuteCommand { get; }
+
+    public bool IsViewportMuted
+    {
+        get => _isViewportMuted;
+        set
+        {
+            if (!SetProperty(ref _isViewportMuted, value))
+                return;
+
+            OnPropertyChanged(nameof(ViewportMuteToolTip));
+            _onViewportMuteChanged?.Invoke(InstanceId, value);
+        }
+    }
+
+    public string ViewportMuteToolTip => _isViewportMuted
+        ? "Мьют во вьюпорте включён (в выход звук может идти)"
+        : "Мьют только для вьюпорта (в выход звук остаётся)";
+
+    public bool IsOutputAudioEnabled
+    {
+        get
+        {
+            if (Kind != NodeKind.Output || !Enabled)
+                return false;
+            if (Params is null || !Params.TryGetValue(OutputNodeCatalog.AudioParamId, out ParamValue v) || !float.IsFinite(v.X))
+                return true;
+            return v.X >= 0.5f;
+        }
+    }
+
+    /// <summary>[Command] Updates live Output audio VU level on <see cref="NodeKind.Output"/> cards.</summary>
+    public void UpdateOutputAudio(float meterLevel, float db)
+    {
+        if (Kind != NodeKind.Output)
+            return;
+
+        bool active = IsOutputAudioEnabled;
+        LiveSignal = active ? meterLevel : 0d;
+        _isOutputAudioActive = active && meterLevel > 0.01f;
+        _outputAudioDb = float.IsFinite(db) ? db : -48f;
+        OnPropertyChanged(nameof(CardTelemetryText));
+    }
+
+    public string Glyph => Kind switch
+    {
+        NodeKind.Source => "\u2192",
+        NodeKind.Output => "\u2190",
+        NodeKind.ControlSource or NodeKind.ControlProcessor => "~",
+        _ => string.Empty,
+    };
+
+    public bool HasGlyph => Glyph.Length > 0;
+
+    /// <summary>True for video nodes that feed downstream video stages.</summary>
+    public bool HasOutputPort => Kind is NodeKind.Source or NodeKind.Effect or NodeKind.Merge;
+
+    /// <summary>True for single-input video nodes (effects and output).</summary>
+    public bool HasSingleInputPort => Kind is NodeKind.Effect or NodeKind.Output;
+
+    /// <summary>True for multi-input merge nodes showing four top input pins.</summary>
+    public bool HasMergeInputPorts => Kind == NodeKind.Merge;
+
+    /// <summary>Left-edge control input pins (aggregated pin on video Effect/Merge, typed pins on control nodes).</summary>
+    public IReadOnlyList<ControlPortPin> ControlInputs { get; }
+
+    /// <summary>Right-edge control output pins (only on control-domain nodes).</summary>
+    public IReadOnlyList<ControlPortPin> ControlOutputs { get; }
+
+    /// <summary>True when <c>⚙</c> has catalog effect or control node parameters.</summary>
+    public bool HasParams { get; }
+
+    /// <summary>True when <c>⚙</c> or double-click can open an inspector (effects, media sources, or control nodes).</summary>
+    public bool CanInspect => HasParams || Kind == NodeKind.Source || IsControlNode;
+
+    public ICommand EditParamsCommand { get; }
+
+    /// <summary>Selection highlight: one card at a time, and the card owns the visual state.</summary>
+    public bool IsSelected
+    {
+        get => _isSelected;
+        set => SetProperty(ref _isSelected, value);
+    }
+
+    /// <summary>Total incoming control cables targeting this node (used for the multi-modulator socket badge).</summary>
+    public int IncomingControlCount
+    {
+        get => _incomingControlCount;
+        internal set
+        {
+            if (!SetProperty(ref _incomingControlCount, value))
+                return;
+
+            OnPropertyChanged(nameof(HasMultiControlBadge));
+            OnPropertyChanged(nameof(MultiControlBadgeText));
+        }
+    }
+
+    public bool HasMultiControlBadge => !IsControlNode && Kind is NodeKind.Effect or NodeKind.Merge && _incomingControlCount >= 2;
+
+    public string MultiControlBadgeText => _incomingControlCount.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    public double X
+    {
+        get => _x;
+        set => SetProperty(ref _x, value);
+    }
+
+    public double Y
+    {
+        get => _y;
+        set => SetProperty(ref _y, value);
+    }
+
+    public double Width { get; set; } = NodeCanvasViewModel.NodeWidth;
+
+    public double Height { get; set; } = NodeCanvasViewModel.NodeHeight;
+
+    /// <summary>Normalized live primary output level (0..1) reported by the engine for control-node mini-meters.</summary>
+    public double LiveSignal
+    {
+        get => _liveSignal;
+        set
+        {
+            double raw = double.IsFinite(value) ? value : 0d;
+            bool rawChanged = !_hasLiveSignal || Math.Abs(_rawLiveSignal - raw) > 1e-4;
+            _hasLiveSignal = true;
+            _rawLiveSignal = raw;
+
+            double clamped = Math.Clamp(raw, 0d, 1d);
+            if (SetProperty(ref _liveSignal, clamped))
+                OnPropertyChanged(nameof(LiveMeterWidth));
+            if (rawChanged)
+            {
+                OnPropertyChanged(nameof(LiveSignalText));
+                OnPropertyChanged(nameof(CardTelemetryText));
+            }
+        }
+    }
+
+    /// <summary>Pixel width (0..Width-20) of the live signal bar rendered inside control cards.</summary>
+    public double LiveMeterWidth => _liveSignal * Math.Max(0d, Width - 20.0);
+
+    /// <summary>Unclamped live numeric readout rendered on control and Output cards.</summary>
+    public string LiveSignalText => _hasLiveSignal
+        ? _rawLiveSignal.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)
+        : "—";
+
+    /// <summary>Compact center readout shown on control cards (signal value) and Output cards (audio dB / off).</summary>
+    public string CardTelemetryText => Kind == NodeKind.Output
+        ? (!IsOutputAudioEnabled ? "выкл" : (_isOutputAudioActive ? $"{_outputAudioDb:0} dB" : "—"))
+        : LiveSignalText;
+
+    /// <summary>[Query] Scene Y-coordinate of a right-edge control output pin.</summary>
+    public double ControlOutputSceneY(string portId)
+    {
+        for (int i = 0; i < ControlOutputs.Count; i++)
+        {
+            if (string.Equals(ControlOutputs[i].PortId, portId, StringComparison.Ordinal))
+                return Y + ControlOutputs[i].CenterY;
+        }
+        return Y + Height / 2d;
+    }
+
+    /// <summary>[Query] Scene Y-coordinate of a left-edge control input pin.</summary>
+    public double ControlInputSceneY(string targetId)
+    {
+        for (int i = 0; i < ControlInputs.Count; i++)
+        {
+            if (string.Equals(ControlInputs[i].PortId, targetId, StringComparison.Ordinal))
+                return Y + ControlInputs[i].CenterY;
+        }
+        return Y + Height / 2d;
+    }
+
+    /// <summary>
+    /// Bypass switch: checked means the node runs. The setter is a command producer, so the value only reaches the
+    /// engine through the queue at the next frame boundary.
+    /// </summary>
+    public bool Enabled
+    {
+        get => _enabled;
+        set
+        {
+            if (!SetProperty(ref _enabled, value))
+                return;
+
+            _onBypassChanged?.Invoke(InstanceId, value);
+            _send(new FrameCommand(CommandKind.SetBypass, Slot, 0, value ? 1f : 0f, float.NaN));
+        }
+    }
+
+    private static double ComputeHeight(SceneNode node)
+    {
+        double height = NodeCanvasViewModel.NodeHeight;
+        if (node.Kind.IsControl() && ControlNodeCatalog.TryGet(node.EffectId, out ControlNodeDescriptor? desc))
+        {
+            int maxSidePorts = Math.Max(desc.Inputs.Count, desc.Outputs.Count);
+            if (maxSidePorts > 2)
+                height = Math.Max(height, maxSidePorts * 16d + 14d);
+        }
+        return height;
+    }
+
+    private static (IReadOnlyList<ControlPortPin> Inputs, IReadOnlyList<ControlPortPin> Outputs) BuildControlPins(
+        SceneNode node, double cardWidth, double cardHeight)
+    {
+        if (node.Kind is NodeKind.Effect or NodeKind.Merge)
+        {
+            return (
+                [new ControlPortPin("__param__", "Модуляция параметров", PortKind.Scalar, cardHeight / 2d, centerX: 0d)],
+                Array.Empty<ControlPortPin>());
+        }
+
+        if (!ControlNodeCatalog.TryGetForNode(node, out ControlNodeDescriptor? desc))
+            return (Array.Empty<ControlPortPin>(), Array.Empty<ControlPortPin>());
+
+        ControlPortPin[] inputs = DistributePins(desc.Inputs, cardHeight, centerX: 0d);
+        ControlPortPin[] outputs = DistributePins(desc.Outputs, cardHeight, centerX: cardWidth);
+        return (inputs, outputs);
+    }
+
+    private static ControlPortPin[] DistributePins(
+        IReadOnlyList<ControlPortDescriptor> ports, double cardHeight, double centerX)
+    {
+        if (ports.Count == 0)
+            return Array.Empty<ControlPortPin>();
+
+        ControlPortPin[] result = new ControlPortPin[ports.Count];
+        for (int i = 0; i < ports.Count; i++)
+        {
+            double y = (i + 1.0) / (ports.Count + 1.0) * cardHeight;
+            result[i] = new ControlPortPin(ports[i].Id, ports[i].Title, ports[i].Kind, y, centerX);
+        }
+        return result;
+    }
+}

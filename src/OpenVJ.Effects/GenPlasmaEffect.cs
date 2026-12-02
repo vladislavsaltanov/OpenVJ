@@ -10,7 +10,7 @@ namespace OpenVJ.Effects;
 public sealed class GenPlasmaEffect : IEffect
 {
     /// <summary>Generator SkSL: iTime animates the bands, iResolution normalises the pixel coordinate.</summary>
-    public const string SkSl = @"uniform float iTime; uniform float2 iResolution; half4 main(float2 p){ float2 uv=(p/iResolution)*2.-1.; float v=sin(uv.x*4.+iTime)+sin(uv.y*3.-iTime*1.3)+sin((uv.x+uv.y)*2.+iTime*.7); v/=3.; half3 c=half3(sin(v*3.14),sin(v*3.14+2.1),sin(v*3.14+4.2))*.5+.5; return half4(c,1.); }";
+    public const string SkSl = @"uniform float iTime; uniform float2 iResolution; half4 main(float2 p){ float2 uv=(p/iResolution)*2.-1.; uv.x*=iResolution.x/iResolution.y; float v=sin(uv.x*4.+iTime)+sin(uv.y*3.-iTime*1.3)+sin((uv.x+uv.y)*2.+iTime*.7); v/=3.; half3 c=half3(sin(v*3.14),sin(v*3.14+2.1),sin(v*3.14+4.2))*.5+.5; return half4(c,1.); }";
 
     /// <summary>Uniform block layout: iTime Float @0/4, iResolution Vec2 @4/8 (12 B used of a 16 B block).</summary>
     private static readonly UniformField[] LayoutFields =
@@ -31,9 +31,6 @@ public sealed class GenPlasmaEffect : IEffect
     public EffectCategory Category => EffectCategory.Generator;
 
     public IReadOnlyList<EffectParam> Params { get; } = [new EffectParam("speed", ParamType.Float, "Speed", 1f, 0f, 4f)];
-
-    /// <summary>[Command] Generator speed multiplier applied to iTime; the Phase-1 control path writes this.</summary>
-    public float Speed { get; set; } = 1f;
 
     /// <summary>Uniform layout the runtime effect expects, shared with the uniform-blob cache.</summary>
     public static ReadOnlySpan<UniformField> Layout => LayoutFields;
@@ -56,18 +53,27 @@ public sealed class GenPlasmaEffect : IEffect
         private readonly GenPlasmaEffect _owner;
         private readonly Func<string, ShaderLanguage, UniformField[], ICompiledShader> _compileShader;
         private ICompiledShader? _shader;
-        private int _width;
-        private int _height;
+        private int _width = 1280;
+        private int _height = 720;
+        private float _speed = 1f;
 
         public Instance(GenPlasmaEffect owner, Func<string, ShaderLanguage, UniformField[], ICompiledShader> compileShader)
         {
             _owner = owner ?? throw new ArgumentNullException(nameof(owner));
             _compileShader = compileShader ?? throw new ArgumentNullException(nameof(compileShader));
+            _shader = _compileShader(SkSl, ShaderLanguage.SkSl, LayoutFields);
         }
 
         public int HistoryFramesRequired => 0;
 
         public bool RequiresPersonMask => false;
+
+        /// <summary>[Command] Declared order is (speed); the engine drives it from the scene node.</summary>
+        public void SetParams(ReadOnlySpan<ParamValue> values)
+        {
+            if (!values.IsEmpty)
+                _speed = values[0].X;
+        }
 
         public void Initialize(in FrameInfo frame)
         {
@@ -83,7 +89,7 @@ public sealed class GenPlasmaEffect : IEffect
             ICompiledShader shader = _shader ??= _compileShader(SkSl, ShaderLanguage.SkSl, LayoutFields);
 
             Span<byte> block = stackalloc byte[UniformBlockSize];
-            BinaryPrimitives.WriteSingleLittleEndian(block[..sizeof(float)], (float)(ctx.TimeSeconds * _owner.Speed));
+            BinaryPrimitives.WriteSingleLittleEndian(block[..sizeof(float)], (float)(ctx.TimeSeconds * _speed));
             BinaryPrimitives.WriteSingleLittleEndian(block.Slice(4, sizeof(float)), _width);
             BinaryPrimitives.WriteSingleLittleEndian(block.Slice(8, sizeof(float)), _height);
 

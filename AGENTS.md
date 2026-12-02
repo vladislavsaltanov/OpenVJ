@@ -5,47 +5,61 @@ virtual-camera output, MIDI control. **Authoritative design doc:
 [`docs/spec-v2.2.md`](docs/spec-v2.2.md)** (OpenVJ v2.2 technical spec, 18
 sections). If this file and the spec conflict, the spec wins — fix this file.
 
-Repo state: **greenfield**, no code yet. `docs/spec-v2.2.md` §17 (Phase 0
-checklist) is the implementation entry point. Scaffold the solution layout
-below exactly as written.
+Repo state: **Windows MVP on `feat/phase1-mvp`** — scene DAG engine with the
+modular control graph, 26-effect catalog, canvas, A/B decks with crossfader,
+MIDI/audio modulation, `scene/3` presets, H.264 record with an AAC audio track,
+offline render and a second monitor output.
+macOS, Android and the vcam COM proxy are not implemented. The current gap list
+and verified defects live in [`docs/project-audit-2026-11-29.md`](docs/project-audit-2026-11-29.md);
+the spec does not yet describe the modular control graph or the Windows D3D12
+render stack below.
 
 ## Stack
 
 - Runtime: .NET 10 (LTS). Domain modules target pure `net10.0`; desktop hosts
   `net10.0-macos` / `net10.0-windows`; VCam COM proxy is NativeAOT.
 - UI: Avalonia 12 (XAML + MVVM, Skia composition over Metal/D3D11).
-- GPU render: SkiaSharp 3.x + SkSL (`SKRuntimeEffect`) behind `IRenderBackend`
-  facade; `GRContext` wraps Metal/D3D11 so frames stay GPU textures.
-- Inference: ONNX Runtime 1.24.x — CoreML EP (mac), XNNPACK/DirectML EP (win);
-  EP chosen by first-run runtime benchmark (spec §8.3), never hardcoded.
+- GPU render (Windows, implemented): SkiaSharp 4.157 + SkSL (`SKRuntimeEffect`)
+  behind the `IRenderBackend` facade; `GRContext` runs on the swapchain's D3D12
+  device, capture/encode reach it through a D3D11on12 bridge. macOS Metal
+  backend is not implemented.
+- Inference: ONNX Runtime 1.24.x, currently `Microsoft.ML.OnnxRuntime.DirectML`
+  on Windows (CPU EP fallback); EP chosen by first-run runtime benchmark
+  (spec §8.3), never hardcoded. CoreML/XNNPACK packages are platform-specific
+  and not wired yet (audit §4.4).
 - Capture/encode/audio: OS APIs only — AVFoundation, Media Foundation via
   CsWin32, VideoToolbox, Core Audio Process Taps, WASAPI. SIMD FFT via
   `System.Numerics.Tensors`.
 - MIDI: CoreMIDI (mac) / Windows MIDI Services (MIDI 2.0 UMP) + WinMM fallback,
-  unified behind `IMidiAdapter` (spec §12.5).
+  unified behind `IMidiAdapter` (spec §12.5). Only WinMM is implemented.
 - LAN: binary WebSocket frames with `drop-to-next-IDR` policy, SPAKE2/PIN
   pairing. Android companion: Kotlin + CameraX + MediaCodec, minSdk 28.
 
 ## Directory Map (Core vs Shell)
 
 - **Functional core** (`net10.0`, no UI/Skia/platform deps, headless-testable):
-  - `src/OpenVJ.Core/` — scene DAG, nodes, parameters, topological scheduler,
-    presets.
+  - `src/OpenVJ.Core/` — scene and control-node DAGs, nodes, parameters,
+    topological scheduler, presets.
   - `src/OpenVJ.Plugin.Contract/` — public plugin SDK (ABI quarantine, invariant 1).
   - `src/OpenVJ.Effects/` — MVP effect catalog (SkSL strings + IEffect wrappers).
   - `src/OpenVJ.Inference/` — ONNX wrapper, pre/post-processing, EP benchmark.
   - `src/OpenVJ.Audio/` — SIMD FFT, bands, envelopes, beat detection.
-  - `src/OpenVJ.Control/` — command router, scene banks, TransportClock,
-    controller profiles.
+  - `src/OpenVJ.Control/` — command router, scene banks, zero-alloc control
+    graph evaluator, modulation, TransportClock, controller profiles.
 - **Imperative shell**:
-  - `src/OpenVJ.Desktop/` — Avalonia UI, SkiaRenderBackend, DI.
+  - `src/OpenVJ.Platform.Contract/` — platform seam interfaces (render host/backend,
+    capture rig, encoder, audio, MIDI, rig, display state).
+  - `src/OpenVJ.Desktop/` — Avalonia UI shell (`net10.0` library, no platform
+    packages); receives an `IPlatformRigFactory`.
+  - `src/OpenVJ.Host.Win/` — the Windows executable (Program, app manifest, Win32
+    display-state hooks).
   - `src/OpenVJ.Platform.Mac/`, `src/OpenVJ.Platform.Win/` — OS adapters
-    (capture, encode, MIDI, vcam plumbing).
+    (renderer, capture, encode, MIDI, vcam plumbing).
   - `src/OpenVJ.VCam.Win/` — NativeAOT COM proxy for Frame Server (no CLR in
     svchost; HKLM registration + ACL `RX` for ALL APPLICATION PACKAGES).
   - `android/OpenVJSource/` — Kotlin companion APK.
-- `tests/` — architectural tests, unit tests (FakeTimeProvider), golden-frame
-  tests.
+- `tests/` — `OpenVJ.Tests` (`net10.0` core: architectural, unit with FakeTimeProvider)
+  and `OpenVJ.Tests.Windows` (Media Foundation, Vortice, golden-frame tests).
 
 ## Verification Commands (file/project-scoped only)
 
@@ -55,7 +69,7 @@ Active once `OpenVJ.sln` exists (Phase 0 scaffolding):
 - Build solution: `dotnet build OpenVJ.sln`
 - All tests: `dotnet test`
 - Single test: `dotnet test tests/<TestProject> --filter "FullyQualifiedName~<Name>"`
-- Run app: `dotnet run --project src/OpenVJ.Desktop`
+- Run app: `dotnet run --project src/OpenVJ.Host.Win`
 - NativeAOT vcam: `dotnet publish src/OpenVJ.VCam.Win -c Release`
 
 ## Invariants (spec-backed, non-negotiable)
@@ -94,7 +108,10 @@ Active once `OpenVJ.sln` exists (Phase 0 scaffolding):
 
 ## State & Delegation
 
-- Task tracker: `.pi/active-task.md` (git-excluded, this repo).
+- Task tracker: `.pi/active-task.md` (git-excluded, this repo). `TASK_STATE.md`
+  is local-only and ignored by git.
+- Incremental commits: commit each verified step or logical slice cleanly onto
+  the current branch (`git push` only on explicit user confirmation).
 - Subagent profiles (global, `~/.pi/agent/agents/`): `coder`
   (deepseek-v4.1-flash), `architect` (muse-spark-1.3-contributor, spec
   writer), `reviewer` (muse-spark-1.3-contributor, read-only), `scout`

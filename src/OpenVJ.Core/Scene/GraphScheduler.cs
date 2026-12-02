@@ -1,0 +1,518 @@
+using OpenVJ.Plugin.Contract;
+
+namespace OpenVJ.Core.Scene;
+
+/// <summary>
+/// Drives an <see cref="ExecutionPlan"/> against an <see cref="IRenderContext"/>: one rented texture per slot,
+/// one <c>SetParams</c> per instance per frame, and the degrade rules of spec §2.3.2 on the frame path (missing
+/// source, bypassed node, partially wired or empty merge never throw). No allocation per frame, no LINQ.
+/// </summary>
+public sealed class GraphScheduler : IDisposable
+{
+    /// <summary>Fallback render size for a scene that never had a source (generator-only bank).</summary>
+    private const int DefaultFrameWidth = 1280;
+
+    private const int DefaultFrameHeight = 720;
+
+    /// <summary>History ring depth (spec §6.2.4: sixteen textures, each one frame older).</summary>
+    private const int MaxHistoryFrames = 16;
+
+    private readonly SceneCompiler _compiler;
+    private readonly string _deckTag;
+
+    private ExecutionPlan _plan = ExecutionPlan.Empty;
+    private NodeRuntime[] _runtimes = Array.Empty<NodeRuntime>();
+    private GpuTextureRef[] _slots = Array.Empty<GpuTextureRef>();
+    private GpuTextureRef[] _sourceTextures = Array.Empty<GpuTextureRef>();
+    private bool[] _rentSlot = Array.Empty<bool>();
+    private int _frameWidth;
+    private int _frameHeight;
+    private int _initializedWidth;
+    private int _initializedHeight;
+    private bool _disposed;
+
+    public GraphScheduler(SceneCompiler compiler, string deckTag = "")
+    {
+        _compiler = compiler ?? throw new ArgumentNullException(nameof(compiler));
+        _deckTag = deckTag ?? string.Empty;
+    }
+
+    public ExecutionPlan Plan => Volatile.Read(ref _plan);
+
+    /// <summary>
+    /// [Command] Modulation applied to every effect step after the layout resolve, before the instance sees its
+    /// values (spec §7.3). Set between frames; null means the scene runs unmodulated.
+    /// </summary>
+    public IParamModulator? Modulator { get; set; }
+
+    /// <summary>
+    /// [Command] Compiles the scene and rebuilds its instances (UI thread, between frames). A rejected scene
+    /// leaves the previous plan and its instances running, so a bad preset cannot black the output.
+    /// </summary>
+    public void Apply(SceneGraph graph)
+    {
+        ArgumentNullException.ThrowIfNull(graph);
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        ExecutionPlan plan = _compiler.Compile(graph);
+        NodeRuntime[] runtimes = BuildRuntimes(plan, graph);
+
+        DisposeRuntimes(_runtimes);
+
+        _runtimes = runtimes;
+        _slots = new GpuTextureRef[plan.SlotCount];
+        _sourceTextures = new GpuTextureRef[plan.Steps.Count];
+        _rentSlot = PlanRentedSlots(plan);
+        // The frame size survives a scene change: a generator-only scene has no source to measure, and
+        // forgetting the last size would leave it rendering nothing forever.
+        _initializedWidth = 0;
+        _initializedHeight = 0;
+        BindRequirements(plan);
+        Volatile.Write(ref _plan, plan);
+    }
+
+    /// <summary>
+    /// [Command] Mutates parameter overrides and bypass flags in place when the topology matches the active plan,
+    /// avoiding per-frame shader/instance recreation during slider drags and MIDI sweeps (spec §15.3).
+    /// </summary>
+    public bool ApplyNodeEdits(SceneGraph graph)
+    {
+        ArgumentNullException.ThrowIfNull(graph);
+        if (_disposed)
+            return false;
+
+        ExecutionPlan plan = Volatile.Read(ref _plan);
+        if (plan.Steps.Count != graph.Nodes.Count || _runtimes.Length != plan.Steps.Count)
+            return false;
+
+        for (int step = 0; step < plan.Steps.Count; step++)
+        {
+            PlanStep s = plan.Steps[step];
+            if ((uint)s.NodeIndex >= (uint)graph.Nodes.Count)
+                return false;
+            SceneNode node = graph.Nodes[s.NodeIndex];
+            if (!string.Equals(node.InstanceId, s.InstanceId, StringComparison.Ordinal)
+                || node.Kind != s.Kind
+                || !string.Equals(node.EffectId, s.EffectId, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        for (int step = 0; step < plan.Steps.Count; step++)
+        {
+            SceneNode node = graph.Nodes[plan.Steps[step].NodeIndex];
+            _runtimes[step].Params = node.Params;
+            _runtimes[step].AssetSourceKey = _runtimes[step].HasAssetParam
+                ? AssetPathKey.ResolveSourceKey(_deckTag, node)
+                : null;
+            plan.SetStepEnabled(step, node.Enabled);
+        }
+
+        BindRequirements(plan);
+        return true;
+    }
+
+    /// <summary>
+    /// [Command] Renders one frame and returns the texture that holds the graph output (an invalid ref when the
+    /// scene is empty or has no usable source yet — the shell then presents black).
+    /// </summary>
+    public GpuTextureRef Execute(in FrameContext ctx, IRenderContext render, ISourceFrameProvider sources,
+        int targetWidth = 0, int targetHeight = 0)
+    {
+        ArgumentNullException.ThrowIfNull(render);
+        ArgumentNullException.ThrowIfNull(sources);
+
+        ExecutionPlan plan = Volatile.Read(ref _plan);
+        if (_disposed || plan.Steps.Count == 0)
+            return default;
+
+        ResolveSources(plan, sources);
+        if (!ResolveFrameSize(plan, targetWidth, targetHeight))
+            return default; // no frame size known yet: nothing to rent, nothing to draw, no throw
+
+        EnsureInitialized();
+
+        for (int slot = 0; slot < _slots.Length; slot++)
+            _slots[slot] = _rentSlot[slot] ? render.RentTempTexture(_frameWidth, _frameHeight) : default;
+
+        Span<GpuTextureRef> mergeInputs = stackalloc GpuTextureRef[SceneGraph.MergePortCount];
+
+        for (int step = 0; step < plan.Steps.Count; step++)
+        {
+            PlanStep current = plan.Steps[step];
+            switch (current.Kind)
+            {
+                case NodeKind.Source:
+                    // Zero copy: the capture texture already lives on the GPU, the slot just aliases it.
+                    _slots[current.OutputSlot] = _sourceTextures[step];
+                    break;
+                case NodeKind.Effect:
+                    ExecuteEffect(plan, current, step, ctx, render, sources);
+                    break;
+                case NodeKind.Merge:
+                    ExecuteMerge(plan, current, step, ctx, render, mergeInputs);
+                    break;
+                case NodeKind.Output:
+                case NodeKind.ControlSource:
+                case NodeKind.ControlProcessor:
+                    break; // output reads terminal slot; control nodes evaluate on the control plan before video passes
+            }
+        }
+
+        int terminal = plan.TerminalSlot;
+        return terminal >= 0 && terminal < _slots.Length ? _slots[terminal] : default;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+
+        _disposed = true;
+        DisposeRuntimes(_runtimes);
+        _runtimes = Array.Empty<NodeRuntime>();
+        _plan = ExecutionPlan.Empty;
+        _slots = Array.Empty<GpuTextureRef>();
+        _sourceTextures = Array.Empty<GpuTextureRef>();
+        _rentSlot = Array.Empty<bool>();
+    }
+
+    private void ExecuteEffect(ExecutionPlan plan, in PlanStep step, int stepIndex, in FrameContext ctx,
+        IRenderContext render, ISourceFrameProvider sources)
+    {
+        GpuTextureRef input = InputTexture(plan, step, 0);
+        if (_runtimes[stepIndex].HasAssetParam)
+        {
+            input = _runtimes[stepIndex].AssetSourceKey is { Length: > 0 } assetKey
+                && sources.TryGetSource(assetKey, out GpuTextureRef assetTexture)
+                ? assetTexture
+                : default;
+        }
+
+        GpuTextureRef output = _slots[step.OutputSlot];
+
+        IEffectInstance? instance = _runtimes[stepIndex].Instance;
+        ParamLayout? layout = _runtimes[stepIndex].Layout;
+        if (instance is null || layout is null)
+        {
+            // Registry lost the effect between compile and apply: passthrough keeps the graph rendering.
+            BlitOrClear(render, input, output);
+            return;
+        }
+
+        layout.Resolve(_runtimes[stepIndex].Params, in ctx, _runtimes[stepIndex].Buffer);
+        Modulator?.Modulate(step.NodeIndex, layout, _runtimes[stepIndex].Buffer, in ctx);
+        instance.SetParams(_runtimes[stepIndex].Buffer); // contract: once per frame, bypassed or not
+
+        if (!step.Enabled)
+        {
+            // Bypass is the identity: consumers see the input unchanged. An unbound input has no texture to
+            // pass through, and a freshly rented slot holds the previous frame's pixels, so it is cleared.
+            BlitOrClear(render, input, output);
+            return;
+        }
+
+        instance.Process(in ctx, render, input, output);
+    }
+
+    /// <summary>Passes the input through, or clears the target when the port has no producer.</summary>
+    private static void BlitOrClear(IRenderContext render, GpuTextureRef input, GpuTextureRef output)
+    {
+        if (input.IsValid)
+            render.Blit(input, output);
+        else
+            render.Clear(output);
+    }
+    private void ExecuteMerge(ExecutionPlan plan, in PlanStep step, int stepIndex, in FrameContext ctx,
+        IRenderContext render, Span<GpuTextureRef> inputs)
+    {
+        int count = 0;
+        for (int port = 0; port < step.InputSteps.Length && count < inputs.Length; port++)
+        {
+            int producer = step.InputSteps[port];
+            if (producer < 0)
+                continue;
+            int slot = plan.Steps[producer].OutputSlot;
+            if ((uint)slot >= (uint)_slots.Length)
+                continue;
+            inputs[count++] = _slots[slot];
+        }
+
+        GpuTextureRef output = _slots[step.OutputSlot];
+        if (!step.Enabled)
+        {
+            // A bypassed merge is the identity of its first port, mirroring an effect bypass.
+            if (count > 0)
+                render.Blit(inputs[0], output);
+            else
+                render.Clear(output);
+            return;
+        }
+
+        BlendMode blend;
+        float opacity;
+        bool swap;
+        NodeRuntime runtime = _runtimes[stepIndex];
+        if (runtime.Layout is { } layout)
+        {
+            layout.Resolve(runtime.Params, in ctx, runtime.Buffer);
+            Modulator?.Modulate(step.NodeIndex, layout, runtime.Buffer, in ctx);
+            ReadMergeBuffer(layout, runtime.Buffer, out blend, out opacity, out swap);
+        }
+        else
+        {
+            ReadMergeParams(runtime.Params, out blend, out opacity, out swap);
+        }
+
+        if (count == 0)
+        {
+            // A half-built cable in the UI must not stall the frame, and a rented slot still holds the last
+            // frame's pixels: render black rather than presenting stale garbage as the graph output.
+            render.Clear(output);
+            return;
+        }
+
+        render.Merge(output, inputs[..count], blend, opacity, swap);
+    }
+
+    private static void ReadMergeBuffer(ParamLayout layout, ParamValue[] buffer,
+        out BlendMode blend, out float opacity, out bool swap)
+    {
+        blend = BlendMode.Normal;
+        opacity = 1f;
+        swap = false;
+
+        int blendIdx = layout.IndexOf("blendMode");
+        if ((uint)blendIdx < (uint)buffer.Length)
+            blend = (BlendMode)Math.Clamp((int)MathF.Round(buffer[blendIdx].X), 0, (int)BlendMode.AlphaOver);
+
+        int opacityIdx = layout.IndexOf("opacity");
+        if ((uint)opacityIdx < (uint)buffer.Length)
+            opacity = Math.Clamp(buffer[opacityIdx].X, 0f, 1f);
+
+        int swapIdx = layout.IndexOf("swapInputs");
+        if ((uint)swapIdx < (uint)buffer.Length)
+            swap = buffer[swapIdx].X >= 0.5f;
+    }
+
+    private static void ReadMergeParams(IReadOnlyDictionary<string, ParamValue>? overrides,
+        out BlendMode blend, out float opacity, out bool swap)
+    {
+        blend = BlendMode.Normal;
+        opacity = 1f;
+        swap = false;
+        if (overrides is null)
+            return;
+
+        if (overrides.TryGetValue("blendMode", out ParamValue stored))
+            blend = (BlendMode)Math.Clamp((int)MathF.Round(stored.X), 0, (int)BlendMode.AlphaOver);
+        if (overrides.TryGetValue("opacity", out ParamValue alpha))
+            opacity = Math.Clamp(alpha.X, 0f, 1f);
+        if (overrides.TryGetValue("swapInputs", out ParamValue swapped))
+            swap = swapped.X >= 0.5f;
+    }
+
+    private GpuTextureRef InputTexture(ExecutionPlan plan, in PlanStep step, int port)
+    {
+        if (port >= step.InputSteps.Length)
+            return default;
+        int producer = step.InputSteps[port];
+        if (producer < 0)
+            return default;
+        int slot = plan.Steps[producer].OutputSlot;
+        return (uint)slot < (uint)_slots.Length ? _slots[slot] : default;
+    }
+
+    /// <summary>
+    /// [Command] Publishes each source texture for this frame; a source that stopped producing keeps the last
+    /// texture it delivered (camera unplugged) or stays invalid, which downstream renders as black.
+    /// </summary>
+    private void ResolveSources(ExecutionPlan plan, ISourceFrameProvider sources)
+    {
+        for (int step = 0; step < plan.Steps.Count; step++)
+        {
+            PlanStep current = plan.Steps[step];
+            if (current.Kind != NodeKind.Source)
+                continue;
+
+            // A disabled source must not keep presenting the frame it delivered before the toggle:
+            // clearing the alias makes the branch render black instead of freezing the last capture.
+            if (!current.Enabled)
+            {
+                _sourceTextures[step] = default;
+                continue;
+            }
+
+            // A source that stopped producing is a different case: an unplugged camera keeps the last texture
+            // it delivered (degrade, never fail) instead of blacking the show out.
+            if (sources.TryGetSource(current.EffectId, out GpuTextureRef texture) && texture.IsValid)
+                _sourceTextures[step] = texture;
+        }
+    }
+
+    /// <summary>[Query] Frame size for this frame, taken from the target (for half-res degrade) or first usable source.</summary>
+    private bool ResolveFrameSize(ExecutionPlan plan, int targetWidth, int targetHeight)
+    {
+        if (targetWidth > 0 && targetHeight > 0)
+        {
+            _frameWidth = targetWidth;
+            _frameHeight = targetHeight;
+            return true;
+        }
+
+        for (int step = 0; step < plan.Steps.Count; step++)
+        {
+            GpuTextureRef texture = _sourceTextures[step];
+            if (!texture.IsValid)
+                continue;
+            _frameWidth = texture.Width;
+            _frameHeight = texture.Height;
+            break;
+        }
+
+        // A generator-only scene has no source to measure: it keeps the size of the last frame that had one,
+        // and a scene that never had a source renders at the 720p default instead of never rendering at all.
+        if (_frameWidth <= 0 || _frameHeight <= 0)
+        {
+            _frameWidth = DefaultFrameWidth;
+            _frameHeight = DefaultFrameHeight;
+        }
+
+        return true;
+    }
+
+    private void EnsureInitialized()
+    {
+        if (_initializedWidth == _frameWidth && _initializedHeight == _frameHeight)
+            return;
+
+        // FrameContext carries no colour metadata; the shell refines it in a later slice. MVP effects only
+        // need the size, and a stale-size instance would sample the wrong dimensions.
+        FrameInfo frame = new(_frameWidth, _frameHeight, 0d, ColorMatrix.Bt709, ColorRange.Full);
+        for (int step = 0; step < _runtimes.Length; step++)
+            _runtimes[step].Instance?.Initialize(in frame);
+
+        _initializedWidth = _frameWidth;
+        _initializedHeight = _frameHeight;
+    }
+
+    private NodeRuntime[] BuildRuntimes(ExecutionPlan plan, SceneGraph graph)
+    {
+        NodeRuntime[] runtimes = new NodeRuntime[plan.Steps.Count];
+        for (int step = 0; step < runtimes.Length; step++)
+        {
+            PlanStep current = plan.Steps[step];
+            SceneNode node = graph.Nodes[current.NodeIndex];
+            NodeRuntime runtime = new() { Params = node.Params };
+            if (current.Kind == NodeKind.Effect && _compiler.Registry.TryGet(current.EffectId, out IEffect effect))
+            {
+                try
+                {
+                    runtime.Instance = effect.Create(_compiler.Host);
+                }
+                catch (Exception exception)
+                {
+                    // One broken node must not reject the whole bank: degrade this node to a blit.
+                    _compiler.Host.Log($"effect '{effect.Id}' failed to instantiate, using passthrough: {exception.Message}");
+                    runtime.Instance = new PassthroughEffectInstance();
+                }
+                runtime.Layout = new ParamLayout(effect.Params);
+                runtime.Buffer = runtime.Layout.CreateBuffer();
+                for (int i = 0; i < effect.Params.Count; i++)
+                {
+                    if (effect.Params[i].Type == ParamType.Texture)
+                    {
+                        runtime.HasAssetParam = true;
+                        break;
+                    }
+                }
+                if (runtime.HasAssetParam)
+                    runtime.AssetSourceKey = AssetPathKey.ResolveSourceKey(_deckTag, node);
+            }
+            else if (current.Kind == NodeKind.Merge && _compiler.Registry.TryGet(current.EffectId, out IEffect mergeEffect))
+            {
+                runtime.Layout = new ParamLayout(mergeEffect.Params);
+                runtime.Buffer = runtime.Layout.CreateBuffer();
+            }
+
+            runtimes[step] = runtime;
+        }
+
+        return runtimes;
+    }
+
+    /// <summary>
+    /// A slot owned only by source steps is never rented: those steps alias the capture texture into it
+    /// (zero copy). Every other slot is a real render target and comes from the pool each frame.
+    /// </summary>
+    private static bool[] PlanRentedSlots(ExecutionPlan plan)
+    {
+        bool[] rented = new bool[plan.SlotCount];
+        for (int step = 0; step < plan.Steps.Count; step++)
+        {
+            PlanStep current = plan.Steps[step];
+            if (current.OutputSlot >= 0 && current.Kind != NodeKind.Source)
+                rented[current.OutputSlot] = true;
+        }
+
+        return rented;
+    }
+
+    private void BindRequirements(ExecutionPlan plan)
+    {
+        bool requiresMask = false;
+        int historyFrames = 0;
+        for (int step = 0; step < plan.Steps.Count; step++)
+        {
+            IEffectInstance? instance = _runtimes[step].Instance;
+            if (instance is null)
+                continue;
+
+            int required = Math.Clamp(instance.HistoryFramesRequired, 0, MaxHistoryFrames);
+            plan.BindStepRequirements(step, instance.RequiresPersonMask, required);
+            if (!plan.Steps[step].Enabled)
+                continue; // a bypassed node costs no mask pass and no ring read
+
+            requiresMask |= instance.RequiresPersonMask;
+            if (required > historyFrames)
+                historyFrames = required;
+        }
+
+        plan.BindRequirements(requiresMask, historyFrames);
+    }
+
+    private static void DisposeRuntimes(NodeRuntime[] runtimes)
+    {
+        for (int step = 0; step < runtimes.Length; step++)
+            runtimes[step].Instance?.Dispose();
+    }
+
+    /// <summary>Fallback for one broken effect: copies its input to its output so the bank keeps rendering.</summary>
+    private sealed class PassthroughEffectInstance : IEffectInstance
+    {
+        public int HistoryFramesRequired => 0;
+
+        public bool RequiresPersonMask => false;
+
+        public void SetParams(ReadOnlySpan<ParamValue> values) { }
+
+        public void Initialize(in FrameInfo frame) { }
+
+        public void Process(in FrameContext ctx, IRenderContext render, GpuTextureRef src, GpuTextureRef dst)
+            => BlitOrClear(render, src, dst);
+
+        public void Dispose() { }
+    }
+
+    /// <summary>Per-step state the plan does not carry: the live instance, its packed layout and the node's overrides.</summary>
+    private sealed class NodeRuntime
+    {
+        public IEffectInstance? Instance;
+        public ParamLayout? Layout;
+        public ParamValue[] Buffer = Array.Empty<ParamValue>();
+        public IReadOnlyDictionary<string, ParamValue> Params = SceneNode.EmptyParams;
+        public bool HasAssetParam;
+        public string? AssetSourceKey;
+    }
+}

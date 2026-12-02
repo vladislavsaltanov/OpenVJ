@@ -8,4 +8,11 @@
     <RootNamespace>OpenVJ.VCam.Win</RootNamespace>
   </PropertyGroup>
 
+  <ItemGroup>
+    <!-- Pin the AOT compiler/runtime packs past GHSA-p3jp-9v83-76w9 (Brotli OOB, patched in 10.0.14); the
+         10.0.303 SDK injects 10.0.11 by default. Drop both lines once the build machine runs SDK 10.0.403+. -->
+    <KnownILCompilerPack Update="Microsoft.DotNet.ILCompiler" ILCompilerPackVersion="10.0.14" />
+    <KnownRuntimePack Update="Microsoft.NETCore.App" LatestRuntimeFrameworkVersion="10.0.14" />
+  </ItemGroup>
+
 </Project>

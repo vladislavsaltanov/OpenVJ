@@ -15,6 +15,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="OpenVJ.Tests.Windows" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\OpenVJ.Core\OpenVJ.Core.csproj" />
     <ProjectReference Include="..\OpenVJ.Plugin.Contract\OpenVJ.Plugin.Contract.csproj" />
   </ItemGroup>

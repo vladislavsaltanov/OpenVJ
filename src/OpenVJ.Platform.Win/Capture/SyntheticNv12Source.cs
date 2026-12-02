@@ -8,6 +8,8 @@ namespace OpenVJ.Platform.Win.Capture;
 /// and identical GPU plane copy as the camera path, but the NV12 staging texture is filled from code. Frames
 /// are produced inside <see cref="TryAcquireLatestFrame"/> — the pull half of the IVideoSource contract — so
 /// no capture thread is needed and the pattern advances once per render frame.
+/// The content is a calm, low-contrast diagonal band that drifts a few pixels per second: the input node shows a
+/// generated background, not a strobing test card (a fast ramp wrap flashes the whole frame at 0↔255).
 /// The Map/Unmap pair below is the ONE documented CPU touch in the capture tree (step-3 §7): it prepares the
 /// source data upstream of the GPU path instead of copying frames between GPU resources.
 /// </summary>
@@ -17,8 +19,12 @@ public sealed class SyntheticNv12Source : IVideoSource
     private const byte MarkerWhite = 235;
     private const byte MarkerBlack = 16;
     private const byte MarkerMidGray = 128;
-    private const byte CounterBar = 200;
-    private const int RampStepPerFrame = 3;
+
+    /// <summary>Period of the soft band table: one broad sine across the diagonal, power-of-two for masking.</summary>
+    private const int PatternLength = 2048;
+
+    /// <summary>Low-contrast sine ramp in limited-range luma units, built once at type init.</summary>
+    private static readonly byte[] SoftRamp = BuildSoftRamp();
 
     private readonly nint _adapter;
     private readonly nint _device12;
@@ -56,6 +62,22 @@ public sealed class SyntheticNv12Source : IVideoSource
 
     /// <summary>[Query] Pattern geometry; zero before <see cref="StartAsync"/> negotiated the mode.</summary>
     public SourceInfo Info => _info;
+
+    /// <summary>[Query] One-line state for harnesses and the status row.</summary>
+    public string Describe() => Info.Label;
+
+    /// <summary>[Command] No-op: a live source is never driven by the headless render (spec 10.3).</summary>
+    public void SetOffline(bool offline)
+    {
+    }
+
+    /// <summary>[Query] Always false: a live source has no end of file.</summary>
+    public bool OfflineCompleted => false;
+
+    /// <summary>[Command] No-op: there is no offline handshake to answer.</summary>
+    public void NotifyFrameConsumed()
+    {
+    }
 
     /// <summary>[Query] Frames the pattern overwrote before the renderer acquired them.</summary>
     public long DroppedFrames => _bridge?.DroppedFrames ?? 0;
@@ -150,11 +172,15 @@ public sealed class SyntheticNv12Source : IVideoSource
         int width = bridge.Width;
         int height = bridge.Height;
 
+        // Quarter-speed drift: at 144 fps the band slides ~36 px/s, a full period every ~57 s. No wrap edge is
+        // visible because the table itself is a sine, not a sawtooth.
+        int phase = (int)(frameIndex / 4 % PatternLength);
         for (int y = 0; y < height; y++)
         {
             Span<byte> row = luma.AsSpan(y * width, width);
+            int baseIndex = y + phase;
             for (int x = 0; x < width; x++)
-                row[x] = (byte)(x + y + frameIndex * RampStepPerFrame);
+                row[x] = SoftRamp[(baseIndex + x) & (PatternLength - 1)];
         }
 
         DrawMarker(luma, width, height, 0, 0, MarkerWhite);
@@ -162,12 +188,17 @@ public sealed class SyntheticNv12Source : IVideoSource
         DrawMarker(luma, width, height, 0, height - MarkerSize, MarkerMidGray);
         DrawMarker(luma, width, height, width - MarkerSize, height - MarkerSize, MarkerBlack);
 
-        // 1px frame-counter bar along the top row: its length is the frame index modulo the width.
-        luma.AsSpan(0, (int)(frameIndex * 8 % width)).Fill(CounterBar);
-
         // Tight staging rows match the pattern rows exactly, so the pitch is the width.
         bridge.UploadNv12Plane(entry, Nv12Plane.Luma, luma.AsSpan(0, width * height), width);
         bridge.UploadNv12Plane(entry, Nv12Plane.Chroma, chroma.AsSpan(0, width * height / 2), width);
+    }
+
+    private static byte[] BuildSoftRamp()
+    {
+        byte[] table = new byte[PatternLength];
+        for (int i = 0; i < table.Length; i++)
+            table[i] = (byte)Math.Round(112 + 26 * Math.Sin(i * 2 * Math.PI / PatternLength));
+        return table;
     }
 
     private static void DrawMarker(byte[] plane, int width, int height, int left, int top, byte value)
