@@ -119,13 +119,20 @@ public sealed class NodeQuickSearchViewModel : ObservableObject
                 ControlMenuGroup.Processors => "Сигнал · Обработка",
                 _ => "Сигнал · Математика",
             };
+            string keywords = descriptor.Id switch
+            {
+                ControlNodeCatalog.AudioExtractId => "ctrl audio extract video camera process mic loopback sound извлечь аудио звук видео камера процесс микрофон",
+                ControlNodeCatalog.AudioInId => "ctrl audio in os system loopback process mic звук система вход процесс микрофон",
+                ControlNodeCatalog.AudioReactId => "ctrl audio react spectrum band реактор спектр звук",
+                _ => descriptor.Id.Replace('.', ' '),
+            };
             entries.Add(new NodePaletteEntry(
                 descriptor.Id,
                 descriptor.Title,
                 groupLabel,
                 NodePaletteKind.Control,
                 ControlGroup: group,
-                Keywords: descriptor.Id.Replace('.', ' ')));
+                Keywords: keywords));
         }
 
         for (int i = 0; i < effects.Count; i++)

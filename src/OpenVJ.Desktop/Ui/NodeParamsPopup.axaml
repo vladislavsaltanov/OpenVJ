@@ -218,6 +218,44 @@
                      TextWrapping="Wrap" />
         </StackPanel>
 
+        <!-- Audio target selector & stream status for ctrl.audio_in and ctrl.audio_extract nodes. -->
+        <StackPanel IsVisible="{Binding HasAudioTargetPicker}" Margin="12,4,12,8" Spacing="6">
+          <StackPanel IsVisible="{Binding ShowAudioTargetSelector}" Spacing="6">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Text="{Binding AudioTargetHeader}"
+                         Foreground="#6E6E6E"
+                         FontSize="10"
+                         VerticalAlignment="Center" />
+              <Button Grid.Column="1"
+                      Classes="close"
+                      Content="Обновить"
+                      FontSize="10.5"
+                      Command="{Binding RefreshAudioCatalogCommand}"
+                      ToolTip.Tip="Обновить список устройств и процессов" />
+            </Grid>
+            <ComboBox ItemsSource="{Binding AudioTargetOptions}"
+                      SelectedIndex="{Binding SelectedAudioTargetIndex, Mode=TwoWay}"
+                      DisplayMemberBinding="{Binding Label}"
+                      FontSize="11.5"
+                      HorizontalAlignment="Stretch" />
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6" IsVisible="{Binding ShowCustomProcessInput}">
+              <TextBox Text="{Binding CustomProcessText, Mode=TwoWay}"
+                       PlaceholderText="chrome.exe"
+                       FontSize="11.5"
+                       Padding="6,4" />
+              <Border Grid.Column="1" Classes="lfo">
+                <Button Content="Выбрать"
+                        Padding="8,4"
+                        Command="{Binding ApplyCustomProcessCommand}" />
+              </Border>
+            </Grid>
+          </StackPanel>
+          <TextBlock Text="{Binding AudioStreamStatusText}"
+                     Foreground="#90B0AC"
+                     FontSize="10.5"
+                     TextWrapping="Wrap" />
+        </StackPanel>
+
         <!-- Dynamic operation stack for ctrl.combine ("Комбайн сигналов"). -->
         <StackPanel IsVisible="{Binding IsCombineNode}" Margin="12,4,12,8">
           <StackPanel DataContext="{Binding CombineRack}"

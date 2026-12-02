@@ -5,6 +5,7 @@ using OpenVJ.Control.Commands;
 using OpenVJ.Core.Midi;
 using OpenVJ.Core.Modulation;
 using OpenVJ.Core.Scene;
+using OpenVJ.Platform.Contract;
 using OpenVJ.Plugin.Contract;
 
 namespace OpenVJ.Desktop.Ui;
@@ -154,6 +155,12 @@ public sealed class NodeCanvasViewModel : ObservableObject
 
     /// <summary>Wired by the shell to label the Output node's monitor choices with the live display list.</summary>
     public Func<IReadOnlyList<string>>? MonitorLabelsProvider { get; set; }
+
+    /// <summary>Wired by the shell to list active Windows audio endpoints and running processes for audio nodes.</summary>
+    public Func<IAudioCaptureCatalog?>? QueryAudioCatalog { get; set; }
+
+    /// <summary>Wired by the shell to query live stream status (<c>""</c> when streaming or localized state text).</summary>
+    public Func<string, string>? QueryAudioStreamStatus { get; set; }
 
     /// <summary>[Command] Updates active MIDI Learn badges inside an open parameter sheet.</summary>
     public void NotifyLearnState(ControlTarget? pending) => Params?.RefreshLearnState(pending, QueryLearnBinding);
@@ -372,7 +379,10 @@ public sealed class NodeCanvasViewModel : ObservableObject
             deckTag: GetEditDeckTag?.Invoke() ?? "A",
             queryAssetStatus: QueryAssetStatus,
             subscribeAssetStatus: SubscribeAssetStatus,
-            unsubscribeAssetStatus: UnsubscribeAssetStatus);
+            unsubscribeAssetStatus: UnsubscribeAssetStatus,
+            audioCatalog: QueryAudioCatalog?.Invoke(),
+            queryAudioStatus: QueryAudioStreamStatus,
+            setAudioTarget: target => SetAudioTargetAsset(node.InstanceId, target));
     }
 
     /// <summary>[Command] Opens the parameter popover for one control cable.</summary>
@@ -524,6 +534,15 @@ public sealed class NodeCanvasViewModel : ObservableObject
     /// parameters, video cables and <see cref="ControlEdge"/> modulation routes, and keeps its inspector open.
     /// </summary>
     public bool SetNodeAsset(string instanceId, string? path)
+        => SetNodeAssetEntry(instanceId, AssetPathKey.PathParamId, path);
+
+    /// <summary>
+    /// [Command] Binds or clears a node's <c>audioTarget</c> device/process selection in <see cref="SceneNode.Assets"/>.
+    /// </summary>
+    public bool SetAudioTargetAsset(string instanceId, string? target)
+        => SetNodeAssetEntry(instanceId, AudioStreamKey.TargetAssetKey, target);
+
+    private bool SetNodeAssetEntry(string instanceId, string assetKey, string? value)
     {
         ArgumentException.ThrowIfNullOrEmpty(instanceId);
 
@@ -540,22 +559,22 @@ public sealed class NodeCanvasViewModel : ObservableObject
             }
 
             IReadOnlyDictionary<string, string>? nextAssets;
-            if (string.IsNullOrWhiteSpace(path))
+            if (string.IsNullOrWhiteSpace(value))
             {
-                if (node.Assets is null || node.Assets.Count == 0 || !node.Assets.ContainsKey(AssetPathKey.PathParamId))
+                if (node.Assets is null || node.Assets.Count == 0 || !node.Assets.ContainsKey(assetKey))
                 {
                     copy[i] = node;
                     continue;
                 }
 
                 Dictionary<string, string> trimmed = new(node.Assets, StringComparer.Ordinal);
-                trimmed.Remove(AssetPathKey.PathParamId);
+                trimmed.Remove(assetKey);
                 nextAssets = trimmed.Count == 0 ? SceneNode.EmptyAssets : trimmed;
             }
             else
             {
-                string trimmedPath = path.Trim();
-                if (string.Equals(node.AssetOf(AssetPathKey.PathParamId), trimmedPath, StringComparison.Ordinal))
+                string trimmedValue = value.Trim();
+                if (string.Equals(node.AssetOf(assetKey), trimmedValue, StringComparison.Ordinal))
                 {
                     copy[i] = node;
                     continue;
@@ -564,7 +583,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
                 Dictionary<string, string> next = node.Assets is null
                     ? new Dictionary<string, string>(1, StringComparer.Ordinal)
                     : new Dictionary<string, string>(node.Assets, StringComparer.Ordinal);
-                next[AssetPathKey.PathParamId] = trimmedPath;
+                next[assetKey] = trimmedValue;
                 nextAssets = next;
             }
 
@@ -1323,16 +1342,27 @@ public sealed class NodeCanvasViewModel : ObservableObject
 
             if (hover is null && snappedPort >= 0)
             {
-                double portX = videoTarget.Kind == NodeKind.Merge
-                    ? videoTarget.X + ((snappedPort + 1) / 5.0) * videoTarget.Width
-                    : videoTarget.X + videoTarget.Width / 2d;
-                PendingEdge = new EdgeViewModel(pending.X1, pending.Y1, portX, videoTarget.Y,
-                    fromId: pending.FromId, isControl: false);
+                if (videoTarget.ControlInputs.Count > 0
+                    && CanExtractAudioFromVideoOutput(pending.FromId, videoTarget))
+                {
+                    double pinY = videoTarget.Y + videoTarget.ControlInputs[0].CenterY;
+                    PendingEdge = new EdgeViewModel(pending.X1, pending.Y1, videoTarget.X, pinY,
+                        fromId: pending.FromId, isControl: false);
+                }
+                else
+                {
+                    double portX = videoTarget.Kind == NodeKind.Merge
+                        ? videoTarget.X + ((snappedPort + 1) / 5.0) * videoTarget.Width
+                        : videoTarget.X + videoTarget.Width / 2d;
+                    PendingEdge = new EdgeViewModel(pending.X1, pending.Y1, portX, videoTarget.Y,
+                        fromId: pending.FromId, isControl: false);
+                }
             }
 
-            PendingEdgeInvalid = videoTarget.IsControlNode
-                || videoTarget.Kind == NodeKind.Source
-                || SceneEdit.WouldCycle(_graph, pending.FromId, videoTarget.InstanceId);
+            PendingEdgeInvalid = !CanExtractAudioFromVideoOutput(pending.FromId, videoTarget)
+                && (videoTarget.IsControlNode
+                    || videoTarget.Kind == NodeKind.Source
+                    || SceneEdit.WouldCycle(_graph, pending.FromId, videoTarget.InstanceId));
             return;
         }
 
@@ -1431,6 +1461,21 @@ public sealed class NodeCanvasViewModel : ObservableObject
         for (int i = 0; i < Nodes.Count; i++)
         {
             NodeViewModel candidate = Nodes[i];
+            if (CanExtractAudioFromVideoOutput(fromInstanceId, candidate)
+                && candidate.ControlInputs.Count > 0)
+            {
+                double dxPin = sceneX - candidate.X;
+                double dyPin = sceneY - (candidate.Y + candidate.ControlInputs[0].CenterY);
+                double pinDistSq = dxPin * dxPin + dyPin * dyPin;
+                if (pinDistSq <= bestDistSq)
+                {
+                    bestDistSq = pinDistSq;
+                    bestNode = candidate;
+                    bestPort = 0;
+                }
+                continue;
+            }
+
             if (candidate.IsControlNode || candidate.Kind == NodeKind.Source)
                 continue;
             if (string.Equals(candidate.InstanceId, fromInstanceId, StringComparison.Ordinal))
@@ -1471,6 +1516,9 @@ public sealed class NodeCanvasViewModel : ObservableObject
         PendingEdgeInvalid = false;
         if (pending is null || pending.IsControl)
             return false;
+
+        if (CanExtractAudioFromVideoOutput(pending.FromId, to))
+            return CommitControlEdge(ControlEdge.ForPort(pending.FromId, "spectrum", to.InstanceId, "spectrum"));
 
         SceneGraph updated;
         try
@@ -1518,9 +1566,12 @@ public sealed class NodeCanvasViewModel : ObservableObject
             return CommitControlEdge(ControlEdge.ForPort(
                 pending.FromId, pending.FromPortId, to.InstanceId, explicitControlPin.PortId));
 
-        if (pending.SignalKind == PortKind.Spectrum && string.Equals(to.EffectId, ControlNodeCatalog.AudioReactId, StringComparison.Ordinal))
+        if (pending.SignalKind == PortKind.Spectrum
+            && to.EffectId is ControlNodeCatalog.AudioReactId or ControlNodeCatalog.AudioExtractId)
+        {
             return CommitControlEdge(ControlEdge.ForPort(
                 pending.FromId, pending.FromPortId, to.InstanceId, "spectrum"));
+        }
 
         candidates = BuildControlTargetCandidates(to, pending.SignalKind);
         return false;
@@ -1776,6 +1827,9 @@ public sealed class NodeCanvasViewModel : ObservableObject
     {
         ArgumentNullException.ThrowIfNull(to);
 
+        if (PendingEdge is { IsControl: false } pending && CanExtractAudioFromVideoOutput(pending.FromId, to))
+            return 0;
+
         int ports = to.Kind == NodeKind.Merge ? 4 : 1;
         bool[] taken = new bool[ports];
         IReadOnlyList<SceneEdge> edges = _graph.Edges;
@@ -1795,6 +1849,29 @@ public sealed class NodeCanvasViewModel : ObservableObject
         }
 
         return -1;
+    }
+
+    /// <summary>[Query] True when dragging a video output dot from a video/camera node onto <c>ctrl.audio_extract</c> can create an audio-spectrum link.</summary>
+    private bool CanExtractAudioFromVideoOutput(string fromId, NodeViewModel to)
+    {
+        if (!string.Equals(to.EffectId, ControlNodeCatalog.AudioExtractId, StringComparison.Ordinal))
+            return false;
+        if (string.Equals(fromId, to.InstanceId, StringComparison.Ordinal))
+            return false;
+
+        SceneNode? fromNode = null;
+        for (int i = 0; i < _graph.Nodes.Count; i++)
+        {
+            if (string.Equals(_graph.Nodes[i].InstanceId, fromId, StringComparison.Ordinal))
+            {
+                fromNode = _graph.Nodes[i];
+                break;
+            }
+        }
+
+        return fromNode is not null
+            && ControlNodeCatalog.IsVideoAudioProducer(fromNode)
+            && !SceneEdit.WouldControlCycle(_graph, fromId, to.InstanceId);
     }
 
     /// <summary>[Query] Catalog effect by id, for a palette drag that arrives as a string payload.</summary>

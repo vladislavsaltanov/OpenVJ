@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Globalization;
 using System.Windows.Input;
 using Avalonia.Threading;
@@ -11,9 +12,13 @@ using OpenVJ.Core.Midi;
 using OpenVJ.Core.Modulation;
 using OpenVJ.Core.Scene;
 using OpenVJ.Desktop.Rendering;
+using OpenVJ.Platform.Contract;
 using OpenVJ.Plugin.Contract;
 
 namespace OpenVJ.Desktop.Ui;
+
+/// <summary>Selectable OS audio endpoint or Windows process choice inside the audio node inspector.</summary>
+public sealed record AudioTargetChoice(string? TargetId, string Label);
 
 /// <summary>
 /// Inspector popover for one node (video effect, merge, media source, or modular control node) or one
@@ -29,9 +34,24 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
     private readonly Action<Action<string, AssetStatus>>? _unsubscribeAssetStatus;
     private readonly Action<string, AssetStatus>? _assetStatusHandler;
     private readonly Action<Action> _dispatchToUi;
+    private readonly IAudioCaptureCatalog? _audioCatalog;
+    private readonly Func<string, string>? _queryAudioStatus;
+    private readonly Action<string?>? _setAudioTarget;
+    private readonly IReadOnlyList<ControlEdge>? _incomingControlEdges;
+    private readonly IReadOnlyDictionary<string, ControlSourceInfo>? _sources;
+    private readonly string _deckTag;
     private readonly string? _assetSourceKey;
+    private readonly ParamViewModel? _sourceModeParam;
     private string? _assetPath;
+    private string? _audioTarget;
+    private string _customProcessText = string.Empty;
     private string _assetStatusText = string.Empty;
+    private string _audioTargetHeader = string.Empty;
+    private string _audioStreamStatusText = string.Empty;
+    private bool _showAudioTargetSelector;
+    private bool _showCustomProcessInput;
+    private int _selectedAudioTargetIndex = -1;
+    private bool _suppressAudioTargetWrite;
     private bool _isAssetError;
     private bool _disposed;
     private IReadOnlyDictionary<string, float>? _portLevels;
@@ -57,7 +77,10 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
         Func<string, AssetStatus?>? queryAssetStatus = null,
         Action<Action<string, AssetStatus>>? subscribeAssetStatus = null,
         Action<Action<string, AssetStatus>>? unsubscribeAssetStatus = null,
-        Action<Action>? dispatchToUi = null)
+        Action<Action>? dispatchToUi = null,
+        IAudioCaptureCatalog? audioCatalog = null,
+        Func<string, string>? queryAudioStatus = null,
+        Action<string?>? setAudioTarget = null)
     {
         ArgumentNullException.ThrowIfNull(node);
         _portLevels = null;
@@ -73,6 +96,18 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
         _bypassTarget = new ControlTarget(ControlTargetKind.NodeBypass, node.InstanceId);
         _dispatchToUi = dispatchToUi ?? (action => Dispatcher.UIThread.Post(action));
         _unsubscribeAssetStatus = unsubscribeAssetStatus;
+        _audioCatalog = audioCatalog;
+        _queryAudioStatus = queryAudioStatus;
+        _setAudioTarget = setAudioTarget;
+        _incomingControlEdges = incomingControlEdges;
+        _sources = sources;
+        _deckTag = string.IsNullOrEmpty(deckTag) ? "A" : deckTag;
+
+        HasAudioTargetPicker = node.EffectId is ControlNodeCatalog.AudioInId or ControlNodeCatalog.AudioExtractId;
+        _audioTarget = node.AssetOf(AudioStreamKey.TargetAssetKey);
+        _customProcessText = _audioTarget ?? string.Empty;
+        ApplyCustomProcessCommand = new RelayCommand(ApplyCustomProcessTarget);
+        RefreshAudioCatalogCommand = new RelayCommand(RefreshAudioTargetPicker);
 
         HasLearn = beginLearn is not null;
         LearnBypassCommand = new RelayCommand(ToggleBypassLearn);
@@ -195,15 +230,25 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
                     string[]? labels = enumLabels is not null && enumLabels.TryGetValue(declaration.Id, out string[]? found)
                         ? found
                         : null;
-                    parameters.Add(ParamViewModel.Create(
+                    ParamViewModel row = ParamViewModel.Create(
                         node.Slot, slot, declaration, node.Params, send,
                         target, beginLearn, cancelLearn, unbind, onParamChanged,
                         labels, incomingControlEdges, resolveNodeTitle, onControlEdgeChanged, onControlEdgeDeleted,
-                        sources));
+                        sources);
+                    parameters.Add(row);
+                    if (HasAudioTargetPicker && string.Equals(declaration.Id, "sourceMode", StringComparison.Ordinal))
+                        _sourceModeParam = row;
                 }
 
                 slot += width; // auto-driven slots stay addressable even though they have no control
             }
+        }
+
+        if (HasAudioTargetPicker)
+        {
+            if (_sourceModeParam is not null)
+                _sourceModeParam.PropertyChanged += OnSourceModePropertyChanged;
+            RefreshAudioTargetPicker();
         }
 
         Params = parameters;
@@ -229,6 +274,9 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
         SelectVideoFileCommand = new RelayCommand(() => { });
         PickAssetCommand = new RelayCommand(() => { });
         ClearAssetCommand = new RelayCommand(() => { });
+        ApplyCustomProcessCommand = new RelayCommand(() => { });
+        RefreshAudioCatalogCommand = new RelayCommand(() => { });
+        _deckTag = "A";
         _dispatchToUi = static action => action();
         DeleteNodeCommand = new RelayCommand(() => { });
         Params = Array.Empty<ParamViewModel>();
@@ -282,7 +330,67 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
     {
         _portLevels = levels;
         CombineRack?.Tick(levels);
+        if (HasAudioTargetPicker)
+            RefreshAudioStreamStatus();
     }
+
+    public bool HasAudioTargetPicker { get; }
+
+    public ObservableCollection<AudioTargetChoice> AudioTargetOptions { get; } = new();
+
+    public bool ShowAudioTargetSelector
+    {
+        get => _showAudioTargetSelector;
+        private set => SetProperty(ref _showAudioTargetSelector, value);
+    }
+
+    public bool ShowCustomProcessInput
+    {
+        get => _showCustomProcessInput;
+        private set => SetProperty(ref _showCustomProcessInput, value);
+    }
+
+    public string AudioTargetHeader
+    {
+        get => _audioTargetHeader;
+        private set => SetProperty(ref _audioTargetHeader, value);
+    }
+
+    public int SelectedAudioTargetIndex
+    {
+        get => _selectedAudioTargetIndex;
+        set
+        {
+            int clamped = AudioTargetOptions.Count == 0
+                ? -1
+                : Math.Clamp(value, 0, AudioTargetOptions.Count - 1);
+            if (!SetProperty(ref _selectedAudioTargetIndex, clamped) || _suppressAudioTargetWrite || clamped < 0)
+                return;
+
+            string? chosen = AudioTargetOptions[clamped].TargetId;
+            _audioTarget = chosen;
+            if (CurrentAudioMode == AudioSourceMode.Process)
+                CustomProcessText = chosen ?? string.Empty;
+            _setAudioTarget?.Invoke(chosen);
+            RefreshAudioStreamStatus();
+        }
+    }
+
+    public string CustomProcessText
+    {
+        get => _customProcessText;
+        set => SetProperty(ref _customProcessText, value ?? string.Empty);
+    }
+
+    public string AudioStreamStatusText
+    {
+        get => _audioStreamStatusText;
+        private set => SetProperty(ref _audioStreamStatusText, value);
+    }
+
+    public ICommand ApplyCustomProcessCommand { get; }
+
+    public ICommand RefreshAudioCatalogCommand { get; }
 
     public CombineRackViewModel? CombineRack { get; }
 
@@ -407,8 +515,223 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
             return;
         _disposed = true;
 
+        if (_sourceModeParam is not null)
+            _sourceModeParam.PropertyChanged -= OnSourceModePropertyChanged;
         if (_assetStatusHandler is not null)
             _unsubscribeAssetStatus?.Invoke(_assetStatusHandler);
+    }
+
+    private AudioSourceMode CurrentAudioMode
+    {
+        get
+        {
+            if (Node is null)
+                return AudioSourceMode.FromNode;
+
+            float? paramValue = _sourceModeParam is not null ? (float)_sourceModeParam.SelectedIndex : null;
+            return AudioStreamKey.ResolveMode(
+                new SceneNode(Node.InstanceId, Node.Kind, Node.EffectId, Node.Enabled, SceneNode.EmptyParams),
+                paramValue);
+        }
+    }
+
+    private void OnSourceModePropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(e.PropertyName) || string.Equals(e.PropertyName, nameof(ParamViewModel.SelectedIndex), StringComparison.Ordinal))
+            RefreshAudioTargetPicker();
+    }
+
+    private void RefreshAudioTargetPicker()
+    {
+        if (!HasAudioTargetPicker)
+            return;
+
+        AudioSourceMode mode = CurrentAudioMode;
+        ShowAudioTargetSelector = mode is AudioSourceMode.Loopback or AudioSourceMode.Process or AudioSourceMode.Capture;
+        ShowCustomProcessInput = mode == AudioSourceMode.Process;
+        AudioTargetHeader = mode switch
+        {
+            AudioSourceMode.Loopback => "УСТРОЙСТВО ВЫВОДА (LOOPBACK)",
+            AudioSourceMode.Process => "ПРОЦЕСС WINDOWS (EXE)",
+            AudioSourceMode.Capture => "МИКРОФОН / АУДИОВХОД",
+            _ => string.Empty,
+        };
+
+        _suppressAudioTargetWrite = true;
+        try
+        {
+            AudioTargetOptions.Clear();
+            int selected = -1;
+
+            if (mode is AudioSourceMode.Loopback or AudioSourceMode.Capture)
+            {
+                bool isCapture = mode == AudioSourceMode.Capture;
+                AudioTargetOptions.Add(new AudioTargetChoice(null, "По умолчанию (ОС)"));
+                selected = 0;
+
+                IReadOnlyList<AudioEndpointInfo> endpoints = _audioCatalog?.EnumerateEndpoints(isCapture) ?? [];
+                for (int i = 0; i < endpoints.Count; i++)
+                {
+                    AudioEndpointInfo ep = endpoints[i];
+                    string label = ep.IsDefault ? $"{ep.Name} (по умолч.)" : ep.Name;
+                    AudioTargetOptions.Add(new AudioTargetChoice(ep.Id, label));
+                    if (!string.IsNullOrWhiteSpace(_audioTarget)
+                        && string.Equals(_audioTarget, ep.Id, StringComparison.OrdinalIgnoreCase))
+                    {
+                        selected = AudioTargetOptions.Count - 1;
+                    }
+                }
+            }
+            else if (mode == AudioSourceMode.Process)
+            {
+                AudioTargetOptions.Add(new AudioTargetChoice(null, "— Выберите процесс —"));
+                selected = 0;
+
+                IReadOnlyList<AudioProcessInfo> processes = _audioCatalog?.EnumerateProcesses() ?? [];
+                bool matchedSaved = false;
+                for (int i = 0; i < processes.Count; i++)
+                {
+                    AudioProcessInfo p = processes[i];
+                    AudioTargetOptions.Add(new AudioTargetChoice(p.ProcessName, p.DisplayTitle));
+                    if (!string.IsNullOrWhiteSpace(_audioTarget)
+                        && string.Equals(_audioTarget, p.ProcessName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        selected = AudioTargetOptions.Count - 1;
+                        matchedSaved = true;
+                    }
+                }
+
+                // Keep a persisted exe target selectable even while that application is currently closed.
+                if (!matchedSaved && !string.IsNullOrWhiteSpace(_audioTarget))
+                {
+                    string norm = NormalizeExecutableTarget(_audioTarget);
+                    AudioTargetOptions.Add(new AudioTargetChoice(norm, $"{norm} (не запущен)"));
+                    selected = AudioTargetOptions.Count - 1;
+                }
+            }
+
+            _selectedAudioTargetIndex = selected;
+            OnPropertyChanged(nameof(SelectedAudioTargetIndex));
+        }
+        finally
+        {
+            _suppressAudioTargetWrite = false;
+        }
+
+        RefreshAudioStreamStatus();
+    }
+
+    private void ApplyCustomProcessTarget()
+    {
+        if (CurrentAudioMode != AudioSourceMode.Process)
+            return;
+
+        string normalized = NormalizeExecutableTarget(_customProcessText);
+        if (string.IsNullOrEmpty(normalized))
+        {
+            _audioTarget = null;
+            _setAudioTarget?.Invoke(null);
+            RefreshAudioTargetPicker();
+            return;
+        }
+
+        _audioTarget = normalized;
+        CustomProcessText = normalized;
+        _setAudioTarget?.Invoke(normalized);
+        RefreshAudioTargetPicker();
+    }
+
+    private void RefreshAudioStreamStatus()
+    {
+        if (!HasAudioTargetPicker || Node is null)
+            return;
+
+        AudioSourceMode mode = CurrentAudioMode;
+        if (mode == AudioSourceMode.FromNode)
+        {
+            AudioStreamStatusText = ResolveFromNodeStatus();
+            return;
+        }
+
+        if (mode == AudioSourceMode.Process && string.IsNullOrWhiteSpace(_audioTarget))
+        {
+            AudioStreamStatusText = "Выберите процесс или введите имя .exe";
+            return;
+        }
+
+        string key = mode switch
+        {
+            AudioSourceMode.Loopback => AudioStreamKey.ForLoopback(_audioTarget),
+            AudioSourceMode.Capture => AudioStreamKey.ForCapture(_audioTarget),
+            AudioSourceMode.Process => AudioStreamKey.ForProcess(_audioTarget),
+            _ => string.Empty,
+        };
+
+        string hostStatus = !string.IsNullOrEmpty(key) ? (_queryAudioStatus?.Invoke(key) ?? string.Empty) : string.Empty;
+        if (!string.IsNullOrEmpty(hostStatus))
+        {
+            AudioStreamStatusText = hostStatus;
+            return;
+        }
+
+        AudioStreamStatusText = mode switch
+        {
+            AudioSourceMode.Process => $"Активно: {NormalizeExecutableTarget(_audioTarget!)}",
+            AudioSourceMode.Capture => "Микрофон / вход активен",
+            AudioSourceMode.Loopback => "Loopback (ОС) активен",
+            _ => string.Empty,
+        };
+    }
+
+    private string ResolveFromNodeStatus()
+    {
+        ControlEdge? spectrumWire = null;
+        if (_incomingControlEdges is not null)
+        {
+            for (int i = 0; i < _incomingControlEdges.Count; i++)
+            {
+                ControlEdge edge = _incomingControlEdges[i];
+                if (string.Equals(edge.ToTargetId, "spectrum", StringComparison.Ordinal))
+                {
+                    spectrumWire = edge;
+                    break;
+                }
+            }
+        }
+
+        if (spectrumWire is null)
+            return "Вход «Источник / Спектр» не подключён — выход: тишина";
+
+        if (_sources is not null && _sources.TryGetValue(spectrumWire.FromInstanceId, out ControlSourceInfo? src))
+        {
+            if (src.EffectId.StartsWith("src.file:", StringComparison.OrdinalIgnoreCase))
+            {
+                string path = src.EffectId["src.file:".Length..];
+                string status = _queryAudioStatus?.Invoke(AudioStreamKey.ForVideoFile(path)) ?? string.Empty;
+                return !string.IsNullOrEmpty(status)
+                    ? status
+                    : $"Видеопоток: {Path.GetFileName(path)}";
+            }
+
+            if (string.Equals(src.EffectId, AssetPathKey.VideoLoopEffectId, StringComparison.Ordinal))
+                return "Источник: Видео луп";
+
+            if (src.EffectId.StartsWith("src.camera.", StringComparison.OrdinalIgnoreCase))
+                return "Камера без аудиопотока — выберите «Микрофон / вход» для звука камеры";
+        }
+
+        return "Источник подключён";
+    }
+
+    private static string NormalizeExecutableTarget(string raw)
+    {
+        string trimmed = Path.GetFileName(raw.Trim());
+        if (string.IsNullOrWhiteSpace(trimmed))
+            return string.Empty;
+
+        return trimmed.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+            ? trimmed
+            : trimmed + ".exe";
     }
 
     private void OnRenderAssetStatusChanged(string key, AssetStatus status)
