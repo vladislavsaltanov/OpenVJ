@@ -2,7 +2,7 @@
 
 Движок реального времени для живого видео и VJ-сетов с графом эффектов на GPU, модульной системой управления, MIDI и аппаратным кодированием видео.
 
-Текущее состояние ветки `feat/phase1-mvp`: реализован Windows MVP (D3D12 + SkiaSharp/SkSL, аппаратный H.264/AAC через Media Foundation, WASAPI, WinMM MIDI, ONNX Runtime DirectML с сегментацией RVM MobileNetV3). Адаптеры для macOS, Android-компаньон и COM-прокси виртуальной камеры пока не реализованы. Подробная спецификация — в [docs/spec-v2.2.md](docs/spec-v2.2.md), текущий аудит и статус — в [docs/project-audit-2026-11-29.md](docs/project-audit-2026-11-29.md).
+Текущее состояние ветки `feat/phase1-mvp`: реализован Windows MVP (D3D12 + SkiaSharp/SkSL, аппаратный H.264/AAC через Media Foundation, WASAPI, WinMM MIDI, ONNX Runtime DirectML с сегментацией RVM MobileNetV3). Адаптеры для macOS, Android-компаньон и COM-прокси виртуальной камеры пока не реализованы.
 
 ## Возможности
 
