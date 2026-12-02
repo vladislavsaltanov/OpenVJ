@@ -46,6 +46,9 @@ public sealed class WindowsPlatformRig : IPlatformRig
 
     public IAudioCapture CreateAudioCapture(SpectrumAnalyzer analyzer) => new WindowsAudioCapture(analyzer);
 
+    public IAudioStreamHost? CreateAudioStreamHost(AudioStreamRegistry registry)
+        => new WindowsAudioStreamHost(registry);
+
     public IMidiAdapter CreateMidiAdapter() => new WinMmMidiAdapter();
 
     public IMonitorWindow CreateMonitorWindow(int x, int y, int width, int height)

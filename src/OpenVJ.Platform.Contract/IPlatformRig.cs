@@ -29,6 +29,9 @@ public interface IPlatformRig : IDisposable
     /// <summary>Creates the loopback capture that feeds <paramref name="analyzer"/>; start it separately.</summary>
     IAudioCapture CreateAudioCapture(SpectrumAnalyzer analyzer);
 
+    /// <summary>Optional multi-stream audio host managing per-device, per-process, and video-file analyzers.</summary>
+    IAudioStreamHost? CreateAudioStreamHost(AudioStreamRegistry registry) => null;
+
     /// <summary>Creates the platform MIDI input; it opens on construction and degrades to a silent input.</summary>
     IMidiAdapter CreateMidiAdapter();
 
