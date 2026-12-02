@@ -118,7 +118,7 @@ dotnet test tests/OpenVJ.Tests.Windows
 
 ## License
 
-**OpenVJ** is free and open-source software, created and maintained by **kowie**, licensed under the **GNU General Public License v3.0 (`GPL-3.0-only`)**.
+**OpenVJ** is free and open-source software, created and maintained by **madebykowie**, licensed under the **GNU General Public License v3.0 (`GPL-3.0-only`)**.
 
 - You are free to use, study, share, and modify OpenVJ for personal or commercial live performances.
 - Any distributed modified version or fork must remain open source under GPL-3.0, preserve original author attribution, and clearly indicate that it is not an official OpenVJ release (see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE)).
