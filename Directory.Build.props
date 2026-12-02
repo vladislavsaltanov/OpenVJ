@@ -1,9 +1,9 @@
 <Project>
-
-  <!-- Platform assemblies opt into AllowUnsafeBlocks per-csproj (spec §17.1, step 1). -->
   <PropertyGroup>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+	<Authors>kowie</Authors>
+	<Copyright>Copyright (C) 2026 madebykowie</Copyright>
+	<PackageLicenseExpression>GPL-3.0-only</PackageLicenseExpression>
   </PropertyGroup>
-
 </Project>
