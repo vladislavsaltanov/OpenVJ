@@ -33,13 +33,13 @@ public sealed class ShellViewModelTests
 
         Assert.Equal(1.0d, shell.AudioVolume);
         Assert.False(shell.IsAudioMuted);
-        Assert.Equal("🔊 Звук", shell.AudioMuteLabel);
+        Assert.Equal("Звук", shell.AudioMuteLabel);
         Assert.Equal("100%", shell.AudioVolumeText);
         Assert.Equal("—", shell.OutputAudioDbText);
 
         shell.ToggleAudioMuteCommand.Execute(null);
         Assert.True(shell.IsAudioMuted);
-        Assert.Equal("🔇 Без звука", shell.AudioMuteLabel);
+        Assert.Equal("Без звука", shell.AudioMuteLabel);
         Assert.Equal("MUTE", shell.AudioVolumeText);
         Assert.Equal((1.0f, true), lastEvent);
 

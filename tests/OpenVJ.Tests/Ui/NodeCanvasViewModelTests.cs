@@ -509,7 +509,7 @@ public sealed class NodeCanvasViewModelTests
         shell.UpdateVideoTimeline(true, false, 12.4, 65.0);
         Assert.True(shell.HasVideo);
         Assert.False(shell.VideoPaused);
-        Assert.Equal("⏸ Пауза", shell.VideoPlayPauseLabel);
+        Assert.Equal("Пауза", shell.VideoPlayPauseLabel);
         Assert.Equal("00:12 / 01:05", shell.VideoTimeText);
         Assert.Null(lastSeek);
 
@@ -523,7 +523,7 @@ public sealed class NodeCanvasViewModelTests
 
         shell.ToggleVideoPlayPauseCommand.Execute(null);
         Assert.True(shell.VideoPaused);
-        Assert.Equal("▶ Старт", shell.VideoPlayPauseLabel);
+        Assert.Equal("Старт", shell.VideoPlayPauseLabel);
         Assert.Equal(1, pauseToggles);
 
         shell.RestartVideoCommand.Execute(null);

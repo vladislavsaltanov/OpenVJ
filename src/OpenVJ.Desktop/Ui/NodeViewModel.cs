@@ -121,10 +121,7 @@ public sealed class NodeViewModel : ObservableObject
             && assets.TryGetValue(AudioStreamKey.ViewportMuteAssetKey, out string? v)
             && (string.Equals(v, "1", StringComparison.Ordinal) || string.Equals(v, "true", StringComparison.OrdinalIgnoreCase));
         if (SetProperty(ref _isViewportMuted, muted, nameof(IsViewportMuted)))
-        {
-            OnPropertyChanged(nameof(ViewportMuteGlyph));
             OnPropertyChanged(nameof(ViewportMuteToolTip));
-        }
     }
 
     /// <summary>[Command] Replaces the cached parameter overrides when the UI edits a slider, toggle, enum, or vector.</summary>
@@ -158,13 +155,10 @@ public sealed class NodeViewModel : ObservableObject
             if (!SetProperty(ref _isViewportMuted, value))
                 return;
 
-            OnPropertyChanged(nameof(ViewportMuteGlyph));
             OnPropertyChanged(nameof(ViewportMuteToolTip));
             _onViewportMuteChanged?.Invoke(InstanceId, value);
         }
     }
-
-    public string ViewportMuteGlyph => _isViewportMuted ? "🔇" : "🔊";
 
     public string ViewportMuteToolTip => _isViewportMuted
         ? "Мьют во вьюпорте включён (в выход звук может идти)"

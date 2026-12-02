@@ -265,7 +265,7 @@ public sealed class ShellViewModel : ObservableObject
         }
     }
 
-    public string AudioMuteLabel => _isAudioMuted ? "🔇 Без звука" : "🔊 Звук";
+    public string AudioMuteLabel => _isAudioMuted ? "Без звука" : "Звук";
 
     public string AudioVolumeText => _isAudioMuted ? "MUTE" : $"{Math.Round(_audioVolume * 100):0}%";
 
@@ -315,7 +315,7 @@ public sealed class ShellViewModel : ObservableObject
 
     public bool IsVideoPlaying => !_videoPaused;
 
-    public string VideoPlayPauseLabel => _videoPaused ? "▶ Старт" : "⏸ Пауза";
+    public string VideoPlayPauseLabel => _videoPaused ? "Старт" : "Пауза";
 
     public double VideoDurationSeconds
     {
