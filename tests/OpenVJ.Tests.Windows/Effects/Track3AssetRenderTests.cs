@@ -5,6 +5,7 @@ using OpenVJ.Platform.Contract;
 using OpenVJ.Platform.Win.Capture;
 using OpenVJ.Plugin.Contract;
 using OpenVJ.Tests.Effects;
+using OpenVJ.Tests.Encode;
 using SkiaSharp;
 using Vortice.Direct3D;
 using Vortice.Direct3D12;
@@ -109,8 +110,9 @@ public sealed class Track3AssetRenderTests : IDisposable
         if (!OperatingSystem.IsWindows())
             return;
 
-        string clipPath = RepoFile(".pi", "media", "testclip.mp4");
-        Assert.True(File.Exists(clipPath), $"Missing test clip at {clipPath}");
+        // 16:9 dimensions divisible by 16 for software H.264 encode/decode compatibility on CI runners.
+        string clipPath = Path.Combine(_tempDir, "testclip.mp4");
+        SyntheticMp4Writer.CreateMp4(clipPath, width: 256, height: 144, fps: 30, frameCount: 30);
 
         using IDXGIFactory1 factory = DXGI.CreateDXGIFactory1<IDXGIFactory1>();
         if (factory.EnumAdapters1(0, out IDXGIAdapter1 adapter).Failure || adapter is null)
@@ -196,16 +198,5 @@ public sealed class Track3AssetRenderTests : IDisposable
             Assert.True(rgba[i] <= a && rgba[i + 1] <= a && rgba[i + 2] <= a,
                 $"Premul invariant violated at px {i / 4}: ({rgba[i]}, {rgba[i + 1]}, {rgba[i + 2]}, {a})");
         }
-    }
-
-    private static string RepoFile(params string[] parts)
-    {
-        for (DirectoryInfo? dir = new(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
-        {
-            if (File.Exists(Path.Combine(dir.FullName, "OpenVJ.sln")))
-                return Path.Combine([dir.FullName, .. parts]);
-        }
-
-        throw new InvalidOperationException($"Could not locate OpenVJ.sln above {AppContext.BaseDirectory}");
     }
 }

@@ -2,24 +2,42 @@ using OpenVJ.Audio;
 using OpenVJ.Platform.Contract;
 using OpenVJ.Platform.Win.Audio;
 using OpenVJ.Platform.Win.Decode;
+using OpenVJ.Tests.Encode;
 using Xunit;
 
 namespace OpenVJ.Tests.Audio;
 
-public sealed class WindowsAudioTests
+public sealed class WindowsAudioTests : IClassFixture<WindowsAudioTests.SyntheticAudioMediaFixture>
 {
-    private static string MediaPath(string filename)
+    private readonly SyntheticAudioMediaFixture _media;
+
+    public WindowsAudioTests(SyntheticAudioMediaFixture media) => _media = media;
+
+    public sealed class SyntheticAudioMediaFixture : IDisposable
     {
-        string? dir = AppContext.BaseDirectory;
-        while (dir is not null)
+        private readonly string _tempDir = Path.Combine(Path.GetTempPath(), $"openvj_win_audio_{Guid.NewGuid():N}");
+
+        public string AudioClipPath { get; }
+        public string VideoOnlyClipPath { get; }
+
+        public SyntheticAudioMediaFixture()
         {
-            string candidate = Path.Combine(dir, ".pi", "media", filename);
-            if (File.Exists(candidate))
-                return candidate;
-            dir = Directory.GetParent(dir)?.FullName;
+            AudioClipPath = Path.Combine(_tempDir, "audio-test.mp4");
+            VideoOnlyClipPath = Path.Combine(_tempDir, "video-only-test.mp4");
+            if (!OperatingSystem.IsWindows())
+                return;
+
+            Directory.CreateDirectory(_tempDir);
+            // 2 s video + 440 Hz AAC at 0.5 amplitude ensures playback steps never hit premature EOS.
+            SyntheticMp4Writer.CreateMp4(AudioClipPath, width: 64, height: 64, fps: 30, frameCount: 60, audioSeconds: 2, audioAmplitude: 0.5f);
+            SyntheticMp4Writer.CreateMp4(VideoOnlyClipPath, width: 64, height: 64, fps: 30, frameCount: 30);
         }
 
-        throw new FileNotFoundException($"Could not locate .pi/media/{filename} from {AppContext.BaseDirectory}.");
+        public void Dispose()
+        {
+            if (Directory.Exists(_tempDir))
+                Directory.Delete(_tempDir, recursive: true);
+        }
     }
 
     [Fact]
@@ -51,7 +69,7 @@ public sealed class WindowsAudioTests
         if (!OperatingSystem.IsWindows())
             return;
 
-        string clip = MediaPath("audio-test.mp4");
+        string clip = _media.AudioClipPath;
         var analyzer = new SpectrumAnalyzer();
         double position = 0;
         bool paused = false;
@@ -93,7 +111,7 @@ public sealed class WindowsAudioTests
         if (!OperatingSystem.IsWindows())
             return;
 
-        string clip = MediaPath("video-only-test.mp4");
+        string clip = _media.VideoOnlyClipPath;
         var analyzer = new SpectrumAnalyzer();
 
         using var source = new LiveVideoAudioAnalyzer(
@@ -136,8 +154,8 @@ public sealed class WindowsAudioTests
 
         var registry = new AudioStreamRegistry();
         using var host = new WindowsAudioStreamHost(registry);
-        string audioClip = MediaPath("audio-test.mp4");
-        string silentClip = MediaPath("video-only-test.mp4");
+        string audioClip = _media.AudioClipPath;
+        string silentClip = _media.VideoOnlyClipPath;
 
         const string videoKey = "src.file:test";
         const string procKey = "os.process:openvj-missing-999.exe";
@@ -221,7 +239,7 @@ public sealed class WindowsAudioTests
         if (!OperatingSystem.IsWindows())
             return;
 
-        string clip = MediaPath("audio-test.mp4");
+        string clip = _media.AudioClipPath;
         var analyzer = new SpectrumAnalyzer();
         var mixer = new AudioOutputMixer();
         const string streamKey = "src.file:audio-test";

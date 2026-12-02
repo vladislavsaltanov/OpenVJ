@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using OpenVJ.Platform.Contract;
 using OpenVJ.Platform.Win.Encode;
 using Xunit;
@@ -22,7 +21,6 @@ public sealed class SinkWriterAudioTests
 
     // 1 s of stereo 16-bit PCM in 50 chunks: 20 ms = 960 frames = 3840 bytes each.
     private const int AudioChunkBytes = SampleRate / 50 * 4;
-    private const int AudioChunks = 50;
 
     private readonly ITestOutputHelper _output;
 
@@ -142,33 +140,10 @@ public sealed class SinkWriterAudioTests
     }
 
     private static void WriteVideo(MfH264SinkWriter writer)
-    {
-        byte[] frame = new byte[Width * Height * 4];
-        for (int offset = 0; offset < frame.Length; offset += 4)
-        {
-            frame[offset] = 0x40;     // B
-            frame[offset + 1] = 0x80; // G
-            frame[offset + 2] = 0xC0; // R
-            frame[offset + 3] = 0xFF; // A
-        }
-
-        for (int i = 0; i < Frames; i++)
-            writer.WriteFrame(frame, Width * 4, MfH264SinkWriter.TimestampHns(i, Fps));
-    }
+        => SyntheticMp4Writer.WriteAnimatedVideo(writer, Width, Height, Fps, Frames);
 
     private static void WriteAudio(MfH264SinkWriter writer)
-    {
-        byte[] pcm = new byte[SampleRate * 4]; // one second, 440 Hz, stereo 16-bit
-        for (int frameIndex = 0; frameIndex < SampleRate; frameIndex++)
-        {
-            short value = (short)(Math.Sin(2 * Math.PI * 440 * frameIndex / SampleRate) * 8_192);
-            BinaryPrimitives.WriteInt16LittleEndian(pcm.AsSpan(frameIndex * 4), value);
-            BinaryPrimitives.WriteInt16LittleEndian(pcm.AsSpan(frameIndex * 4 + 2), value);
-        }
-
-        for (int chunk = 0; chunk < AudioChunks; chunk++)
-            writer.WriteAudio(pcm.AsSpan(chunk * AudioChunkBytes, AudioChunkBytes), chunk * 200_000L);
-    }
+        => SyntheticMp4Writer.WriteSineAudio(writer, seconds: 1, amplitude: 0.25f);
 
     private static string TempPath(string prefix)
         => Path.Combine(Path.GetTempPath(), $"{prefix}{Guid.NewGuid():N}.mp4");
