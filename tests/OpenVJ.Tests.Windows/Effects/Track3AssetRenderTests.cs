@@ -8,7 +8,9 @@ using OpenVJ.Plugin.Contract;
 using OpenVJ.Tests.Effects;
 using OpenVJ.Tests.Encode;
 using SkiaSharp;
+using SharpGen.Runtime;
 using Vortice.Direct3D;
+using Vortice.Direct3D11;
 using Vortice.Direct3D12;
 using Vortice.DXGI;
 using Xunit;
@@ -131,10 +133,15 @@ public sealed class Track3AssetRenderTests : IDisposable
             return;
         }
 
-        _output.WriteLine($"[track3] running D3D12/11on12 GPU decode on '{adapter.Description1.Description}'.");
         using ID3D12Device device12 = D3D12.D3D12CreateDevice<ID3D12Device>(adapter, FeatureLevel.Level_11_0);
         using ID3D12CommandQueue queue = device12.CreateCommandQueue(new CommandQueueDescription(CommandListType.Direct));
+        if (!SupportsD3D11VideoDevice(device12, queue))
+        {
+            _output.WriteLine($"[track3] skipped D3D12/11on12 GPU decode: '{adapter.Description1.Description}' lacks ID3D11VideoDevice.");
+            return;
+        }
 
+        _output.WriteLine($"[track3] running D3D12/11on12 GPU decode on '{adapter.Description1.Description}'.");
         await using WindowsCaptureRig rig = new(adapter.NativePointer, device12.NativePointer, queue.NativePointer);
 
         // 1. Offline deterministic pull (offline: true) delivers valid GPU texture frames without touching CPU pixels.
@@ -213,7 +220,7 @@ public sealed class Track3AssetRenderTests : IDisposable
         }
     }
 
-    // [Query] Returns the first non-software DXGI adapter; disposes every skipped software/WARP adapter.
+    // [Query] Returns the first non-software/non-WARP DXGI adapter; disposes every skipped candidate.
     private static IDXGIAdapter1? FindHardwareAdapter(IDXGIFactory1 factory)
     {
         for (uint i = 0; ; i++)
@@ -221,8 +228,12 @@ public sealed class Track3AssetRenderTests : IDisposable
             if (factory.EnumAdapters1(i, out IDXGIAdapter1? candidate).Failure || candidate is null)
                 return null;
 
-            // D3D11On12Bridge queries ID3D11VideoDevice, which Basic Render Driver (AdapterFlags.Software) lacks.
-            if ((candidate.Description1.Flags & AdapterFlags.Software) != 0)
+            AdapterDescription1 desc = candidate.Description1;
+            // Headless Windows VMs expose Microsoft Basic Render Driver as the primary adapter without AdapterFlags.Software.
+            bool isSoftwareOrWarp = (desc.Flags & AdapterFlags.Software) != 0
+                || (desc.VendorId == 0x1414 && desc.DeviceId == 0x8c)
+                || desc.Description.Contains("Microsoft Basic Render Driver", StringComparison.OrdinalIgnoreCase);
+            if (isSoftwareOrWarp)
             {
                 candidate.Dispose();
                 continue;
@@ -230,5 +241,28 @@ public sealed class Track3AssetRenderTests : IDisposable
 
             return candidate;
         }
+    }
+
+    // [Query] Probes D3D11On12 + ID3D11VideoDevice support before constructing WindowsCaptureRig / D3D11On12Bridge.
+    private static bool SupportsD3D11VideoDevice(ID3D12Device device12, ID3D12CommandQueue queue)
+    {
+        FeatureLevel[] featureLevels = [FeatureLevel.Level_11_0];
+        IUnknown[] commandQueues = [queue];
+        Result created = Vortice.Direct3D11on12.Apis.D3D11On12CreateDevice(
+            device12,
+            DeviceCreationFlags.None,
+            featureLevels,
+            commandQueues,
+            0u,
+            out ID3D11Device? device11,
+            out ID3D11DeviceContext? context11,
+            out _);
+        using ID3D11Device? device11Guard = device11;
+        using ID3D11DeviceContext? context11Guard = context11;
+        if (created.Failure || device11 is null)
+            return false;
+
+        using ID3D11VideoDevice? videoDevice = device11.QueryInterfaceOrNull<ID3D11VideoDevice>();
+        return videoDevice is not null;
     }
 }
