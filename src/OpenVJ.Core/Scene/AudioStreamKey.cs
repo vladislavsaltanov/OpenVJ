@@ -20,6 +20,16 @@ public static class AudioStreamKey
     /// <summary>Asset dictionary key on <see cref="SceneNode.Assets"/> storing the selected device id or process exe name.</summary>
     public const string TargetAssetKey = "audioTarget";
 
+    /// <summary>Asset dictionary key on <see cref="SceneNode.Assets"/> storing per-node local viewport mute (<c>"1"</c>).</summary>
+    public const string ViewportMuteAssetKey = "viewportMute";
+
+    /// <summary>[Query] True when <paramref name="node"/> is muted locally for app speaker monitoring.</summary>
+    public static bool IsViewportMuted(SceneNode node)
+        => node.Assets is not null
+           && node.Assets.TryGetValue(ViewportMuteAssetKey, out string? flag)
+           && (string.Equals(flag, "1", StringComparison.Ordinal)
+               || string.Equals(flag, "true", StringComparison.OrdinalIgnoreCase));
+
     /// <summary>Fallback OS render loopback stream for default <c>ctrl.audio_in</c> nodes and legacy presets.</summary>
     public const string DefaultLoopback = "os.loopback:default";
 

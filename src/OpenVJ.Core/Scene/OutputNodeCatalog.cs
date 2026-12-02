@@ -14,6 +14,7 @@ public static class OutputNodeCatalog
     public const string ResolutionParamId = "resolution";
     public const string FpsParamId = "fps";
     public const string MonitorParamId = "monitor";
+    public const string AudioParamId = "audio";
 
     /// <summary>Resolution choices; index 0 follows the viewport.</summary>
     public static readonly string[] ResolutionLabels = ["Auto", "720p", "1080p", "1440p", "2160p"];
@@ -29,7 +30,23 @@ public static class OutputNodeCatalog
         new(ResolutionParamId, ParamType.Enum, "Resolution", 0f, 0f, ResolutionLabels.Length - 1, 1f),
         new(FpsParamId, ParamType.Enum, "Frame Rate", 0f, 0f, FpsLabels.Length - 1, 1f),
         new(MonitorParamId, ParamType.Enum, "Monitor", 0f, 0f, MonitorLabels.Length - 1, 1f),
+        new(AudioParamId, ParamType.Toggle, "Звук на выход", true),
     ];
+
+    /// <summary>[Query] True when an output node is enabled and its output-audio toggle allows sound (default true for legacy scene/3 presets).</summary>
+    public static bool IsAudioEnabled(SceneNode outputNode)
+    {
+        ArgumentNullException.ThrowIfNull(outputNode);
+        if (!outputNode.Enabled)
+            return false;
+        if (outputNode.Params is null || !outputNode.Params.TryGetValue(AudioParamId, out ParamValue stored)
+            || !float.IsFinite(stored.X))
+        {
+            return true;
+        }
+
+        return stored.X >= 0.5f;
+    }
 
     private static readonly Dictionary<string, string[]> Labels = new(StringComparer.Ordinal)
     {

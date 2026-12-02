@@ -123,6 +123,22 @@ public static class ControlNodeCatalog
         parameters: [],
         enumLabels: new Dictionary<string, string[]>(0));
 
+    /// <summary>Audio input pin exposed on <see cref="NodeKind.Output"/> nodes.</summary>
+    public static IReadOnlyList<ControlPortDescriptor> OutputAudioInputs { get; } =
+    [
+        new ControlPortDescriptor("spectrum", "Аудио", PortKind.Spectrum),
+    ];
+
+    /// <summary>Virtual descriptor exposing the audio input port on <see cref="NodeKind.Output"/> nodes.</summary>
+    public static ControlNodeDescriptor OutputAudioDescriptor { get; } = new(
+        "__output_audio__",
+        "Выход (аудио)",
+        NodeKind.Output,
+        inputs: [.. OutputAudioInputs],
+        outputs: [],
+        parameters: [],
+        enumLabels: new Dictionary<string, string[]>(0));
+
     /// <summary>[Query] All built-in modular control nodes in menu order.</summary>
     public static IReadOnlyList<ControlNodeDescriptor> All => AllDescriptors;
 
@@ -131,12 +147,18 @@ public static class ControlNodeCatalog
         => node.Kind == NodeKind.Source
             || (node.Kind == NodeKind.Effect && string.Equals(node.EffectId, AssetPathKey.VideoLoopEffectId, StringComparison.Ordinal));
 
-    /// <summary>[Query] Resolves a control descriptor for either a modular control node or a video/source audio producer.</summary>
+    /// <summary>[Query] Resolves a control descriptor for a control node, a video/source audio producer, or an Output audio consumer.</summary>
     public static bool TryGetForNode(SceneNode node, out ControlNodeDescriptor descriptor)
     {
         if (IsVideoAudioProducer(node))
         {
             descriptor = SourceAudioDescriptor;
+            return true;
+        }
+
+        if (node.Kind == NodeKind.Output)
+        {
+            descriptor = OutputAudioDescriptor;
             return true;
         }
 

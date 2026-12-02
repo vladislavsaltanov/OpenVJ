@@ -174,7 +174,7 @@ public sealed class SceneGraph
             SceneNode toNode = nodeArray[to];
             if (!fromNode.Kind.IsControl() && !ControlNodeCatalog.IsVideoAudioProducer(fromNode))
                 throw new SceneValidationException($"video node '{edge.FromInstanceId}' cannot produce control edges");
-            if (toNode.Kind is NodeKind.Source or NodeKind.Output)
+            if (toNode.Kind == NodeKind.Source)
                 throw new SceneValidationException($"node '{edge.ToInstanceId}' cannot accept control edges");
 
             PortKind fromPortKind = PortKind.Scalar;
@@ -190,7 +190,8 @@ public sealed class SceneGraph
             }
 
             bool targetedSignalPort = false;
-            if (toNode.Kind.IsControl() && ControlNodeCatalog.TryGet(toNode.EffectId, out ControlNodeDescriptor? toDesc))
+            if ((toNode.Kind.IsControl() || toNode.Kind == NodeKind.Output)
+                && ControlNodeCatalog.TryGetForNode(toNode, out ControlNodeDescriptor? toDesc))
             {
                 if (toDesc.FindInput(edge.ToTargetId) is { } inPort)
                 {
@@ -200,13 +201,17 @@ public sealed class SceneGraph
                         throw new SceneValidationException(
                             $"incompatible port domains: '{edge.FromInstanceId}.{edge.FromPortId}' ({fromPortKind}) -> '{edge.ToInstanceId}.{edge.ToTargetId}' ({inPort.Kind})");
                     }
-                    if (!wiredSignalPorts.Add((to, edge.ToTargetId)))
+                    // Multiple audio/video streams can mix into an Output node's audio pin; single-slot control ports stay 1:1.
+                    if (toNode.Kind != NodeKind.Output && !wiredSignalPorts.Add((to, edge.ToTargetId)))
                     {
                         throw new SceneValidationException(
                             $"control input '{edge.ToTargetId}' of node '{edge.ToInstanceId}' is already wired");
                     }
                 }
             }
+
+            if (toNode.Kind == NodeKind.Output && !targetedSignalPort)
+                throw new SceneValidationException($"output node '{edge.ToInstanceId}' only accepts audio port edges");
 
             if (!targetedSignalPort && fromPortKind == PortKind.Spectrum)
             {
