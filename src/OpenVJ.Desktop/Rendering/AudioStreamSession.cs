@@ -1,11 +1,13 @@
+using OpenVJ.Audio;
 using OpenVJ.Core.Scene;
 using OpenVJ.Platform.Contract;
 
 namespace OpenVJ.Desktop.Rendering;
 
 /// <summary>
-/// Render-thread reconciler that derives desired <see cref="AudioStreamRequest"/>s from awake A/B scene graphs
-/// and active media sources only on graph/source reference changes (zero per-frame heap allocations in steady state).
+/// Render-thread reconciler that derives desired <see cref="AudioStreamRequest"/>s and <see cref="AudioOutputMixer"/>
+/// playback routes from awake A/B scene graphs, active media sources, and deck crossfader weights with zero
+/// per-frame heap allocations in steady state.
 /// </summary>
 internal sealed class AudioStreamSession
 {
@@ -14,7 +16,11 @@ internal sealed class AudioStreamSession
     private readonly IAudioStreamHost? _host;
     private readonly Func<string, AudioPlaybackState> _readFilePlayback;
     private readonly Func<string, AudioPlaybackState> _readVideoLoopPlayback;
+    private readonly AudioOutputMixer? _outputMixer;
 
+    private readonly AudioOutputRouter _outputRouter = new();
+    private readonly List<AudioOutputRoute> _routes = [];
+    private readonly List<AudioOutputSlotSpec> _mixerSpecs = [];
     private readonly List<AudioStreamRequest> _requests = [];
     private readonly Dictionary<string, SceneNode> _nodesA = new(StringComparer.Ordinal);
     private readonly Dictionary<string, SceneNode> _nodesB = new(StringComparer.Ordinal);
@@ -24,40 +30,63 @@ internal sealed class AudioStreamSession
     private SceneGraph? _lastDeckA;
     private SceneGraph? _lastDeckB;
     private string? _lastFileSourceId;
+    private float _lastCrossfader = float.NaN;
     private bool _hasLastState;
 
     public AudioStreamSession(
         IAudioStreamHost? host,
         Func<string, AudioPlaybackState> readFilePlayback,
-        Func<string, AudioPlaybackState> readVideoLoopPlayback)
+        Func<string, AudioPlaybackState> readVideoLoopPlayback,
+        AudioOutputMixer? outputMixer = null)
     {
         _host = host;
         _readFilePlayback = readFilePlayback ?? throw new ArgumentNullException(nameof(readFilePlayback));
         _readVideoLoopPlayback = readVideoLoopPlayback ?? throw new ArgumentNullException(nameof(readVideoLoopPlayback));
+        _outputMixer = outputMixer;
     }
 
     /// <summary>
-    /// [Command] Reconciles active OS/video audio streams whenever awake deck graphs or the open file changes.
-    /// Returns without allocating when graph references and file ID are unchanged.
+    /// [Command] Reconciles active OS/video audio streams and Output mixer routes whenever awake deck graphs,
+    /// the open video file, or crossfader position changes. Allocates zero heap bytes when unchanged.
     /// </summary>
-    public void Reconcile((SceneGraph? DeckA, SceneGraph? DeckB) awakeGraphs, string activeFileSourceId)
+    public void Reconcile((SceneGraph? DeckA, SceneGraph? DeckB) awakeGraphs, string activeFileSourceId, float crossfader = 0f)
     {
-        if (_host is null)
+        if (_host is null && _outputMixer is null)
             return;
 
         string normalizedFileId = activeFileSourceId ?? string.Empty;
-        if (_hasLastState
-            && ReferenceEquals(awakeGraphs.DeckA, _lastDeckA)
-            && ReferenceEquals(awakeGraphs.DeckB, _lastDeckB)
-            && string.Equals(normalizedFileId, _lastFileSourceId, StringComparison.Ordinal))
-        {
+        float clampedFader = float.IsFinite(crossfader) ? Math.Clamp(crossfader, 0f, 1f) : 0f;
+
+        bool graphChanged = !_hasLastState
+            || !ReferenceEquals(awakeGraphs.DeckA, _lastDeckA)
+            || !ReferenceEquals(awakeGraphs.DeckB, _lastDeckB)
+            || !string.Equals(normalizedFileId, _lastFileSourceId, StringComparison.Ordinal);
+
+        bool faderChanged = !_hasLastState || MathF.Abs(clampedFader - _lastCrossfader) > 1e-4f;
+
+        if (!graphChanged && !faderChanged)
             return;
-        }
 
         _lastDeckA = awakeGraphs.DeckA;
         _lastDeckB = awakeGraphs.DeckB;
         _lastFileSourceId = normalizedFileId;
+        _lastCrossfader = clampedFader;
         _hasLastState = true;
+
+        if (_outputMixer is not null)
+        {
+            _outputRouter.Resolve(awakeGraphs, clampedFader, _routes);
+            _mixerSpecs.Clear();
+            for (int i = 0; i < _routes.Count; i++)
+            {
+                AudioOutputRoute r = _routes[i];
+                _mixerSpecs.Add(new AudioOutputSlotSpec(r.StreamKey, r.OutputGain, r.ViewportGain));
+            }
+            _outputMixer.SyncRoutes(_mixerSpecs);
+        }
+
+        if (!graphChanged || _host is null)
+            return;
 
         _requests.Clear();
         _seenKeys.Clear();
@@ -67,21 +96,82 @@ internal sealed class AudioStreamSession
         if (awakeGraphs.DeckB is { } deckB)
             CollectDeckStreams("B", deckB, _nodesB);
 
+        // Also start analyzers/decoders for streams routed implicitly via video chains to enabled Output nodes.
+        if (_outputMixer is not null)
+        {
+            for (int i = 0; i < _routes.Count; i++)
+                TryAddOutputRouteRequest(_routes[i]);
+        }
+
         _host.SyncStreams(_requests);
     }
 
-    /// <summary>[Command] Tears down all reconciled streams (e.g. entering deterministic offline render).</summary>
+    /// <summary>[Command] Tears down all reconciled streams and silences Output mix routes.</summary>
     public void ClearStreams()
     {
-        if (_host is null)
-            return;
-
         _hasLastState = false;
         _lastDeckA = null;
         _lastDeckB = null;
         _lastFileSourceId = null;
+        _lastCrossfader = float.NaN;
+        _routes.Clear();
+        _mixerSpecs.Clear();
+        _outputMixer?.SyncRoutes(_mixerSpecs);
+
+        if (_host is null)
+            return;
+
         _requests.Clear();
         _host.SyncStreams(_requests);
+    }
+
+    private void TryAddOutputRouteRequest(in AudioOutputRoute route)
+    {
+        if (string.IsNullOrEmpty(route.StreamKey) || !_seenKeys.Add(route.StreamKey))
+            return;
+
+        switch (route.SourceKind)
+        {
+            case AudioRouteSourceKind.VideoFile when !string.IsNullOrWhiteSpace(route.Target):
+            {
+                string key = route.StreamKey;
+                string canonicalPath = route.Target;
+                if (key.StartsWith("src.loop:", StringComparison.Ordinal))
+                {
+                    int deckPrefixEnd = "src.loop:".Length;
+                    int nextColon = key.IndexOf(':', deckPrefixEnd);
+                    int thirdColon = nextColon >= 0 ? key.IndexOf(':', nextColon + 1) : -1;
+                    if (nextColon > deckPrefixEnd && thirdColon > nextColon)
+                    {
+                        string deckTag = key[deckPrefixEnd..nextColon];
+                        string instanceId = key[(nextColon + 1)..thirdColon];
+                        string loopSourceKey = AssetPathKey.VideoLoopSourceKey(deckTag, instanceId, canonicalPath);
+                        _requests.Add(new AudioStreamRequest(
+                            key, AudioStreamKind.VideoFile, canonicalPath,
+                            () => _readVideoLoopPlayback(loopSourceKey)));
+                    }
+                }
+                else
+                {
+                    _requests.Add(new AudioStreamRequest(
+                        key, AudioStreamKind.VideoFile, canonicalPath,
+                        () => _readFilePlayback(key)));
+                }
+                break;
+            }
+
+            case AudioRouteSourceKind.CaptureDevice:
+                _requests.Add(new AudioStreamRequest(route.StreamKey, AudioStreamKind.CaptureDevice, route.Target));
+                break;
+
+            case AudioRouteSourceKind.ProcessLoopback when !string.IsNullOrWhiteSpace(route.Target):
+                _requests.Add(new AudioStreamRequest(route.StreamKey, AudioStreamKind.ProcessLoopback, route.Target));
+                break;
+
+            case AudioRouteSourceKind.SystemLoopback:
+                _requests.Add(new AudioStreamRequest(route.StreamKey, AudioStreamKind.SystemLoopback, route.Target));
+                break;
+        }
     }
 
     private void CollectDeckStreams(string deckTag, SceneGraph graph, Dictionary<string, SceneNode> nodeIndex)
@@ -207,7 +297,6 @@ internal sealed class AudioStreamSession
         string currentId = targetNodeId;
         IReadOnlyList<ControlEdge> edges = graph.ControlEdges;
 
-        // Follow at most a few hops so accidental cycles or deep chains resolve fast without recursion overhead.
         for (int hop = 0; hop < 8; hop++)
         {
             if (!_visitedNodes.Add(currentId))

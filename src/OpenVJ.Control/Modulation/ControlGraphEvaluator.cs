@@ -1202,6 +1202,8 @@ public sealed class ControlGraphEvaluator
             for (int i = 0; i < nodeCount; i++)
             {
                 SceneNode node = nodes[i];
+                if (node.Kind == NodeKind.Output)
+                    continue;
                 if (ControlNodeCatalog.IsVideoAudioProducer(node) && (wiredSources is null || !wiredSources.Contains(node.InstanceId)))
                     continue;
                 if (!ControlNodeCatalog.TryGetForNode(node, out _))

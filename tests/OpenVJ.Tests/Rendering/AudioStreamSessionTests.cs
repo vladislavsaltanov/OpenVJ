@@ -97,6 +97,51 @@ public sealed class AudioStreamSessionTests
         Assert.Empty(host.LastRequests);
     }
 
+    [Fact]
+    public void AudioStreamSession_DrivesOutputMixerForImplicitVideoChainAndCrossfaderMovesWithoutRebuildingCapture()
+    {
+        var host = new FakeAudioStreamHost();
+        var mixer = new AudioOutputMixer();
+        var session = new AudioStreamSession(
+            host,
+            readFilePlayback: _ => new AudioPlaybackState(1.0, IsPaused: false, HasVideo: true),
+            readVideoLoopPlayback: _ => new AudioPlaybackState(0.5, IsPaused: false, HasVideo: true),
+            outputMixer: mixer);
+
+        string clipA = @"C:\media\deckA.mp4";
+        string clipB = @"C:\media\deckB.mp4";
+        var deckA = SceneGraph.Create(
+            [
+                new SceneNode("srcA", NodeKind.Source, SceneRenderer.FileSourceId(clipA), true, SceneNode.EmptyParams),
+                new SceneNode("outA", NodeKind.Output, OutputNodeCatalog.EffectId, true, SceneNode.EmptyParams),
+            ],
+            [new SceneEdge("srcA", "outA", 0)], []);
+        var deckB = SceneGraph.Create(
+            [
+                new SceneNode("srcB", NodeKind.Source, SceneRenderer.FileSourceId(clipB), true, SceneNode.EmptyParams),
+                new SceneNode("outB", NodeKind.Output, OutputNodeCatalog.EffectId, true, SceneNode.EmptyParams),
+            ],
+            [new SceneEdge("srcB", "outB", 0)], []);
+
+        string fileId = SceneRenderer.FileSourceId(clipA);
+        session.Reconcile((deckA, deckB), fileId, crossfader: 0.3f);
+
+        // Even with zero ctrl.audio_extract nodes, Output-routed video files start playback streams cleanly.
+        Assert.Equal(1, host.SyncCount);
+        Assert.Equal(2, host.LastRequests.Count);
+
+        float[] tone = new float[480 * 2];
+        Array.Fill(tone, 0.5f);
+        mixer.PushPcm(AudioStreamKey.ForVideoFile(clipA), tone);
+        float[] spk = new float[480 * 2];
+        mixer.RenderMix(spk, 480);
+        Assert.True(mixer.OutputPeakLinear > 0.25f);
+
+        // Crossfader movement updates mixer slot weights without restarting host capture streams.
+        session.Reconcile((deckA, deckB), fileId, crossfader: 0.9f);
+        Assert.Equal(1, host.SyncCount);
+    }
+
     private static void PushTone(SpectrumAnalyzer analyzer, float hz)
     {
         float[] samples = new float[4096];

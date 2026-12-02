@@ -23,7 +23,9 @@ internal readonly record struct FrameMetrics(double Fps, double MsAvg, double Ms
     int MonitorIndex = 0, bool MonitorActive = false,
     double? MaskAgeMs = null, long? MaskAgeFrames = null,
     long CaptureDroppedFrames = 0, long FileDroppedFrames = 0, long MaskDroppedFrames = 0,
-    double? EventToPixelMs = null);
+    double? EventToPixelMs = null,
+    float OutputAudioLevel = 0f,
+    float OutputAudioDb = -48f);
 
 /// <summary>
 /// Frame loop on its own MTA thread: BeginFrame -> scene DAG (or capture CONV) -> Present -> EndFrame.
@@ -78,6 +80,7 @@ internal sealed class RenderLoop : IDisposable
     private readonly Func<nint, int, int, IMonitorOutput>? _createMonitorOutput;
     private readonly AssetSession _assets;
     private readonly AudioStreamSession _audioStreams;
+    private readonly OpenVJ.Audio.AudioOutputMixer? _outputMixer;
     private readonly FileAudioPlaybackSnapshot _filePlayback = new();
     private readonly ConcurrentQueue<OutputCommand> _outputCommands = new();
     private readonly ConcurrentQueue<(Action Cleanup, TaskCompletionSource Done)> _gpuCleanups = new();
@@ -166,7 +169,8 @@ internal sealed class RenderLoop : IDisposable
         IFramePacer? framePacer = null,
         IAssetDecoder? assetDecoder = null,
         ICaptureRig? captureRig = null,
-        IAudioStreamHost? audioStreamHost = null)
+        IAudioStreamHost? audioStreamHost = null,
+        OpenVJ.Audio.AudioOutputMixer? outputMixer = null)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
         _backend = backend ?? throw new ArgumentNullException(nameof(backend));
@@ -187,7 +191,8 @@ internal sealed class RenderLoop : IDisposable
         _applyMidiCommand = ApplyMidiCommand;
         _setSceneSource = scene is not null ? scene.SetSource : static (_, _) => { };
         _assets = new AssetSession(backend, assetDecoder, captureRig);
-        _audioStreams = new AudioStreamSession(audioStreamHost, ReadFilePlaybackState, _assets.GetVideoPlaybackState);
+        _outputMixer = outputMixer;
+        _audioStreams = new AudioStreamSession(audioStreamHost, ReadFilePlaybackState, _assets.GetVideoPlaybackState, outputMixer);
         _sourceSuffix = BuildSourceSuffix(source);
 
         // Pass shaders compile through the same backend cache generators use; nothing is compiled here.
@@ -691,7 +696,10 @@ internal sealed class RenderLoop : IDisposable
                     if (_offline is { } pass)
                     {
                         if (!_wasInOfflinePass)
+                        {
+                            _outputMixer?.SetHardwareMuted(true);
                             _audioStreams.ClearStreams();
+                        }
                         _wasInOfflinePass = true;
                         StepOffline(pass);
                         continue;
@@ -701,6 +709,7 @@ internal sealed class RenderLoop : IDisposable
                     {
                         _wasInOfflinePass = false;
                         _mask?.ResetState();
+                        _outputMixer?.SetHardwareMuted(false);
                     }
 
                     if (_assets.IsOfflineActive)
@@ -709,7 +718,7 @@ internal sealed class RenderLoop : IDisposable
                     if (_scene is not null)
                     {
                         _assets.Reconcile(_scene.AwakeGraphs, _setSceneSource);
-                        _audioStreams.Reconcile(_scene.AwakeGraphs, _fileSourceId);
+                        _audioStreams.Reconcile(_scene.AwakeGraphs, _fileSourceId, _scene.Crossfader);
                         if (_assets.HasReadyAsset)
                             _hasInput = true;
                     }
@@ -1307,15 +1316,27 @@ internal sealed class RenderLoop : IDisposable
     /// </summary>
     private bool WaitWhilePaused()
     {
-        while (_paused && !_stopSignal.IsSet)
+        if (!_paused)
+            return !_stopSignal.IsSet;
+
+        _outputMixer?.SetHardwareMuted(true);
+        try
         {
-            if (!_outputCommands.IsEmpty)
-                ProcessOutputCommands();
-            if (!_gpuCleanups.IsEmpty)
-                ProcessGpuCleanups();
-            if (Interlocked.Read(ref _pendingOutputResize) != NoPendingResize)
-                ApplyPendingOutputResize();
-            _pacer.WaitForStop(_stopSignal, 15);
+            while (_paused && !_stopSignal.IsSet)
+            {
+                if (!_outputCommands.IsEmpty)
+                    ProcessOutputCommands();
+                if (!_gpuCleanups.IsEmpty)
+                    ProcessGpuCleanups();
+                if (Interlocked.Read(ref _pendingOutputResize) != NoPendingResize)
+                    ApplyPendingOutputResize();
+                _pacer.WaitForStop(_stopSignal, 15);
+            }
+        }
+        finally
+        {
+            if (!_paused && !_wasInOfflinePass)
+                _outputMixer?.SetHardwareMuted(false);
         }
 
         return !_stopSignal.IsSet;
@@ -1449,7 +1470,8 @@ internal sealed class RenderLoop : IDisposable
 
         double elapsed = LoopElapsedSeconds() - _windowStart;
         bool hasControlTelemetry = _scene is not null && _scene.HasControlNodes;
-        double reportInterval = _fileSource is not null || hasControlTelemetry
+        bool hasAudioMeter = _outputMixer is { OutputMeterLevel: > 0.005f };
+        double reportInterval = _fileSource is not null || hasControlTelemetry || hasAudioMeter
             ? VideoReportIntervalSeconds
             : ReportIntervalSeconds;
         if (elapsed >= reportInterval)
@@ -1536,7 +1558,9 @@ internal sealed class RenderLoop : IDisposable
             _source?.DroppedFrames ?? 0,
             _fileSource?.DroppedFrames ?? 0,
             _mask?.DroppedFrames ?? 0,
-            _lastEventToPixelMs);
+            _lastEventToPixelMs,
+            _outputMixer?.OutputMeterLevel ?? 0f,
+            _outputMixer?.OutputDb ?? OpenVJ.Audio.AudioOutputMixer.MinMeterDb);
 
         _framesInWindow = 0;
         _allocBytesInWindow = 0;
