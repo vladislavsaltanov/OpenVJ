@@ -1,4 +1,4 @@
-using System.Collections.ObjectModel;
+using System.Collections.Frozen;
 using OpenVJ.Plugin.Contract;
 
 namespace OpenVJ.Core.Scene;
@@ -22,11 +22,11 @@ public sealed record SceneNode(
     /// deserialized node that omits <c>params</c> can point at it instead of null.
     /// </summary>
     public static IReadOnlyDictionary<string, ParamValue> EmptyParams { get; } =
-        new ReadOnlyDictionary<string, ParamValue>(new Dictionary<string, ParamValue>(0));
+        FrozenDictionary<string, ParamValue>.Empty;
 
     /// <summary>Shared empty asset map: a node without external file bindings never allocates a dictionary.</summary>
     public static IReadOnlyDictionary<string, string> EmptyAssets { get; } =
-        new ReadOnlyDictionary<string, string>(new Dictionary<string, string>(0));
+        FrozenDictionary<string, string>.Empty;
 
     /// <summary>[Query] Non-empty asset path bound to <paramref name="paramId"/>, or null when unset.</summary>
     public string? AssetOf(string paramId)
@@ -35,5 +35,41 @@ public sealed record SceneNode(
             return null;
 
         return value;
+    }
+
+    /// <summary>
+    /// [Query] Returns a node whose <see cref="Params"/> and <see cref="Assets"/> are backed by immutable
+    /// <see cref="FrozenDictionary{TKey, TValue}"/> instances so caller mutations cannot leak into a <see cref="SceneGraph"/>.
+    /// </summary>
+    internal SceneNode Freeze()
+    {
+        IReadOnlyDictionary<string, ParamValue> frozenParams = FreezeParams(Params);
+        IReadOnlyDictionary<string, string>? frozenAssets = FreezeAssets(Assets);
+        if (ReferenceEquals(frozenParams, Params) && ReferenceEquals(frozenAssets, Assets))
+            return this;
+
+        return this with { Params = frozenParams, Assets = frozenAssets };
+    }
+
+    private static IReadOnlyDictionary<string, ParamValue> FreezeParams(IReadOnlyDictionary<string, ParamValue>? source)
+    {
+        if (source is null || source.Count == 0)
+            return EmptyParams;
+        if (source is FrozenDictionary<string, ParamValue>)
+            return source;
+
+        return source.ToFrozenDictionary(StringComparer.Ordinal);
+    }
+
+    private static IReadOnlyDictionary<string, string>? FreezeAssets(IReadOnlyDictionary<string, string>? source)
+    {
+        if (source is null)
+            return null;
+        if (source.Count == 0)
+            return EmptyAssets;
+        if (source is FrozenDictionary<string, string>)
+            return source;
+
+        return source.ToFrozenDictionary(StringComparer.Ordinal);
     }
 }

@@ -1,15 +1,22 @@
+using System.Collections.Immutable;
+using System.Runtime.InteropServices;
+
 namespace OpenVJ.Core.Scene;
 
 /// <summary>
-/// Validated, immutable scene DAG. Construction is the only entry point, so every graph the compiler or the
-/// scheduler sees is already acyclic, port-consistent and free of duplicate ids (parse, don't validate).
+/// Validated, deeply immutable scene DAG. Construction is the only entry point, so every graph the compiler or the
+/// scheduler sees is already acyclic, port-consistent, free of duplicate ids, and backed by immutable collections
+/// (parse, don't validate).
 /// </summary>
 public sealed class SceneGraph
 {
     /// <summary><c>core.merge</c> accepts four input ports (spec §7.1: "2..4 входных потока").</summary>
     internal const int MergePortCount = 4;
 
-    private SceneGraph(SceneNode[] nodes, SceneEdge[] edges, ControlEdge[] controlEdges)
+    private SceneGraph(
+        ImmutableArray<SceneNode> nodes,
+        ImmutableArray<SceneEdge> edges,
+        ImmutableArray<ControlEdge> controlEdges)
     {
         Nodes = nodes;
         Edges = edges;
@@ -18,7 +25,9 @@ public sealed class SceneGraph
 
     /// <summary>Legal empty scene: a bank slot with nothing wired yet.</summary>
     public static SceneGraph Empty { get; } = new(
-        Array.Empty<SceneNode>(), Array.Empty<SceneEdge>(), Array.Empty<ControlEdge>());
+        ImmutableArray<SceneNode>.Empty,
+        ImmutableArray<SceneEdge>.Empty,
+        ImmutableArray<ControlEdge>.Empty);
 
     public IReadOnlyList<SceneNode> Nodes { get; }
 
@@ -62,8 +71,7 @@ public sealed class SceneGraph
                 throw new SceneValidationException($"node at index {i} has no instanceId");
             if (!indexById.TryAdd(node.InstanceId, i))
                 throw new SceneValidationException($"duplicate instanceId '{node.InstanceId}'");
-            if (node.Params is null)
-                nodeArray[i] = node with { Params = SceneNode.EmptyParams };
+            nodeArray[i] = node.Freeze();
         }
 
         List<int>[] outgoing = new List<int>[nodeArray.Length];
@@ -134,7 +142,10 @@ public sealed class SceneGraph
 
         ValidateControlEdges(nodeArray, indexById, controlArray);
 
-        return new SceneGraph(nodeArray, edgeArray, controlArray);
+        return new SceneGraph(
+            ImmutableCollectionsMarshal.AsImmutableArray(nodeArray),
+            ImmutableCollectionsMarshal.AsImmutableArray(edgeArray),
+            ImmutableCollectionsMarshal.AsImmutableArray(controlArray));
     }
 
     private static void ValidateControlEdges(

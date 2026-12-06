@@ -305,4 +305,53 @@ public sealed class SceneGraphTests
             ]);
         Assert.Equal(2, loopValid.ControlEdges.Count);
     }
+
+    [Fact]
+    public void GraphAndNodeCollections_AreDeeplyImmutable()
+    {
+        Dictionary<string, OpenVJ.Plugin.Contract.ParamValue> nodeParams = new()
+        {
+            ["amount"] = OpenVJ.Plugin.Contract.ParamValue.Of(0.5f),
+        };
+        Dictionary<string, string> nodeAssets = new()
+        {
+            [AssetPathKey.PathParamId] = "clip.mp4",
+        };
+        List<SceneNode> inputNodes =
+        [
+            SceneFixtures.Source("s", "src.camera.1"),
+            new SceneNode("e", NodeKind.Effect, "fx.glitch", true, nodeParams, Assets: nodeAssets),
+            new SceneNode("c", NodeKind.ControlSource, ControlNodeCatalog.SineId, true, SceneNode.EmptyParams),
+            SceneFixtures.Output("out"),
+        ];
+        List<SceneEdge> inputEdges = [SceneFixtures.Edge("s", "e"), SceneFixtures.Edge("e", "out")];
+        List<ControlEdge> inputControlEdges = [ControlEdge.ForParam("c", "value", "e", "amount")];
+
+        SceneGraph graph = SceneGraph.Create(inputNodes, inputEdges, inputControlEdges);
+
+        // Mutating caller collections or dictionaries after Create must not leak into the validated graph.
+        inputNodes.Clear();
+        inputEdges.Clear();
+        inputControlEdges.Clear();
+        nodeParams["amount"] = OpenVJ.Plugin.Contract.ParamValue.Of(99f);
+        nodeParams["extra"] = OpenVJ.Plugin.Contract.ParamValue.Of(1f);
+        nodeAssets[AssetPathKey.PathParamId] = "hijacked.mp4";
+
+        Assert.Equal(4, graph.Nodes.Count);
+        Assert.Equal(2, graph.Edges.Count);
+        Assert.Single(graph.ControlEdges);
+        Assert.Equal(0.5f, graph.Nodes[1].Params["amount"].X);
+        Assert.False(graph.Nodes[1].Params.ContainsKey("extra"));
+        Assert.Equal("clip.mp4", graph.Nodes[1].AssetOf(AssetPathKey.PathParamId));
+
+        // Backing collections must not be exposed as mutable arrays or mutable lists/dictionaries.
+        Assert.False(graph.Nodes is SceneNode[]);
+        Assert.False(graph.Edges is SceneEdge[]);
+        Assert.False(graph.ControlEdges is ControlEdge[]);
+        Assert.Throws<NotSupportedException>(() => ((IList<SceneNode>)graph.Nodes)[0] = SceneFixtures.Output("x"));
+        Assert.Throws<NotSupportedException>(() => ((IList<SceneEdge>)graph.Edges)[0] = SceneFixtures.Edge("a", "b"));
+        Assert.Throws<NotSupportedException>(() => ((IList<ControlEdge>)graph.ControlEdges)[0] = ControlEdge.ForParam("c", "value", "e", "amount"));
+        Assert.Throws<NotSupportedException>(() => ((IDictionary<string, OpenVJ.Plugin.Contract.ParamValue>)graph.Nodes[1].Params)["amount"] = default);
+        Assert.Throws<NotSupportedException>(() => ((IDictionary<string, string>)graph.Nodes[1].Assets!)[AssetPathKey.PathParamId] = "x");
+    }
 }
