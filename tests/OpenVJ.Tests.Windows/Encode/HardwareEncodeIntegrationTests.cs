@@ -17,6 +17,7 @@ namespace OpenVJ.Tests.Encode;
 /// variable because CI runners have no D3D12 GPU/encoder. The second proof feeds 4 s of PCM through the same take
 /// and reads the AAC track back with the MP4 probe.
 /// </summary>
+[Collection("HardwareGpu")]
 public sealed class HardwareEncodeIntegrationTests
 {
     private const int Width = 1280, Height = 720;
@@ -142,7 +143,9 @@ public sealed class HardwareEncodeIntegrationTests
     }
 
     private static bool Enabled()
-        => OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("OPENVJ_HW_ENCODE_TEST") == "1";
+        => OperatingSystem.IsWindows()
+            && (Environment.GetEnvironmentVariable("OPENVJ_HW_ENCODE_TEST") == "1"
+                || Environment.GetEnvironmentVariable("OPENVJ_REQUIRE_HW_GPU") == "1");
 
     // Runs one take on the 11on12 render stack and stops the encoder before the devices it reads from go away.
     private static H264HardwareEncoder RunTake(string path, AudioTrackOptions? audio)
@@ -210,6 +213,7 @@ public sealed class HardwareEncodeIntegrationTests
             if (!encoder.TryAcquireTarget(out int slot, out ID3D11Texture2D target))
                 continue;
             context.CopyResource(target, source);
+            context.Flush();
             encoder.Submit(slot, timestampHns);
         }
 

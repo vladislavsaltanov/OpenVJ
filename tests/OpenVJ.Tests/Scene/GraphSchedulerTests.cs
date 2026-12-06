@@ -509,6 +509,105 @@ public sealed class GraphSchedulerTests
         Assert.Empty(render.Merges);
         Assert.Equal([frame.SlotId], render.Cleared); // a rented slot still holds the previous frame's pixels
     }
+
+    [Fact]
+    public void RuntimeEffectFailure_DegradesBrokenNodeToPassthrough_WithoutDisablingRestOfGraph()
+    {
+        FakeEffect bad = new("fx.bad", parameters: [new EffectParam("gain", ParamType.Float, "Gain", 0.5f, 0f, 1f, 0.01f)])
+        {
+            ThrowOnProcess = true,
+        };
+        FakeEffect good = new("fx.good");
+        FakeEffectHost host = new();
+        EffectRegistry registry = new();
+        registry.Register(bad);
+        registry.Register(good);
+        using GraphScheduler scheduler = new(new SceneCompiler(registry, host));
+        SceneNode badNode = SceneFixtures.Effect("e_bad", "fx.bad");
+        SceneNode goodNode = SceneFixtures.Effect("e_good", "fx.good");
+        SceneGraph graph = SceneGraph.Create(
+            [SceneFixtures.Source("s", "src.camera.1"), badNode, goodNode, SceneFixtures.Output("out")],
+            [SceneFixtures.Edge("s", "e_bad"), SceneFixtures.Edge("e_bad", "e_good"), SceneFixtures.Edge("e_good", "out")]);
+        scheduler.Apply(graph);
+
+        FakeRenderContext render = new();
+        FakeSourceProvider sources = new();
+        GpuTextureRef camera = FakeRenderContext.Texture(7, 64, 64);
+        sources.Sources["src.camera.1"] = camera;
+
+        // Frame 1: bad node throws in Process -> bypassed to passthrough, downstream good node still processes.
+        GpuTextureRef frame1 = scheduler.Execute(Frame, render, sources);
+        Assert.True(frame1.IsValid);
+        Assert.Equal(1, bad.Instances[0].ProcessCount);
+        Assert.Equal(1, good.Instances[0].ProcessCount);
+        Assert.Contains(render.Blits, blit => blit.Source == camera.SlotId && blit.Target == good.Instances[0].LastSource.SlotId);
+        Assert.Single(host.Logs);
+
+        // Frame 2: faulted node stays bypassed without re-throwing or spamming logs, while good keeps running.
+        GpuTextureRef frame2 = scheduler.Execute(new FrameContext(2, 1.0), render, sources);
+        Assert.True(frame2.IsValid);
+        Assert.Equal(1, bad.Instances[0].ProcessCount);
+        Assert.Equal(2, good.Instances[0].ProcessCount);
+        Assert.Single(host.Logs);
+
+        // Editing the faulted node clears its fault flag so recovery is possible after parameter/state fix.
+        bad.Instances[0].ThrowOnProcess = false;
+        SceneGraph edited = SceneGraph.Create(
+            [
+                graph.Nodes[0],
+                badNode with { Params = new Dictionary<string, ParamValue> { ["gain"] = ParamValue.Of(0.8f) } },
+                goodNode,
+                graph.Nodes[3],
+            ],
+            graph.Edges);
+        Assert.True(scheduler.ApplyNodeEdits(edited));
+
+        GpuTextureRef frame3 = scheduler.Execute(new FrameContext(3, 1.5), render, sources);
+        Assert.True(frame3.IsValid);
+        Assert.Equal(2, bad.Instances[0].ProcessCount);
+        Assert.Equal(3, good.Instances[0].ProcessCount);
+    }
+
+    [Fact]
+    public void RuntimeInitializeAndSetParamsAndMergeFailures_AreIsolatedPerNode()
+    {
+        FakeEffect initBad = new("fx.init_bad") { ThrowOnInitialize = true };
+        FakeEffect paramsBad = new("fx.params_bad") { ThrowOnSetParams = true };
+        FakeEffect good = new("fx.good");
+        FakeEffectHost host = new();
+        EffectRegistry registry = new();
+        registry.Register(initBad);
+        registry.Register(paramsBad);
+        registry.Register(good);
+        using GraphScheduler scheduler = new(new SceneCompiler(registry, host));
+        scheduler.Apply(SceneGraph.Create(
+            [
+                SceneFixtures.Source("s", "src.camera.1"),
+                SceneFixtures.Effect("e1", "fx.init_bad"),
+                SceneFixtures.Effect("e2", "fx.params_bad"),
+                SceneFixtures.Merge("m"),
+                SceneFixtures.Effect("e3", "fx.good"),
+                SceneFixtures.Output("out"),
+            ],
+            [
+                SceneFixtures.Edge("s", "e1"),
+                SceneFixtures.Edge("e1", "e2"),
+                SceneFixtures.Edge("e2", "m", 0),
+                SceneFixtures.Edge("m", "e3"),
+                SceneFixtures.Edge("e3", "out"),
+            ]));
+
+        FakeRenderContext render = new() { ThrowOnMerge = true };
+        FakeSourceProvider sources = new();
+        sources.Sources["src.camera.1"] = FakeRenderContext.Texture(7, 64, 64);
+
+        GpuTextureRef frame = scheduler.Execute(Frame, render, sources);
+        Assert.True(frame.IsValid);
+        Assert.Equal(0, initBad.Instances[0].ProcessCount);
+        Assert.Equal(0, paramsBad.Instances[0].ProcessCount);
+        Assert.Equal(1, good.Instances[0].ProcessCount);
+        Assert.Equal(3, host.Logs.Count);
+    }
 }
 
 // Shared headless doubles for the Scene suite live in this file so the plan's file list stays exact.
@@ -566,11 +665,22 @@ internal sealed class FakeEffect : IEffect
 
     public bool ThrowOnCreate { get; init; }
 
+    public bool ThrowOnInitialize { get; init; }
+
+    public bool ThrowOnSetParams { get; init; }
+
+    public bool ThrowOnProcess { get; init; }
+
     public IEffectInstance Create(IEffectHost host)
     {
         if (ThrowOnCreate)
             throw new InvalidOperationException($"shader for {Id} failed to compile");
-        FakeEffectInstance instance = new(_requiresMask, _historyFrames);
+        FakeEffectInstance instance = new(_requiresMask, _historyFrames)
+        {
+            ThrowOnInitialize = ThrowOnInitialize,
+            ThrowOnSetParams = ThrowOnSetParams,
+            ThrowOnProcess = ThrowOnProcess,
+        };
         Instances.Add(instance);
         return instance;
     }
@@ -606,6 +716,12 @@ internal sealed class FakeEffectInstance : IEffectInstance
 
     public ParamValue[] LastParams { get; private set; } = [];
 
+    public bool ThrowOnInitialize { get; set; }
+
+    public bool ThrowOnSetParams { get; set; }
+
+    public bool ThrowOnProcess { get; set; }
+
     public int HistoryFramesRequired => _historyFrames;
 
     public bool RequiresPersonMask => _requiresMask;
@@ -614,12 +730,16 @@ internal sealed class FakeEffectInstance : IEffectInstance
     {
         SetParamsCount++;
         LastParams = values.ToArray();
+        if (ThrowOnSetParams)
+            throw new InvalidOperationException("SetParams failure");
     }
 
     public void Initialize(in FrameInfo frame)
     {
         InitializeCount++;
         LastFrame = frame;
+        if (ThrowOnInitialize)
+            throw new InvalidOperationException("Initialize failure");
     }
 
     public void Process(in FrameContext ctx, IRenderContext render, GpuTextureRef src, GpuTextureRef dst)
@@ -628,6 +748,8 @@ internal sealed class FakeEffectInstance : IEffectInstance
         LastSource = src;
         LastTarget = dst;
         LastHistory = render.GetHistoryFrame(1);
+        if (ThrowOnProcess)
+            throw new InvalidOperationException("Process failure");
     }
 
     public void Dispose() => DisposeCount++;
@@ -680,6 +802,8 @@ internal sealed class FakeRenderContext : IRenderContext
 
     public int PassCount { get; private set; }
 
+    public bool ThrowOnMerge { get; set; }
+
     public GpuTextureRef GetHistoryFrame(int framesAgo) => default;
 
     public GpuTextureRef GetMaskTexture() => MaskTexture;
@@ -713,6 +837,8 @@ internal sealed class FakeRenderContext : IRenderContext
     public void Merge(GpuTextureRef target, ReadOnlySpan<GpuTextureRef> inputs, BlendMode blend, float opacity,
         bool swapInputs)
     {
+        if (ThrowOnMerge)
+            throw new InvalidOperationException("Merge failure");
         int[] slots = new int[inputs.Length];
         for (int i = 0; i < inputs.Length; i++)
             slots[i] = inputs[i].SlotId;

@@ -1,0 +1,32 @@
+name: hardware-integration
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 3 * * *'
+  push:
+    branches: [main]
+
+jobs:
+  d3d12-mf-hardware:
+    # Self-hosted Windows runner with real D3D12 GPU + ID3D11VideoDevice + hardware H.264 Media Foundation MFT.
+    # Set repository variable ENABLE_HW_CI=true once the runner is attached; manual workflow_dispatch always runs.
+    if: github.event_name == 'workflow_dispatch' || vars.ENABLE_HW_CI == 'true'
+    runs-on: [self-hosted, windows, gpu]
+    env:
+      OPENVJ_HW_ENCODE_TEST: '1'
+      OPENVJ_REQUIRE_HW_GPU: '1'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Build Windows tests
+        run: dotnet build tests/OpenVJ.Tests.Windows/OpenVJ.Tests.Windows.csproj -c Release
+
+      - name: Run D3D12 and Media Foundation hardware integration tests
+        run: >
+          dotnet test tests/OpenVJ.Tests.Windows/OpenVJ.Tests.Windows.csproj -c Release --no-build
+          --filter "FullyQualifiedName~HardwareEncodeIntegrationTests|FullyQualifiedName~Track3AssetRenderTests|FullyQualifiedName~OrtMaskSourceRvmTests|FullyQualifiedName~Track4MaskQualityTests"

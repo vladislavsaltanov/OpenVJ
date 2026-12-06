@@ -102,10 +102,19 @@ public sealed class GraphScheduler : IDisposable
         for (int step = 0; step < plan.Steps.Count; step++)
         {
             SceneNode node = graph.Nodes[plan.Steps[step].NodeIndex];
-            _runtimes[step].Params = node.Params;
-            _runtimes[step].AssetSourceKey = _runtimes[step].HasAssetParam
+            NodeRuntime runtime = _runtimes[step];
+            bool nodeChanged = !ReferenceEquals(runtime.Params, node.Params)
+                || plan.Steps[step].Enabled != node.Enabled;
+            runtime.Params = node.Params;
+            runtime.AssetSourceKey = runtime.HasAssetParam
                 ? AssetPathKey.ResolveSourceKey(_deckTag, node)
                 : null;
+            if (runtime.Faulted && nodeChanged)
+            {
+                runtime.Faulted = false;
+                _initializedWidth = 0;
+                _initializedHeight = 0;
+            }
             plan.SetStepEnabled(step, node.Enabled);
         }
 
@@ -192,28 +201,39 @@ public sealed class GraphScheduler : IDisposable
 
         GpuTextureRef output = _slots[step.OutputSlot];
 
-        IEffectInstance? instance = _runtimes[stepIndex].Instance;
-        ParamLayout? layout = _runtimes[stepIndex].Layout;
-        if (instance is null || layout is null)
+        NodeRuntime runtime = _runtimes[stepIndex];
+        IEffectInstance? instance = runtime.Instance;
+        ParamLayout? layout = runtime.Layout;
+        if (instance is null || layout is null || runtime.Faulted)
         {
-            // Registry lost the effect between compile and apply: passthrough keeps the graph rendering.
+            // Missing or faulted node degrades to passthrough so the rest of the graph stays live.
             BlitOrClear(render, input, output);
             return;
         }
 
-        layout.Resolve(_runtimes[stepIndex].Params, in ctx, _runtimes[stepIndex].Buffer);
-        Modulator?.Modulate(step.NodeIndex, layout, _runtimes[stepIndex].Buffer, in ctx);
-        instance.SetParams(_runtimes[stepIndex].Buffer); // contract: once per frame, bypassed or not
-
-        if (!step.Enabled)
+        try
         {
-            // Bypass is the identity: consumers see the input unchanged. An unbound input has no texture to
-            // pass through, and a freshly rented slot holds the previous frame's pixels, so it is cleared.
-            BlitOrClear(render, input, output);
-            return;
-        }
+            layout.Resolve(runtime.Params, in ctx, runtime.Buffer);
+            Modulator?.Modulate(step.NodeIndex, layout, runtime.Buffer, in ctx);
+            instance.SetParams(runtime.Buffer); // contract: once per frame, bypassed or not
 
-        instance.Process(in ctx, render, input, output);
+            if (!step.Enabled)
+            {
+                // Bypass is the identity: consumers see the input unchanged. An unbound input has no texture to
+                // pass through, and a freshly rented slot holds the previous frame's pixels, so it is cleared.
+                BlitOrClear(render, input, output);
+                return;
+            }
+
+            instance.Process(in ctx, render, input, output);
+        }
+        catch (Exception exception)
+        {
+            // Isolate one broken effect node: mark faulted (logs once until edited) and pass input through.
+            runtime.Faulted = true;
+            _compiler.Host.Log($"effect '{step.EffectId}' ({step.InstanceId}) failed at runtime, bypassing to passthrough: {exception.Message}");
+            BlitOrClear(render, input, output);
+        }
     }
 
     /// <summary>Passes the input through, or clears the target when the port has no producer.</summary>
@@ -240,40 +260,46 @@ public sealed class GraphScheduler : IDisposable
         }
 
         GpuTextureRef output = _slots[step.OutputSlot];
-        if (!step.Enabled)
-        {
-            // A bypassed merge is the identity of its first port, mirroring an effect bypass.
-            if (count > 0)
-                render.Blit(inputs[0], output);
-            else
-                render.Clear(output);
-            return;
-        }
-
-        BlendMode blend;
-        float opacity;
-        bool swap;
         NodeRuntime runtime = _runtimes[stepIndex];
-        if (runtime.Layout is { } layout)
+        if (!step.Enabled || runtime.Faulted)
         {
-            layout.Resolve(runtime.Params, in ctx, runtime.Buffer);
-            Modulator?.Modulate(step.NodeIndex, layout, runtime.Buffer, in ctx);
-            ReadMergeBuffer(layout, runtime.Buffer, out blend, out opacity, out swap);
-        }
-        else
-        {
-            ReadMergeParams(runtime.Params, out blend, out opacity, out swap);
-        }
-
-        if (count == 0)
-        {
-            // A half-built cable in the UI must not stall the frame, and a rented slot still holds the last
-            // frame's pixels: render black rather than presenting stale garbage as the graph output.
-            render.Clear(output);
+            // A bypassed or faulted merge is the identity of its first port, mirroring an effect bypass.
+            BlitOrClear(render, count > 0 ? inputs[0] : default, output);
             return;
         }
 
-        render.Merge(output, inputs[..count], blend, opacity, swap);
+        try
+        {
+            BlendMode blend;
+            float opacity;
+            bool swap;
+            if (runtime.Layout is { } layout)
+            {
+                layout.Resolve(runtime.Params, in ctx, runtime.Buffer);
+                Modulator?.Modulate(step.NodeIndex, layout, runtime.Buffer, in ctx);
+                ReadMergeBuffer(layout, runtime.Buffer, out blend, out opacity, out swap);
+            }
+            else
+            {
+                ReadMergeParams(runtime.Params, out blend, out opacity, out swap);
+            }
+
+            if (count == 0)
+            {
+                // A half-built cable in the UI must not stall the frame, and a rented slot still holds the last
+                // frame's pixels: render black rather than presenting stale garbage as the graph output.
+                render.Clear(output);
+                return;
+            }
+
+            render.Merge(output, inputs[..count], blend, opacity, swap);
+        }
+        catch (Exception exception)
+        {
+            runtime.Faulted = true;
+            _compiler.Host.Log($"merge '{step.InstanceId}' failed at runtime, bypassing to primary input: {exception.Message}");
+            BlitOrClear(render, count > 0 ? inputs[0] : default, output);
+        }
     }
 
     private static void ReadMergeBuffer(ParamLayout layout, ParamValue[] buffer,
@@ -390,8 +416,24 @@ public sealed class GraphScheduler : IDisposable
         // FrameContext carries no colour metadata; the shell refines it in a later slice. MVP effects only
         // need the size, and a stale-size instance would sample the wrong dimensions.
         FrameInfo frame = new(_frameWidth, _frameHeight, 0d, ColorMatrix.Bt709, ColorRange.Full);
+        ExecutionPlan plan = Volatile.Read(ref _plan);
         for (int step = 0; step < _runtimes.Length; step++)
-            _runtimes[step].Instance?.Initialize(in frame);
+        {
+            NodeRuntime runtime = _runtimes[step];
+            if (runtime.Faulted || runtime.Instance is not { } instance)
+                continue;
+
+            try
+            {
+                instance.Initialize(in frame);
+            }
+            catch (Exception exception)
+            {
+                runtime.Faulted = true;
+                string id = step < plan.Steps.Count ? plan.Steps[step].EffectId : "unknown";
+                _compiler.Host.Log($"effect '{id}' failed to initialize, bypassing to passthrough: {exception.Message}");
+            }
+        }
 
         _initializedWidth = _frameWidth;
         _initializedHeight = _frameHeight;
@@ -514,5 +556,6 @@ public sealed class GraphScheduler : IDisposable
         public IReadOnlyDictionary<string, ParamValue> Params = SceneNode.EmptyParams;
         public bool HasAssetParam;
         public string? AssetSourceKey;
+        public bool Faulted;
     }
 }

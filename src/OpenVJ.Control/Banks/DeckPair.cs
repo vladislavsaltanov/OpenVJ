@@ -329,36 +329,13 @@ public sealed class DeckPair : IDisposable
         IDeckHistoryPort? history = render as IDeckHistoryPort;
 
         if (awakeA)
-            _a.Matrix.EvaluateControlGraph(in ctx);
+            EvaluateDeckControlSafely(_a, Deck.A, in ctx);
         if (awakeB)
-            _b.Matrix.EvaluateControlGraph(in ctx);
+            EvaluateDeckControlSafely(_b, Deck.B, in ctx);
 
         // History is deck-scoped: each deck reads and commits its own ring, and a deck that sleeps frees it.
-        GpuTextureRef a = default;
-        if (awakeA)
-        {
-            history?.BeginDeckHistory(Deck.A);
-            a = _a.Scheduler.Execute(in ctx, render, sources, target.Width, target.Height);
-            if (a.IsValid)
-                history?.CommitDeckHistory(Deck.A, a);
-        }
-        else
-        {
-            history?.ReleaseDeckHistory(Deck.A);
-        }
-
-        GpuTextureRef b = default;
-        if (awakeB)
-        {
-            history?.BeginDeckHistory(Deck.B);
-            b = _b.Scheduler.Execute(in ctx, render, sources, target.Width, target.Height);
-            if (b.IsValid)
-                history?.CommitDeckHistory(Deck.B, b);
-        }
-        else
-        {
-            history?.ReleaseDeckHistory(Deck.B);
-        }
+        GpuTextureRef a = ExecuteDeckSafely(_a, Deck.A, awakeA, history, in ctx, render, sources, target.Width, target.Height);
+        GpuTextureRef b = ExecuteDeckSafely(_b, Deck.B, awakeB, history, in ctx, render, sources, target.Width, target.Height);
 
         if (awakeA && awakeB)
         {
@@ -405,6 +382,42 @@ public sealed class DeckPair : IDisposable
     }
 
     private DeckSlot SlotOf(Deck deck) => deck == Deck.B ? _b : _a;
+
+    private void EvaluateDeckControlSafely(DeckSlot slot, Deck deck, in FrameContext ctx)
+    {
+        try
+        {
+            slot.Matrix.EvaluateControlGraph(in ctx);
+        }
+        catch (Exception exception)
+        {
+            _compiler.Host.Log($"deck {deck} control graph failed at runtime, keeping previous values: {exception.Message}");
+        }
+    }
+
+    private GpuTextureRef ExecuteDeckSafely(DeckSlot slot, Deck deck, bool awake, IDeckHistoryPort? history,
+        in FrameContext ctx, IRenderContext render, ISourceFrameProvider sources, int width, int height)
+    {
+        if (!awake)
+        {
+            history?.ReleaseDeckHistory(deck);
+            return default;
+        }
+
+        try
+        {
+            history?.BeginDeckHistory(deck);
+            GpuTextureRef output = slot.Scheduler.Execute(in ctx, render, sources, width, height);
+            if (output.IsValid)
+                history?.CommitDeckHistory(deck, output);
+            return output;
+        }
+        catch (Exception exception)
+        {
+            _compiler.Host.Log($"deck {deck} execution failed at runtime: {exception.Message}");
+            return default;
+        }
+    }
 
     /// <summary>[Command] Resolves a bank index; a rejected bank keeps the previous one, as <see cref="Load"/> documents.</summary>
     private bool SelectBank(int index)
