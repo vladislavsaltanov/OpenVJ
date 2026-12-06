@@ -301,6 +301,25 @@ public sealed class DeckPairTests
     }
 
     [Fact]
+    public void Render_IsolatesBrokenEffectInDeckA_SoBothDecksKeepRendering()
+    {
+        FakeEffect badA = new("fx.badA") { ThrowOnProcess = true };
+        FakeEffect goodB = new("fx.goodB");
+        using DeckPair pair = NewPair(badA, goodB);
+        pair.Load(Deck.A, Bank("a", badA));
+        pair.Load(Deck.B, Bank("b", goodB));
+        pair.SetCrossfader(0.5f);
+
+        FakeRenderContext render = new();
+        Assert.True(pair.Render(in Frame, render, Camera(), Target()));
+
+        Assert.Equal(1, badA.Instances[^1].ProcessCount);
+        Assert.Equal(1, goodB.Instances[^1].ProcessCount);
+        Assert.Single(render.Merges);
+        Assert.Equal(2, render.Merges[0].InputCount);
+    }
+
+    [Fact]
     public void SetParam_OnTheOutputNode_UpdatesTheBankSettingsWithoutRebuildingEffects()
     {
         FakeEffect effect = new("fx.a");
