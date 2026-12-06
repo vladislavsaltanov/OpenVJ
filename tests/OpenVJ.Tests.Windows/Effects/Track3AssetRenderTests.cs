@@ -18,6 +18,7 @@ using Xunit.Abstractions;
 
 namespace OpenVJ.Tests.Windows.Effects;
 
+[Collection("HardwareGpu")]
 public sealed class Track3AssetRenderTests : IDisposable
 {
     private readonly ITestOutputHelper _output;
@@ -125,10 +126,16 @@ public sealed class Track3AssetRenderTests : IDisposable
         Assert.True(MfVideoFileSource.TryProbeFrameSize(clipPath, out int probedWidth, out int probedHeight));
         Assert.Equal((256, 144), (probedWidth, probedHeight));
 
+        bool requireHardwareGpu = Environment.GetEnvironmentVariable("OPENVJ_REQUIRE_HW_GPU") == "1"
+            || Environment.GetEnvironmentVariable("OPENVJ_HW_ENCODE_TEST") == "1";
+
         using IDXGIFactory1 factory = DXGI.CreateDXGIFactory1<IDXGIFactory1>();
         using IDXGIAdapter1? adapter = FindHardwareAdapter(factory);
         if (adapter is null)
         {
+            if (requireHardwareGpu)
+                Assert.Fail("No hardware DXGI adapter found while OPENVJ_REQUIRE_HW_GPU/OPENVJ_HW_ENCODE_TEST is enabled.");
+
             _output.WriteLine("[track3] skipped D3D12/11on12 GPU decode: no hardware DXGI adapter present (CI/headless WARP).");
             return;
         }
@@ -137,6 +144,9 @@ public sealed class Track3AssetRenderTests : IDisposable
         using ID3D12CommandQueue queue = device12.CreateCommandQueue(new CommandQueueDescription(CommandListType.Direct));
         if (!SupportsD3D11VideoDevice(device12, queue))
         {
+            if (requireHardwareGpu)
+                Assert.Fail($"Adapter '{adapter.Description1.Description}' lacks ID3D11VideoDevice required by the hardware integration pipeline.");
+
             _output.WriteLine($"[track3] skipped D3D12/11on12 GPU decode: '{adapter.Description1.Description}' lacks ID3D11VideoDevice.");
             return;
         }

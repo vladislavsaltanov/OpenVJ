@@ -26,7 +26,7 @@ public sealed partial class H264HardwareEncoder : IDisposable
     private const int NeedMoreInput = unchecked((int)0xC00D6D72);
     private const int NotAccepting = unchecked((int)0xC00D36B5);
     private const int AcquireTimeoutMs = 2000;
-    private const int WorkerStopTimeoutMs = 5000;
+    private const int WorkerStopTimeoutMs = 15_000;
     internal const string WorkerStopTimeoutFailure = "Hardware encoder submit worker did not stop within timeout; skipping native teardown.";
 
     private readonly int _width;
