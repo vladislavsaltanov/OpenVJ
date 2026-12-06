@@ -666,13 +666,13 @@ internal sealed class RenderLoop : IDisposable
 
     private void Run()
     {
-        _loopStartTimestamp = _time.GetTimestamp();
-        CreateFrameTarget(_host.Width, _host.Height);
-        _lastAllocBytes = GC.GetAllocatedBytesForCurrentThread();
-        _windowStart = LoopElapsedSeconds();
-
         try
         {
+            _loopStartTimestamp = _time.GetTimestamp();
+            CreateFrameTarget(_host.Width, _host.Height);
+            _lastAllocBytes = GC.GetAllocatedBytesForCurrentThread();
+            _windowStart = LoopElapsedSeconds();
+
             while (!_stopSignal.IsSet)
             {
                 try
@@ -790,13 +790,13 @@ internal sealed class RenderLoop : IDisposable
                     }
                     finally
                     {
-                        _backend.EndFrame(render);
-                        // Spec §5: the pool entry stays busy until the frame has been submitted and presented.
+                        // Isolate each cleanup call so a failing EndFrame never leaks acquired source or asset frames.
+                        RunCleanupSafe(() => _backend.EndFrame(render), "EndFrame");
                         if (acquired && _source is not null)
-                            _source.ReleaseFrame(frame);
+                            RunCleanupSafe(() => _source.ReleaseFrame(frame), "source.ReleaseFrame");
                         if (fileAcquired && fileSource is not null)
-                            fileSource.ReleaseFrame(fileFrame);
-                        _assets.ReleasePulledVideoFrames(notifyConsumed: false);
+                            RunCleanupSafe(() => fileSource.ReleaseFrame(fileFrame), "file.ReleaseFrame");
+                        RunCleanupSafe(() => _assets.ReleasePulledVideoFrames(notifyConsumed: false), "assets.ReleasePulledVideoFrames");
                     }
 
                     RecordFrame(frameStart, renderEndTimestamp);
@@ -809,25 +809,19 @@ internal sealed class RenderLoop : IDisposable
                 }
             }
         }
+        catch (Exception exception)
+        {
+            Trace.WriteLine($"[render] loop initialization failed: {exception.GetType().Name}: {exception.Message}");
+        }
         finally
         {
             Volatile.Write(ref _loopExited, true);
-            DrainOutputCommandsOnShutdown();
-            _audioStreams.ClearStreams();
-            _filePlayback.Clear();
-            _assets.DisposeGpuResources(_setSceneSource);
-
-            foreach (GpuTextureRef wrap in _planeWraps)
-                _backend.ReleaseExternalTexture(wrap);
-            _planeWraps.Clear();
-            _backend.ReleaseTexture(_frameTexture);
-            _frameTexture = default;
-            _backend.ReleaseTexture(_halfFrameTexture);
-            _halfFrameTexture = default;
-            _backend.ReleaseTexture(_sourceTexture);
-            _sourceTexture = default;
-            _backend.ReleaseTexture(_fileTexture);
-            _fileTexture = default;
+            RunCleanupSafe(DrainOutputCommandsOnShutdown, "DrainOutputCommandsOnShutdown");
+            RunCleanupSafe(_audioStreams.ClearStreams, "audioStreams.ClearStreams");
+            RunCleanupSafe(_filePlayback.Clear, "filePlayback.Clear");
+            RunCleanupSafe(() => _assets.DisposeGpuResources(_setSceneSource), "assets.DisposeGpuResources");
+            ReleasePlaneWrapsSafe();
+            ReleaseFrameTargetsSafe();
 
             IVideoSource? pendingFile = Interlocked.Exchange(ref _pendingFileSource, null);
             if (pendingFile is not null)
@@ -1229,22 +1223,30 @@ internal sealed class RenderLoop : IDisposable
         _backend.ResetHistory();
         _mask?.ResetState();
 
-        CreateFrameTarget(_host.Width, _host.Height);
-
-        // Preserve live source/file pixels across the change and re-bind _scene before the next frame executes.
-        if (oldSource.IsValid)
+        try
         {
-            _backend.Clear(_sourceTexture);
-            _backend.Blit(oldSource, _sourceTexture, BlendMode.Normal);
-            _backend.ReleaseTexture(oldSource);
+            CreateFrameTarget(_host.Width, _host.Height);
+
+            // Preserve live source/file pixels across the change and re-bind _scene before the next frame executes.
+            if (oldSource.IsValid)
+            {
+                _backend.Clear(_sourceTexture);
+                _backend.Blit(oldSource, _sourceTexture, BlendMode.Normal);
+            }
+
+            if (oldFile.IsValid)
+            {
+                _backend.Clear(_fileTexture);
+                if (oldFile.Width >= 16 && oldFile.Height >= 16)
+                    _backend.Blit(oldFile, _fileTexture, BlendMode.Normal);
+            }
         }
-
-        if (oldFile.IsValid)
+        finally
         {
-            _backend.Clear(_fileTexture);
-            if (oldFile.Width >= 16 && oldFile.Height >= 16)
-                _backend.Blit(oldFile, _fileTexture, BlendMode.Normal);
-            _backend.ReleaseTexture(oldFile);
+            if (oldSource.IsValid)
+                RunCleanupSafe(() => _backend.ReleaseTexture(oldSource), "RebuildTargets.oldSource");
+            if (oldFile.IsValid)
+                RunCleanupSafe(() => _backend.ReleaseTexture(oldFile), "RebuildTargets.oldFile");
         }
 
         // Re-blit paused video frames cleanly at the new aspect ratio instead of holding a startup 1x1 or stretched frame.
@@ -1669,9 +1671,10 @@ internal sealed class RenderLoop : IDisposable
         // clock here is the render's own timeline, not the file's.
         double due = (frameNumber + 1) / pass.Fps;
         FrameContext ctx = new(frameNumber, frameNumber / pass.Fps);
-        IRenderContext render = _backend.BeginFrame();
+        IRenderContext? render = null;
         try
         {
+            render = _backend.BeginFrame();
             _backend.BlitExternal(WrapPlane(offlineFrame), _fileTexture);
             _scene?.SetSource(_fileSourceId, _fileTexture);
             _backend.SetCurrentInput(_fileTexture);
@@ -1689,15 +1692,56 @@ internal sealed class RenderLoop : IDisposable
         }
         finally
         {
-            _backend.EndFrame(render);
-            source.ReleaseFrame(offlineFrame);
-            source.NotifyFrameConsumed();
-            _assets.ReleasePulledVideoFrames(notifyConsumed: true);
+            if (render is not null)
+                RunCleanupSafe(() => _backend.EndFrame(render), "StepOffline.EndFrame");
+            RunCleanupSafe(() => source.ReleaseFrame(offlineFrame), "StepOffline.ReleaseFrame");
+            RunCleanupSafe(source.NotifyFrameConsumed, "StepOffline.NotifyFrameConsumed");
+            RunCleanupSafe(() => _assets.ReleasePulledVideoFrames(notifyConsumed: true), "StepOffline.ReleasePulledVideoFrames");
         }
 
         double remainingMs = (due - pass.ElapsedSeconds) * 1000;
         if (remainingMs >= 1)
             _pacer.SleepMilliseconds((int)remainingMs);
+    }
+
+    private void ReleasePlaneWrapsSafe()
+    {
+        for (int i = 0; i < _planeWraps.Count; i++)
+        {
+            GpuTextureRef wrap = _planeWraps[i];
+            RunCleanupSafe(() => _backend.ReleaseExternalTexture(wrap), "ReleaseExternalTexture");
+        }
+        _planeWraps.Clear();
+    }
+
+    private void ReleaseFrameTargetsSafe()
+    {
+        ReleaseTargetSlot(ref _frameTexture, "frameTexture");
+        ReleaseTargetSlot(ref _halfFrameTexture, "halfFrameTexture");
+        ReleaseTargetSlot(ref _sourceTexture, "sourceTexture");
+        ReleaseTargetSlot(ref _fileTexture, "fileTexture");
+    }
+
+    private void ReleaseTargetSlot(ref GpuTextureRef slot, string label)
+    {
+        GpuTextureRef owned = slot;
+        slot = default;
+        if (!owned.IsValid)
+            return;
+
+        RunCleanupSafe(() => _backend.ReleaseTexture(owned), label);
+    }
+
+    private static void RunCleanupSafe(Action cleanup, string label)
+    {
+        try
+        {
+            cleanup();
+        }
+        catch (Exception exception)
+        {
+            Trace.WriteLine($"[render] {label} cleanup failed: {exception.GetType().Name}: {exception.Message}");
+        }
     }
 
     /// <summary>State of one headless render pass: fixed timestep, frame-exact, never presented.</summary>

@@ -1,3 +1,4 @@
+using OpenVJ.Core.Capture;
 using OpenVJ.Desktop.Rendering;
 using OpenVJ.Platform.Contract;
 using OpenVJ.Plugin.Contract;
@@ -130,6 +131,61 @@ public sealed class RenderLoopOutputTests
         Assert.True(afterStopRan);
     }
 
+    [Fact]
+    public async Task StartupCreateFrameTargetFailure_ReleasesPartialTextures_DisposesSources_AndMarksLoopExited()
+    {
+        FakeRenderHost host = new(1280, 720);
+        FakeBackend backend = new() { FailCreateTextureOnCall = 3 };
+        FakeVideoSource pendingFile = new();
+
+        using RenderLoop loop = new(host, backend, _ => { }, createMonitorOutput: (_, _, _) => new FakeMonitorOutput(0));
+        loop.SetFileSource(pendingFile, "src.file:broken.mp4");
+        loop.Start();
+
+        await WaitUntilAsync(() => !loop.IsRunning);
+        Assert.Equal(2, backend.ReleasedTextures.Count);
+        Assert.True(pendingFile.Disposed);
+
+        // Post-failure shutdown drain must complete immediately rather than hanging callers.
+        Assert.False(await loop.AttachMonitorAsync(new nint(1), 640, 480).WaitAsync(TimeSpan.FromSeconds(1)));
+        bool cleanupRan = false;
+        await loop.RunGpuCleanupAsync(() => cleanupRan = true).WaitAsync(TimeSpan.FromSeconds(1));
+        Assert.True(cleanupRan);
+    }
+
+    [Fact]
+    public async Task LiveEndFrameFailure_StillReleasesAcquiredSourceFrame()
+    {
+        FakeRenderHost host = new(1280, 720);
+        FakeBackend backend = new() { ThrowOnEndFrame = true };
+        FakeVideoSource camera = new();
+
+        using RenderLoop loop = new(host, backend, _ => { }, source: camera);
+        loop.Start();
+
+        await WaitUntilAsync(() => Volatile.Read(ref camera.ReleaseCount) >= 2);
+        Assert.True(loop.Stop());
+        Assert.Equal(Volatile.Read(ref camera.AcquireCount), Volatile.Read(ref camera.ReleaseCount));
+    }
+
+    [Fact]
+    public async Task OfflineBeginFrameFailure_StillReleasesAndNotifiesFrameConsumed()
+    {
+        FakeRenderHost host = new(1280, 720);
+        FakeBackend backend = new() { ThrowOnBeginFrame = true };
+        FakeVideoSource file = new();
+
+        using RenderLoop loop = new(host, backend, _ => { });
+        loop.Start();
+        loop.BeginOfflinePass(30, file, "src.file:offline.mp4");
+
+        await WaitUntilAsync(() => Volatile.Read(ref file.NotifyConsumedCount) >= 2);
+        loop.EndOfflinePass();
+        Assert.True(loop.Stop());
+        Assert.Equal(Volatile.Read(ref file.AcquireCount), Volatile.Read(ref file.ReleaseCount));
+        Assert.Equal(Volatile.Read(ref file.AcquireCount), Volatile.Read(ref file.NotifyConsumedCount));
+    }
+
     private static async Task WaitUntilAsync(Func<bool> condition)
     {
         DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(2);
@@ -173,17 +229,71 @@ public sealed class RenderLoopOutputTests
         public void Resize(int width, int height) { Width = width; Height = height; }
     }
 
+    private sealed class FakeVideoSource : IVideoSource
+    {
+        public int AcquireCount;
+        public int ReleaseCount;
+        public int NotifyConsumedCount;
+        public bool Disposed { get; private set; }
+        public SourceInfo Info { get; } = new("TestCam", 64, 64, 30);
+        public bool OfflineCompleted => false;
+        public long DroppedFrames => 0;
+        public Task StartAsync(SourceSettings settings, CancellationToken cancellationToken) => Task.CompletedTask;
+        public bool TryAcquireLatestFrame(out VideoFrame frame)
+        {
+            Interlocked.Increment(ref AcquireCount);
+            frame = new VideoFrame(
+                new GpuTextureRef(99, 64, 64, TexturePixelFormat.Rgba8),
+                new nint(99),
+                1,
+                0.0,
+                ColorMatrix.Bt709,
+                ColorRange.Full,
+                64,
+                64);
+            return true;
+        }
+        public void ReleaseFrame(in VideoFrame frame) => Interlocked.Increment(ref ReleaseCount);
+        public void NotifyFrameConsumed() => Interlocked.Increment(ref NotifyConsumedCount);
+        public void SetOffline(bool offline) { }
+        public string Describe() => "FakeVideoSource";
+        public ValueTask DisposeAsync()
+        {
+            Disposed = true;
+            return ValueTask.CompletedTask;
+        }
+    }
+
     private sealed class FakeBackend : IEngineRenderBackend
     {
         private int _nextSlot = 1;
+        private int _createCount;
+        public int FailCreateTextureOnCall { get; init; }
+        public bool ThrowOnBeginFrame { get; init; }
+        public bool ThrowOnEndFrame { get; init; }
+        public List<GpuTextureRef> ReleasedTextures { get; } = [];
         public GpuTextureRef MaskTexture => default;
         public GpuTextureRef CreateTexture(int width, int height, TexturePixelFormat format)
-            => new(_nextSlot++, width, height, format);
-        public void ReleaseTexture(GpuTextureRef texture) { }
+        {
+            if (FailCreateTextureOnCall > 0 && Interlocked.Increment(ref _createCount) == FailCreateTextureOnCall)
+                throw new InvalidOperationException("Simulated CreateTexture failure");
+            return new(_nextSlot++, width, height, format);
+        }
+        public void ReleaseTexture(GpuTextureRef texture)
+        {
+            if (texture.IsValid)
+                ReleasedTextures.Add(texture);
+        }
         public ICompiledShader CompileShader(string shaderSource, ShaderLanguage lang, ReadOnlySpan<UniformField> layout)
             => new FakeShader();
-        public IRenderContext BeginFrame() => new FakeContext();
-        public void EndFrame(IRenderContext context) { }
+        public IRenderContext BeginFrame() => ThrowOnBeginFrame
+            ? throw new InvalidOperationException("Simulated BeginFrame failure")
+            : new FakeContext();
+        public void EndFrame(IRenderContext context)
+        {
+            if (ThrowOnEndFrame)
+                throw new InvalidOperationException("Simulated EndFrame failure");
+        }
         public void Present(GpuTextureRef frame, OutputTargets targets) => Thread.Sleep(2);
         public GpuTextureRef CreateDrawableTarget(nint resource12, int width, int height, TexturePixelFormat format)
             => new(_nextSlot++, width, height, format);
