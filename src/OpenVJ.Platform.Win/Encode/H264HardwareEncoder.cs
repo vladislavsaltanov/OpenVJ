@@ -39,6 +39,8 @@ public sealed partial class H264HardwareEncoder : IDisposable
     private const int NeedMoreInput = unchecked((int)0xC00D6D72);
     private const int NotAccepting = unchecked((int)0xC00D36B5);
     private const int AcquireTimeoutMs = 2000;
+    private const int WorkerStopTimeoutMs = 5000;
+    internal const string WorkerStopTimeoutFailure = "Hardware encoder submit worker did not stop within timeout; skipping native teardown.";
 
     private readonly string _path;
     private readonly int _width;
@@ -64,23 +66,12 @@ public sealed partial class H264HardwareEncoder : IDisposable
     private IMFTransform? _transform;
     private string _encoderName = "hardware H.264";
     private int _nextSlot;
-    private bool _streaming;
+    private volatile bool _streaming;
     private bool _outputSeen;
 
     // The hardware MFT blocks in ProcessOutput until it finishes a frame (~6 ms measured). The submit worker owns
-    // that wait: the render thread only publishes a filled slot, and this ordered queue keeps timestamps in order.
-    private Thread? _worker;
-    private readonly object _jobGate = new();
-    private readonly int[] _jobSlots = new int[SlotCount];
-    private readonly long[] _jobTimes = new long[SlotCount];
-    private int _jobHead;
-    private int _jobTail;
-    private int _jobCount;
-    private bool _workerStop;
-
-    // PCM chunks wait here until the muxer exists and the submit worker has no encoded frame to write. The same
-    // gate guards both queues; the worker is the only muxer writer.
-    private readonly Queue<AudioJob> _audioQueue = new();
+    // that wait and timestamp-ordered audio interleaving; native resources stay alive until the worker exits.
+    private readonly EncoderSubmitWorker _submitWorker;
     private volatile bool _audioUnavailable;
     private long _audioSamplesWritten;
     private long _audioWriteFailures;
@@ -88,9 +79,10 @@ public sealed partial class H264HardwareEncoder : IDisposable
 
     private IMFByteStream? _muxStream;
     private IMFMediaSink? _muxSink;
-    private IMFSinkWriter? _muxWriter;
+    private volatile IMFSinkWriter? _muxWriter;
     private bool _mediaFoundationStarted;
-    private bool _disposed;
+    private volatile bool _stopping;
+    private int _encoderReleased;
     private int _renderReleased;
 
     private long _framesWritten;
@@ -123,7 +115,18 @@ public sealed partial class H264HardwareEncoder : IDisposable
         _slots = slots;
         _nv12Textures = nv12Textures;
         _sharedInputViews = sharedViews;
+        _submitWorker = new EncoderSubmitWorker(
+            SlotCount,
+            AudioQueueCapacity,
+            () => _muxWriter is not null,
+            SubmitCore,
+            WriteAudioJob,
+            () => Interlocked.Increment(ref _framesDropped),
+            () => Interlocked.Increment(ref _audioDropped));
     }
+
+    /// <summary>[Query] True while the background submit worker has not been joined after exit; teardown must wait or skip native disposal.</summary>
+    public bool IsWorkerAlive => _submitWorker.IsAlive;
 
     /// <summary>[Query] Samples the muxer accepted.</summary>
     public long FramesWritten => Volatile.Read(ref _framesWritten);
@@ -375,7 +378,7 @@ public sealed partial class H264HardwareEncoder : IDisposable
     /// </summary>
     public bool TryAcquireTarget(out int slot, out ID3D11Texture2D target)
     {
-        if (_disposed || !_streaming)
+        if (_stopping || !_streaming)
         {
             slot = -1;
             target = null!;
@@ -438,8 +441,12 @@ public sealed partial class H264HardwareEncoder : IDisposable
     /// </summary>
     public void Submit(int slot, long timestampHns)
     {
-        if (_disposed || _transform is null || slot < 0 || slot >= SlotCount)
+        if (_stopping || _transform is null || slot < 0 || slot >= SlotCount)
+        {
+            if (slot >= 0 && slot < SlotCount)
+                AbortTarget(slot);
             return;
+        }
 
         SharedSlot shared = _slots[slot];
         if (!shared.RenderOwned)
@@ -461,21 +468,7 @@ public sealed partial class H264HardwareEncoder : IDisposable
             return;
         }
 
-        lock (_jobGate)
-        {
-            if (_jobCount == _jobSlots.Length)
-            {
-                // TryAcquireTarget gates on the same slots, so this is unreachable; drop rather than overwrite a job.
-                Interlocked.Increment(ref _framesDropped);
-                return;
-            }
-
-            _jobSlots[_jobTail] = slot;
-            _jobTimes[_jobTail] = timestampHns;
-            _jobTail = (_jobTail + 1) % _jobSlots.Length;
-            _jobCount++;
-            Monitor.Pulse(_jobGate);
-        }
+        _submitWorker.TryEnqueueVideo(slot, timestampHns);
     }
 
     /// <summary>
@@ -484,7 +477,7 @@ public sealed partial class H264HardwareEncoder : IDisposable
     /// </summary>
     public void SubmitAudio(ReadOnlySpan<byte> pcm, long timestampHns)
     {
-        if (pcm.IsEmpty || _audio is not { } audio || _audioUnavailable || _disposed)
+        if (pcm.IsEmpty || _audio is not { } audio || _audioUnavailable || _stopping)
             return;
 
         AudioJob job = new(
@@ -492,60 +485,7 @@ public sealed partial class H264HardwareEncoder : IDisposable
             timestampHns,
             MfH264SinkWriter.TimestampHns(pcm.Length / audio.BlockAlign, audio.SampleRate));
 
-        lock (_jobGate)
-        {
-            if (_audioQueue.Count == AudioQueueCapacity)
-            {
-                Interlocked.Increment(ref _audioDropped);
-                return;
-            }
-
-            _audioQueue.Enqueue(job);
-            Monitor.Pulse(_jobGate);
-        }
-    }
-
-    // Worker side: one queued slot or PCM chunk at a time. Video jobs go first and H.264 timestamps stay monotonic;
-    // audio is written in the gaps, and only once the muxer exists (it is created by the first encoded frame).
-    private void SubmitLoop()
-    {
-        while (true)
-        {
-            int slot;
-            long timestampHns;
-            AudioJob? audio;
-            lock (_jobGate)
-            {
-                while (!_workerStop && _jobCount == 0 && (_audioQueue.Count == 0 || _muxWriter is null))
-                    Monitor.Wait(_jobGate);
-
-                if (_muxWriter is not null && _audioQueue.Count > 0
-                    && (_jobCount == 0 || _audioQueue.Peek().TimestampHns <= _jobTimes[_jobHead]))
-                {
-                    // Interleave audio in timestamp order so 144 fps video never starves AAC and stalls MPEG4MediaSink.
-                    slot = -1;
-                    timestampHns = 0;
-                    audio = _audioQueue.Dequeue();
-                }
-                else if (_jobCount > 0)
-                {
-                    slot = _jobSlots[_jobHead];
-                    timestampHns = _jobTimes[_jobHead];
-                    _jobHead = (_jobHead + 1) % _jobSlots.Length;
-                    _jobCount--;
-                    audio = null;
-                }
-                else
-                {
-                    return; // stopped after the last job; StopCore flushes what remains
-                }
-            }
-
-            if (audio is { } job)
-                WriteAudioJob(job);
-            else
-                SubmitCore(slot, timestampHns);
-        }
+        _submitWorker.TryEnqueueAudio(job);
     }
 
     private unsafe void WriteAudioJob(AudioJob job)
@@ -664,18 +604,26 @@ public sealed partial class H264HardwareEncoder : IDisposable
     }
 
     /// <summary>[Command] Ends the stream, flushes the encoder and finalizes the MP4. Idempotent.</summary>
-    public void Stop()
+    public void Stop() => TryStop(WorkerStopTimeoutMs);
+
+    /// <summary>
+    /// [Command] Signals the worker and waits up to <paramref name="workerTimeoutMs"/> before releasing native COM
+    /// and D3D11 resources. Returns false if the worker is still running (native teardown skipped to prevent UAF).
+    /// </summary>
+    internal bool TryStop(int workerTimeoutMs)
     {
-        if (_disposed)
-            return;
+        _stopping = true;
+        if (Volatile.Read(ref _encoderReleased) != 0)
+            return true;
 
         // The UI thread is STA; the SinkWriter and MFT were created on the MTA and must be finalized there.
         if (Thread.CurrentThread.GetApartmentState() == ApartmentState.STA)
         {
+            bool stoppedOnMta = false;
             Exception? captured = null;
             Thread worker = new(() =>
             {
-                try { StopCore(); }
+                try { stoppedOnMta = StopCore(workerTimeoutMs); }
                 catch (Exception failure) { captured = failure; }
             })
             {
@@ -687,22 +635,31 @@ public sealed partial class H264HardwareEncoder : IDisposable
             worker.Join();
             if (captured is not null)
                 System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(captured).Throw();
-            return;
+            return stoppedOnMta;
         }
 
-        StopCore();
+        return StopCore(workerTimeoutMs);
     }
 
-    private void StopCore()
+    private bool StopCore(int workerTimeoutMs)
     {
-        if (_disposed)
-            return;
-        _disposed = true;
+        _stopping = true;
+        if (Volatile.Read(ref _encoderReleased) != 0)
+            return true;
+
+        // Never dispose MFT, muxer, MF runtime or shared slots while the worker thread can still touch them.
+        if (!_submitWorker.TryStop(workerTimeoutMs))
+        {
+            FinalizeFailure ??= WorkerStopTimeoutFailure;
+            Trace.WriteLine($"[encode] submit worker did not stop within {workerTimeoutMs} ms; skipping native teardown.");
+            return false;
+        }
+
+        if (Interlocked.CompareExchange(ref _encoderReleased, 1, 0) != 0)
+            return true;
 
         try
         {
-            // Finish every frame the render thread already published before the MFT is drained and released.
-            StopWorker();
             if (_transform is not null && _streaming)
             {
                 _streaming = false;
@@ -755,14 +712,23 @@ public sealed partial class H264HardwareEncoder : IDisposable
             _context?.Dispose();
             _device?.Dispose();
         }
+
+        return true;
     }
 
     /// <summary>
     /// [Command] Disposes the 11on12 render-device shared texture/mutex wrappers; runs on the render thread (or
-    /// after the render loop has exited) so render-device COM state is never freed cross-thread. Idempotent.
+    /// after the render loop has exited) so render-device COM state is never freed cross-thread. Skips disposal if
+    /// the submit worker is still alive so shared keyed-mutex state is never torn down under a live worker. Idempotent.
     /// </summary>
     public void ReleaseRenderResources()
     {
+        if (IsWorkerAlive)
+        {
+            Trace.WriteLine("[encode] submit worker still alive; keeping render-side shared slots alive.");
+            return;
+        }
+
         if (Interlocked.Exchange(ref _renderReleased, 1) != 0)
             return;
 
@@ -772,8 +738,8 @@ public sealed partial class H264HardwareEncoder : IDisposable
 
     public void Dispose()
     {
-        Stop();
-        ReleaseRenderResources();
+        if (TryStop(WorkerStopTimeoutMs))
+            ReleaseRenderResources();
     }
 
     // [Command] Activates the first hardware H.264 MFT that accepts this device manager and the NV12/H.264 types.
@@ -931,28 +897,7 @@ public sealed partial class H264HardwareEncoder : IDisposable
         _streaming = true;
 
         // The MFT and the encoder device are MTA objects; the worker inherits that apartment and drives them alone.
-        _worker = new Thread(SubmitLoop)
-        {
-            IsBackground = true,
-            Name = "OpenVJ hardware encoder submit",
-        };
-        _worker.SetApartmentState(ApartmentState.MTA);
-        _worker.Start();
-    }
-
-    private void StopWorker()
-    {
-        Thread? worker;
-        lock (_jobGate)
-        {
-            _workerStop = true;
-            Monitor.PulseAll(_jobGate);
-            worker = _worker;
-            _worker = null;
-        }
-
-        if (worker is not null && !worker.Join(2000))
-            Trace.WriteLine("[encode] submit worker did not stop within 2 s; draining anyway.");
+        _submitWorker.Start();
     }
 
     private void DrainOutput(bool allowErrors = false)
@@ -1143,27 +1088,14 @@ public sealed partial class H264HardwareEncoder : IDisposable
         if (_muxWriter is null || _audioUnavailable)
             return;
 
-        while (true)
-        {
-            AudioJob job;
-            lock (_jobGate)
-            {
-                if (_audioQueue.Count == 0)
-                    return;
-                job = _audioQueue.Dequeue();
-            }
-
-            WriteAudioJob(job);
-        }
+        _submitWorker.FlushRemainingAudio(WriteAudioJob);
     }
 
     private void DropPendingAudio()
     {
-        lock (_jobGate)
-        {
-            Interlocked.Add(ref _audioDropped, _audioQueue.Count);
-            _audioQueue.Clear();
-        }
+        int dropped = _submitWorker.DropPendingAudio();
+        if (dropped > 0)
+            Interlocked.Add(ref _audioDropped, dropped);
     }
 
     // [Command] Output type of the stored AAC-LC track, the same shape the CPU writer proved; the MPEG-4 sink
@@ -1388,9 +1320,6 @@ public sealed partial class H264HardwareEncoder : IDisposable
         if (com is not null)
             Marshal.ReleaseComObject(com);
     }
-
-    // One copied PCM chunk waiting for the muxer; the caller's timestamp and the duration its byte count implies.
-    private readonly record struct AudioJob(byte[] Pcm, long TimestampHns, long DurationHns);
 
     private sealed class SharedSlot : IDisposable
     {
