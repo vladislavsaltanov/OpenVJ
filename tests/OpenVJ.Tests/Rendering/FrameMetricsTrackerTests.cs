@@ -1,0 +1,77 @@
+using Microsoft.Extensions.Time.Testing;
+using OpenVJ.Control.Transport;
+using OpenVJ.Desktop.Rendering;
+using Xunit;
+
+namespace OpenVJ.Tests.Rendering;
+
+public sealed class FrameMetricsTrackerTests
+{
+    [Fact]
+    public void ComputePercentile95_ReturnsExpectedQuantileWithoutMutatingRing()
+    {
+        double[] ring = new double[120];
+        double[] scratch = new double[120];
+        for (int i = 0; i < 20; i++)
+            ring[i] = 20 - i; // 20, 19, ..., 1
+
+        double p95 = FrameMetricsTracker.ComputePercentile95(ring, scratch, 20);
+
+        Assert.Equal(19d, p95);
+        Assert.Equal(20d, ring[0]); // input ring order preserved
+    }
+
+    [Fact]
+    public void RecordFrame_EmitsMetricsAfterReportInterval_AndResetsWindow()
+    {
+        FakeTimeProvider time = new();
+        AutoDegradeController degrade = new(time, budgetMs: 16.67);
+        List<FrameMetrics> emitted = [];
+        FrameMetricsTracker tracker = new(time, degrade, "SYN 720p", emitted.Add);
+        tracker.Initialize(0);
+
+        FrameMetricsSnapshotInput snapshot = new(
+            Scene: null,
+            MaskHertz: 60d,
+            MaskProvider: "Cpu",
+            StressMs: null,
+            Bpm: 120d,
+            DeckText: "A",
+            AudioPeak: null,
+            HasVideo: false,
+            VideoPaused: false,
+            VideoPositionSeconds: 0d,
+            VideoDurationSeconds: 0d,
+            MonitorIndex: 0,
+            MonitorActive: false,
+            MaskAgeMs: null,
+            MaskAgeFrames: null,
+            CaptureDroppedFrames: 1,
+            FileDroppedFrames: 2,
+            MaskDroppedFrames: 3,
+            EventToPixelMs: 4.5,
+            OutputAudioLevel: 0.25f,
+            OutputAudioDb: -12f);
+
+        long start1 = time.GetTimestamp();
+        time.Advance(TimeSpan.FromMilliseconds(10));
+        long end1 = time.GetTimestamp();
+        tracker.RecordFrame(start1, end1, 0.25, hasFastTelemetry: false, () => snapshot);
+        Assert.Empty(emitted);
+
+        long start2 = time.GetTimestamp();
+        time.Advance(TimeSpan.FromMilliseconds(10));
+        long end2 = time.GetTimestamp();
+        tracker.RecordFrame(start2, end2, 0.60, hasFastTelemetry: false, () => snapshot);
+
+        FrameMetrics metrics = Assert.Single(emitted);
+        Assert.Equal("SYN 720p", metrics.SourceSuffix);
+        Assert.Equal(120d, metrics.Bpm);
+        Assert.Equal("A", metrics.DeckText);
+        Assert.Equal(1, metrics.CaptureDroppedFrames);
+        Assert.Equal(2, metrics.FileDroppedFrames);
+        Assert.Equal(3, metrics.MaskDroppedFrames);
+        Assert.Equal(4.5, metrics.EventToPixelMs);
+        Assert.InRange(metrics.MsAvg, 9.9, 10.1);
+    }
+}

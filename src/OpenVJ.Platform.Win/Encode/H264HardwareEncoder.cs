@@ -2,11 +2,8 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using OpenVJ.Platform.Contract;
 using SharpGen.Runtime;
-using Vortice;
 using Vortice.Direct3D;
 using Vortice.Direct3D11;
-using Vortice.DXGI;
-using Vortice.Mathematics;
 using Windows.Win32;
 using Windows.Win32.Foundation;
 using Windows.Win32.Media.MediaFoundation;
@@ -15,26 +12,16 @@ namespace OpenVJ.Platform.Win.Encode;
 
 /// <summary>
 /// Zero-copy H.264 recording (spec §10.2, invariant 2): a hardware Media Foundation encoder MFT reads NV12 textures that
-/// never leave the GPU. The composite is drawn into the bridge's encoder surface (BGRA), copied into a keyed-mutex
-/// shared texture, converted to NV12 by a D3D11 video processor on the encoder's own device, and handed to the MFT as
-/// an <c>IMFDXGIBuffer</c>. The MFT's Annex B samples go straight into an MPEG-4 media sink through a SinkWriter, so
-/// only the compressed bitstream reaches the CPU. The CPU readback path in <see cref="MfH264SinkWriter"/> stays the
-/// explicit fallback when the machine has no hardware H.264 MFT or the shared-texture interop fails.
-/// Threading: Create, TryAcquireTarget, Submit and Stop hop to MTA when called from the STA UI thread; the frame path
-/// itself runs on the render loop's MTA thread. Failure at creation is reported through the out reason; failure during
-/// a take is traced and counted, never thrown into the loop.
+/// never leave the GPU. The composite is drawn into the bridge's encoder surface (BGRA), converted through
+/// <see cref="D3D11Nv12SurfacePool"/>, submitted by <see cref="EncoderSubmitWorker"/> to the MFT as an
+/// <c>IMFDXGIBuffer</c>, and muxed by <see cref="H264Mp4Muxer"/> into MP4. The CPU readback path in
+/// <see cref="MfH264SinkWriter"/> stays the explicit fallback when the machine has no hardware H.264 MFT or interop fails.
 /// </summary>
 public sealed partial class H264HardwareEncoder : IDisposable
 {
-    // Eight shared/NV12 pairs: the MFT buffers input frames before it emits a bitstream, so a slot must not be reused
-    // until the encoder released it. A producer that cannot acquire a free slot drops the frame (newest wins).
     private const int SlotCount = 8;
-
-    // ~10 s of 20 ms PCM chunks: enough to bridge the encoder warm-up before the first output creates the muxer.
     private const int AudioQueueCapacity = 512;
-
     private const uint MfVersion = 0x00020070;
-    private const uint InterlaceProgressive = 2;
     private const int EUnexpected = unchecked((int)0x8000FFFF);
     private const int NeedMoreInput = unchecked((int)0xC00D6D72);
     private const int NotAccepting = unchecked((int)0xC00D36B5);
@@ -42,7 +29,6 @@ public sealed partial class H264HardwareEncoder : IDisposable
     private const int WorkerStopTimeoutMs = 5000;
     internal const string WorkerStopTimeoutFailure = "Hardware encoder submit worker did not stop within timeout; skipping native teardown.";
 
-    private readonly string _path;
     private readonly int _width;
     private readonly int _height;
     private readonly int _fps;
@@ -53,38 +39,22 @@ public sealed partial class H264HardwareEncoder : IDisposable
     private readonly ID3D11Device _device;
     private readonly ID3D11DeviceContext _context;
     private readonly IMFDXGIDeviceManager _deviceManager;
-    private readonly ID3D11VideoDevice _videoDevice;
-    private readonly ID3D11VideoContext _videoContext;
-    private readonly ID3D11VideoProcessorEnumerator _videoEnumerator;
-    private readonly ID3D11VideoProcessor _videoProcessor;
-    private readonly ID3D11VideoProcessorOutputView[] _nv12OutputViews;
-
-    private readonly SharedSlot[] _slots;
-    private readonly ID3D11Texture2D[] _nv12Textures;
-    private readonly ID3D11VideoProcessorInputView[] _sharedInputViews;
+    private readonly D3D11Nv12SurfacePool _surfacePool;
+    private readonly H264Mp4Muxer _muxer;
+    private readonly EncoderSubmitWorker _submitWorker;
 
     private IMFTransform? _transform;
     private string _encoderName = "hardware H.264";
-    private int _nextSlot;
     private volatile bool _streaming;
     private bool _outputSeen;
-
-    // The hardware MFT blocks in ProcessOutput until it finishes a frame (~6 ms measured). The submit worker owns
-    // that wait and timestamp-ordered audio interleaving; native resources stay alive until the worker exits.
-    private readonly EncoderSubmitWorker _submitWorker;
-    private volatile bool _audioUnavailable;
-    private long _audioSamplesWritten;
-    private long _audioWriteFailures;
-    private long _audioDropped;
-
-    private IMFByteStream? _muxStream;
-    private IMFMediaSink? _muxSink;
-    private volatile IMFSinkWriter? _muxWriter;
     private bool _mediaFoundationStarted;
     private volatile bool _stopping;
     private int _encoderReleased;
     private int _renderReleased;
 
+    private long _audioSamplesWritten;
+    private long _audioWriteFailures;
+    private long _audioDropped;
     private long _framesWritten;
     private long _framesDropped;
     private long _writeFailures;
@@ -92,12 +62,8 @@ public sealed partial class H264HardwareEncoder : IDisposable
     private H264HardwareEncoder(
         string path, int width, int height, int fps, int bitrate, AudioTrackOptions? audio,
         ID3D11Device device, ID3D11DeviceContext context,
-        IMFDXGIDeviceManager deviceManager, ID3D11VideoDevice videoDevice, ID3D11VideoContext videoContext,
-        ID3D11VideoProcessorEnumerator enumerator, ID3D11VideoProcessor processor,
-        ID3D11VideoProcessorOutputView[] outputViews, SharedSlot[] slots,
-        ID3D11Texture2D[] nv12Textures, ID3D11VideoProcessorInputView[] sharedViews)
+        IMFDXGIDeviceManager deviceManager, D3D11Nv12SurfacePool surfacePool)
     {
-        _path = path;
         _width = width;
         _height = height;
         _fps = fps;
@@ -107,18 +73,12 @@ public sealed partial class H264HardwareEncoder : IDisposable
         _device = device;
         _context = context;
         _deviceManager = deviceManager;
-        _videoDevice = videoDevice;
-        _videoContext = videoContext;
-        _videoEnumerator = enumerator;
-        _videoProcessor = processor;
-        _nv12OutputViews = outputViews;
-        _slots = slots;
-        _nv12Textures = nv12Textures;
-        _sharedInputViews = sharedViews;
+        _surfacePool = surfacePool;
+        _muxer = new H264Mp4Muxer(path, width, height, fps, bitrate, audio);
         _submitWorker = new EncoderSubmitWorker(
             SlotCount,
             AudioQueueCapacity,
-            () => _muxWriter is not null,
+            () => _muxer.IsReady,
             SubmitCore,
             WriteAudioJob,
             () => Interlocked.Increment(ref _framesDropped),
@@ -144,7 +104,7 @@ public sealed partial class H264HardwareEncoder : IDisposable
     internal long AudioChunksLost => Volatile.Read(ref _audioWriteFailures) + Volatile.Read(ref _audioDropped);
 
     /// <summary>[Query] Why the AAC track was dropped and the take records video only, or null.</summary>
-    internal string? AudioConfigurationFailure { get; private set; }
+    internal string? AudioConfigurationFailure => _muxer.AudioConfigurationFailure;
 
     /// <summary>[Query] Hardware encoder MFT in use (diagnostics).</summary>
     public string EncoderName => _encoderName;
@@ -162,7 +122,6 @@ public sealed partial class H264HardwareEncoder : IDisposable
     /// [Command] Creates the encoder stack on the render thread: a native D3D11 device on the render adapter, the
     /// hardware MFT, the shared-texture ring and the NV12 conversion. Returns null with a reason when this machine
     /// cannot do the zero-copy path, and the caller records through the CPU fallback instead.
-    /// <paramref name="audio"/> adds an AAC track to the MP4; null records video only.
     /// </summary>
     public static H264HardwareEncoder? TryCreate(
         nint adapter, nint renderDevice11, string path, int width, int height, int fps, int bitrate,
@@ -198,20 +157,12 @@ public sealed partial class H264HardwareEncoder : IDisposable
         ID3D11Device? device = null;
         ID3D11DeviceContext? context = null;
         IMFDXGIDeviceManager? manager = null;
-        ID3D11VideoDevice? videoDevice = null;
-        ID3D11VideoContext? videoContext = null;
-        ID3D11VideoProcessorEnumerator? enumerator = null;
-        ID3D11VideoProcessor? processor = null;
-        ID3D11VideoProcessorOutputView[]? outputViews = null;
-        SharedSlot[]? slots = null;
-        ID3D11Texture2D[]? nv12Textures = null;
-        ID3D11VideoProcessorInputView[]? sharedViews = null;
+        D3D11Nv12SurfacePool? surfacePool = null;
         IMFTransform? transform = null;
         bool mediaFoundationStarted = false;
 
         try
         {
-            // MFTEnumEx and the hardware transforms need a started Media Foundation before they can be activated.
             PInvoke.MFStartup(MfVersion, 0);
             mediaFoundationStarted = true;
 
@@ -239,75 +190,8 @@ public sealed partial class H264HardwareEncoder : IDisposable
                 Marshal.ReleaseComObject(deviceUnknown);
             }
 
-            videoDevice = device.QueryInterface<ID3D11VideoDevice>();
-            videoContext = context.QueryInterface<ID3D11VideoContext>();
-
-            VideoProcessorContentDescription content = new()
-            {
-                InputFrameFormat = VideoFrameFormat.Progressive,
-                InputWidth = (uint)width,
-                InputHeight = (uint)height,
-                InputFrameRate = new Rational((uint)fps, 1),
-                OutputWidth = (uint)width,
-                OutputHeight = (uint)height,
-                OutputFrameRate = new Rational((uint)fps, 1),
-                Usage = VideoUsage.PlaybackNormal,
-            };
-            enumerator = videoDevice.CreateVideoProcessorEnumerator(content);
-            processor = videoDevice.CreateVideoProcessor(enumerator, 0);
-            videoContext.VideoProcessorSetStreamColorSpace(processor, 0, new VideoProcessorColorSpace
-            {
-                Usage = 0,
-                RGB_Range = 0,
-                YCbCr_Matrix = 0,
-                YCbCr_xvYCC = 0,
-                Nominal_Range = 2, // full-range BGRA in
-            });
-            videoContext.VideoProcessorSetOutputColorSpace(processor, new VideoProcessorColorSpace
-            {
-                Usage = 0,
-                RGB_Range = 0,
-                YCbCr_Matrix = 0, // BT.601, the H.264 default the encoder expects
-                YCbCr_xvYCC = 0,
-                Nominal_Range = 1, // limited-range YCbCr out
-            });
-            RawRect frameRect = new System.Drawing.Rectangle(0, 0, width, height);
-            videoContext.VideoProcessorSetStreamSourceRect(processor, 0, new RawBool(true), frameRect);
-            videoContext.VideoProcessorSetStreamDestRect(processor, 0, new RawBool(true), frameRect);
-            videoContext.VideoProcessorSetOutputTargetRect(processor, new RawBool(true), frameRect);
-            videoContext.VideoProcessorSetStreamOutputRate(processor, 0, VideoProcessorOutputRate.Normal, new RawBool(false), null);
-
-            nv12Textures = new ID3D11Texture2D[SlotCount];
-            sharedViews = new ID3D11VideoProcessorInputView[SlotCount];
-            outputViews = new ID3D11VideoProcessorOutputView[SlotCount];
-            slots = new SharedSlot[SlotCount];
-            for (int i = 0; i < SlotCount; i++)
-            {
-                // The private NV12 target is what the MFT reads. RenderTarget is what the video processor output needs.
-                ID3D11Texture2D nv12 = device.CreateTexture2D(new Texture2DDescription(
-                    Format.NV12, (uint)width, (uint)height, 1, 1, BindFlags.RenderTarget,
-                    ResourceUsage.Default, CpuAccessFlags.None, 1, 0, ResourceOptionFlags.None));
-                nv12Textures[i] = nv12;
-                slots[i] = CreateSharedSlot(device, renderDevice, width, height);
-                sharedViews[i] = videoDevice.CreateVideoProcessorInputView(slots[i].EncoderTexture, enumerator,
-                    new VideoProcessorInputViewDescription
-                    {
-                        FourCC = 0,
-                        ViewDimension = VideoProcessorInputViewDimension.Texture2D,
-                        Texture2D = new Texture2DVideoProcessorInputView { MipSlice = 0, ArraySlice = 0 },
-                    });
-                outputViews[i] = videoDevice.CreateVideoProcessorOutputView(nv12, enumerator,
-                    new VideoProcessorOutputViewDescription
-                    {
-                        ViewDimension = VideoProcessorOutputViewDimension.Texture2D,
-                        Texture2D = new Texture2DVideoProcessorOutputView { MipSlice = 0 },
-                    });
-            }
-
-            H264HardwareEncoder encoder = new(
-                path, width, height, fps, bitrate, audio,
-                device, context, manager, videoDevice, videoContext, enumerator, processor,
-                outputViews, slots, nv12Textures, sharedViews);
+            surfacePool = D3D11Nv12SurfacePool.Create(device, context, renderDevice, width, height, fps, SlotCount);
+            H264HardwareEncoder encoder = new(path, width, height, fps, bitrate, audio, device, context, manager, surfacePool);
             try
             {
                 transform = encoder.SelectEncoderMft();
@@ -321,23 +205,14 @@ public sealed partial class H264HardwareEncoder : IDisposable
             }
             catch
             {
-                // The encoder now owns every resource above; dispose once here and keep the outer cleanup from
-                // touching the same COM objects a second time.
                 bool encoderHadMediaFoundation = encoder._mediaFoundationStarted;
                 encoder.Dispose();
-                slots = null;
-                nv12Textures = null;
-                sharedViews = null;
-                outputViews = null;
-                processor = null;
-                enumerator = null;
-                videoContext = null;
-                videoDevice = null;
+                surfacePool = null;
                 manager = null;
                 context = null;
                 device = null;
                 if (encoderHadMediaFoundation)
-                    mediaFoundationStarted = false; // StopCore balanced MFStartup
+                    mediaFoundationStarted = false;
                 throw;
             }
         }
@@ -346,23 +221,8 @@ public sealed partial class H264HardwareEncoder : IDisposable
             reason = $"{failure.GetType().Name}: {failure.Message}";
             Trace.WriteLine($"[encode] hardware path unavailable: {reason}");
             ReleaseCom(transform);
-            for (int i = 0; i < SlotCount; i++)
-            {
-                if (slots is not null && i < slots.Length && slots[i] is not null)
-                {
-                    if (sharedViews is not null && i < sharedViews.Length)
-                        sharedViews[i]?.Dispose();
-                    if (outputViews is not null && i < outputViews.Length)
-                        outputViews[i]?.Dispose();
-                    slots[i].Dispose();
-                }
-                if (nv12Textures is not null && i < nv12Textures.Length)
-                    nv12Textures[i]?.Dispose();
-            }
-            processor?.Dispose();
-            enumerator?.Dispose();
-            videoContext?.Dispose();
-            videoDevice?.Dispose();
+            surfacePool?.DisposeEncoderSide();
+            surfacePool?.DisposeRenderSide();
             ReleaseCom(manager);
             context?.Dispose();
             device?.Dispose();
@@ -385,33 +245,10 @@ public sealed partial class H264HardwareEncoder : IDisposable
             return false;
         }
 
-        for (int i = 0; i < SlotCount; i++)
-        {
-            int index = (_nextSlot + i) % SlotCount;
-            SharedSlot candidate = _slots[index];
-            if (candidate.RenderOwned)
-                continue;
-
-            try
-            {
-                if (TryAcquireKeyedMutex(candidate.RenderMutex, 0, 0, out _))
-                {
-                    candidate.RenderOwned = true;
-                    _nextSlot = (index + 1) % SlotCount;
-                    slot = index;
-                    target = candidate.RenderTexture;
-                    return true;
-                }
-            }
-            catch
-            {
-                // A slot that cannot be entered is simply busy; try the next one.
-            }
-        }
+        if (_surfacePool.TryAcquireRenderSlot(out slot, out target))
+            return true;
 
         Interlocked.Increment(ref _framesDropped);
-        slot = -1;
-        target = null!;
         return false;
     }
 
@@ -421,23 +258,11 @@ public sealed partial class H264HardwareEncoder : IDisposable
         if (slot < 0 || slot >= SlotCount)
             return;
         Interlocked.Increment(ref _framesDropped);
-        SharedSlot shared = _slots[slot];
-        if (!shared.RenderOwned)
-            return;
-        shared.RenderOwned = false;
-        try
-        {
-            shared.RenderMutex.ReleaseSync(0);
-        }
-        catch (Exception failure)
-        {
-            Trace.WriteLine($"[encode] hardware slot abort failed: {failure.Message}");
-        }
+        _surfacePool.AbortRenderSlot(slot);
     }
 
     /// <summary>
-    /// [Command] Producer side: hands a filled slot to the submit worker and returns immediately. The MFT wait lives
-    /// on the worker; this call only releases the keyed mutex and enqueues, so the render thread never blocks on it.
+    /// [Command] Producer side: hands a filled slot to the submit worker and returns immediately.
     /// </summary>
     public void Submit(int slot, long timestampHns)
     {
@@ -448,23 +273,18 @@ public sealed partial class H264HardwareEncoder : IDisposable
             return;
         }
 
-        SharedSlot shared = _slots[slot];
-        if (!shared.RenderOwned)
+        if (!_surfacePool.TryReleaseRenderSlotToEncoder(slot, out Exception? failure))
         {
-            Interlocked.Increment(ref _framesDropped);
-            return;
-        }
-
-        shared.RenderOwned = false;
-        try
-        {
-            shared.RenderMutex.ReleaseSync(1);
-        }
-        catch (Exception failure)
-        {
-            Interlocked.Increment(ref _writeFailures);
-            FirstFailure ??= FormatFailure(failure);
-            Trace.WriteLine($"[encode] hardware slot release failed: {FirstFailure}");
+            if (failure is not null)
+            {
+                Interlocked.Increment(ref _writeFailures);
+                FirstFailure ??= FormatFailure(failure);
+                Trace.WriteLine($"[encode] hardware slot release failed: {FirstFailure}");
+            }
+            else
+            {
+                Interlocked.Increment(ref _framesDropped);
+            }
             return;
         }
 
@@ -472,12 +292,11 @@ public sealed partial class H264HardwareEncoder : IDisposable
     }
 
     /// <summary>
-    /// [Command] Producer side: copies one interleaved PCM chunk into the muxer queue and returns immediately, so
-    /// the record sink's render thread never waits on the AAC encoder behind the SinkWriter.
+    /// [Command] Producer side: copies one interleaved PCM chunk into the muxer queue and returns immediately.
     /// </summary>
     public void SubmitAudio(ReadOnlySpan<byte> pcm, long timestampHns)
     {
-        if (pcm.IsEmpty || _audio is not { } audio || _audioUnavailable || _stopping)
+        if (pcm.IsEmpty || _audio is not { } audio || _muxer.AudioUnavailable || _stopping)
             return;
 
         AudioJob job = new(
@@ -486,121 +305,6 @@ public sealed partial class H264HardwareEncoder : IDisposable
             MfH264SinkWriter.TimestampHns(pcm.Length / audio.BlockAlign, audio.SampleRate));
 
         _submitWorker.TryEnqueueAudio(job);
-    }
-
-    private unsafe void WriteAudioJob(AudioJob job)
-    {
-        IMFSinkWriter? writer = _muxWriter;
-        if (writer is null)
-            return;
-
-        IMFMediaBuffer? buffer = null;
-        IMFSample? sample = null;
-        try
-        {
-            buffer = MfH264SinkWriter.CreatePcmBuffer(job.Pcm);
-            PInvoke.MFCreateSample(out IMFSample created);
-            sample = created;
-            sample.AddBuffer(buffer);
-            sample.SetSampleTime(job.TimestampHns);
-            sample.SetSampleDuration(job.DurationHns);
-            writer.WriteSample(1, sample);
-            Interlocked.Increment(ref _audioSamplesWritten);
-        }
-        catch (Exception failure)
-        {
-            // Degrade, never fail (invariant 8): the take keeps its video and the counter explains the gap.
-            Interlocked.Increment(ref _audioWriteFailures);
-            Trace.WriteLine($"[encode] hardware audio chunk rejected: {failure.GetType().Name}: {failure.Message}");
-        }
-        finally
-        {
-            ReleaseCom(sample);
-            ReleaseCom(buffer);
-        }
-    }
-
-    private void SubmitCore(int slot, long timestampHns)
-    {
-        SharedSlot shared = _slots[slot];
-        try
-        {
-            try
-            {
-                if (!TryAcquireKeyedMutex(shared.EncoderMutex, 1, AcquireTimeoutMs, out int hr))
-                {
-                    if (hr != WaitTimeoutHResult)
-                        Trace.WriteLine($"[encode] encoder mutex acquire returned 0x{hr:X8} on slot {slot}");
-                    Interlocked.Increment(ref _framesDropped);
-                    return;
-                }
-
-                shared.EncoderOwned = true;
-            }
-            catch (Exception failure)
-            {
-                Interlocked.Increment(ref _writeFailures);
-                FirstFailure ??= FormatFailure(failure);
-                Trace.WriteLine($"[encode] encoder mutex acquire threw: {FirstFailure}");
-                return;
-            }
-
-            try
-            {
-                _videoContext.VideoProcessorBlt(_videoProcessor, _nv12OutputViews[slot], 0,
-                    [new VideoProcessorStream { Enable = true, InputSurface = _sharedInputViews[slot] }])
-                    .CheckError();
-                _context.Flush();
-            }
-            finally
-            {
-                if (shared.EncoderOwned)
-                {
-                    shared.EncoderOwned = false;
-                    shared.EncoderMutex.ReleaseSync(0);
-                }
-            }
-
-            // Collect any async MFT output that finished between frames before submitting a new input texture.
-            DrainOutput();
-
-            IMFSample sample = CreateTextureSample(_nv12Textures[slot], timestampHns);
-            try
-            {
-                ProcessInputWithDrain(sample);
-            }
-            finally
-            {
-                ReleaseCom(sample);
-            }
-
-            DrainOutput();
-        }
-        catch (Exception failure)
-        {
-            Interlocked.Increment(ref _writeFailures);
-            FirstFailure ??= FormatFailure(failure);
-            Trace.WriteLine($"[encode] hardware frame failed: {FirstFailure}");
-        }
-    }
-
-    // [Command] Submits an NV12 texture sample to the unlocked async MFT, draining ready output first if MF_E_NOTACCEPTING fires.
-    private void ProcessInputWithDrain(IMFSample sample)
-    {
-        const int maxRetries = 20;
-        for (int attempt = 0; ; attempt++)
-        {
-            try
-            {
-                _transform!.ProcessInput(0, sample, 0);
-                return;
-            }
-            catch (COMException failure) when (failure.HResult == NotAccepting && attempt < maxRetries)
-            {
-                DrainOutput();
-                Thread.Sleep(2);
-            }
-        }
     }
 
     /// <summary>[Command] Ends the stream, flushes the encoder and finalizes the MP4. Idempotent.</summary>
@@ -641,6 +345,33 @@ public sealed partial class H264HardwareEncoder : IDisposable
         return StopCore(workerTimeoutMs);
     }
 
+    /// <summary>
+    /// [Command] Disposes the 11on12 render-device shared texture/mutex wrappers; runs on the render thread (or
+    /// after the render loop has exited) so render-device COM state is never freed cross-thread. Skips disposal if
+    /// the submit worker is still alive so shared keyed-mutex state is never torn down under a live worker. Idempotent.
+    /// </summary>
+    public void ReleaseRenderResources()
+    {
+        if (IsWorkerAlive)
+        {
+            Trace.WriteLine("[encode] submit worker still alive; keeping render-side shared slots alive.");
+            return;
+        }
+
+        if (Interlocked.Exchange(ref _renderReleased, 1) != 0)
+            return;
+
+        _surfacePool.DisposeRenderSide();
+    }
+
+    public void Dispose()
+    {
+        if (TryStop(WorkerStopTimeoutMs))
+            ReleaseRenderResources();
+    }
+
+    internal static byte[] ExtractSpsPps(ReadOnlySpan<byte> annexB) => H264Mp4Muxer.ExtractSpsPps(annexB);
+
     private bool StopCore(int workerTimeoutMs)
     {
         _stopping = true;
@@ -668,22 +399,16 @@ public sealed partial class H264HardwareEncoder : IDisposable
                 DrainOutput(allowErrors: true);
             }
 
-            // Every encoded frame is in the muxer now; the queued audio goes last, so the AAC track keeps
-            // whatever the take already queued even when the render loop stopped feeding it first.
             FlushPendingAudio();
 
             try
             {
-                _muxWriter?.Finalize();
-            }
-            catch (Exception failure)
-            {
-                FinalizeFailure = FormatFailure(failure);
-                Trace.WriteLine($"[encode] hardware finalize failed: {FinalizeFailure}");
+                string? muxFailure = _muxer.FinalizeAndClose();
+                if (muxFailure is not null)
+                    FinalizeFailure ??= muxFailure;
             }
             finally
             {
-                CloseMuxer();
                 ReleaseCom(_transform);
                 _transform = null;
                 if (_mediaFoundationStarted)
@@ -695,19 +420,7 @@ public sealed partial class H264HardwareEncoder : IDisposable
         }
         finally
         {
-            for (int i = 0; i < SlotCount; i++)
-            {
-                _sharedInputViews[i]?.Dispose();
-                _nv12OutputViews[i]?.Dispose();
-                // Render-side 11on12 handles (RenderTexture/RenderMutex) are disposed on the render thread via
-                // ReleaseRenderResources() after this encoder-side StopCore finishes.
-                _slots[i].DisposeEncoderSide();
-                _nv12Textures[i]?.Dispose();
-            }
-            _videoProcessor?.Dispose();
-            _videoEnumerator?.Dispose();
-            _videoContext?.Dispose();
-            _videoDevice?.Dispose();
+            _surfacePool.DisposeEncoderSide();
             ReleaseCom(_deviceManager);
             _context?.Dispose();
             _device?.Dispose();
@@ -716,34 +429,83 @@ public sealed partial class H264HardwareEncoder : IDisposable
         return true;
     }
 
-    /// <summary>
-    /// [Command] Disposes the 11on12 render-device shared texture/mutex wrappers; runs on the render thread (or
-    /// after the render loop has exited) so render-device COM state is never freed cross-thread. Skips disposal if
-    /// the submit worker is still alive so shared keyed-mutex state is never torn down under a live worker. Idempotent.
-    /// </summary>
-    public void ReleaseRenderResources()
+    private void WriteAudioJob(AudioJob job)
     {
-        if (IsWorkerAlive)
+        if (_muxer.TryWriteAudio(job, out Exception? failure))
         {
-            Trace.WriteLine("[encode] submit worker still alive; keeping render-side shared slots alive.");
+            Interlocked.Increment(ref _audioSamplesWritten);
             return;
         }
 
-        if (Interlocked.Exchange(ref _renderReleased, 1) != 0)
+        if (failure is null)
             return;
 
-        for (int i = 0; i < _slots.Length; i++)
-            _slots[i].DisposeRenderSide();
+        // Degrade, never fail (invariant 8): the take keeps its video and the counter explains the gap.
+        Interlocked.Increment(ref _audioWriteFailures);
+        Trace.WriteLine($"[encode] hardware audio chunk rejected: {failure.GetType().Name}: {failure.Message}");
     }
 
-    public void Dispose()
+    private void SubmitCore(int slot, long timestampHns)
     {
-        if (TryStop(WorkerStopTimeoutMs))
-            ReleaseRenderResources();
+        try
+        {
+            if (!_surfacePool.TryConvertSlotToNv12(
+                slot, AcquireTimeoutMs, out ID3D11Texture2D nv12Texture, out bool timedOut, out Exception? mutexFailure))
+            {
+                if (mutexFailure is not null)
+                {
+                    Interlocked.Increment(ref _writeFailures);
+                    FirstFailure ??= FormatFailure(mutexFailure);
+                    Trace.WriteLine($"[encode] encoder mutex acquire threw: {FirstFailure}");
+                }
+                else if (timedOut)
+                {
+                    Interlocked.Increment(ref _framesDropped);
+                }
+                return;
+            }
+
+            // Collect any async MFT output that finished between frames before submitting a new input texture.
+            DrainOutput();
+
+            IMFSample sample = CreateTextureSample(nv12Texture, timestampHns);
+            try
+            {
+                ProcessInputWithDrain(sample);
+            }
+            finally
+            {
+                ReleaseCom(sample);
+            }
+
+            DrainOutput();
+        }
+        catch (Exception failure)
+        {
+            Interlocked.Increment(ref _writeFailures);
+            FirstFailure ??= FormatFailure(failure);
+            Trace.WriteLine($"[encode] hardware frame failed: {FirstFailure}");
+        }
     }
 
-    // [Command] Activates the first hardware H.264 MFT that accepts this device manager and the NV12/H.264 types.
-    // Hardware MFTs are asynchronous; MF_TRANSFORM_ASYNC_UNLOCK lets the render thread drive them synchronously.
+    private void ProcessInputWithDrain(IMFSample sample)
+    {
+        const int maxRetries = 20;
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                _transform!.ProcessInput(0, sample, 0);
+                return;
+            }
+            catch (COMException failure) when (failure.HResult == NotAccepting && attempt < maxRetries)
+            {
+                DrainOutput();
+                Thread.Sleep(2);
+            }
+        }
+    }
+
     private unsafe IMFTransform SelectEncoderMft()
     {
         MFT_REGISTER_TYPE_INFO input = new() { guidMajorType = PInvoke.MFMediaType_Video, guidSubtype = PInvoke.MFVideoFormat_NV12 };
@@ -815,7 +577,8 @@ public sealed partial class H264HardwareEncoder : IDisposable
         PInvoke.MFCreateMediaType(out IMFMediaType outputType);
         try
         {
-            ConfigureVideoType(outputType, PInvoke.MFVideoFormat_H264, includeBitrate: true);
+            H264Mp4Muxer.ConfigureVideoType(
+                outputType, PInvoke.MFVideoFormat_H264, _width, _height, _fps, _bitrate, includeBitrate: true);
             transform.SetOutputType(0, outputType, 0);
         }
         finally
@@ -826,7 +589,8 @@ public sealed partial class H264HardwareEncoder : IDisposable
         PInvoke.MFCreateMediaType(out IMFMediaType inputType);
         try
         {
-            ConfigureVideoType(inputType, PInvoke.MFVideoFormat_NV12, includeBitrate: false);
+            H264Mp4Muxer.ConfigureVideoType(
+                inputType, PInvoke.MFVideoFormat_NV12, _width, _height, _fps, _bitrate, includeBitrate: false);
             Guid strideKey = PInvoke.MF_MT_DEFAULT_STRIDE;
             inputType.SetUINT32(&strideKey, (uint)_width);
             transform.SetInputType(0, inputType, 0);
@@ -837,29 +601,6 @@ public sealed partial class H264HardwareEncoder : IDisposable
         }
     }
 
-    private unsafe void ConfigureVideoType(IMFMediaType type, Guid subtype, bool includeBitrate)
-    {
-        Guid majorKey = PInvoke.MF_MT_MAJOR_TYPE;
-        Guid videoId = PInvoke.MFMediaType_Video;
-        type.SetGUID(&majorKey, &videoId);
-        Guid subtypeKey = PInvoke.MF_MT_SUBTYPE;
-        type.SetGUID(&subtypeKey, &subtype);
-        Guid sizeKey = PInvoke.MF_MT_FRAME_SIZE;
-        type.SetUINT64(&sizeKey, ((ulong)(uint)_width << 32) | (uint)_height);
-        Guid rateKey = PInvoke.MF_MT_FRAME_RATE;
-        type.SetUINT64(&rateKey, ((ulong)(uint)_fps << 32) | 1u);
-        Guid interlaceKey = PInvoke.MF_MT_INTERLACE_MODE;
-        type.SetUINT32(&interlaceKey, InterlaceProgressive);
-        if (includeBitrate)
-        {
-            Guid bitrateKey = PInvoke.MF_MT_AVG_BITRATE;
-            type.SetUINT32(&bitrateKey, (uint)_bitrate);
-        }
-    }
-
-    // [Command] Hardware MFTs ignore MF_MT_AVG_BITRATE (measured: ~38 Mbps at a 12 Mbps type with CBR), so the rate
-    // control and latency are set through ICodecAPI. VBR at the mean rate measured 11.4 Mbps on the live path; low
-    // latency + no B-frames keeps input and output one-to-one.
     private unsafe void ConfigureCodecApi(IMFTransform transform)
     {
         List<string> results = [];
@@ -881,7 +622,6 @@ public sealed partial class H264HardwareEncoder : IDisposable
         }
         catch (Exception failure)
         {
-            // Not every hardware MFT implements ICodecAPI; the stream is still valid, just with its own defaults.
             results.Add($"skipped: {failure.GetType().Name}: {failure.Message}");
             Trace.WriteLine($"[encode] codec API configuration skipped: {failure.GetType().Name}: {failure.Message}");
         }
@@ -895,8 +635,6 @@ public sealed partial class H264HardwareEncoder : IDisposable
         _transform.ProcessMessage(MFT_MESSAGE_TYPE.MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
         _transform.ProcessMessage(MFT_MESSAGE_TYPE.MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
         _streaming = true;
-
-        // The MFT and the encoder device are MTA objects; the worker inherits that apartment and drives them alone.
         _submitWorker.Start();
     }
 
@@ -905,9 +643,6 @@ public sealed partial class H264HardwareEncoder : IDisposable
         if (_transform is null)
             return;
 
-        // Hardware encoders buffer input frames, so "not ready yet" is the normal answer for the first few frames.
-        // During Stop (allowErrors) that same answer can mean the drain is still in flight; keep polling briefly so
-        // the frames already accepted before end-of-stream are not lost from the tail of the take.
         int idle = 0;
         while (true)
         {
@@ -953,8 +688,7 @@ public sealed partial class H264HardwareEncoder : IDisposable
     {
         try
         {
-            EnsureMuxer(sample);
-            _muxWriter!.WriteSample(0, sample);
+            _muxer.WriteVideoSample(sample, FlushPendingAudio, DropPendingAudio);
             Interlocked.Increment(ref _framesWritten);
         }
         catch (Exception failure)
@@ -965,127 +699,9 @@ public sealed partial class H264HardwareEncoder : IDisposable
         }
     }
 
-    // [Command] The MP4 muxer needs SPS/PPS before the first sample, so it is created from the first encoded output.
-    // With an audio option the sink also gets the AAC stream and its SinkWriter converts the queued PCM into it; any
-    // audio step that fails rebuilds the same file video-only, so a take never fails because of its track.
-    private unsafe void EnsureMuxer(IMFSample sample)
-    {
-        if (_muxWriter is not null)
-            return;
-
-        byte[] sequenceHeader = ReadSequenceHeader(sample);
-        if (sequenceHeader.Length == 0)
-            throw new InvalidOperationException("The hardware encoder's first sample carries no SPS/PPS.");
-
-        if (_audio is { } audio && !_audioUnavailable)
-        {
-            try
-            {
-                CreateMuxer(sequenceHeader, audio);
-                FlushPendingAudio(); // chunks queued while the muxer did not exist, in timestamp order
-                return;
-            }
-            catch (Exception failure)
-            {
-                // Degrade, never fail (invariant 8): a missing AAC encoder or converter leaves the take video only.
-                AudioConfigurationFailure = $"{failure.GetType().Name}: {failure.Message}";
-                _audioUnavailable = true;
-                Trace.WriteLine($"[encode] hardware AAC track unavailable, rebuilding video only: {AudioConfigurationFailure}");
-                CloseMuxer();
-                DropPendingAudio();
-            }
-        }
-
-        try
-        {
-            CreateMuxer(sequenceHeader, audio: null);
-        }
-        catch
-        {
-            CloseMuxer();
-            throw;
-        }
-    }
-
-    // [Command] Creates the MPEG-4 sink and the SinkWriter over the take's file. The video-only chain keeps the
-    // exact attributes it had before; with audio the converters stay enabled so the SinkWriter inserts the AAC encoder.
-    private unsafe void CreateMuxer(byte[] sequenceHeader, AudioTrackOptions? audio)
-    {
-        HRESULT opened = PInvoke.MFCreateFile(
-            MF_FILE_ACCESSMODE.MF_ACCESSMODE_READWRITE,
-            MF_FILE_OPENMODE.MF_OPENMODE_DELETE_IF_EXIST,
-            MF_FILE_FLAGS.MF_FILEFLAGS_NONE,
-            _path, out IMFByteStream stream);
-        if (opened.Failed)
-            throw new COMException($"MFCreateFile failed: {Describe(opened)}");
-        _muxStream = stream;
-
-        PInvoke.MFCreateMediaType(out IMFMediaType videoType);
-        IMFMediaType? audioType = null;
-        IMFMediaType? pcmType = null;
-        try
-        {
-            ConfigureVideoType(videoType, PInvoke.MFVideoFormat_H264, includeBitrate: true);
-            Guid sequenceKey = PInvoke.MF_MT_MPEG_SEQUENCE_HEADER;
-            videoType.SetBlob(&sequenceKey, sequenceHeader, (uint)sequenceHeader.Length);
-
-            if (audio is { } options)
-            {
-                audioType = CreateAacOutputType(options);
-                pcmType = CreatePcmInputType(options);
-            }
-
-            HRESULT sinkResult = PInvoke.MFCreateMPEG4MediaSink(stream, videoType, audioType!, out IMFMediaSink sink);
-            if (sinkResult.Failed)
-                throw new COMException($"MFCreateMPEG4MediaSink failed: {Describe(sinkResult)}");
-            _muxSink = sink;
-
-            PInvoke.MFCreateAttributes(out IMFAttributes attributes, 2);
-            try
-            {
-                if (audio is null)
-                {
-                    Guid disableKey = PInvoke.MF_READWRITE_DISABLE_CONVERTERS;
-                    attributes.SetUINT32(&disableKey, 1);
-                }
-
-                HRESULT writerResult = PInvoke.MFCreateSinkWriterFromMediaSink(sink, attributes, out IMFSinkWriter writer);
-                if (writerResult.Failed)
-                    throw new COMException($"MFCreateSinkWriterFromMediaSink failed: {Describe(writerResult)}");
-                _muxWriter = writer;
-            }
-            finally
-            {
-                ReleaseCom(attributes);
-            }
-
-            _muxWriter.SetInputMediaType(0, videoType, null);
-            if (pcmType is not null)
-                _muxWriter.SetInputMediaType(1, pcmType, null);
-            _muxWriter.BeginWriting();
-        }
-        finally
-        {
-            ReleaseCom(pcmType);
-            ReleaseCom(audioType);
-            ReleaseCom(videoType);
-        }
-    }
-
-    private void CloseMuxer()
-    {
-        ReleaseCom(_muxWriter);
-        _muxWriter = null;
-        ReleaseCom(_muxSink);
-        _muxSink = null;
-        ReleaseCom(_muxStream);
-        _muxStream = null;
-    }
-
-    // [Command] Writes the queued PCM chunks now, on the thread that owns the muxer (the worker, or StopCore after it).
     private void FlushPendingAudio()
     {
-        if (_muxWriter is null || _audioUnavailable)
+        if (!_muxer.IsReady || _muxer.AudioUnavailable)
             return;
 
         _submitWorker.FlushRemainingAudio(WriteAudioJob);
@@ -1097,63 +713,6 @@ public sealed partial class H264HardwareEncoder : IDisposable
         if (dropped > 0)
             Interlocked.Add(ref _audioDropped, dropped);
     }
-
-    // [Command] Output type of the stored AAC-LC track, the same shape the CPU writer proved; the MPEG-4 sink
-    // writes it into the file and the SinkWriter derives the encoder's media type from it.
-    private static unsafe IMFMediaType CreateAacOutputType(AudioTrackOptions audio)
-    {
-        PInvoke.MFCreateMediaType(out IMFMediaType type);
-        try
-        {
-            Guid majorKey = PInvoke.MF_MT_MAJOR_TYPE;
-            Guid audioMajor = PInvoke.MFMediaType_Audio;
-            type.SetGUID(&majorKey, &audioMajor);
-            Guid subtypeKey = PInvoke.MF_MT_SUBTYPE;
-            Guid aac = PInvoke.MFAudioFormat_AAC;
-            type.SetGUID(&subtypeKey, &aac);
-            SetUint32(type, PInvoke.MF_MT_AUDIO_SAMPLES_PER_SECOND, (uint)audio.SampleRate);
-            SetUint32(type, PInvoke.MF_MT_AUDIO_NUM_CHANNELS, (uint)audio.Channels);
-            SetUint32(type, PInvoke.MF_MT_AUDIO_BITS_PER_SAMPLE, (uint)audio.BitsPerSample);
-            SetUint32(type, PInvoke.MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 24_000); // ~192 kbps
-            SetUint32(type, PInvoke.MF_MT_AAC_PAYLOAD_TYPE, 0); // raw AAC, what the MP4 sink stores
-            SetUint32(type, PInvoke.MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, 0x29); // AAC-LC
-            return type;
-        }
-        catch
-        {
-            ReleaseCom(type);
-            throw;
-        }
-    }
-
-    // [Command] Input type of the render loop's PCM; the SinkWriter converts it to the AAC output type.
-    private static unsafe IMFMediaType CreatePcmInputType(AudioTrackOptions audio)
-    {
-        PInvoke.MFCreateMediaType(out IMFMediaType type);
-        try
-        {
-            Guid majorKey = PInvoke.MF_MT_MAJOR_TYPE;
-            Guid audioMajor = PInvoke.MFMediaType_Audio;
-            type.SetGUID(&majorKey, &audioMajor);
-            Guid subtypeKey = PInvoke.MF_MT_SUBTYPE;
-            Guid pcm = PInvoke.MFAudioFormat_PCM;
-            type.SetGUID(&subtypeKey, &pcm);
-            SetUint32(type, PInvoke.MF_MT_AUDIO_SAMPLES_PER_SECOND, (uint)audio.SampleRate);
-            SetUint32(type, PInvoke.MF_MT_AUDIO_NUM_CHANNELS, (uint)audio.Channels);
-            SetUint32(type, PInvoke.MF_MT_AUDIO_BITS_PER_SAMPLE, (uint)audio.BitsPerSample);
-            SetUint32(type, PInvoke.MF_MT_AUDIO_BLOCK_ALIGNMENT, (uint)audio.BlockAlign);
-            SetUint32(type, PInvoke.MF_MT_AUDIO_AVG_BYTES_PER_SECOND, (uint)audio.AverageBytesPerSecond);
-            return type;
-        }
-        catch
-        {
-            ReleaseCom(type);
-            throw;
-        }
-    }
-
-    private static unsafe void SetUint32(IMFMediaType mediaType, Guid key, uint value)
-        => mediaType.SetUINT32(&key, value);
 
     private IMFSample CreateTextureSample(ID3D11Texture2D texture, long timestampHns)
     {
@@ -1179,96 +738,6 @@ public sealed partial class H264HardwareEncoder : IDisposable
         return sample;
     }
 
-    // [Query] SPS (type 7) + PPS (type 8) NAL units with their Annex B start codes, as the MPEG-4 sink expects.
-    private static unsafe byte[] ReadSequenceHeader(IMFSample sample)
-    {
-        IMFMediaBuffer? buffer = null;
-        try
-        {
-            sample.ConvertToContiguousBuffer(out buffer);
-            buffer.Lock(out byte* data, out _, out uint length);
-            try
-            {
-                ReadOnlySpan<byte> bytes = new(data, (int)length);
-                return ExtractSpsPps(bytes);
-            }
-            finally
-            {
-                buffer.Unlock();
-            }
-        }
-        finally
-        {
-            ReleaseCom(buffer);
-        }
-    }
-
-    internal static byte[] ExtractSpsPps(ReadOnlySpan<byte> annexB)
-    {
-        List<byte> header = [];
-        int offset = 0;
-        while (offset + 4 < annexB.Length)
-        {
-            if (annexB[offset] != 0 || annexB[offset + 1] != 0 || annexB[offset + 2] != 1)
-            {
-                offset++;
-                continue;
-            }
-
-            int start = offset > 0 && annexB[offset - 1] == 0 ? offset - 1 : offset;
-            int nalType = annexB[offset + 3] & 0x1F;
-            int next = offset + 3;
-            while (next + 3 < annexB.Length &&
-                   !(annexB[next] == 0 && annexB[next + 1] == 0 && annexB[next + 2] == 1))
-            {
-                next++;
-            }
-
-            // A four-byte start code is a zero followed by the three-byte pattern; that zero belongs to the next
-            // NAL, not to the payload of this one.
-            int nextStart = next > 0 && next < annexB.Length && annexB[next - 1] == 0 ? next - 1 : next;
-            if (nalType is 7 or 8)
-                header.AddRange(annexB.Slice(start, nextStart - start));
-            if (nalType == 5)
-                break;
-            offset = next;
-        }
-        return [.. header];
-    }
-
-    private static unsafe SharedSlot CreateSharedSlot(
-        ID3D11Device encoderDevice, ID3D11Device renderDevice, int width, int height)
-    {
-        // Created on the encoder device, opened on the 11on12 device: both are D3D11, so the keyed mutex is legal.
-        ID3D11Texture2D texture = encoderDevice.CreateTexture2D(new Texture2DDescription(
-            Format.B8G8R8A8_UNorm, (uint)width, (uint)height, 1, 1,
-            BindFlags.RenderTarget | BindFlags.ShaderResource, ResourceUsage.Default, CpuAccessFlags.None,
-            1, 0, ResourceOptionFlags.SharedKeyedMutex));
-        try
-        {
-            using IDXGIResource resource = texture.QueryInterface<IDXGIResource>();
-            ID3D11Texture2D renderTexture = renderDevice.OpenSharedResource<ID3D11Texture2D>(resource.SharedHandle);
-            try
-            {
-                return new SharedSlot(
-                    texture,
-                    renderTexture,
-                    texture.QueryInterface<IDXGIKeyedMutex>(),
-                    renderTexture.QueryInterface<IDXGIKeyedMutex>());
-            }
-            catch
-            {
-                renderTexture.Dispose();
-                throw;
-            }
-        }
-        catch
-        {
-            texture.Dispose();
-            throw;
-        }
-    }
-
     private static void EnableMultithreadProtection(nint context11)
     {
         Guid multithreadId = new("9b7e4e00-342c-4106-a19f-4f2704f689f0");
@@ -1287,23 +756,6 @@ public sealed partial class H264HardwareEncoder : IDisposable
         }
     }
 
-    private const int WaitTimeoutHResult = 0x00000102;
-
-    // IDXGIKeyedMutex::AcquireSync returns WAIT_TIMEOUT (0x102) and WAIT_ABANDONED (0x80) as non-negative HRESULTs;
-    // Vortice's void projection suppresses them without throwing, so query the raw COM HRESULT strictly for S_OK (0).
-    private static unsafe bool TryAcquireKeyedMutex(IDXGIKeyedMutex mutex, ulong key, uint timeoutMs, out int hr)
-    {
-        nint ptr = mutex.NativePointer;
-        if (ptr == 0)
-        {
-            hr = unchecked((int)0x80070006); // E_HANDLE
-            return false;
-        }
-
-        hr = ((delegate* unmanaged[Stdcall]<nint, ulong, uint, int>)(*(nint**)ptr)[8])(ptr, key, timeoutMs);
-        return hr == 0;
-    }
-
     private static string FormatFailure(Exception failure)
     {
         string? stack = failure.StackTrace;
@@ -1319,51 +771,5 @@ public sealed partial class H264HardwareEncoder : IDisposable
     {
         if (com is not null)
             Marshal.ReleaseComObject(com);
-    }
-
-    private sealed class SharedSlot : IDisposable
-    {
-        private bool _encoderDisposed;
-        private bool _renderDisposed;
-
-        public SharedSlot(ID3D11Texture2D encoderTexture, ID3D11Texture2D renderTexture,
-            IDXGIKeyedMutex encoderMutex, IDXGIKeyedMutex renderMutex)
-        {
-            EncoderTexture = encoderTexture;
-            RenderTexture = renderTexture;
-            EncoderMutex = encoderMutex;
-            RenderMutex = renderMutex;
-        }
-
-        public ID3D11Texture2D EncoderTexture { get; }
-        public ID3D11Texture2D RenderTexture { get; }
-        public IDXGIKeyedMutex EncoderMutex { get; }
-        public IDXGIKeyedMutex RenderMutex { get; }
-        public bool RenderOwned { get; set; }
-        public bool EncoderOwned { get; set; }
-
-        public void DisposeEncoderSide()
-        {
-            if (_encoderDisposed)
-                return;
-            _encoderDisposed = true;
-            EncoderMutex.Dispose();
-            EncoderTexture.Dispose();
-        }
-
-        public void DisposeRenderSide()
-        {
-            if (_renderDisposed)
-                return;
-            _renderDisposed = true;
-            RenderMutex.Dispose();
-            RenderTexture.Dispose();
-        }
-
-        public void Dispose()
-        {
-            DisposeRenderSide();
-            DisposeEncoderSide();
-        }
     }
 }

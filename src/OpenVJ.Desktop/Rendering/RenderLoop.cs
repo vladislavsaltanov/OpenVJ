@@ -1,5 +1,4 @@
-﻿using System.Collections.Concurrent;
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using OpenVJ.Control.Commands;
 using OpenVJ.Core.Capture;
 using OpenVJ.Core.Inference;
@@ -35,10 +34,6 @@ internal readonly record struct FrameMetrics(double Fps, double MsAvg, double Ms
 /// </summary>
 internal sealed class RenderLoop : IDisposable
 {
-    private const int RingSize = 120;
-    private const double TargetFps = 60.0;
-    private const double ReportIntervalSeconds = 0.5;
-    private const double VideoReportIntervalSeconds = 0.12;
     private const long NoPendingResize = 0;
     private const int MaskSize = 256;
     private const int MaskSubmitInterval = 2;
@@ -73,36 +68,21 @@ internal sealed class RenderLoop : IDisposable
     private int _recordFrames;
     private volatile bool _recording;
 
-    // Monitor and output-window surfaces: created, resized, presented and disposed strictly on the render thread
-    // (ID3D12CommandQueue and Skia GRContext are not thread-safe). The UI thread owns only the IMonitorWindow HWND.
-    private IMonitorOutput? _monitor;
-    private IMonitorOutput? _outputWindow;
-    private readonly Func<nint, int, int, IMonitorOutput>? _createMonitorOutput;
+    private readonly OutputSurfaceCoordinator _outputs;
+    private readonly FrameMetricsTracker _metrics;
+    private readonly Func<bool> _isActiveLoop;
+    private readonly Func<bool> _isShuttingDown;
+    private readonly Func<FrameMetricsSnapshotInput> _captureMetricsSnapshot;
     private readonly AssetSession _assets;
     private readonly AudioStreamSession _audioStreams;
     private readonly OpenVJ.Audio.AudioOutputMixer? _outputMixer;
     private readonly FileAudioPlaybackSnapshot _filePlayback = new();
-    private readonly ConcurrentQueue<OutputCommand> _outputCommands = new();
-    private readonly ConcurrentQueue<(Action Cleanup, TaskCompletionSource Done)> _gpuCleanups = new();
-    private readonly object _shutdownDrainGate = new();
-    private long _pendingOutputResize = NoPendingResize;
     private bool _loopExited;
     private OfflinePass? _offline;
     private bool _wasInOfflinePass;
     private bool _wasMaskActive;
-    private readonly string _sourceSuffix;
-    private readonly Action<FrameMetrics> _onMetrics;
     private readonly ManualResetEventSlim _stopSignal = new(false);
     private readonly Thread _thread;
-    private readonly double[] _frameTimesMs = new double[RingSize];
-    private readonly double[] _workTimesMs = new double[RingSize];
-    private readonly double[] _sortScratch = new double[RingSize];
-    private readonly Dictionary<string, float> _controlLevelsA = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, float> _controlLevelsB = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, float> _controlPortsA = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, float> _controlPortsB = new(StringComparer.Ordinal);
-    private bool _controlSwap;
-    private bool _controlPortsSwap;
 
     // RGB888 at the model input size: one buffer for the whole session, refilled by the downscale stage.
     private readonly byte[] _maskRgb = new byte[MaskSize * MaskSize * 3];
@@ -137,12 +117,6 @@ internal sealed class RenderLoop : IDisposable
     private long _frameIndex;
     private long _lastRenderedFrameNumber;
     private long _loopStartTimestamp;
-    private long _lastAllocBytes;
-    private long _allocBytesInWindow;
-    private int _framesInWindow;
-    private int _ringIndex;
-    private int _ringCount;
-    private double _windowStart;
     private double _lastMidiSeconds;
     private bool _hasInput;
     private bool _hasAppliedMask;
@@ -174,7 +148,7 @@ internal sealed class RenderLoop : IDisposable
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
         _backend = backend ?? throw new ArgumentNullException(nameof(backend));
-        _onMetrics = onMetrics ?? throw new ArgumentNullException(nameof(onMetrics));
+        ArgumentNullException.ThrowIfNull(onMetrics);
         _time = timeProvider ?? TimeProvider.System;
         _pacer = framePacer ?? SystemFramePacer.Instance;
         _degrade = new OpenVJ.Control.Transport.AutoDegradeController(_time, budgetMs: 16.67);
@@ -187,13 +161,16 @@ internal sealed class RenderLoop : IDisposable
         _midiInput = midiInput;
         _controlRouter = controlRouter;
         _onMidiShellAction = onMidiShellAction;
-        _createMonitorOutput = createMonitorOutput;
+        _outputs = new OutputSurfaceCoordinator(createMonitorOutput);
+        _metrics = new FrameMetricsTracker(_time, _degrade, BuildSourceSuffix(source), onMetrics);
+        _isActiveLoop = () => !_disposed && _started && !Volatile.Read(ref _loopExited);
+        _isShuttingDown = () => Volatile.Read(ref _loopExited) || _disposed;
+        _captureMetricsSnapshot = CaptureMetricsSnapshot;
         _applyMidiCommand = ApplyMidiCommand;
         _setSceneSource = scene is not null ? scene.SetSource : static (_, _) => { };
         _assets = new AssetSession(backend, assetDecoder, captureRig);
         _outputMixer = outputMixer;
         _audioStreams = new AudioStreamSession(audioStreamHost, ReadFilePlaybackState, _assets.GetVideoPlaybackState, outputMixer);
-        _sourceSuffix = BuildSourceSuffix(source);
 
         // Pass shaders compile through the same backend cache generators use; nothing is compiled here.
         _stress = new StressChain(backend, (shader, language, layout) => backend.CompileShader(shader, language, layout), _time);
@@ -269,251 +246,35 @@ internal sealed class RenderLoop : IDisposable
     /// render thread, or drains it on shutdown so awaited callers never hang.
     /// </summary>
     public Task RunGpuCleanupAsync(Action cleanup)
-    {
-        ArgumentNullException.ThrowIfNull(cleanup);
-        if (!_started || Volatile.Read(ref _loopExited))
-        {
-            cleanup();
-            return Task.CompletedTask;
-        }
-
-        TaskCompletionSource tcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        _gpuCleanups.Enqueue((cleanup, tcs));
-        if (Volatile.Read(ref _loopExited) || _disposed)
-            DrainOutputCommandsOnShutdown();
-        return tcs.Task;
-    }
+        => _outputs.RunGpuCleanupAsync(cleanup, _isActiveLoop, _isShuttingDown);
 
     /// <summary>
     /// [Command] UI thread: requests creation of the secondary monitor swapchain on the render thread while the
     /// caller keeps the HWND alive. Completes false on degrade/failure or if the loop is stopped.
     /// </summary>
     public Task<bool> AttachMonitorAsync(nint hwnd, int width, int height)
-        => EnqueueAttachAsync(OutputSlot.Monitor, hwnd, width, height);
+        => _outputs.AttachMonitorAsync(hwnd, width, height, _isActiveLoop, _isShuttingDown);
 
     /// <summary>
     /// [Command] UI thread: requests disposal of the secondary monitor swapchain on the render thread; the caller
     /// must await this before destroying the monitor HWND (unless the render loop has already stopped).
     /// </summary>
-    public Task DetachMonitorAsync() => EnqueueDetachAsync(OutputSlot.Monitor);
+    public Task DetachMonitorAsync() => _outputs.DetachMonitorAsync(_isActiveLoop, _isShuttingDown);
 
     /// <summary>
     /// [Command] UI thread: requests creation of the clean output-window swapchain on the render thread.
     /// </summary>
     public Task<bool> AttachOutputWindowAsync(nint hwnd, int width, int height)
-        => EnqueueAttachAsync(OutputSlot.OutputWindow, hwnd, width, height);
+        => _outputs.AttachOutputWindowAsync(hwnd, width, height, _isActiveLoop, _isShuttingDown);
 
     /// <summary>
     /// [Command] UI thread: requests disposal of the clean output-window swapchain on the render thread; await
     /// before destroying the window so GPU surfaces and GRContext flushes finish on the render thread.
     /// </summary>
-    public Task DetachOutputWindowAsync() => EnqueueDetachAsync(OutputSlot.OutputWindow);
+    public Task DetachOutputWindowAsync() => _outputs.DetachOutputWindowAsync(_isActiveLoop, _isShuttingDown);
 
     /// <summary>[Command] UI thread: coalesces the latest output-window size for the next frame boundary (non-blocking).</summary>
-    public void ResizeOutputWindow(int width, int height)
-    {
-        if (width <= 0 || height <= 0)
-            return;
-
-        Interlocked.Exchange(ref _pendingOutputResize, ((long)width << 32) | (uint)height);
-    }
-
-    private Task<bool> EnqueueAttachAsync(OutputSlot slot, nint hwnd, int width, int height)
-    {
-        if (_createMonitorOutput is null || _disposed || !_started || Volatile.Read(ref _loopExited))
-            return Task.FromResult(false);
-
-        TaskCompletionSource<bool> tcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        _outputCommands.Enqueue(new OutputCommand(slot, Attach: true, hwnd, width, height, tcs, null));
-        if (Volatile.Read(ref _loopExited) || _disposed)
-            DrainOutputCommandsOnShutdown();
-        return tcs.Task;
-    }
-
-    private Task EnqueueDetachAsync(OutputSlot slot)
-    {
-        if (!_started || Volatile.Read(ref _loopExited))
-        {
-            DrainOutputCommandsOnShutdown();
-            return Task.CompletedTask;
-        }
-
-        TaskCompletionSource tcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        _outputCommands.Enqueue(new OutputCommand(slot, Attach: false, 0, 0, 0, null, tcs));
-        if (Volatile.Read(ref _loopExited) || _disposed)
-            DrainOutputCommandsOnShutdown();
-        return tcs.Task;
-    }
-
-    private void PresentToMonitor(GpuTextureRef frame)
-    {
-        IMonitorOutput? monitor = _monitor;
-        if (monitor is not { IsAvailable: true })
-            return;
-
-        bool presented;
-        try
-        {
-            presented = monitor.Present(frame);
-        }
-        catch (Exception exception)
-        {
-            Trace.WriteLine($"[monitor] present threw, detaching: {exception.GetType().Name}: {exception.Message}");
-            DisposeOutputSafe(ref _monitor, "monitor");
-            return;
-        }
-
-        if (presented)
-            return;
-
-        Trace.WriteLine("[monitor] output lost, detaching");
-        DisposeOutputSafe(ref _monitor, "monitor");
-    }
-
-    private void PresentToOutputWindow(GpuTextureRef frame)
-    {
-        IMonitorOutput? output = _outputWindow;
-        if (output is not { IsAvailable: true })
-            return;
-
-        bool presented;
-        try
-        {
-            presented = output.Present(frame);
-        }
-        catch (Exception exception)
-        {
-            Trace.WriteLine($"[output] present threw, detaching: {exception.GetType().Name}: {exception.Message}");
-            DisposeOutputSafe(ref _outputWindow, "output");
-            return;
-        }
-
-        if (presented)
-            return;
-
-        Trace.WriteLine("[output] output lost, detaching");
-        DisposeOutputSafe(ref _outputWindow, "output");
-    }
-
-    private void ProcessOutputCommands()
-    {
-        while (_outputCommands.TryDequeue(out OutputCommand cmd))
-        {
-            ref IMonitorOutput? target = ref (cmd.Slot == OutputSlot.Monitor ? ref _monitor : ref _outputWindow);
-            string label = cmd.Slot == OutputSlot.Monitor ? "monitor" : "output";
-            if (!cmd.Attach)
-            {
-                if (cmd.Slot == OutputSlot.OutputWindow)
-                    Interlocked.Exchange(ref _pendingOutputResize, NoPendingResize);
-                DisposeOutputSafe(ref target, label);
-                cmd.Detached?.TrySetResult();
-                continue;
-            }
-
-            DisposeOutputSafe(ref target, label);
-            if (_createMonitorOutput is null || _stopSignal.IsSet)
-            {
-                cmd.Attached?.TrySetResult(false);
-                continue;
-            }
-
-            try
-            {
-                target = _createMonitorOutput(cmd.Hwnd, cmd.Width, cmd.Height);
-                if (cmd.Slot == OutputSlot.OutputWindow)
-                    Interlocked.Exchange(ref _pendingOutputResize, NoPendingResize);
-                cmd.Attached?.TrySetResult(true);
-            }
-            catch (Exception exception)
-            {
-                Trace.WriteLine($"[{label}] create failed: {exception.GetType().Name}: {exception.Message}");
-                target = null;
-                cmd.Attached?.TrySetResult(false);
-            }
-        }
-    }
-
-    private void ApplyPendingOutputResize()
-    {
-        long packed = Interlocked.Exchange(ref _pendingOutputResize, NoPendingResize);
-        if (packed == NoPendingResize || _outputWindow is not { IsAvailable: true } output)
-            return;
-
-        int width = (int)(packed >> 32);
-        int height = (int)(packed & 0xFFFF_FFFF);
-        try
-        {
-            output.Resize(width, height);
-        }
-        catch (Exception exception)
-        {
-            Trace.WriteLine($"[output] resize failed, detaching: {exception.GetType().Name}: {exception.Message}");
-            DisposeOutputSafe(ref _outputWindow, "output");
-        }
-    }
-
-    private void ProcessGpuCleanups()
-    {
-        while (_gpuCleanups.TryDequeue(out (Action Cleanup, TaskCompletionSource Done) item))
-        {
-            try
-            {
-                item.Cleanup();
-            }
-            catch (Exception exception)
-            {
-                Trace.WriteLine($"[render] GPU cleanup failed: {exception.GetType().Name}: {exception.Message}");
-            }
-            finally
-            {
-                item.Done.TrySetResult();
-            }
-        }
-    }
-
-    private void DrainOutputCommandsOnShutdown()
-    {
-        lock (_shutdownDrainGate)
-        {
-            DisposeOutputSafe(ref _monitor, "monitor");
-            DisposeOutputSafe(ref _outputWindow, "output");
-            while (_outputCommands.TryDequeue(out OutputCommand cmd))
-            {
-                cmd.Attached?.TrySetResult(false);
-                cmd.Detached?.TrySetResult();
-            }
-
-            ProcessGpuCleanups();
-        }
-    }
-
-    private static void DisposeOutputSafe(ref IMonitorOutput? slot, string label)
-    {
-        IMonitorOutput? owned = slot;
-        slot = null;
-        if (owned is null)
-            return;
-
-        try
-        {
-            owned.Dispose();
-        }
-        catch (Exception exception)
-        {
-            Trace.WriteLine($"[{label}] teardown failed: {exception.Message}");
-        }
-    }
-
-    private enum OutputSlot { Monitor, OutputWindow }
-
-    private readonly record struct OutputCommand(
-        OutputSlot Slot,
-        bool Attach,
-        nint Hwnd,
-        int Width,
-        int Height,
-        TaskCompletionSource<bool>? Attached,
-        TaskCompletionSource? Detached);
+    public void ResizeOutputWindow(int width, int height) => _outputs.ResizeOutputWindow(width, height);
 
     /// <summary>[Command] Render thread: forwards this frame's texture to the recorder, right before it is presented.</summary>
     private void RecordFrameIfArmed(GpuTextureRef frame, long frameIndex)
@@ -670,24 +431,19 @@ internal sealed class RenderLoop : IDisposable
         {
             _loopStartTimestamp = _time.GetTimestamp();
             CreateFrameTarget(_host.Width, _host.Height);
-            _lastAllocBytes = GC.GetAllocatedBytesForCurrentThread();
-            _windowStart = LoopElapsedSeconds();
+            _metrics.Initialize(LoopElapsedSeconds());
 
             while (!_stopSignal.IsSet)
             {
                 try
                 {
                     ApplyPendingResize();
-                    ProcessOutputCommands();
-                    ProcessGpuCleanups();
-                    ApplyPendingOutputResize();
+                    _outputs.ProcessPending(_stopSignal.IsSet);
                     if (!WaitWhilePaused() || !WaitWhileOccludedOrSuspended())
                         break;
 
                     ApplyPendingResize();
-                    ProcessOutputCommands();
-                    ProcessGpuCleanups();
-                    ApplyPendingOutputResize();
+                    _outputs.ProcessPending(_stopSignal.IsSet);
                     long earliestCommandTimestamp = ApplySceneAndCommands();
                     DrainMidi();
                     ApplyOutputSettings();
@@ -782,8 +538,7 @@ internal sealed class RenderLoop : IDisposable
 
                         renderEndTimestamp = _time.GetTimestamp();
                         _backend.Present(_frameTexture, OutputTargets.Preview);
-                        PresentToMonitor(_frameTexture);
-                        PresentToOutputWindow(_frameTexture);
+                        _outputs.Present(_frameTexture);
 
                         if (earliestCommandTimestamp != 0)
                             _lastEventToPixelMs = Math.Max(0d, _time.GetElapsedTime(earliestCommandTimestamp).TotalMilliseconds);
@@ -816,7 +571,7 @@ internal sealed class RenderLoop : IDisposable
         finally
         {
             Volatile.Write(ref _loopExited, true);
-            RunCleanupSafe(DrainOutputCommandsOnShutdown, "DrainOutputCommandsOnShutdown");
+            RunCleanupSafe(_outputs.DrainOnShutdown, "Outputs.DrainOnShutdown");
             RunCleanupSafe(_audioStreams.ClearStreams, "audioStreams.ClearStreams");
             RunCleanupSafe(_filePlayback.Clear, "filePlayback.Clear");
             RunCleanupSafe(() => _assets.DisposeGpuResources(_setSceneSource), "assets.DisposeGpuResources");
@@ -1326,12 +1081,7 @@ internal sealed class RenderLoop : IDisposable
         {
             while (_paused && !_stopSignal.IsSet)
             {
-                if (!_outputCommands.IsEmpty)
-                    ProcessOutputCommands();
-                if (!_gpuCleanups.IsEmpty)
-                    ProcessGpuCleanups();
-                if (Interlocked.Read(ref _pendingOutputResize) != NoPendingResize)
-                    ApplyPendingOutputResize();
+                _outputs.ProcessPendingIfAny(_stopSignal.IsSet);
                 _pacer.WaitForStop(_stopSignal, 15);
             }
         }
@@ -1365,12 +1115,7 @@ internal sealed class RenderLoop : IDisposable
                 purged = true;
             }
 
-            if (!_outputCommands.IsEmpty)
-                ProcessOutputCommands();
-            if (!_gpuCleanups.IsEmpty)
-                ProcessGpuCleanups();
-            if (Interlocked.Read(ref _pendingOutputResize) != NoPendingResize)
-                ApplyPendingOutputResize();
+            _outputs.ProcessPendingIfAny(_stopSignal.IsSet);
 
             _pacer.WaitForStop(_stopSignal, OccludedWaitMs);
             if (_stopSignal.IsSet)
@@ -1458,26 +1203,44 @@ internal sealed class RenderLoop : IDisposable
 
     private void RecordFrame(long frameStart, long renderEnd)
     {
-        long now = _time.GetTimestamp();
-        _frameTimesMs[_ringIndex] = _time.GetElapsedTime(frameStart, now).TotalMilliseconds;
-        _workTimesMs[_ringIndex] = _time.GetElapsedTime(frameStart, renderEnd).TotalMilliseconds;
-        _ringIndex = (_ringIndex + 1) % RingSize;
-        if (_ringCount < RingSize)
-            _ringCount++;
+        bool hasFastTelemetry = _fileSource is not null
+            || (_scene is not null && _scene.HasControlNodes)
+            || _outputMixer is { OutputMeterLevel: > 0.005f };
+        _metrics.RecordFrame(frameStart, renderEnd, LoopElapsedSeconds(), hasFastTelemetry, _captureMetricsSnapshot);
+    }
 
-        long allocated = GC.GetAllocatedBytesForCurrentThread();
-        _allocBytesInWindow += allocated - _lastAllocBytes;
-        _lastAllocBytes = allocated;
-        _framesInWindow++;
+    private FrameMetricsSnapshotInput CaptureMetricsSnapshot()
+    {
+        double? maskAgeMs = _hasAppliedMask && _mask is { Enabled: true }
+            ? Math.Max(0d, (LoopElapsedSeconds() - _lastMaskTimestampSeconds) * 1000.0)
+            : null;
+        long? maskAgeFrames = _hasAppliedMask && _mask is { Enabled: true }
+            ? Math.Max(0L, _lastRenderedFrameNumber - _lastMaskFrameIndex)
+            : null;
+        IMediaPlayback? video = _fileSource as IMediaPlayback;
 
-        double elapsed = LoopElapsedSeconds() - _windowStart;
-        bool hasControlTelemetry = _scene is not null && _scene.HasControlNodes;
-        bool hasAudioMeter = _outputMixer is { OutputMeterLevel: > 0.005f };
-        double reportInterval = _fileSource is not null || hasControlTelemetry || hasAudioMeter
-            ? VideoReportIntervalSeconds
-            : ReportIntervalSeconds;
-        if (elapsed >= reportInterval)
-            Report(elapsed);
+        return new FrameMetricsSnapshotInput(
+            _scene,
+            MaskHertz(),
+            MaskProvider(),
+            _stress.Enabled ? _stress.MsAverage : null,
+            _scene?.Transport.Bpm ?? 0d,
+            DeckText(),
+            _analyzer is null ? null : _analyzer.Peak,
+            video is not null,
+            video?.IsPaused ?? false,
+            video?.PositionSeconds ?? 0d,
+            video?.DurationSeconds ?? 0d,
+            CurrentOutputSettings.MonitorIndex,
+            _outputs.IsMonitorAvailable,
+            maskAgeMs,
+            maskAgeFrames,
+            _source?.DroppedFrames ?? 0,
+            _fileSource?.DroppedFrames ?? 0,
+            _mask?.DroppedFrames ?? 0,
+            _lastEventToPixelMs,
+            _outputMixer?.OutputMeterLevel ?? 0f,
+            _outputMixer?.OutputDb ?? OpenVJ.Audio.AudioOutputMixer.MinMeterDb);
     }
 
     /// <summary>[Query] Which deck is on air for the HUD: "A", "B" or "A+B" while the fader is in between.</summary>
@@ -1492,83 +1255,6 @@ internal sealed class RenderLoop : IDisposable
         if (fader >= 1f)
             return "B";
         return "A+B";
-    }
-
-    private void Report(double elapsedSeconds)
-    {
-        int frames = _framesInWindow;
-        double totalMs = 0;
-        for (int i = 0; i < _ringCount; i++)
-            totalMs += _frameTimesMs[i];
-
-        double p95 = Percentile95(_frameTimesMs);
-        double workP95 = Percentile95(_workTimesMs);
-        _degrade.Observe(workP95);
-
-        Dictionary<string, float>? controlLevels = null;
-        if (_scene is not null)
-        {
-            Dictionary<string, float> buffer = _controlSwap ? _controlLevelsA : _controlLevelsB;
-            _controlSwap = !_controlSwap;
-            _scene.SnapshotControlOutputs(buffer);
-            if (buffer.Count > 0)
-                controlLevels = buffer;
-        }
-
-        Dictionary<string, float>? portLevels = null;
-        if (_scene is not null)
-        {
-            Dictionary<string, float> buffer = _controlPortsSwap ? _controlPortsA : _controlPortsB;
-            _controlPortsSwap = !_controlPortsSwap;
-            _scene.SnapshotControlPortOutputs(buffer);
-            // The inspector reads this at 30 fps while the render thread reuses the buffer; hand it a copy.
-            if (buffer.Count > 0)
-                portLevels = new Dictionary<string, float>(buffer, StringComparer.Ordinal);
-        }
-
-        double? maskAgeMs = _hasAppliedMask && _mask is { Enabled: true }
-            ? Math.Max(0d, (LoopElapsedSeconds() - _lastMaskTimestampSeconds) * 1000.0)
-            : null;
-        long? maskAgeFrames = _hasAppliedMask && _mask is { Enabled: true }
-            ? Math.Max(0L, _lastRenderedFrameNumber - _lastMaskFrameIndex)
-            : null;
-
-        IMediaPlayback? video = _fileSource as IMediaPlayback;
-        FrameMetrics metrics = new(
-            elapsedSeconds > 0 ? frames / elapsedSeconds : 0d,
-            _ringCount == 0 ? 0 : totalMs / _ringCount,
-            p95,
-            frames == 0 ? 0 : _allocBytesInWindow / frames,
-            _sourceSuffix,
-            MaskHertz(),
-            MaskProvider(),
-            _stress.Enabled ? _stress.MsAverage : null,
-            _scene?.Transport.Bpm ?? 0d,
-            DeckText(),
-            _analyzer is null ? null : _analyzer.Peak,
-            _degrade.Label,
-            video is not null,
-            video?.IsPaused ?? false,
-            video?.PositionSeconds ?? 0d,
-            video?.DurationSeconds ?? 0d,
-            controlLevels,
-            portLevels,
-            CurrentOutputSettings.MonitorIndex,
-            _monitor is { IsAvailable: true },
-            maskAgeMs,
-            maskAgeFrames,
-            _source?.DroppedFrames ?? 0,
-            _fileSource?.DroppedFrames ?? 0,
-            _mask?.DroppedFrames ?? 0,
-            _lastEventToPixelMs,
-            _outputMixer?.OutputMeterLevel ?? 0f,
-            _outputMixer?.OutputDb ?? OpenVJ.Audio.AudioOutputMixer.MinMeterDb);
-
-        _framesInWindow = 0;
-        _allocBytesInWindow = 0;
-        _windowStart = LoopElapsedSeconds();
-        _onMetrics(metrics);
-        _lastAllocBytes = GC.GetAllocatedBytesForCurrentThread();
     }
 
     // Provider label and throughput come from the mask service; both are fixed once StartAsync selected one.
@@ -1775,20 +1461,6 @@ internal sealed class RenderLoop : IDisposable
 
     // A wedged decoder must not park the render thread: the bound is far above a normal one-frame handshake.
     private const int OfflineFrameSpins = 20_000;
-
-    // Scratch buffer is reused so a 2 Hz report never allocates.
-    private double Percentile95(double[] ring)
-    {
-        if (_ringCount == 0)
-            return 0;
-
-        for (int i = 0; i < _ringCount; i++)
-            _sortScratch[i] = ring[i];
-        Array.Sort(_sortScratch, 0, _ringCount);
-
-        int index = Math.Max((int)Math.Ceiling(0.95 * _ringCount) - 1, 0);
-        return _sortScratch[index];
-    }
 
     private AudioPlaybackState ReadFilePlaybackState(string streamKey)
     {
