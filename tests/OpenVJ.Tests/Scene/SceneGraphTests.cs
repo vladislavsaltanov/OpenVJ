@@ -354,4 +354,76 @@ public sealed class SceneGraphTests
         Assert.Throws<NotSupportedException>(() => ((IDictionary<string, OpenVJ.Plugin.Contract.ParamValue>)graph.Nodes[1].Params)["amount"] = default);
         Assert.Throws<NotSupportedException>(() => ((IDictionary<string, string>)graph.Nodes[1].Assets!)[AssetPathKey.PathParamId] = "x");
     }
+
+    [Fact]
+    public void Reroute_ValidatesVideoAndControlChainsAndRejectsDomainMixing()
+    {
+        SceneNode cam = SceneFixtures.Source("s", "src.camera.1");
+        SceneNode rVideo = new("rv", NodeKind.Reroute, SceneGraph.RerouteEffectId, true, SceneNode.EmptyParams);
+        SceneNode fx = SceneFixtures.Effect("e", "fx.glitch");
+        SceneNode outNode = SceneFixtures.Output("out");
+        SceneNode lfo = new("c_lfo", NodeKind.ControlSource, ControlNodeCatalog.SineId, true, SceneNode.EmptyParams);
+        SceneNode rCtrl1 = new("rc1", NodeKind.Reroute, SceneGraph.RerouteEffectId, true, SceneNode.EmptyParams);
+        SceneNode rCtrl2 = new("rc2", NodeKind.Reroute, SceneGraph.RerouteEffectId, true, SceneNode.EmptyParams);
+        SceneNode rStandalone = new("r_free", NodeKind.Reroute, SceneGraph.RerouteEffectId, true, SceneNode.EmptyParams);
+
+        SceneGraph valid = SceneGraph.Create(
+            [cam, rVideo, fx, outNode, lfo, rCtrl1, rCtrl2, rStandalone],
+            [SceneFixtures.Edge("s", "rv"), SceneFixtures.Edge("rv", "e"), SceneFixtures.Edge("e", "out")],
+            [
+                ControlEdge.ForPort("c_lfo", "value", "rc1", SceneGraph.RerouteInputPortId),
+                ControlEdge.ForPort("rc1", SceneGraph.RerouteOutputPortId, "rc2", SceneGraph.RerouteInputPortId),
+                ControlEdge.ForParam("rc2", SceneGraph.RerouteOutputPortId, "e", "amount") with { Invert = true },
+            ]);
+
+        Assert.Equal(8, valid.Nodes.Count);
+        Assert.True(valid.ControlEdges[2].Invert);
+
+        // Domain mix: sending a control edge into a video reroute must be rejected.
+        Assert.Throws<SceneValidationException>(() => SceneGraph.Create(
+            [cam, rVideo, fx, outNode, lfo],
+            [SceneFixtures.Edge("s", "rv"), SceneFixtures.Edge("rv", "e"), SceneFixtures.Edge("e", "out")],
+            [ControlEdge.ForPort("c_lfo", "value", "rv", SceneGraph.RerouteInputPortId)]));
+
+        // Unwired reroute cannot emit a video or control cable.
+        Assert.Throws<SceneValidationException>(() => SceneGraph.Create(
+            [rVideo, outNode],
+            [SceneFixtures.Edge("rv", "out")]));
+        Assert.Throws<SceneValidationException>(() => SceneGraph.Create(
+            [rCtrl1, fx, outNode],
+            Array.Empty<SceneEdge>(),
+            [ControlEdge.ForParam("rc1", SceneGraph.RerouteOutputPortId, "e", "amount")]));
+
+        // Transitive Spectrum -> Reroute -> scalar parameter is still rejected.
+        SceneNode audioIn = new("aud", NodeKind.ControlSource, ControlNodeCatalog.AudioInId, true, SceneNode.EmptyParams);
+        Assert.Throws<SceneValidationException>(() => SceneGraph.Create(
+            [audioIn, rCtrl1, fx],
+            Array.Empty<SceneEdge>(),
+            [
+                ControlEdge.ForPort("aud", "spectrum", "rc1", SceneGraph.RerouteInputPortId),
+                ControlEdge.ForParam("rc1", SceneGraph.RerouteOutputPortId, "e", "amount"),
+            ]));
+
+        // Control cycle through Reroute is rejected.
+        SceneNode math = new("c_math", NodeKind.ControlProcessor, ControlNodeCatalog.MathAddId, true, SceneNode.EmptyParams);
+        Assert.Throws<SceneValidationException>(() => SceneGraph.Create(
+            [math, rCtrl1],
+            Array.Empty<SceneEdge>(),
+            [
+                ControlEdge.ForPort("c_math", "out", "rc1", SceneGraph.RerouteInputPortId),
+                ControlEdge.ForPort("rc1", SceneGraph.RerouteOutputPortId, "c_math", "a"),
+            ]));
+    }
+
+    [Fact]
+    public void ExposedParams_AreFrozenAndDeduplicated()
+    {
+        List<string> mutable = ["offset", "strength", "offset", " "];
+        SceneNode node = new("e", NodeKind.Effect, "fx.glitch", true, SceneNode.EmptyParams, ExposedParams: mutable);
+        SceneGraph graph = SceneGraph.Create([node], Array.Empty<SceneEdge>());
+        mutable.Add("extra");
+
+        Assert.Equal(["offset", "strength"], graph.Nodes[0].ExposedParams);
+        Assert.Throws<NotSupportedException>(() => ((IList<string>)graph.Nodes[0].ExposedParams!)[0] = "x");
+    }
 }

@@ -23,7 +23,8 @@ public sealed record ControlEdge(
     float RangeMax = 1f,
     ModCurve Curve = ModCurve.Linear,
     bool Bipolar = false,
-    bool Bypass = false)
+    bool Bypass = false,
+    bool Invert = false)
 {
     /// <summary>[Query] Unity/unipolar edge into an explicit control-node signal port.</summary>
     public static ControlEdge ForPort(string fromInstanceId, string fromPortId, string toInstanceId, string toTargetId)

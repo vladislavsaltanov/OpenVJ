@@ -774,4 +774,43 @@ public sealed class ScenePresetTests
             names.Add(property.Name);
         return string.Join(",", names);
     }
+
+    [Fact]
+    public void RoundTrip_RerouteExposedParamsAndControlEdgeInvert()
+    {
+        ScenePreset preset = new()
+        {
+            Id = "v02-track1",
+            Title = "v02-track1",
+            Graph = SceneGraph.Create(
+                [
+                    new SceneNode("s", NodeKind.Source, "src.camera.1", true, SceneNode.EmptyParams),
+                    new SceneNode("r", NodeKind.Reroute, SceneGraph.RerouteEffectId, true, SceneNode.EmptyParams,
+                        new CanvasPosition(100f, 50f)),
+                    new SceneNode("e", NodeKind.Effect, "fx.rgb_shift", true, SceneNode.EmptyParams,
+                        ExposedParams: ["amount", "angle"]),
+                    new SceneNode("c", NodeKind.ControlSource, ControlNodeCatalog.SineId, true, SceneNode.EmptyParams),
+                    new SceneNode("out", NodeKind.Output, "core.output", true, SceneNode.EmptyParams),
+                ],
+                [
+                    new SceneEdge("s", "r", 0),
+                    new SceneEdge("r", "e", 0),
+                    new SceneEdge("e", "out", 0),
+                ],
+                [
+                    ControlEdge.ForParam("c", "value", "e", "amount") with { Invert = true },
+                ]),
+        };
+
+        string json = ScenePresetSerializer.Serialize(preset);
+        ScenePreset restored = ScenePresetSerializer.Deserialize(json);
+
+        Assert.Contains("\"kind\": \"reroute\"", json, StringComparison.Ordinal);
+        Assert.Contains("\"exposedParams\"", json, StringComparison.Ordinal);
+        Assert.Contains("\"invert\": true", json, StringComparison.Ordinal);
+        Assert.Equal(NodeKind.Reroute, restored.Graph.Nodes[1].Kind);
+        Assert.Equal(["amount", "angle"], restored.Graph.Nodes[2].ExposedParams);
+        Assert.Empty(restored.Graph.Nodes[0].ExposedParams!);
+        Assert.True(restored.Graph.ControlEdges[0].Invert);
+    }
 }

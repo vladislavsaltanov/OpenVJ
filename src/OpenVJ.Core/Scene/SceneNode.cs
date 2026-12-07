@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.Collections.Immutable;
 using OpenVJ.Plugin.Contract;
 
 namespace OpenVJ.Core.Scene;
@@ -15,7 +16,8 @@ public sealed record SceneNode(
     bool Enabled,
     IReadOnlyDictionary<string, ParamValue> Params,
     CanvasPosition? Position = null,
-    IReadOnlyDictionary<string, string>? Assets = null)
+    IReadOnlyDictionary<string, string>? Assets = null,
+    IReadOnlyList<string>? ExposedParams = null)
 {
     /// <summary>
     /// Shared empty override map: a node without parameter overrides never allocates a dictionary, and a
@@ -28,6 +30,10 @@ public sealed record SceneNode(
     public static IReadOnlyDictionary<string, string> EmptyAssets { get; } =
         FrozenDictionary<string, string>.Empty;
 
+    /// <summary>Shared empty exposed parameter list so unpinned nodes allocate nothing.</summary>
+    public static IReadOnlyList<string> EmptyExposedParams { get; } =
+        ImmutableArray<string>.Empty;
+
     /// <summary>[Query] Non-empty asset path bound to <paramref name="paramId"/>, or null when unset.</summary>
     public string? AssetOf(string paramId)
     {
@@ -38,17 +44,22 @@ public sealed record SceneNode(
     }
 
     /// <summary>
-    /// [Query] Returns a node whose <see cref="Params"/> and <see cref="Assets"/> are backed by immutable
-    /// <see cref="FrozenDictionary{TKey, TValue}"/> instances so caller mutations cannot leak into a <see cref="SceneGraph"/>.
+    /// [Query] Returns a node whose <see cref="Params"/>, <see cref="Assets"/>, and <see cref="ExposedParams"/> are
+    /// backed by immutable collections so caller mutations cannot leak into a <see cref="SceneGraph"/>.
     /// </summary>
     internal SceneNode Freeze()
     {
         IReadOnlyDictionary<string, ParamValue> frozenParams = FreezeParams(Params);
         IReadOnlyDictionary<string, string>? frozenAssets = FreezeAssets(Assets);
-        if (ReferenceEquals(frozenParams, Params) && ReferenceEquals(frozenAssets, Assets))
+        IReadOnlyList<string> frozenExposed = FreezeExposedParams(ExposedParams);
+        if (ReferenceEquals(frozenParams, Params)
+            && ReferenceEquals(frozenAssets, Assets)
+            && ReferenceEquals(frozenExposed, ExposedParams))
+        {
             return this;
+        }
 
-        return this with { Params = frozenParams, Assets = frozenAssets };
+        return this with { Params = frozenParams, Assets = frozenAssets, ExposedParams = frozenExposed };
     }
 
     private static IReadOnlyDictionary<string, ParamValue> FreezeParams(IReadOnlyDictionary<string, ParamValue>? source)
@@ -71,5 +82,36 @@ public sealed record SceneNode(
             return source;
 
         return source.ToFrozenDictionary(StringComparer.Ordinal);
+    }
+
+    private static IReadOnlyList<string> FreezeExposedParams(IReadOnlyList<string>? source)
+    {
+        if (source is null || source.Count == 0)
+            return EmptyExposedParams;
+        if (source is ImmutableArray<string> existing)
+        {
+            bool clean = true;
+            for (int i = 0; i < existing.Length; i++)
+            {
+                if (string.IsNullOrWhiteSpace(existing[i]))
+                {
+                    clean = false;
+                    break;
+                }
+            }
+            if (clean)
+                return source;
+        }
+
+        HashSet<string> seen = new(source.Count, StringComparer.Ordinal);
+        List<string> unique = new(source.Count);
+        for (int i = 0; i < source.Count; i++)
+        {
+            string entry = source[i];
+            if (!string.IsNullOrWhiteSpace(entry) && seen.Add(entry))
+                unique.Add(entry);
+        }
+
+        return unique.Count == 0 ? EmptyExposedParams : unique.ToImmutableArray();
     }
 }

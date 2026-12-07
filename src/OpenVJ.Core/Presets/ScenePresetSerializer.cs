@@ -257,7 +257,33 @@ public static class ScenePresetSerializer
             || ReadEnabled(enabledElement, instanceId);
 
         return new SceneNode(instanceId, kind, effectId, enabled, ReadParams(element, instanceId),
-            ReadPosition(element, instanceId), ReadAssets(element, instanceId));
+            ReadPosition(element, instanceId), ReadAssets(element, instanceId), ReadExposedParams(element, instanceId));
+    }
+
+    private static IReadOnlyList<string> ReadExposedParams(JsonElement node, string instanceId)
+    {
+        if (!node.TryGetProperty("exposedParams", out JsonElement exposed))
+            return SceneNode.EmptyExposedParams;
+        if (exposed.ValueKind != JsonValueKind.Array)
+            throw new ScenePresetException($"node '{instanceId}' has a non-array 'exposedParams'");
+
+        int len = exposed.GetArrayLength();
+        if (len == 0)
+            return SceneNode.EmptyExposedParams;
+
+        string[] result = new string[len];
+        int index = 0;
+        foreach (JsonElement item in exposed.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.String)
+                throw new ScenePresetException($"node '{instanceId}' 'exposedParams' entries must be strings");
+            string name = item.GetString() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(name))
+                throw new ScenePresetException($"node '{instanceId}' has an empty 'exposedParams' entry");
+            result[index++] = name;
+        }
+
+        return result;
     }
 
     private static IReadOnlyDictionary<string, string> ReadAssets(JsonElement node, string instanceId)
@@ -460,6 +486,7 @@ public static class ScenePresetSerializer
             ModCurve curve = OptionalEnum(element, "curve", defaults.Curve, edgeOwner);
             bool bipolar = OptionalBool(element, "bipolar", defaults.Bipolar, edgeOwner);
             bool bypass = OptionalBool(element, "bypass", defaults.Bypass, edgeOwner);
+            bool invert = OptionalBool(element, "invert", defaults.Invert, edgeOwner);
 
             result[index] = defaults with
             {
@@ -471,6 +498,7 @@ public static class ScenePresetSerializer
                 Curve = curve,
                 Bipolar = bipolar,
                 Bypass = bypass,
+                Invert = invert,
             };
             index++;
         }
@@ -702,6 +730,8 @@ public static class ScenePresetSerializer
         writer.WriteString("curve", edge.Curve.ToString());
         writer.WriteBoolean("bipolar", edge.Bipolar);
         writer.WriteBoolean("bypass", edge.Bypass);
+        if (edge.Invert)
+            writer.WriteBoolean("invert", true);
         writer.WriteEndObject();
     }
 
@@ -832,6 +862,14 @@ public static class ScenePresetSerializer
             writer.WriteEndObject();
         }
 
+        if (node.ExposedParams is { Count: > 0 } exposed)
+        {
+            writer.WriteStartArray("exposedParams");
+            for (int i = 0; i < exposed.Count; i++)
+                writer.WriteStringValue(exposed[i]);
+            writer.WriteEndArray();
+        }
+
         writer.WriteEndObject();
     }
 
@@ -879,6 +917,7 @@ public static class ScenePresetSerializer
         NodeKind.Output => "output",
         NodeKind.ControlSource => "control_source",
         NodeKind.ControlProcessor => "control_processor",
+        NodeKind.Reroute => "reroute",
         _ => throw new ScenePresetException($"unknown node kind '{kind}'"),
     };
 
@@ -918,6 +957,12 @@ public static class ScenePresetSerializer
         if (Matches(text, "control_processor") || Matches(text, "controlprocessor"))
         {
             kind = NodeKind.ControlProcessor;
+            return true;
+        }
+
+        if (Matches(text, "reroute"))
+        {
+            kind = NodeKind.Reroute;
             return true;
         }
 

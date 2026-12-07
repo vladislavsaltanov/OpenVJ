@@ -241,4 +241,36 @@ public sealed class SceneCompilerTests
         Assert.Equal(-1, plan.Steps.Single(s => s.InstanceId == "c_math").OutputSlot);
         Assert.Equal(2, plan.SlotCount);
     }
+
+    [Fact]
+    public void VideoReroutes_AreCollapsedWithZeroRuntimeStepsOrSlots()
+    {
+        SceneCompiler compiler = SceneFixtures.Compiler(new FakeEffect("fx.glitch"));
+        SceneGraph graph = SceneGraph.Create(
+            [
+                SceneFixtures.Source("s", "src.camera.1"),
+                new SceneNode("r1", NodeKind.Reroute, SceneGraph.RerouteEffectId, true, SceneNode.EmptyParams),
+                new SceneNode("r2", NodeKind.Reroute, SceneGraph.RerouteEffectId, true, SceneNode.EmptyParams),
+                SceneFixtures.Effect("e", "fx.glitch"),
+                SceneFixtures.Output("out"),
+            ],
+            [
+                SceneFixtures.Edge("s", "r1"),
+                SceneFixtures.Edge("r1", "r2"),
+                SceneFixtures.Edge("r2", "e"),
+                SceneFixtures.Edge("e", "out"),
+            ]);
+
+        ExecutionPlan plan = compiler.Compile(graph);
+
+        Assert.Equal(3, plan.Steps.Count);
+        Assert.DoesNotContain(plan.Steps, s => s.Kind == NodeKind.Reroute);
+        int sourceStep = Enumerable.Range(0, plan.Steps.Count).Single(i => plan.Steps[i].InstanceId == "s");
+        int fxStep = Enumerable.Range(0, plan.Steps.Count).Single(i => plan.Steps[i].InstanceId == "e");
+        int outStep = Enumerable.Range(0, plan.Steps.Count).Single(i => plan.Steps[i].InstanceId == "out");
+        Assert.Equal(sourceStep, plan.Steps[fxStep].InputSteps[0]);
+        Assert.Equal(fxStep, plan.Steps[outStep].InputSteps[0]);
+        Assert.Equal(plan.Steps[fxStep].OutputSlot, plan.TerminalSlot);
+        Assert.Equal(2, plan.SlotCount);
+    }
 }

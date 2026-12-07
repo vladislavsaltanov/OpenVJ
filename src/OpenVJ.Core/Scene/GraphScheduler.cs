@@ -82,7 +82,7 @@ public sealed class GraphScheduler : IDisposable
             return false;
 
         ExecutionPlan plan = Volatile.Read(ref _plan);
-        if (plan.Steps.Count != graph.Nodes.Count || _runtimes.Length != plan.Steps.Count)
+        if (plan.GraphNodeCount != graph.Nodes.Count || _runtimes.Length != plan.Steps.Count)
             return false;
 
         for (int step = 0; step < plan.Steps.Count; step++)

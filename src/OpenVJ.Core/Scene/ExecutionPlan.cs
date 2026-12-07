@@ -23,15 +23,16 @@ public sealed class ExecutionPlan
 {
     private readonly PlanStep[] _steps;
 
-    internal ExecutionPlan(PlanStep[] steps, int terminalSlot, int slotCount)
+    internal ExecutionPlan(PlanStep[] steps, int terminalSlot, int slotCount, int graphNodeCount = -1)
     {
         _steps = steps;
         TerminalSlot = terminalSlot;
         SlotCount = slotCount;
+        GraphNodeCount = graphNodeCount >= 0 ? graphNodeCount : steps.Length;
     }
 
     /// <summary>Plan of a scheduler that has no scene applied yet — nothing to draw, nothing to rent.</summary>
-    public static ExecutionPlan Empty { get; } = new(Array.Empty<PlanStep>(), -1, 0);
+    public static ExecutionPlan Empty { get; } = new(Array.Empty<PlanStep>(), -1, 0, 0);
 
     public IReadOnlyList<PlanStep> Steps => _steps;
 
@@ -40,6 +41,9 @@ public sealed class ExecutionPlan
 
     /// <summary>Maximum number of simultaneously live intermediate textures (computed, not a step count).</summary>
     public int SlotCount { get; }
+
+    /// <summary>Total node count in the source <see cref="SceneGraph"/> including compile-time collapsed reroutes.</summary>
+    internal int GraphNodeCount { get; }
 
     public bool RequiresPersonMask { get; private set; }
 
