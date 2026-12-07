@@ -139,7 +139,10 @@ public sealed class ControlGraphEvaluator
 
             float raw = plan.SlotValues[edge.SourceSlot];
             float windowed = ModMap.Window(raw, edge.RangeMin, edge.RangeMax);
-            float delta = ModMap.Signed(ModMap.Apply(edge.Curve, windowed), edge.Bipolar) * edge.Scale
+            float shaped = ModMap.Apply(edge.Curve, windowed);
+            if (edge.Invert)
+                shaped = 1f - shaped;
+            float delta = ModMap.Signed(shaped, edge.Bipolar) * edge.Scale
                 + edge.OffsetScale;
             values[edge.ParamIndex] = layout.ClampTo(edge.ParamIndex,
                 AddOffset(values[edge.ParamIndex], edge.Component, delta));
@@ -263,7 +266,10 @@ public sealed class ControlGraphEvaluator
                 continue;
 
             float windowed = ModMap.Window(plan.SlotValues[mod.SourceSlot], mod.RangeMin, mod.RangeMax);
-            float delta = ModMap.Signed(ModMap.Apply(mod.Curve, windowed), mod.Bipolar) * mod.Scale + mod.OffsetScale;
+            float shaped = ModMap.Apply(mod.Curve, windowed);
+            if (mod.Invert)
+                shaped = 1f - shaped;
+            float delta = ModMap.Signed(shaped, mod.Bipolar) * mod.Scale + mod.OffsetScale;
             step.EvalParamBuffer[mod.ParamIndex] = step.ParamLayout.ClampTo(
                 mod.ParamIndex, AddOffset(step.EvalParamBuffer[mod.ParamIndex], 0, delta));
         }
@@ -979,7 +985,10 @@ public sealed class ControlGraphEvaluator
         if (!scale.IsIdentity)
         {
             float windowed = ModMap.Window(raw, scale.RangeMin, scale.RangeMax);
-            value = ModMap.Signed(ModMap.Apply(scale.Curve, windowed), scale.Bipolar) * scale.Amount + scale.Offset;
+            float shaped = ModMap.Apply(scale.Curve, windowed);
+            if (scale.Invert)
+                shaped = 1f - shaped;
+            value = ModMap.Signed(shaped, scale.Bipolar) * scale.Amount + scale.Offset;
         }
         else
         {
@@ -1095,7 +1104,8 @@ public sealed class ControlGraphEvaluator
         float RangeMin,
         float RangeMax,
         ModCurve Curve,
-        bool Bipolar);
+        bool Bipolar,
+        bool Invert);
 
     private readonly record struct ControlParamEdge(
         int SourceSlot,
@@ -1105,7 +1115,8 @@ public sealed class ControlGraphEvaluator
         float RangeMin,
         float RangeMax,
         ModCurve Curve,
-        bool Bipolar);
+        bool Bipolar,
+        bool Invert);
 
     private readonly record struct VideoEdgeTarget(
         int SourceSlot,
@@ -1116,7 +1127,8 @@ public sealed class ControlGraphEvaluator
         float RangeMin,
         float RangeMax,
         ModCurve Curve,
-        bool Bipolar);
+        bool Bipolar,
+        bool Invert);
 
     private struct StepState
     {
@@ -1195,11 +1207,28 @@ public sealed class ControlGraphEvaluator
             if (nodeCount == 0)
                 return Empty;
 
+            Dictionary<string, int> nodeIndexById = new(nodeCount, StringComparer.Ordinal);
+            for (int i = 0; i < nodeCount; i++)
+                nodeIndexById[nodes[i].InstanceId] = i;
+
+            Dictionary<string, ControlEdge>? rerouteIncoming = null;
+            foreach (ControlEdge edge in graph.ControlEdges)
+            {
+                if (nodeIndexById.TryGetValue(edge.ToInstanceId, out int toIdx)
+                    && nodes[toIdx].Kind == NodeKind.Reroute)
+                {
+                    (rerouteIncoming ??= new Dictionary<string, ControlEdge>(StringComparer.Ordinal))[edge.ToInstanceId] = edge;
+                }
+            }
+
             HashSet<string>? wiredSources = null;
             foreach (ControlEdge edge in graph.ControlEdges)
             {
-                if (!edge.Bypass)
-                    (wiredSources ??= new HashSet<string>(StringComparer.Ordinal)).Add(edge.FromInstanceId);
+                if (TryResolveControlOrigin(edge, nodes, nodeIndexById, rerouteIncoming, out string originId, out _, out bool anyBypassed)
+                    && !anyBypassed)
+                {
+                    (wiredSources ??= new HashSet<string>(StringComparer.Ordinal)).Add(originId);
+                }
             }
 
             List<int> controlNodes = new();
@@ -1207,7 +1236,7 @@ public sealed class ControlGraphEvaluator
             for (int i = 0; i < nodeCount; i++)
             {
                 SceneNode node = nodes[i];
-                if (node.Kind == NodeKind.Output)
+                if (node.Kind is NodeKind.Output or NodeKind.Reroute)
                     continue;
                 if (ControlNodeCatalog.IsVideoAudioProducer(node) && (wiredSources is null || !wiredSources.Contains(node.InstanceId)))
                     continue;
@@ -1221,7 +1250,7 @@ public sealed class ControlGraphEvaluator
             if (controlNodes.Count == 0)
                 return Empty;
 
-            // Topological sort over control nodes using ControlEdges.
+            // Topological sort over control nodes using collapsed ControlEdges.
             int ctrlCount = controlNodes.Count;
             List<int>[] outgoing = new List<int>[ctrlCount];
             int[] inDegree = new int[ctrlCount];
@@ -1230,9 +1259,14 @@ public sealed class ControlGraphEvaluator
 
             foreach (ControlEdge edge in graph.ControlEdges)
             {
-                if (edge.Bypass)
+                if (nodeIndexById.TryGetValue(edge.ToInstanceId, out int toNodeIdx) && nodes[toNodeIdx].Kind == NodeKind.Reroute)
                     continue;
-                if (!ctrlPosById.TryGetValue(edge.FromInstanceId, out int fromCtrl)
+                if (!TryResolveControlOrigin(edge, nodes, nodeIndexById, rerouteIncoming, out string originId, out _, out bool anyBypassed)
+                    || anyBypassed)
+                {
+                    continue;
+                }
+                if (!ctrlPosById.TryGetValue(originId, out int fromCtrl)
                     || !ctrlPosById.TryGetValue(edge.ToInstanceId, out int toCtrl))
                 {
                     continue;
@@ -1282,7 +1316,7 @@ public sealed class ControlGraphEvaluator
                 int[] inputSlots = new int[desc.Inputs.Count];
                 Array.Fill(inputSlots, -1);
                 ControlInputScale[] inputScales = new ControlInputScale[desc.Inputs.Count];
-                Array.Fill(inputScales, new ControlInputScale(true, 1f, 0f, 0f, 1f, ModCurve.Linear, false));
+                Array.Fill(inputScales, new ControlInputScale(true, 1f, 0f, 0f, 1f, ModCurve.Linear, false, false));
                 string[] outputPortIds = new string[desc.Outputs.Count];
                 for (int p = 0; p < outputPortIds.Length; p++)
                     outputPortIds[p] = desc.Outputs[p].Id;
@@ -1317,19 +1351,20 @@ public sealed class ControlGraphEvaluator
             List<VideoEdgeTarget> videoTargets = new();
             List<int> videoOwners = new();
 
-            Dictionary<string, int> nodeIndexById = new(nodeCount, StringComparer.Ordinal);
-            for (int i = 0; i < nodeCount; i++)
-                nodeIndexById[nodes[i].InstanceId] = i;
-
             foreach (ControlEdge edge in graph.ControlEdges)
             {
-                if (edge.Bypass)
+                if (nodeIndexById.TryGetValue(edge.ToInstanceId, out int toNodeIdx) && nodes[toNodeIdx].Kind == NodeKind.Reroute)
                     continue;
-                if (!stepById.TryGetValue(edge.FromInstanceId, out int fromStep))
+                if (!TryResolveControlOrigin(edge, nodes, nodeIndexById, rerouteIncoming, out string originId, out string originPortId, out bool anyBypassed)
+                    || anyBypassed)
+                {
+                    continue;
+                }
+                if (!stepById.TryGetValue(originId, out int fromStep))
                     continue;
 
-                ControlNodeDescriptor fromDesc = descById[edge.FromInstanceId];
-                int fromPortIndex = IndexOfOutputPort(fromDesc, edge.FromPortId);
+                ControlNodeDescriptor fromDesc = descById[originId];
+                int fromPortIndex = IndexOfOutputPort(fromDesc, originPortId);
                 if (fromPortIndex < 0)
                     continue;
 
@@ -1349,9 +1384,10 @@ public sealed class ControlGraphEvaluator
                             && MathF.Abs(edge.RangeMin) < 1e-6f
                             && MathF.Abs(edge.RangeMax - 1f) < 1e-6f
                             && edge.Curve == ModCurve.Linear
-                            && !edge.Bipolar;
+                            && !edge.Bipolar
+                            && !edge.Invert;
                         steps[toStep].InputScales[inPortIndex] = new ControlInputScale(
-                            identity, edge.Amount, edge.Offset, edge.RangeMin, edge.RangeMax, edge.Curve, edge.Bipolar);
+                            identity, edge.Amount, edge.Offset, edge.RangeMin, edge.RangeMax, edge.Curve, edge.Bipolar, edge.Invert);
                         continue;
                     }
 
@@ -1365,7 +1401,7 @@ public sealed class ControlGraphEvaluator
                             float scale = ModMap.Scale(edge.Amount, span, edge.Bipolar);
                             float offsetScale = edge.Offset * span;
                             (paramModsPerStep[toStep] ??= new List<ControlParamEdge>()).Add(new ControlParamEdge(
-                                sourceSlot, paramIdx, scale, offsetScale, edge.RangeMin, edge.RangeMax, edge.Curve, edge.Bipolar));
+                                sourceSlot, paramIdx, scale, offsetScale, edge.RangeMin, edge.RangeMax, edge.Curve, edge.Bipolar, edge.Invert));
                         }
                     }
                     continue;
@@ -1395,7 +1431,7 @@ public sealed class ControlGraphEvaluator
 
                 videoTargets.Add(new VideoEdgeTarget(
                     sourceSlot, targetParamIndex, edge.TargetComponent, targetScale, targetOffset,
-                    edge.RangeMin, edge.RangeMax, edge.Curve, edge.Bipolar));
+                    edge.RangeMin, edge.RangeMax, edge.Curve, edge.Bipolar, edge.Invert));
                 videoOwners.Add(targetNodeIndex);
             }
 
@@ -1442,6 +1478,36 @@ public sealed class ControlGraphEvaluator
                 flatParamEdges.ToArray(),
                 videoStart,
                 compiledVideoTargets);
+        }
+
+        private static bool TryResolveControlOrigin(
+            ControlEdge edge,
+            IReadOnlyList<SceneNode> nodes,
+            Dictionary<string, int> nodeIndexById,
+            Dictionary<string, ControlEdge>? rerouteIncoming,
+            out string originId,
+            out string originPortId,
+            out bool anyBypassed)
+        {
+            originId = edge.FromInstanceId;
+            originPortId = edge.FromPortId;
+            anyBypassed = edge.Bypass;
+            if (rerouteIncoming is null)
+                return nodeIndexById.TryGetValue(originId, out int directIdx) && nodes[directIdx].Kind != NodeKind.Reroute;
+
+            int hops = 0;
+            while (nodeIndexById.TryGetValue(originId, out int idx) && nodes[idx].Kind == NodeKind.Reroute)
+            {
+                if (++hops > nodes.Count || !rerouteIncoming.TryGetValue(originId, out ControlEdge? upstream))
+                    return false;
+
+                if (upstream.Bypass)
+                    anyBypassed = true;
+                originId = upstream.FromInstanceId;
+                originPortId = upstream.FromPortId;
+            }
+
+            return nodeIndexById.TryGetValue(originId, out int finalIdx) && nodes[finalIdx].Kind != NodeKind.Reroute;
         }
 
         private static ControlNodeOp MapOp(string effectId) => effectId switch

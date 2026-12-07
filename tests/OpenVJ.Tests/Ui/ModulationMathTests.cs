@@ -160,6 +160,15 @@ public sealed class ModulationMathTests
         Assert.False(ModulationMath.TryPeriodicValue(source, 1.0, 120, out _, out _));
     }
 
+    [Fact]
+    public void InvertFlag_MirrorsDeltaAndPreservesDeltaRange()
+    {
+        ControlEdge edge = Edge(1f, bipolar: false) with { Invert = true };
+
+        Assert.Equal(0.75f, ModulationMath.Delta(edge, 0.25f, 0f, 1f), 4);
+        Assert.Equal((0f, 1f), ModulationMath.DeltaRange(edge, 0f, 1f));
+    }
+
     private static ControlEdge Edge(float amount, bool bipolar)
         => new("src", "value", "dst", "amount", Amount: amount, Bipolar: bipolar);
 

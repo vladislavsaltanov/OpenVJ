@@ -1040,4 +1040,51 @@ public sealed class ControlGraphEvaluatorTests
         Assert.Equal(0.4f, ports["c_ext_proc/level"], 3);
         Assert.False(ports.ContainsKey("c_ext_unwired_proc/level"));
     }
+
+    [Fact]
+    public void RerouteChainAndInvert_EvaluateCorrectlyWithZeroAllocations()
+    {
+        FakeTimeProvider time = new();
+        using TransportClock clock = new(time);
+        FakeEffect effect = new("fx.a", parameters: [new EffectParam("amount", ParamType.Float, "Amount", 0f, 0f, 1f)]);
+
+        SceneGraph graph = SceneGraph.Create(
+            [
+                new SceneNode("c_val", NodeKind.ControlSource, ControlNodeCatalog.ValueId, true,
+                    new Dictionary<string, ParamValue> { ["value"] = 0.25f }),
+                new SceneNode("r1", NodeKind.Reroute, SceneGraph.RerouteEffectId, true, SceneNode.EmptyParams),
+                new SceneNode("r2", NodeKind.Reroute, SceneGraph.RerouteEffectId, true, SceneNode.EmptyParams),
+                SceneFixtures.Source("s", "src.camera.1"),
+                SceneFixtures.Effect("e", "fx.a"),
+                SceneFixtures.Output("out"),
+            ],
+            [SceneFixtures.Edge("s", "e"), SceneFixtures.Edge("e", "out")],
+            [
+                ControlEdge.ForPort("c_val", "out", "r1", SceneGraph.RerouteInputPortId),
+                ControlEdge.ForPort("r1", SceneGraph.RerouteOutputPortId, "r2", SceneGraph.RerouteInputPortId),
+                new ControlEdge("r2", SceneGraph.RerouteOutputPortId, "e", "amount",
+                    Amount: 1f, Offset: 0f, RangeMin: 0f, RangeMax: 1f, Bipolar: false, Invert: true),
+            ]);
+
+        ControlGraphEvaluator evaluator = new(clock);
+        evaluator.Compile(graph, [effect]);
+
+        ParamLayout layout = new(effect.Params);
+        ParamValue[] values = layout.CreateBuffer();
+        FrameContext warm = new(1, 0.1);
+        layout.Resolve(null, in warm, values);
+        evaluator.ModulateVideoNode(4, layout, values, in warm);
+        // value=0.25 inverted -> 0.75
+        Assert.Equal(0.75f, values[0].X, 4);
+
+        long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (int frame = 2; frame <= 10; frame++)
+        {
+            FrameContext ctx = new(frame, frame * 0.1);
+            layout.Resolve(null, in ctx, values);
+            evaluator.ModulateVideoNode(4, layout, values, in ctx);
+        }
+        long allocAfter = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Equal(0, allocAfter - allocBefore);
+    }
 }
