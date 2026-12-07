@@ -69,5 +69,12 @@ public interface IEngineRenderBackend : IRenderBackend
     void DrawPassHistory(ICompiledShader shader, GpuTextureRef source, ReadOnlySpan<GpuTextureRef> history,
         GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock);
 
+    /// <summary>
+    /// [Command] Binds up to 4 input textures (or their 1x1 fallback slots) to <c>srcTex0</c>.. <c>srcTex3</c>.
+    /// </summary>
+    void DrawPassMulti(ICompiledShader shader, ReadOnlySpan<GpuTextureRef> sources,
+        ReadOnlySpan<PortFallbackKind> fallbacks, GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock)
+        => DrawPass(shader, sources.Length > 0 ? sources[0] : default, destination, uniformBlock);
+
     void BlitExternal(GpuTextureRef source, GpuTextureRef destination);
 }

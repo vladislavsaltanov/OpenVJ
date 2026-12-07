@@ -12,6 +12,14 @@ public interface IEffectInstance : IDisposable
 
     void Initialize(in FrameInfo frame);                 // frame size, color space
     void Process(in FrameContext ctx, IRenderContext render, GpuTextureRef src, GpuTextureRef dst);
+
+    /// <summary>
+    /// [Command] Multi-input pass entry point driven by <see cref="IEffect.InputPorts"/> order. Unwired ports
+    /// pass an invalid <see cref="GpuTextureRef"/>; default delegates to single-input <see cref="Process"/>.
+    /// </summary>
+    void Process(in FrameContext ctx, IRenderContext render, ReadOnlySpan<GpuTextureRef> inputs, GpuTextureRef dst)
+        => Process(in ctx, render, inputs.Length > 0 ? inputs[0] : default, dst);
+
     int HistoryFramesRequired { get; }                   // 0..16 frames for feedback effects
     bool RequiresPersonMask { get; }                     // true only for nodes reading GetMaskTexture()
 }
