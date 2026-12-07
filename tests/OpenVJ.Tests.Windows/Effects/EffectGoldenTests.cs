@@ -111,6 +111,14 @@ public sealed class EffectGoldenTests
             byte[] p2 = harness.ReadRgba(placeholderDst);
             Assert.NotEqual(p1, p2);
         }
+        else if (effectId == "gen.sdf_shape")
+        {
+            ParamValue[] starParams = (ParamValue[])paramBuffer.Clone();
+            starParams[layout.IndexOf("shape")] = ParamValue.Of(4f); // Star rotates visibly around center
+            byte[] starA = harness.Execute(instance, in ctx, starParams);
+            byte[] starB = harness.Execute(instance, new FrameContext(FrameIndex: 90, TimeSeconds: 3.5), starParams);
+            Assert.NotEqual(starA, starB);
+        }
         else if (effectId.StartsWith("gen.", StringComparison.Ordinal))
         {
             byte[] later = harness.Execute(instance, layout, paramBuffer, new FrameContext(FrameIndex: 90, TimeSeconds: 3.5));
@@ -124,12 +132,68 @@ public sealed class EffectGoldenTests
         using CpuSkiaRenderHarness harness = new(Width, Height);
         IReadOnlyList<IEffect> all = EffectCatalog.CreateAll(harness);
 
-        Assert.Equal(50, all.Count);
+        Assert.Equal(60, all.Count);
         Assert.Contains(all, e => e.Id == "core.merge");
         Assert.Contains(all, e => e.Id == "gen.plasma");
         Assert.Contains(all, e => e.Id == "fx.image_math");
         Assert.Contains(all, e => e.Id == "fx.masked_blend");
         Assert.Contains(all, e => e.Id == "fx.displace");
+        Assert.Contains(all, e => e.Id == "fx.gradient_map");
+        Assert.Contains(all, e => e.Id == "gen.voronoi");
+        Assert.Contains(all, e => e.Id == "fx.twirl");
+    }
+
+    [Fact]
+    public void GradientMap_RendersCustomStopsWrapAndStepInterpolation()
+    {
+        using CpuSkiaRenderHarness harness = new(Width, Height);
+        IEffect effect = EffectCatalog.CreateAll(harness).Single(e => e.Id == "fx.gradient_map");
+        using IEffectInstance instance = effect.Create(harness);
+        instance.Initialize(new FrameInfo(Width, Height, 60.0, ColorMatrix.Bt709, ColorRange.Full));
+        ParamLayout layout = new(effect.Params);
+        ParamValue[] vals = layout.CreateBuffer();
+        FrameContext ctx = new(1, 0d);
+        layout.Resolve(null, in ctx, vals);
+        GpuTextureRef midGray = harness.CreateSolidSlot(128, 128, 128, 255); // t ≈ 0.502
+
+        GradientValue custom = GradientValue.Create([
+            new(0.0f, 1f, 0f, 0f, 1f),
+            new(1.0f, 0f, 0f, 1f, 1f),
+        ], stepInterpolation: false);
+        instance.SetGradients(new Dictionary<string, GradientValue> { ["gradient"] = custom });
+
+        byte[] smoothPx = harness.ExecuteMulti(instance, in ctx, vals, midGray);
+        Assert.InRange(smoothPx[0], 120, 136);
+        Assert.InRange(smoothPx[2], 120, 136);
+
+        GradientValue stepped = GradientValue.Create([
+            new(0.0f, 1f, 0f, 0f, 1f),
+            new(1.0f, 0f, 0f, 1f, 1f),
+        ], stepInterpolation: true);
+        instance.SetGradients(new Dictionary<string, GradientValue> { ["gradient"] = stepped });
+        byte[] stepPx = harness.ExecuteMulti(instance, in ctx, vals, midGray);
+        Assert.True(stepPx[0] > 245 && stepPx[2] == 0);
+    }
+
+    [Theory]
+    [InlineData("fx.polar_coords")]
+    [InlineData("fx.tile_offset")]
+    [InlineData("fx.twirl")]
+    [InlineData("fx.spherize")]
+    [InlineData("fx.radial_shear")]
+    public void UvDeformations_AlterPatternDeterministically(string effectId)
+    {
+        using CpuSkiaRenderHarness harness = new(Width, Height);
+        IEffect effect = EffectCatalog.CreateAll(harness).Single(e => e.Id == effectId);
+        using IEffectInstance instance = effect.Create(harness);
+        instance.Initialize(new FrameInfo(Width, Height, 60.0, ColorMatrix.Bt709, ColorRange.Full));
+        ParamLayout layout = new(effect.Params);
+        ParamValue[] vals = layout.CreateBuffer();
+        FrameContext ctx = new(1, 0d);
+
+        byte[] rendered = harness.Execute(instance, layout, vals, ctx);
+        Assert.NotEqual(harness.ReadSourceRgba(), rendered);
+        Assert.Equal(rendered, harness.Execute(instance, layout, vals, ctx));
     }
 
     [Fact]
