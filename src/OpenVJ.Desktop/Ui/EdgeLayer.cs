@@ -11,22 +11,32 @@ namespace OpenVJ.Desktop.Ui;
 /// </summary>
 public sealed class EdgeLayer : Avalonia.Controls.Control
 {
-    private static readonly IPen EdgePen = new Pen(new SolidColorBrush(Color.Parse("#686868")), 1.25);
-    private static readonly IPen HoveredPen = new Pen(new SolidColorBrush(Color.Parse("#B8C8D8")), 2.0);
-    private static readonly IPen SelectedPen = new Pen(new SolidColorBrush(Color.Parse("#E8E8E8")), 2.25);
-    private static readonly IPen PendingPen = new Pen(new SolidColorBrush(Color.Parse("#E8E8E8")), 1.5);
-    private static readonly IPen PendingInvalidPen = new Pen(new SolidColorBrush(Color.Parse("#D05A5A")), 1.75);
+    private static readonly IBrush CasingBrush = new SolidColorBrush(Color.Parse("#CC080808"));
+    private static readonly IBrush DimmedCasingBrush = new SolidColorBrush(Color.Parse("#80080808"));
+    private static readonly IPen VideoCasingPen = new Pen(CasingBrush, 5.2, lineCap: PenLineCap.Round);
+    private static readonly IPen VideoActiveCasingPen = new Pen(CasingBrush, 6.0, lineCap: PenLineCap.Round);
+    private static readonly IPen VideoDimmedCasingPen = new Pen(DimmedCasingBrush, 4.2, lineCap: PenLineCap.Round);
+    private static readonly IPen SpectrumCasingPen = new Pen(CasingBrush, 4.6, lineCap: PenLineCap.Round);
+    private static readonly IPen ScalarCasingPen = new Pen(CasingBrush, 4.2, lineCap: PenLineCap.Round);
+    private static readonly IPen ControlDimmedCasingPen = new Pen(DimmedCasingBrush, 3.6, lineCap: PenLineCap.Round);
+
+    private static readonly IPen EdgePen = new Pen(new SolidColorBrush(Color.Parse("#787878")), 2.6, lineCap: PenLineCap.Round);
+    private static readonly IPen EdgeDimmedPen = new Pen(new SolidColorBrush(Color.Parse("#44787878")), 1.8, lineCap: PenLineCap.Round);
+    private static readonly IPen HoveredPen = new Pen(new SolidColorBrush(Color.Parse("#B8C8D8")), 3.2, lineCap: PenLineCap.Round);
+    private static readonly IPen SelectedPen = new Pen(new SolidColorBrush(Color.Parse("#EFEFEF")), 3.5, lineCap: PenLineCap.Round);
+    private static readonly IPen PendingPen = new Pen(new SolidColorBrush(Color.Parse("#E8E8E8")), 2.4, lineCap: PenLineCap.Round);
+    private static readonly IPen PendingInvalidPen = new Pen(new SolidColorBrush(Color.Parse("#D05A5A")), 2.6, lineCap: PenLineCap.Round);
 
     private static readonly DashStyle ControlDash = new([4.0, 3.0], 0.0);
-    private static readonly IPen ControlScalarPen = new Pen(new SolidColorBrush(Color.Parse("#4FD1C5")), 1.35, ControlDash);
-    private static readonly IPen ControlSpectrumPen = new Pen(new SolidColorBrush(Color.Parse("#E2B74F")), 1.35, ControlDash);
-    private static readonly IPen ControlDimmedPen = new Pen(new SolidColorBrush(Color.Parse("#554FD1C5")), 1.0, ControlDash);
-    private static readonly IPen ControlSpectrumDimmedPen = new Pen(new SolidColorBrush(Color.Parse("#55E2B74F")), 1.0, ControlDash);
-    private static readonly IPen ControlBypassedPen = new Pen(new SolidColorBrush(Color.Parse("#4A5656")), 1.0, ControlDash);
-    private static readonly IPen ControlHoveredPen = new Pen(new SolidColorBrush(Color.Parse("#8EF2E8")), 2.1, ControlDash);
-    private static readonly IPen ControlSpectrumHoveredPen = new Pen(new SolidColorBrush(Color.Parse("#F6D46B")), 2.1, ControlDash);
-    private static readonly IPen ControlSelectedPen = new Pen(new SolidColorBrush(Color.Parse("#F5E88E")), 2.25, ControlDash);
-    private static readonly IPen ControlPendingPen = new Pen(new SolidColorBrush(Color.Parse("#7DE8DC")), 1.6, ControlDash);
+    private static readonly IPen ControlScalarPen = new Pen(new SolidColorBrush(Color.Parse("#4FD1C5")), 1.7, ControlDash, PenLineCap.Round);
+    private static readonly IPen ControlSpectrumPen = new Pen(new SolidColorBrush(Color.Parse("#E2B74F")), 2.1, ControlDash, PenLineCap.Round);
+    private static readonly IPen ControlDimmedPen = new Pen(new SolidColorBrush(Color.Parse("#4D4FD1C5")), 1.2, ControlDash, PenLineCap.Round);
+    private static readonly IPen ControlSpectrumDimmedPen = new Pen(new SolidColorBrush(Color.Parse("#4DE2B74F")), 1.4, ControlDash, PenLineCap.Round);
+    private static readonly IPen ControlBypassedPen = new Pen(new SolidColorBrush(Color.Parse("#4A5656")), 1.2, ControlDash, PenLineCap.Round);
+    private static readonly IPen ControlHoveredPen = new Pen(new SolidColorBrush(Color.Parse("#8EF2E8")), 2.3, ControlDash, PenLineCap.Round);
+    private static readonly IPen ControlSpectrumHoveredPen = new Pen(new SolidColorBrush(Color.Parse("#F6D46B")), 2.7, ControlDash, PenLineCap.Round);
+    private static readonly IPen ControlSelectedPen = new Pen(new SolidColorBrush(Color.Parse("#F5E88E")), 2.7, ControlDash, PenLineCap.Round);
+    private static readonly IPen ControlPendingPen = new Pen(new SolidColorBrush(Color.Parse("#7DE8DC")), 1.9, ControlDash, PenLineCap.Round);
 
     private const double ArrowArm = 4.5;
 
@@ -96,11 +106,23 @@ public sealed class EdgeLayer : Avalonia.Controls.Control
 
         if (edges is not null)
         {
+            // Draw dimmed/background cables first, then highlighted/selected/hovered cables on top so crossings stay legible.
             for (int i = 0; i < edges.Count; i++)
             {
                 EdgeViewModel edge = edges[i];
-                IPen pen = SelectPen(edge, selected, hovered, activeNodeId);
-                DrawCable(context, edge, pen, arrow: true);
+                if (IsEmphasized(edge, selected, hovered, activeNodeId))
+                    continue;
+                (IPen casing, IPen stroke) = SelectPens(edge, selected, hovered, activeNodeId);
+                DrawCable(context, edge, casing, stroke, arrow: true);
+            }
+
+            for (int i = 0; i < edges.Count; i++)
+            {
+                EdgeViewModel edge = edges[i];
+                if (!IsEmphasized(edge, selected, hovered, activeNodeId))
+                    continue;
+                (IPen casing, IPen stroke) = SelectPens(edge, selected, hovered, activeNodeId);
+                DrawCable(context, edge, casing, stroke, arrow: true);
             }
         }
 
@@ -109,11 +131,24 @@ public sealed class EdgeLayer : Avalonia.Controls.Control
             IPen pendingPen = PendingInvalid
                 ? PendingInvalidPen
                 : (pending.IsControl ? ControlPendingPen : PendingPen);
-            DrawCable(context, pending, pendingPen, arrow: false);
+            IPen pendingCasing = pending.IsControl ? ScalarCasingPen : VideoCasingPen;
+            DrawCable(context, pending, pendingCasing, pendingPen, arrow: false);
         }
     }
 
-    private static IPen SelectPen(EdgeViewModel edge, EdgeViewModel? selected, EdgeViewModel? hovered, string? activeNodeId)
+    private static bool IsEmphasized(EdgeViewModel edge, EdgeViewModel? selected, EdgeViewModel? hovered, string? activeNodeId)
+    {
+        if (edge.SameConnection(selected) || edge.SameConnection(hovered))
+            return true;
+        if (string.IsNullOrEmpty(activeNodeId))
+            return false;
+
+        return string.Equals(edge.FromId, activeNodeId, StringComparison.Ordinal)
+            || string.Equals(edge.ToId, activeNodeId, StringComparison.Ordinal);
+    }
+
+    private static (IPen Casing, IPen Stroke) SelectPens(
+        EdgeViewModel edge, EdgeViewModel? selected, EdgeViewModel? hovered, string? activeNodeId)
     {
         bool hasActiveNode = !string.IsNullOrEmpty(activeNodeId);
         bool touchesActive = hasActiveNode
@@ -122,45 +157,62 @@ public sealed class EdgeLayer : Avalonia.Controls.Control
 
         if (!edge.IsControl)
         {
-            return edge.SameConnection(selected)
-                ? SelectedPen
-                : edge.SameConnection(hovered) || touchesActive ? HoveredPen : EdgePen;
+            if (edge.SameConnection(selected))
+                return (VideoActiveCasingPen, SelectedPen);
+            if (edge.SameConnection(hovered) || touchesActive)
+                return (VideoActiveCasingPen, HoveredPen);
+            if (hasActiveNode)
+                return (VideoDimmedCasingPen, EdgeDimmedPen);
+
+            return (VideoCasingPen, EdgePen);
         }
 
         if (edge.SameConnection(selected))
-            return ControlSelectedPen;
+            return (edge.SignalKind == PortKind.Spectrum ? SpectrumCasingPen : ScalarCasingPen, ControlSelectedPen);
         if (edge.SameConnection(hovered) || (touchesActive && !edge.Bypass))
-            return edge.SignalKind == PortKind.Spectrum ? ControlSpectrumHoveredPen : ControlHoveredPen;
+        {
+            return edge.SignalKind == PortKind.Spectrum
+                ? (SpectrumCasingPen, ControlSpectrumHoveredPen)
+                : (ScalarCasingPen, ControlHoveredPen);
+        }
         if (edge.Bypass)
-            return ControlBypassedPen;
+            return (ControlDimmedCasingPen, ControlBypassedPen);
         if (hasActiveNode && !touchesActive)
-            return edge.SignalKind == PortKind.Spectrum ? ControlSpectrumDimmedPen : ControlDimmedPen;
+        {
+            return edge.SignalKind == PortKind.Spectrum
+                ? (ControlDimmedCasingPen, ControlSpectrumDimmedPen)
+                : (ControlDimmedCasingPen, ControlDimmedPen);
+        }
 
-        return edge.SignalKind == PortKind.Spectrum ? ControlSpectrumPen : ControlScalarPen;
+        return edge.SignalKind == PortKind.Spectrum
+            ? (SpectrumCasingPen, ControlSpectrumPen)
+            : (ScalarCasingPen, ControlScalarPen);
     }
 
-    private static void DrawCable(DrawingContext context, EdgeViewModel edge, IPen pen, bool arrow)
+    private static void DrawCable(DrawingContext context, EdgeViewModel edge, IPen casing, IPen pen, bool arrow)
     {
-        Point tail = new(edge.X1, edge.Y1);
+        CableRoute route = edge.Route;
         Point head = new(edge.X2, edge.Y2);
 
         StreamGeometry geometry = new();
         using (StreamGeometryContext g = geometry.Open())
         {
-            g.BeginFigure(tail, isFilled: false);
-            if (edge.IsControl)
+            g.BeginFigure(new Point(route.First.P0.X, route.First.P0.Y), isFilled: false);
+            g.CubicBezierTo(
+                new Point(route.First.C1.X, route.First.C1.Y),
+                new Point(route.First.C2.X, route.First.C2.Y),
+                new Point(route.First.P3.X, route.First.P3.Y));
+            if (route.IsTwoSegment)
             {
-                double dx = edge.ControlOffsetX;
-                g.CubicBezierTo(new Point(tail.X + dx, tail.Y), new Point(head.X - dx, head.Y), head);
-            }
-            else
-            {
-                double dy = edge.ControlOffsetY;
-                g.CubicBezierTo(new Point(tail.X, tail.Y + dy), new Point(head.X, head.Y - dy), head);
+                g.CubicBezierTo(
+                    new Point(route.Second.C1.X, route.Second.C1.Y),
+                    new Point(route.Second.C2.X, route.Second.C2.Y),
+                    new Point(route.Second.P3.X, route.Second.P3.Y));
             }
             g.EndFigure(isClosed: false);
         }
 
+        context.DrawGeometry(null, casing, geometry);
         context.DrawGeometry(null, pen, geometry);
         if (!arrow)
             return;
