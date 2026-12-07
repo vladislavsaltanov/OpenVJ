@@ -12,8 +12,8 @@ namespace OpenVJ.Platform.Win.Rendering;
 /// </summary>
 public sealed class CompiledSkShader : ICompiledShader, IDisposable
 {
-    /// <summary>Child slots the pass seam declares today (srcTex); the table grows without a realloc.</summary>
-    private const int ChildCapacity = 2;
+    /// <summary>Initial child capacity (srcTex0..srcTex3); grows dynamically if extra children are bound.</summary>
+    private const int ChildCapacity = 4;
 
     private readonly SKRuntimeEffect _effect;
     private readonly SKRuntimeEffectUniforms _uniforms;

@@ -432,6 +432,51 @@ public sealed class SkSlEffectTests
                 new EffectParam("amount", ParamType.Float, "Amount", 0f)));
     }
 
+    [Fact]
+    public void WithInputs_ValidatesShaderChildrenAndPassesHasInputsAndFallbacks()
+    {
+        const string multiSksl = """
+            uniform shader srcTex0;
+            uniform shader srcTex1;
+            uniform half4 uHasInputs;
+            half4 main(float2 p) {
+                half4 a = srcTex0.eval(p);
+                half4 b = srcTex1.eval(p);
+                return mix(a, a + b, uHasInputs.y);
+            }
+            """;
+
+        SkSlEffect bad = new("test.multi.bad", "Bad", EffectCategory.Math,
+            "uniform shader srcTex0; half4 main(float2 p) { return srcTex0.eval(p); }");
+        Assert.Throws<ArgumentException>(() => bad.WithInputs(
+            new EffectInputPort("a", "A"),
+            new EffectInputPort("b", "B", PortFallbackKind.Black)));
+
+        SkSlEffect good = new SkSlEffect("test.multi.good", "Good", EffectCategory.Math, multiSksl,
+            new EffectParam(SkSlEffect.HasInputsId, ParamType.Color, "Has Inputs", default(ParamValue), 0f, 1f, 1f, AutoDriven: true))
+            .WithInputs(
+                new EffectInputPort("a", "A", PortFallbackKind.Transparent),
+                new EffectInputPort("b", "B", PortFallbackKind.Black));
+
+        CompilingEffectHost host = new();
+        using IEffectInstance instance = good.Create(host);
+        RecordingRenderContext render = new();
+        GpuTextureRef srcA = new(1, 64, 64, TexturePixelFormat.Rgba8);
+        GpuTextureRef dst = new(2, 64, 64, TexturePixelFormat.Rgba8);
+        FrameContext ctx = new(0, 0d);
+
+        instance.ProcessMulti(in ctx, render, [srcA, default], dst);
+
+        Assert.Single(render.MultiPasses);
+        MultiDrawCall call = render.MultiPasses[0];
+        Assert.Equal(2, call.Sources.Length);
+        Assert.True(call.Sources[0].IsValid);
+        Assert.False(call.Sources[1].IsValid);
+        Assert.Equal([PortFallbackKind.Transparent, PortFallbackKind.Black], call.Fallbacks);
+        Assert.Equal(1f, Read(call.Block, 0));
+        Assert.Equal(0f, Read(call.Block, 4));
+    }
+
     private static SkSlEffect CreateVec2Effect() => new(
         "test.vec2", "Test Vec2", EffectCategory.Stylize, Vec2SkSl,
         new EffectParam("bias", ParamType.Vec2, "Bias", new ParamValue(0.25f, -0.5f)),
@@ -446,6 +491,9 @@ internal readonly record struct DrawPassCall(
 
 internal readonly record struct HistoryDrawCall(
     ICompiledShader Shader, GpuTextureRef Source, GpuTextureRef[] History, GpuTextureRef Destination, byte[] Block);
+
+internal readonly record struct MultiDrawCall(
+    ICompiledShader Shader, GpuTextureRef[] Sources, PortFallbackKind[] Fallbacks, GpuTextureRef Destination, byte[] Block);
 
 /// <summary>Host stub that really compiles through Skia and proves every pass declares the srcTex child.</summary>
 internal sealed class CompilingEffectHost : IEffectHost
@@ -473,7 +521,8 @@ internal sealed class CompilingEffectHost : IEffectHost
 
         IReadOnlyList<string> children = effect.Children ?? [];
         if (!string.Equals(source, GenPlasmaEffect.SkSl, StringComparison.Ordinal))
-            Assert.Contains("srcTex", children);
+            Assert.True(children.Contains("srcTex") || children.Contains("srcTex0"),
+                $"Shader must declare 'srcTex' or 'srcTex0':\n{source}");
 
         // The declared layout must be exactly the shader's uniform interface: the packed block is sliced by it.
         string[] expected = layout.ToArray().Select(field => field.Name).Order(StringComparer.Ordinal).ToArray();
@@ -503,6 +552,8 @@ internal sealed class RecordingRenderContext : IRenderContext
     public List<DrawPassCall> Passes { get; } = [];
 
     public List<HistoryDrawCall> HistoryPasses { get; } = [];
+
+    public List<MultiDrawCall> MultiPasses { get; } = [];
 
     public List<int> RequestedHistoryFrames { get; } = [];
 
@@ -551,6 +602,11 @@ internal sealed class RecordingRenderContext : IRenderContext
     public void DrawPassHistory(ICompiledShader shader, GpuTextureRef source,
         ReadOnlySpan<GpuTextureRef> history, GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock)
         => HistoryPasses.Add(new HistoryDrawCall(shader, source, history.ToArray(), destination,
+            uniformBlock.ToArray()));
+
+    public void DrawPassMulti(ICompiledShader shader, ReadOnlySpan<GpuTextureRef> sources,
+        ReadOnlySpan<PortFallbackKind> fallbacks, GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock)
+        => MultiPasses.Add(new MultiDrawCall(shader, sources.ToArray(), fallbacks.ToArray(), destination,
             uniformBlock.ToArray()));
 
     public void Clear(GpuTextureRef target)

@@ -48,6 +48,10 @@ internal sealed class RenderFrameContext : IRenderContext, IDeckHistoryPort
         ReadOnlySpan<GpuTextureRef> history, GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock)
         => _backend.DrawPassHistory(shader, source, history, destination, uniformBlock);
 
+    public void DrawPassMulti(ICompiledShader shader, ReadOnlySpan<GpuTextureRef> sources,
+        ReadOnlySpan<PortFallbackKind> fallbacks, GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock)
+        => _backend.DrawPassMulti(shader, sources, fallbacks, destination, uniformBlock);
+
     public void Blit(GpuTextureRef source, GpuTextureRef target, BlendMode blend = BlendMode.Normal)
         => _backend.Blit(source, target, blend);
 

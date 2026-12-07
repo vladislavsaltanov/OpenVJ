@@ -788,7 +788,7 @@ internal sealed class FakeEffectInstance : IEffectInstance
             throw new InvalidOperationException("Initialize failure");
     }
 
-    public void Process(in FrameContext ctx, IRenderContext render, ReadOnlySpan<GpuTextureRef> inputs, GpuTextureRef dst)
+    public void ProcessMulti(in FrameContext ctx, IRenderContext render, ReadOnlySpan<GpuTextureRef> inputs, GpuTextureRef dst)
     {
         LastInputs = inputs.ToArray();
         Process(in ctx, render, inputs.Length > 0 ? inputs[0] : default, dst);

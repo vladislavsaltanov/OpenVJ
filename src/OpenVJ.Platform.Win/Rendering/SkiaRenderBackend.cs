@@ -24,6 +24,8 @@ public sealed class SkiaRenderBackend : IEngineRenderBackend
     /// <summary>Child slot every pass shader declares for its source texture (spec §3, PassEffects contract).</summary>
     private const string PassSourceChild = "srcTex";
 
+    private static readonly string[] MultiSourceChildren = ["srcTex0", "srcTex1", "srcTex2", "srcTex3"];
+
     /// <summary>History child slot a feedback pass reads its previous frame through (spec §7.4).</summary>
 
     /// <summary>Mask child slot a cutout/replace pass reads the mask bus through (spec §7.4, §8).</summary>
@@ -49,8 +51,11 @@ public sealed class SkiaRenderBackend : IEngineRenderBackend
     /// <summary>Frame the shell published as history 0 for this frame (the raw input, pre-scene).</summary>
     private GpuTextureRef _currentInput;
 
-    /// <summary>1x1 white slot bound as <c>srcTex</c> when a port has no producer (generators, partial graphs).</summary>
+    /// <summary>1x1 transparent slot bound as <c>srcTex</c> when a port has no producer.</summary>
     private GpuTextureRef _emptyTexture;
+    private GpuTextureRef _fallbackBlack;
+    private GpuTextureRef _fallbackWhite;
+    private GpuTextureRef _fallbackGray05;
 
     // Mask bus seam: the sampler lives on the mask slot's image cache, rebuilt only by UploadMask (<= 8 Hz) and
     // re-bound by every cutout call; plus the offscreen surface and readback scratch CaptureRgb256 needs.
@@ -99,10 +104,18 @@ public sealed class SkiaRenderBackend : IEngineRenderBackend
         _maskTexture = CreateSlot(1, 1, TexturePixelFormat.Rgba8, shared: true, temp: false);
         ClearSlot(_slots[_maskTexture.SlotId], SKColors.White);
 
-        // Neutral sampler for an unbound input port: transparent black avoids washing out downstream passes when no
-        // source is attached, while still giving shaders a valid 1x1 sampler.
+        // Neutral samplers for unbound input ports (1x1 shared slots: Transparent, Black, White, Gray05).
         _emptyTexture = CreateSlot(1, 1, TexturePixelFormat.Rgba8, shared: true, temp: false);
         ClearSlot(_slots[_emptyTexture.SlotId], SKColors.Transparent);
+
+        _fallbackBlack = CreateSlot(1, 1, TexturePixelFormat.Rgba8, shared: true, temp: false);
+        ClearSlot(_slots[_fallbackBlack.SlotId], SKColors.Black);
+
+        _fallbackWhite = CreateSlot(1, 1, TexturePixelFormat.Rgba8, shared: true, temp: false);
+        ClearSlot(_slots[_fallbackWhite.SlotId], SKColors.White);
+
+        _fallbackGray05 = CreateSlot(1, 1, TexturePixelFormat.Rgba8, shared: true, temp: false);
+        ClearSlot(_slots[_fallbackGray05.SlotId], new SKColor(128, 128, 128, 255));
     }
 
     /// <summary>
@@ -902,6 +915,52 @@ public sealed class SkiaRenderBackend : IEngineRenderBackend
         _shaderPaint.BlendMode = SKBlendMode.SrcOver;
         MarkWritten(targetSlot); // write site
     }
+
+    /// <summary>
+    /// [Command] Multi-input pass: binds <c>srcTex0</c>.. <c>srcTex3</c> to valid input slots or preallocated
+    /// 1x1 fallback textures matching each port's <see cref="PortFallbackKind"/>.
+    /// </summary>
+    public void DrawPassMulti(ICompiledShader shader, ReadOnlySpan<GpuTextureRef> sources,
+        ReadOnlySpan<PortFallbackKind> fallbacks, GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock)
+    {
+        ThrowIfDisposed();
+        if (shader is not CompiledSkShader compiled)
+            throw new ArgumentException("The shader was not compiled by this backend.", nameof(shader));
+        if (sources.Length is < 1 or > 4)
+            throw new ArgumentException("A multi-input pass supports 1..4 source ports.", nameof(sources));
+
+        TextureSlot targetSlot = RequireSlot(destination, nameof(destination));
+        for (int i = 0; i < sources.Length; i++)
+        {
+            PortFallbackKind fallback = i < fallbacks.Length ? fallbacks[i] : PortFallbackKind.Transparent;
+            TextureSlot portSlot = sources[i].IsValid
+                ? RequireSlot(sources[i], nameof(sources))
+                : FallbackSlot(fallback);
+            SKShader child = SlotShader(portSlot)
+                ?? throw new InvalidOperationException($"SKShader.CreateImage returned null for multi-input port {i}.");
+            compiled.BindChild(MultiSourceChildren[i], child);
+        }
+
+        BindMaskChildIfDeclared(compiled);
+        using SKShader? pass = compiled.Build(uniformBlock);
+        if (pass is null)
+            return;
+
+        _shaderPaint.Shader = pass;
+        _shaderPaint.BlendMode = SKBlendMode.Src;
+        targetSlot.Surface.Canvas.DrawRect(0, 0, targetSlot.Width, targetSlot.Height, _shaderPaint);
+        _shaderPaint.Shader = null;
+        _shaderPaint.BlendMode = SKBlendMode.SrcOver;
+        MarkWritten(targetSlot);
+    }
+
+    private TextureSlot FallbackSlot(PortFallbackKind fallback) => fallback switch
+    {
+        PortFallbackKind.Black => _slots[_fallbackBlack.SlotId],
+        PortFallbackKind.White => _slots[_fallbackWhite.SlotId],
+        PortFallbackKind.Gray05 => _slots[_fallbackGray05.SlotId],
+        _ => _slots[_emptyTexture.SlotId],
+    };
 
     /// <summary>
     /// [Command] Two-child pass for feedback effects (spec §7.4): <c>srcTex</c> is the node input, <c>histTex</c>

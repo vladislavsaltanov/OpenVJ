@@ -231,7 +231,7 @@ public sealed class GraphScheduler : IDisposable
                 return;
             }
 
-            instance.Process(in ctx, render, inputs, output);
+            instance.ProcessMulti(in ctx, render, inputs, output);
         }
         catch (Exception exception)
         {
