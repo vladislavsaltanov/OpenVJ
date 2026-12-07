@@ -191,9 +191,9 @@ public sealed partial class NodeCanvas : UserControl
         {
             Point screen = e.GetPosition(Viewport);
             (double x, double y) = dblModel.ScreenToScene(screen.X, screen.Y);
-            if (dblModel.HitTestEdge(x, y, Math.Max(8.0, 10.0 / dblModel.Zoom)) is { IsControl: true } controlEdge)
+            if (dblModel.HitTestEdge(x, y, Math.Max(8.0, 10.0 / dblModel.Zoom)) is { } hitEdge)
             {
-                dblModel.OpenControlEdgeParams(controlEdge);
+                dblModel.InsertRerouteOnEdge(hitEdge, x, y);
                 e.Handled = true;
                 return;
             }
@@ -408,9 +408,17 @@ public sealed partial class NodeCanvas : UserControl
 
         (double x, double y) = model.ScreenToScene(releaseScreen.X, releaseScreen.Y);
         if (model.HitTestEdge(x, y, Math.Max(8.0, 10.0 / model.Zoom)) is { } edge)
+        {
             model.SelectEdge(edge);
+            if (edge.IsControl)
+                model.OpenControlEdgeParams(edge);
+            else
+                model.CloseParams();
+        }
         else
+        {
             model.Select(null);
+        }
     }
 
     private void CancelPan()
@@ -482,6 +490,7 @@ public sealed partial class NodeCanvas : UserControl
 
                 case NodePaletteKind.Merge:
                 case NodePaletteKind.Output:
+                case NodePaletteKind.Reroute:
                     compositeMenu.Items.Add(MakeEntryItem(entry, sceneX, sceneY));
                     break;
 
@@ -671,6 +680,10 @@ public sealed partial class NodeCanvas : UserControl
 
             case NodePaletteKind.Output:
                 model.AddOutputNode(sceneX, sceneY);
+                break;
+
+            case NodePaletteKind.Reroute:
+                model.AddRerouteNode(sceneX, sceneY);
                 break;
 
             case NodePaletteKind.Control:

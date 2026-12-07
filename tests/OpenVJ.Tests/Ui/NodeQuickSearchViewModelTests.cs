@@ -126,13 +126,14 @@ public sealed class NodeQuickSearchViewModelTests
     }
 
     [Fact]
-    public void BuildEntriesForInput_Spectrum_IncludesOnlyOutputAndAudioReact()
+    public void BuildEntriesForInput_Spectrum_IncludesOutputAudioReactAndReroute()
     {
         IReadOnlyList<NodePaletteEntry> entries = NodeQuickSearchViewModel.BuildEntriesForInput(Catalog, PortKind.Spectrum);
 
-        Assert.Equal(2, entries.Count);
+        Assert.Equal(3, entries.Count);
         Assert.Contains(entries, e => e.Id == "core.output");
         Assert.Contains(entries, e => e.Id == ControlNodeCatalog.AudioReactId);
+        Assert.Contains(entries, e => e.Id == SceneGraph.RerouteEffectId);
     }
 
     [Theory]
@@ -183,7 +184,8 @@ public sealed class NodeQuickSearchViewModelTests
         NodeQuickSearchViewModel vm = new();
         vm.Open(Catalog, 10, 20, PortKind.Spectrum);
         Assert.Equal(PortKind.Spectrum, vm.FilterInputKind);
-        Assert.Equal(2, vm.Results.Count);
+        Assert.Equal(3, vm.Results.Count);
+        Assert.Contains(vm.Results, e => e.Kind == NodePaletteKind.Reroute);
 
         vm.Close();
         Assert.Null(vm.FilterInputKind);

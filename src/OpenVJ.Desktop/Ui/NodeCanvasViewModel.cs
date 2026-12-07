@@ -24,6 +24,9 @@ public sealed class NodeCanvasViewModel : ObservableObject
 
     public const double NodeHeight = 46;
 
+    /// <summary>Diameter of a compact circular <see cref="NodeKind.Reroute"/> waypoint node.</summary>
+    public const double RerouteSize = 24;
+
     /// <summary>Palette preview/drop snap radius; one constant so the highlight promises exactly what the drop does.</summary>
     public const double PaletteSnapDistance = 18d;
 
@@ -279,8 +282,11 @@ public sealed class NodeCanvasViewModel : ObservableObject
             bool hasParams = effect is not null
                 || node.Kind == NodeKind.Output // output settings (resolution/FPS) ride on the terminal node
                 || (node.Kind.IsControl() && ControlNodeCatalog.TryGet(node.EffectId, out _));
+            PortKind? rerouteDomain = node.Kind == NodeKind.Reroute
+                ? ResolveRerouteDomain(graph, node.InstanceId)
+                : null;
             Nodes.Add(new NodeViewModel(i, node, NodeLabels.For(node, TitleOf), hasParams, _send, OpenParams, SyncNodeBypass,
-                (id, muted) => SetViewportMute(id, muted))
+                (id, muted) => SetViewportMute(id, muted), rerouteDomain)
             {
                 X = x,
                 Y = y,
@@ -429,6 +435,58 @@ public sealed class NodeCanvasViewModel : ObservableObject
             return _graph;
 
         return AddStandaloneNode(desc.Kind, desc.Id, ControlNodeCatalog.DefaultParamsFor(desc.Id), x, y);
+    }
+
+    /// <summary>[Command] Creates a standalone <see cref="NodeKind.Reroute"/> waypoint centered at (<paramref name="x"/>, <paramref name="y"/>).</summary>
+    public SceneGraph AddRerouteNode(double x = double.NaN, double y = double.NaN)
+    {
+        SceneGraph baseGraph = PinMissingPositions(_graph);
+        double px = double.IsFinite(x) ? x - RerouteSize / 2d : Padding;
+        double py = double.IsFinite(y) ? y - RerouteSize / 2d : Padding;
+        SceneNode added = new(NextInstanceId(), NodeKind.Reroute, SceneGraph.RerouteEffectId, Enabled: true,
+            SceneNode.EmptyParams, new CanvasPosition((float)px, (float)py));
+        SceneGraph updated = SceneEdit.AppendNode(baseGraph, added);
+        Load(updated);
+        SceneChanged?.Invoke(updated);
+        return updated;
+    }
+
+    /// <summary>[Command] Splits a video or control cable by inserting a <see cref="NodeKind.Reroute"/> at (<paramref name="x"/>, <paramref name="y"/>).</summary>
+    public bool InsertRerouteOnEdge(EdgeViewModel edge, double x, double y)
+    {
+        ArgumentNullException.ThrowIfNull(edge);
+        if (edge.FromId.Length == 0 || edge.ToId.Length == 0)
+            return false;
+
+        SceneGraph baseGraph = PinMissingPositions(_graph);
+        double px = double.IsFinite(x) ? x - RerouteSize / 2d : Padding;
+        double py = double.IsFinite(y) ? y - RerouteSize / 2d : Padding;
+        SceneNode reroute = new(NextInstanceId(), NodeKind.Reroute, SceneGraph.RerouteEffectId, Enabled: true,
+            SceneNode.EmptyParams, new CanvasPosition((float)px, (float)py));
+
+        SceneGraph updated;
+        try
+        {
+            if (!edge.IsControl)
+            {
+                updated = SceneEdit.InsertOnEdge(baseGraph, edge.FromId, edge.ToId, edge.ToPort, reroute);
+            }
+            else
+            {
+                ControlEdge? target = FindMatchingControlEdge(baseGraph, edge);
+                if (target is null)
+                    return false;
+                updated = SceneEdit.InsertRerouteOnControlEdge(baseGraph, target, reroute);
+            }
+        }
+        catch (SceneValidationException)
+        {
+            return false;
+        }
+
+        Load(updated);
+        SceneChanged?.Invoke(updated);
+        return true;
     }
 
     /// <summary>[Command] Updates live meter levels on control node cards from a metrics snapshot.</summary>
@@ -627,13 +685,13 @@ public sealed class NodeCanvasViewModel : ObservableObject
         return true;
     }
 
-    /// <summary>[Command] Removes any node by instance id cleanly without moving siblings.</summary>
+    /// <summary>[Command] Removes any node by instance id cleanly without moving siblings; reroutes bridge their chain.</summary>
     public bool RemoveNodeById(string instanceId)
     {
         ArgumentException.ThrowIfNullOrEmpty(instanceId);
 
         SceneGraph baseGraph = PinMissingPositions(_graph);
-        SceneGraph updated = SceneEdit.RemoveNode(baseGraph, instanceId);
+        SceneGraph updated = SceneEdit.RemoveRerouteReconnecting(baseGraph, instanceId);
         if (ReferenceEquals(updated, _graph) || updated.Nodes.Count == baseGraph.Nodes.Count)
             return false;
 
@@ -793,10 +851,12 @@ public sealed class NodeCanvasViewModel : ObservableObject
                 }
             }
 
-            PortKind kind = ResolveControlOutputKind(from, cEdge.FromPortId);
-            string label = isSignalPort
-                ? cEdge.ToTargetId
-                : $"{cEdge.ToTargetId} ×{cEdge.Amount.ToString("0.##", CultureInfo.InvariantCulture)}";
+            PortKind kind = ResolveControlOutputKind(graph, cEdge.FromInstanceId, cEdge.FromPortId);
+            string label = to.IsReroute
+                ? string.Empty
+                : (isSignalPort
+                    ? cEdge.ToTargetId
+                    : $"{cEdge.ToTargetId} ×{cEdge.Amount.ToString("0.##", CultureInfo.InvariantCulture)}");
 
             edges.Add(new EdgeViewModel(
                 x1, y1, x2, y2, label,
@@ -810,9 +870,10 @@ public sealed class NodeCanvasViewModel : ObservableObject
     }
 
     private static bool IsControlSignalPort(NodeViewModel to, string targetId)
-        => to.IsControlNode
+        => (to.IsControlNode
             && ControlNodeCatalog.TryGet(to.EffectId, out ControlNodeDescriptor? toDesc)
-            && toDesc.FindInput(targetId) is not null;
+            && toDesc.FindInput(targetId) is not null)
+            || (to.IsReroute && string.Equals(targetId, SceneGraph.RerouteInputPortId, StringComparison.Ordinal));
 
     private NodeViewModel? FindNodeView(string instanceId)
     {
@@ -824,24 +885,122 @@ public sealed class NodeCanvasViewModel : ObservableObject
         return null;
     }
 
-    private static PortKind ResolveControlOutputKind(NodeViewModel from, string portId)
+    private static PortKind ResolveControlOutputKind(SceneGraph graph, string nodeId, string portId)
     {
-        if (from.Kind == NodeKind.Source)
+        string currentId = nodeId;
+        string currentPort = portId;
+        int hops = 0;
+        while (hops++ <= graph.Nodes.Count)
         {
-            for (int i = 0; i < ControlNodeCatalog.SourceAudioOutputs.Count; i++)
+            SceneNode? node = FindGraphNode(graph, currentId);
+            if (node is null)
+                return PortKind.Scalar;
+
+            if (node.Kind == NodeKind.Reroute)
             {
-                if (string.Equals(ControlNodeCatalog.SourceAudioOutputs[i].Id, portId, StringComparison.Ordinal))
-                    return ControlNodeCatalog.SourceAudioOutputs[i].Kind;
+                ControlEdge? incoming = null;
+                for (int i = 0; i < graph.ControlEdges.Count; i++)
+                {
+                    if (string.Equals(graph.ControlEdges[i].ToInstanceId, currentId, StringComparison.Ordinal))
+                    {
+                        incoming = graph.ControlEdges[i];
+                        break;
+                    }
+                }
+                if (incoming is null)
+                    return PortKind.Scalar;
+                currentId = incoming.FromInstanceId;
+                currentPort = incoming.FromPortId;
+                continue;
+            }
+
+            if (node.Kind == NodeKind.Source || ControlNodeCatalog.IsVideoAudioProducer(node))
+            {
+                for (int i = 0; i < ControlNodeCatalog.SourceAudioOutputs.Count; i++)
+                {
+                    if (string.Equals(ControlNodeCatalog.SourceAudioOutputs[i].Id, currentPort, StringComparison.Ordinal))
+                        return ControlNodeCatalog.SourceAudioOutputs[i].Kind;
+                }
+                return PortKind.Scalar;
+            }
+
+            if (ControlNodeCatalog.TryGet(node.EffectId, out ControlNodeDescriptor? desc)
+                && desc.FindOutput(currentPort) is { } outPort)
+            {
+                return outPort.Kind;
             }
             return PortKind.Scalar;
         }
 
-        if (ControlNodeCatalog.TryGet(from.EffectId, out ControlNodeDescriptor? desc)
-            && desc.FindOutput(portId) is { } outPort)
-        {
-            return outPort.Kind;
-        }
         return PortKind.Scalar;
+    }
+
+    private static PortKind? ResolveRerouteDomain(SceneGraph graph, string rerouteId)
+    {
+        string currentId = rerouteId;
+        int hops = 0;
+        while (hops++ <= graph.Nodes.Count)
+        {
+            bool hasVideoIn = false;
+            for (int i = 0; i < graph.Edges.Count; i++)
+            {
+                if (string.Equals(graph.Edges[i].ToInstanceId, currentId, StringComparison.Ordinal))
+                {
+                    hasVideoIn = true;
+                    break;
+                }
+            }
+            if (hasVideoIn)
+                return PortKind.Video;
+
+            ControlEdge? controlIn = null;
+            for (int i = 0; i < graph.ControlEdges.Count; i++)
+            {
+                if (string.Equals(graph.ControlEdges[i].ToInstanceId, currentId, StringComparison.Ordinal))
+                {
+                    controlIn = graph.ControlEdges[i];
+                    break;
+                }
+            }
+            if (controlIn is null)
+                return null;
+
+            SceneNode? upstream = FindGraphNode(graph, controlIn.FromInstanceId);
+            if (upstream is null)
+                return null;
+            if (upstream.Kind != NodeKind.Reroute)
+                return ResolveControlOutputKind(graph, controlIn.FromInstanceId, controlIn.FromPortId);
+            currentId = upstream.InstanceId;
+        }
+
+        return null;
+    }
+
+    private static SceneNode? FindGraphNode(SceneGraph graph, string instanceId)
+    {
+        for (int i = 0; i < graph.Nodes.Count; i++)
+        {
+            if (string.Equals(graph.Nodes[i].InstanceId, instanceId, StringComparison.Ordinal))
+                return graph.Nodes[i];
+        }
+        return null;
+    }
+
+    private static ControlEdge? FindMatchingControlEdge(SceneGraph graph, EdgeViewModel edge)
+    {
+        for (int i = 0; i < graph.ControlEdges.Count; i++)
+        {
+            ControlEdge candidate = graph.ControlEdges[i];
+            if (candidate.TargetComponent == edge.TargetComponent
+                && string.Equals(candidate.FromInstanceId, edge.FromId, StringComparison.Ordinal)
+                && string.Equals(candidate.FromPortId, edge.FromPortId, StringComparison.Ordinal)
+                && string.Equals(candidate.ToInstanceId, edge.ToId, StringComparison.Ordinal)
+                && string.Equals(candidate.ToTargetId, edge.ToTargetId, StringComparison.Ordinal))
+            {
+                return candidate;
+            }
+        }
+        return null;
     }
 
     /// <summary>[Query] Canvas zoom; the view applies it via <c>ScaleTransform</c> + <c>TranslateTransform</c>.</summary>
@@ -1379,6 +1538,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
             PendingEdgeInvalid = !CanExtractAudioFromVideoOutput(pending.FromId, videoTarget)
                 && (videoTarget.IsControlNode
                     || videoTarget.Kind == NodeKind.Source
+                    || (videoTarget.IsReroute && videoTarget.RerouteDomain is not (null or PortKind.Video))
                     || SceneEdit.WouldCycle(_graph, pending.FromId, videoTarget.InstanceId));
             return;
         }
@@ -1440,9 +1600,11 @@ public sealed class NodeCanvasViewModel : ObservableObject
             for (int p = 0; p < candidate.ControlInputs.Count; p++)
             {
                 ControlPortPin pin = candidate.ControlInputs[p];
-                bool compatible = string.Equals(pin.PortId, "__param__", StringComparison.Ordinal)
-                    ? signalKind != PortKind.Spectrum && BuildControlTargetCandidates(candidate, signalKind).Count > 0
-                    : ControlNodeCatalog.ArePortsCompatible(signalKind, pin.Kind);
+                bool compatible = candidate.IsReroute
+                    ? candidate.RerouteDomain is null
+                    : string.Equals(pin.PortId, "__param__", StringComparison.Ordinal)
+                        ? signalKind != PortKind.Spectrum && BuildControlTargetCandidates(candidate, signalKind).Count > 0
+                        : ControlNodeCatalog.ArePortsCompatible(signalKind, pin.Kind);
                 if (!compatible)
                     continue;
 
@@ -1493,7 +1655,8 @@ public sealed class NodeCanvasViewModel : ObservableObject
                 continue;
             }
 
-            if (candidate.IsControlNode || candidate.Kind == NodeKind.Source)
+            if (candidate.IsControlNode || candidate.Kind == NodeKind.Source
+                || (candidate.IsReroute && candidate.RerouteDomain is not (null or PortKind.Video)))
                 continue;
             if (string.Equals(candidate.InstanceId, fromInstanceId, StringComparison.Ordinal))
                 continue;
@@ -1579,6 +1742,10 @@ public sealed class NodeCanvasViewModel : ObservableObject
         if (!CanControlConnect(pending, to, explicitControlPin))
             return false;
 
+        if (to.IsReroute)
+            return CommitControlEdge(ControlEdge.ForPort(
+                pending.FromId, pending.FromPortId, to.InstanceId, SceneGraph.RerouteInputPortId));
+
         if (explicitControlPin is not null && !string.Equals(explicitControlPin.PortId, "__param__", StringComparison.Ordinal))
             return CommitControlEdge(ControlEdge.ForPort(
                 pending.FromId, pending.FromPortId, to.InstanceId, explicitControlPin.PortId));
@@ -1650,7 +1817,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
 
         if (!pending.IsControl)
         {
-            if (kind is not (NodeKind.Effect or NodeKind.Merge or NodeKind.Output)
+            if (kind is not (NodeKind.Effect or NodeKind.Merge or NodeKind.Output or NodeKind.Reroute)
                 || (catalogEffect is not null && catalogEffect.Category == EffectCategory.Generator))
             {
                 CancelCable();
@@ -1677,10 +1844,12 @@ public sealed class NodeCanvasViewModel : ObservableObject
             return true;
         }
 
-        // Control cable drop onto Output (Spectrum only) or a Control node: wire directly to the best matching input port.
-        if (kind == NodeKind.Output || kind.IsControl())
+        // Control cable drop onto Reroute, Output (Spectrum only), or a Control node: wire directly.
+        if (kind == NodeKind.Reroute || kind == NodeKind.Output || kind.IsControl())
         {
-            string? targetPortId = ResolveCompatibleControlPortId(kind, effectId, pending.SignalKind);
+            string? targetPortId = kind == NodeKind.Reroute
+                ? SceneGraph.RerouteInputPortId
+                : ResolveCompatibleControlPortId(kind, effectId, pending.SignalKind);
             if (targetPortId is null)
             {
                 CancelCable();
@@ -1803,6 +1972,12 @@ public sealed class NodeCanvasViewModel : ObservableObject
                 parameters = SceneNode.EmptyParams;
                 return true;
 
+            case NodePaletteKind.Reroute:
+                kind = NodeKind.Reroute;
+                effectId = SceneGraph.RerouteEffectId;
+                parameters = SceneNode.EmptyParams;
+                return true;
+
             case NodePaletteKind.Control when ControlNodeCatalog.TryGet(entry.Id, out ControlNodeDescriptor? desc):
                 kind = desc.Kind;
                 effectId = desc.Id;
@@ -1828,6 +2003,13 @@ public sealed class NodeCanvasViewModel : ObservableObject
     {
         if (!double.IsFinite(sceneX) || !double.IsFinite(sceneY))
             return new CanvasPosition((float)Padding, (float)Padding);
+
+        if (kind == NodeKind.Reroute)
+        {
+            return isControlCable
+                ? new CanvasPosition((float)sceneX, (float)(sceneY - RerouteSize / 2d))
+                : new CanvasPosition((float)(sceneX - RerouteSize / 2d), (float)sceneY);
+        }
 
         if (isControlCable)
         {
@@ -1870,6 +2052,8 @@ public sealed class NodeCanvasViewModel : ObservableObject
             return false;
         if (SceneEdit.WouldControlCycle(_graph, pending.FromId, hover.InstanceId))
             return false;
+        if (hover.IsReroute)
+            return hover.RerouteDomain is null;
 
         if (hoverPin is not null && !string.Equals(hoverPin.PortId, "__param__", StringComparison.Ordinal))
             return ControlNodeCatalog.ArePortsCompatible(pending.SignalKind, hoverPin.Kind);
@@ -2023,7 +2207,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
         SceneGraph updated;
         try
         {
-            updated = SceneEdit.RemoveNode(_graph, Selected.InstanceId);
+            updated = SceneEdit.RemoveRerouteReconnecting(_graph, Selected.InstanceId);
         }
         catch (SceneValidationException)
         {

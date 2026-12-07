@@ -63,7 +63,7 @@ public sealed class NodeViewModel : ObservableObject
     /// <param name="hasParams">True when the catalog declares editable params for this node kind.</param>
     public NodeViewModel(int slot, SceneNode node, string title, bool hasParams, Action<FrameCommand> send,
         Action<NodeViewModel> openParams, Action<string, bool>? onBypassChanged = null,
-        Action<string, bool>? onViewportMuteChanged = null)
+        Action<string, bool>? onViewportMuteChanged = null, PortKind? rerouteDomain = null)
     {
         ArgumentNullException.ThrowIfNull(node);
         ArgumentNullException.ThrowIfNull(send);
@@ -73,6 +73,7 @@ public sealed class NodeViewModel : ObservableObject
         InstanceId = node.InstanceId;
         EffectId = node.EffectId;
         Kind = node.Kind;
+        RerouteDomain = rerouteDomain;
         Params = node.Params;
         Assets = node.Assets;
         Title = title;
@@ -85,8 +86,17 @@ public sealed class NodeViewModel : ObservableObject
         EditParamsCommand = new RelayCommand(() => openParams(this));
         ToggleViewportMuteCommand = new RelayCommand(() => IsViewportMuted = !IsViewportMuted);
 
-        Height = ComputeHeight(node);
-        (ControlInputs, ControlOutputs) = BuildControlPins(node, Width, Height);
+        if (Kind == NodeKind.Reroute)
+        {
+            Width = NodeCanvasViewModel.RerouteSize;
+            Height = NodeCanvasViewModel.RerouteSize;
+        }
+        else
+        {
+            Height = ComputeHeight(node);
+        }
+
+        (ControlInputs, ControlOutputs) = BuildControlPins(node, Width, Height, rerouteDomain);
     }
 
     public int Slot { get; }
@@ -96,6 +106,18 @@ public sealed class NodeViewModel : ObservableObject
     public string EffectId { get; }
 
     public NodeKind Kind { get; }
+
+    public PortKind? RerouteDomain { get; }
+
+    public bool IsReroute => Kind == NodeKind.Reroute;
+
+    public bool IsStandardCard => Kind != NodeKind.Reroute;
+
+    public bool IsRerouteSpectrum => IsReroute && RerouteDomain == PortKind.Spectrum;
+
+    public bool IsRerouteScalar => IsReroute && RerouteDomain is PortKind.Scalar or PortKind.Trigger;
+
+    public bool IsRerouteVideo => IsReroute && RerouteDomain == PortKind.Video;
 
     public string Title { get; }
 
@@ -199,11 +221,13 @@ public sealed class NodeViewModel : ObservableObject
 
     public bool HasGlyph => Glyph.Length > 0;
 
-    /// <summary>True for video nodes that feed downstream video stages.</summary>
-    public bool HasOutputPort => Kind is NodeKind.Source or NodeKind.Effect or NodeKind.Merge;
+    /// <summary>True for video nodes (or video reroutes) that feed downstream video stages.</summary>
+    public bool HasOutputPort => Kind is NodeKind.Source or NodeKind.Effect or NodeKind.Merge
+        || (IsReroute && RerouteDomain == PortKind.Video);
 
-    /// <summary>True for single-input video nodes (effects and output).</summary>
-    public bool HasSingleInputPort => Kind is NodeKind.Effect or NodeKind.Output;
+    /// <summary>True for single-input video nodes (effects, output, and video/unwired reroutes).</summary>
+    public bool HasSingleInputPort => Kind is NodeKind.Effect or NodeKind.Output
+        || (IsReroute && RerouteDomain is null or PortKind.Video);
 
     /// <summary>True for multi-input merge nodes showing four top input pins.</summary>
     public bool HasMergeInputPorts => Kind == NodeKind.Merge;
@@ -350,8 +374,24 @@ public sealed class NodeViewModel : ObservableObject
     }
 
     private static (IReadOnlyList<ControlPortPin> Inputs, IReadOnlyList<ControlPortPin> Outputs) BuildControlPins(
-        SceneNode node, double cardWidth, double cardHeight)
+        SceneNode node, double cardWidth, double cardHeight, PortKind? rerouteDomain)
     {
+        if (node.Kind == NodeKind.Reroute)
+        {
+            if (rerouteDomain == PortKind.Video)
+                return (Array.Empty<ControlPortPin>(), Array.Empty<ControlPortPin>());
+
+            PortKind pinKind = rerouteDomain ?? PortKind.Scalar;
+            ControlPortPin[] inPins =
+            [
+                new ControlPortPin(SceneGraph.RerouteInputPortId, "Вход", pinKind, cardHeight / 2d, centerX: 0d),
+            ];
+            ControlPortPin[] outPins = rerouteDomain is not null
+                ? [new ControlPortPin(SceneGraph.RerouteOutputPortId, "Выход", pinKind, cardHeight / 2d, centerX: cardWidth)]
+                : Array.Empty<ControlPortPin>();
+            return (inPins, outPins);
+        }
+
         if (node.Kind is NodeKind.Effect or NodeKind.Merge)
         {
             return (

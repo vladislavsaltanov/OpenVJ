@@ -1182,4 +1182,22 @@ public sealed class NodeCanvasViewModelTests
                  && e.ToInstanceId == createdBlur!.InstanceId
                  && e.ToTargetId == blurCandidates[0].TargetId);
     }
+
+    [Fact]
+    public void InsertAndDeleteReroute_PreservesControlModulationAndVideoChain()
+    {
+        NodeCanvasViewModel canvas = Loaded();
+        EdgeViewModel videoEdge = canvas.Edges.First(e => !e.IsControl);
+        (double vx, double vy) = videoEdge.PointAt(0.5);
+
+        Assert.True(canvas.InsertRerouteOnEdge(videoEdge, vx, vy));
+        NodeViewModel reroute = canvas.Nodes.Single(n => n.IsReroute);
+        Assert.Equal(NodeCanvasViewModel.RerouteSize, reroute.Width);
+        Assert.Equal(PortKind.Video, reroute.RerouteDomain);
+
+        canvas.Select(reroute);
+        Assert.True(canvas.DeleteSelected());
+        Assert.DoesNotContain(canvas.Nodes, n => n.IsReroute);
+        Assert.Contains(canvas.Graph.Edges, e => e.FromInstanceId == videoEdge.FromId && e.ToInstanceId == videoEdge.ToId);
+    }
 }

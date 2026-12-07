@@ -159,6 +159,145 @@ public static class SceneEdit
     }
 
     /// <summary>
+    /// [Command] Splits a <see cref="ControlEdge"/> across <paramref name="reroute"/>: upstream feeds the reroute
+    /// with unity pass-through while downstream preserves all modulation range/curve/invert settings.
+    /// </summary>
+    public static SceneGraph InsertRerouteOnControlEdge(SceneGraph graph, ControlEdge edge, SceneNode reroute)
+    {
+        ArgumentNullException.ThrowIfNull(graph);
+        ArgumentNullException.ThrowIfNull(edge);
+        ArgumentNullException.ThrowIfNull(reroute);
+        if (reroute.Kind != NodeKind.Reroute)
+            throw new ArgumentException("Node must have NodeKind.Reroute.", nameof(reroute));
+
+        List<SceneNode> nodes = new(graph.Nodes.Count + 1);
+        nodes.AddRange(graph.Nodes);
+        nodes.Add(reroute);
+
+        int cut = -1;
+        for (int i = 0; i < graph.ControlEdges.Count; i++)
+        {
+            ControlEdge candidate = graph.ControlEdges[i];
+            if (candidate.TargetComponent == edge.TargetComponent
+                && string.Equals(candidate.FromInstanceId, edge.FromInstanceId, StringComparison.Ordinal)
+                && string.Equals(candidate.FromPortId, edge.FromPortId, StringComparison.Ordinal)
+                && string.Equals(candidate.ToInstanceId, edge.ToInstanceId, StringComparison.Ordinal)
+                && string.Equals(candidate.ToTargetId, edge.ToTargetId, StringComparison.Ordinal))
+            {
+                cut = i;
+                break;
+            }
+        }
+
+        List<ControlEdge> controlEdges = new(graph.ControlEdges.Count + 2);
+        for (int i = 0; i < graph.ControlEdges.Count; i++)
+        {
+            if (i != cut)
+                controlEdges.Add(graph.ControlEdges[i]);
+        }
+
+        ControlEdge upstream = ControlEdge.ForPort(
+            edge.FromInstanceId, edge.FromPortId, reroute.InstanceId, SceneGraph.RerouteInputPortId);
+        ControlEdge downstream = edge with
+        {
+            FromInstanceId = reroute.InstanceId,
+            FromPortId = SceneGraph.RerouteOutputPortId,
+        };
+
+        controlEdges.Insert(cut < 0 ? controlEdges.Count : cut, upstream);
+        controlEdges.Add(downstream);
+        return SceneGraph.Create(nodes, graph.Edges, controlEdges);
+    }
+
+    /// <summary>
+    /// [Command] Removes a <see cref="NodeKind.Reroute"/> node and bridges its single incoming video or control cable
+    /// directly to all outgoing consumers so deleting a waypoint keeps the live chain connected.
+    /// </summary>
+    public static SceneGraph RemoveRerouteReconnecting(SceneGraph graph, string rerouteId)
+    {
+        ArgumentNullException.ThrowIfNull(graph);
+        ArgumentException.ThrowIfNullOrEmpty(rerouteId);
+
+        int idx = IndexOfNode(graph, rerouteId);
+        if (idx < 0)
+            return graph;
+        if (graph.Nodes[idx].Kind != NodeKind.Reroute)
+            return RemoveNode(graph, rerouteId);
+
+        string? incomingVideoFrom = null;
+        for (int i = 0; i < graph.Edges.Count; i++)
+        {
+            if (string.Equals(graph.Edges[i].ToInstanceId, rerouteId, StringComparison.Ordinal))
+            {
+                incomingVideoFrom = graph.Edges[i].FromInstanceId;
+                break;
+            }
+        }
+
+        ControlEdge? incomingControl = null;
+        if (incomingVideoFrom is null)
+        {
+            for (int i = 0; i < graph.ControlEdges.Count; i++)
+            {
+                if (string.Equals(graph.ControlEdges[i].ToInstanceId, rerouteId, StringComparison.Ordinal))
+                {
+                    incomingControl = graph.ControlEdges[i];
+                    break;
+                }
+            }
+        }
+
+        if (incomingVideoFrom is null && incomingControl is null)
+            return RemoveNode(graph, rerouteId);
+
+        List<SceneNode> nodes = new(graph.Nodes.Count - 1);
+        for (int i = 0; i < graph.Nodes.Count; i++)
+        {
+            if (i != idx)
+                nodes.Add(graph.Nodes[i]);
+        }
+
+        List<SceneEdge> edges = new(graph.Edges.Count);
+        for (int i = 0; i < graph.Edges.Count; i++)
+        {
+            SceneEdge e = graph.Edges[i];
+            if (string.Equals(e.ToInstanceId, rerouteId, StringComparison.Ordinal))
+                continue;
+            if (string.Equals(e.FromInstanceId, rerouteId, StringComparison.Ordinal))
+            {
+                if (incomingVideoFrom is not null)
+                    edges.Add(e with { FromInstanceId = incomingVideoFrom });
+                continue;
+            }
+            edges.Add(e);
+        }
+
+        List<ControlEdge> controlEdges = new(graph.ControlEdges.Count);
+        for (int i = 0; i < graph.ControlEdges.Count; i++)
+        {
+            ControlEdge c = graph.ControlEdges[i];
+            if (string.Equals(c.ToInstanceId, rerouteId, StringComparison.Ordinal))
+                continue;
+            if (string.Equals(c.FromInstanceId, rerouteId, StringComparison.Ordinal))
+            {
+                if (incomingControl is not null)
+                {
+                    controlEdges.Add(c with
+                    {
+                        FromInstanceId = incomingControl.FromInstanceId,
+                        FromPortId = incomingControl.FromPortId,
+                        Bypass = c.Bypass || incomingControl.Bypass,
+                    });
+                }
+                continue;
+            }
+            controlEdges.Add(c);
+        }
+
+        return SceneGraph.Create(nodes, edges, controlEdges);
+    }
+
+    /// <summary>
     /// [Command] Drops one card and every video/control cable that touched it. Removing the only output node is allowed here:
     /// the editor edits, and the compiler is what refuses a scene with nothing left to present.
     /// </summary>

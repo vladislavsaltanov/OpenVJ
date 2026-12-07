@@ -11,6 +11,7 @@ public enum NodePaletteKind
     PickVideo,
     Merge,
     Output,
+    Reroute,
     Effect,
     Control,
 }
@@ -112,6 +113,7 @@ public sealed class NodeQuickSearchViewModel : ObservableObject
             new("src.file", "Видеофайл...", "Медиа", NodePaletteKind.PickVideo, Keywords: "video file mp4 mov import"),
             new("core.merge", "Объединение (Merge)", "Композитинг", NodePaletteKind.Merge, Keywords: "merge blend composite"),
             new("core.output", "Выход (Output)", "Выход", NodePaletteKind.Output, Keywords: "output out resolution fps"),
+            new(SceneGraph.RerouteEffectId, "Точка перегиба (Reroute)", "Коммутация", NodePaletteKind.Reroute, Keywords: "reroute waypoint dot точка перегиб перелом"),
         ];
 
         // Put the universal combiner first among signals so it is easy to discover and quick-pick.
@@ -275,6 +277,9 @@ public sealed class NodeQuickSearchViewModel : ObservableObject
         Dictionary<string, IEffect> effectsById,
         PortKind inputKind)
     {
+        if (entry.Kind == NodePaletteKind.Reroute)
+            return true;
+
         if (inputKind == PortKind.Video)
         {
             return entry.Kind switch
