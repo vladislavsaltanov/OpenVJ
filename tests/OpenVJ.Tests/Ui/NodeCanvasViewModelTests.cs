@@ -1220,4 +1220,29 @@ public sealed class NodeCanvasViewModelTests
         Assert.Contains(canvas.Graph.ControlEdges, e =>
             e.FromInstanceId == sine.InstanceId && e.ToInstanceId == "n_glitch" && e.ToTargetId == "amount");
     }
+
+    [Fact]
+    public void MultiInputEffectCard_ExposesNamedVideoPinsAndSmartFreePortOrder()
+    {
+        NodeCanvasViewModel canvas = Loaded();
+        canvas.AddEffectStandalone(Catalog.Single(e => e.Id == "fx.masked_blend"), 160, 220);
+        NodeViewModel blend = canvas.Nodes.Single(n => n.EffectId == "fx.masked_blend");
+
+        Assert.True(blend.HasMultiEffectInputPorts);
+        Assert.False(blend.HasSingleInputPort);
+        Assert.Equal(3, blend.VideoInputPortCount);
+        Assert.Equal(["A", "B", "Mask"], blend.VideoInputPins.Select(p => p.Title).ToArray());
+
+        Assert.Equal(0, canvas.NextFreePort(blend));
+        canvas.BeginCable(Node(canvas, "n_cam1"));
+        Assert.True(canvas.CompleteCable(blend, 0));
+
+        Assert.Equal(1, canvas.NextFreePort(blend));
+        canvas.BeginCable(canvas.Nodes.Single(n => n.InstanceId == "n_glitch"));
+        Assert.True(canvas.CompleteCable(blend, 2));
+
+        Assert.Equal(1, canvas.NextFreePort(blend));
+        Assert.Equal("A", canvas.Edges.Single(e => !e.IsControl && e.ToId == blend.InstanceId && e.ToPort == 0).Label);
+        Assert.Equal("Mask", canvas.Edges.Single(e => !e.IsControl && e.ToId == blend.InstanceId && e.ToPort == 2).Label);
+    }
 }

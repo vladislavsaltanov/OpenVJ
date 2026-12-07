@@ -1736,6 +1736,9 @@ public sealed class ParamViewModel : ObservableObject
     {
         ArgumentNullException.ThrowIfNull(declaration);
 
+        if (declaration.EnumLabels is { Count: > 0 } labels)
+            return labels;
+
         int count = EnumCount(declaration);
         if (string.Equals(declaration.Id, "fit", StringComparison.Ordinal) && count == 3)
             return ["Cover", "Contain", "Stretch"];

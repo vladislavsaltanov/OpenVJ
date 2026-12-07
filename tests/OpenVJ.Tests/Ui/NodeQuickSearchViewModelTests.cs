@@ -198,5 +198,8 @@ public sealed class NodeQuickSearchViewModelTests
         Assert.Null(vm.FilterInputKind);
         Assert.Contains(vm.Results, e => e.Id == "src.camera.1");
         Assert.Contains(vm.Results, e => e.Id == "gen.solid");
+        Assert.Contains(vm.Results, e => e.Id == "fx.image_math" && e.GroupLabel == "Математика");
+        Assert.Contains(vm.Results, e => e.Id == "fx.masked_blend");
+        Assert.DoesNotContain(vm.Results, e => e.Kind == NodePaletteKind.Effect && e.Id == "core.merge");
     }
 }

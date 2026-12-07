@@ -105,6 +105,7 @@ public sealed class EffectBrowserViewModel : ObservableObject
             ("Feedback", EffectCategory.Feedback),
             ("Стилизация", EffectCategory.Stylize),
             ("Маска", EffectCategory.MaskKey),
+            ("Математика", EffectCategory.Math),
             ("Сборка", EffectCategory.Composite),
         ];
 

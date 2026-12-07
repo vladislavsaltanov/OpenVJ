@@ -1,9 +1,44 @@
+using System.Globalization;
 using System.Windows.Input;
 using OpenVJ.Control.Commands;
 using OpenVJ.Core.Scene;
 using OpenVJ.Plugin.Contract;
 
 namespace OpenVJ.Desktop.Ui;
+
+/// <summary>Named video input pin rendered along the top edge of a multi-input effect card.</summary>
+public sealed class VideoInputPin
+{
+    public const double HitRadius = 10d;
+    public const double LabelHalfWidth = 18d;
+
+    public VideoInputPin(int portIndex, string title, PortFallbackKind fallback, double centerX)
+    {
+        PortIndex = portIndex;
+        PortTag = portIndex.ToString(CultureInfo.InvariantCulture);
+        Title = title;
+        ToolTip = fallback == PortFallbackKind.Transparent
+            ? title
+            : $"{title} (по умолч.: {fallback})";
+        CenterX = centerX;
+        CanvasLeft = centerX - HitRadius;
+        LabelLeft = centerX - LabelHalfWidth;
+    }
+
+    public int PortIndex { get; }
+
+    public string PortTag { get; }
+
+    public string Title { get; }
+
+    public string ToolTip { get; }
+
+    public double CenterX { get; }
+
+    public double CanvasLeft { get; }
+
+    public double LabelLeft { get; }
+}
 
 /// <summary>Visual pin descriptor rendered on the left or right edge of a node card.</summary>
 public sealed class ControlPortPin
@@ -54,6 +89,7 @@ public sealed class NodeViewModel : ObservableObject
     private readonly Action<FrameCommand> _send;
     private readonly Action<string, bool>? _onBypassChanged;
     private readonly Action<string, bool>? _onViewportMuteChanged;
+    private readonly IReadOnlyList<EffectInputPort> _videoInputPorts;
     private bool _enabled;
     private bool _isSelected;
     private bool _isViewportMuted;
@@ -71,7 +107,8 @@ public sealed class NodeViewModel : ObservableObject
     public NodeViewModel(int slot, SceneNode node, string title, bool hasParams, Action<FrameCommand> send,
         Action<NodeViewModel> openParams, Action<string, bool>? onBypassChanged = null,
         Action<string, bool>? onViewportMuteChanged = null, PortKind? rerouteDomain = null,
-        IReadOnlyList<ExposedParamPinSpec>? exposedParams = null)
+        IReadOnlyList<ExposedParamPinSpec>? exposedParams = null,
+        IReadOnlyList<EffectInputPort>? videoInputPorts = null)
     {
         ArgumentNullException.ThrowIfNull(node);
         ArgumentNullException.ThrowIfNull(send);
@@ -86,6 +123,7 @@ public sealed class NodeViewModel : ObservableObject
         Assets = node.Assets;
         Title = title;
         HasParams = hasParams;
+        _videoInputPorts = videoInputPorts ?? Array.Empty<EffectInputPort>();
         _enabled = node.Enabled;
         _isViewportMuted = AudioStreamKey.IsViewportMuted(node);
         _send = send;
@@ -95,6 +133,7 @@ public sealed class NodeViewModel : ObservableObject
         ToggleViewportMuteCommand = new RelayCommand(() => IsViewportMuted = !IsViewportMuted);
 
         IReadOnlyList<ExposedParamPinSpec> exposedList = exposedParams ?? Array.Empty<ExposedParamPinSpec>();
+        bool hasMultiEffectPins = Kind == NodeKind.Effect && _videoInputPorts.Count >= 2;
         if (Kind == NodeKind.Reroute)
         {
             Width = NodeCanvasViewModel.RerouteSize;
@@ -102,10 +141,11 @@ public sealed class NodeViewModel : ObservableObject
         }
         else
         {
-            Height = ComputeHeight(node, exposedList.Count);
+            Height = ComputeHeight(node, exposedList.Count, hasMultiEffectPins);
         }
 
-        (ControlInputs, ControlOutputs) = BuildControlPins(node, Width, Height, rerouteDomain, exposedList);
+        VideoInputPins = hasMultiEffectPins ? BuildVideoInputPins(_videoInputPorts, Width) : Array.Empty<VideoInputPin>();
+        (ControlInputs, ControlOutputs) = BuildControlPins(node, Width, Height, rerouteDomain, exposedList, hasMultiEffectPins);
         ExposedPins = ControlInputs.Where(p => p.IsExposedParam).ToArray();
     }
 
@@ -235,12 +275,44 @@ public sealed class NodeViewModel : ObservableObject
     public bool HasOutputPort => Kind is NodeKind.Source or NodeKind.Effect or NodeKind.Merge
         || (IsReroute && RerouteDomain == PortKind.Video);
 
-    /// <summary>True for single-input video nodes (effects, output, and video/unwired reroutes).</summary>
-    public bool HasSingleInputPort => Kind is NodeKind.Effect or NodeKind.Output
+    /// <summary>True for single-input video nodes (single-port effects, output, and video/unwired reroutes).</summary>
+    public bool HasSingleInputPort => (Kind == NodeKind.Effect && VideoInputPins.Count == 0)
+        || Kind == NodeKind.Output
         || (IsReroute && RerouteDomain is null or PortKind.Video);
 
     /// <summary>True for multi-input merge nodes showing four top input pins.</summary>
     public bool HasMergeInputPorts => Kind == NodeKind.Merge;
+
+    /// <summary>Named top video input pins for multi-input catalog effects (2..4 ports).</summary>
+    public IReadOnlyList<VideoInputPin> VideoInputPins { get; }
+
+    /// <summary>True when this effect card draws 2..4 named top video pins instead of a single centered pin.</summary>
+    public bool HasMultiEffectInputPorts => VideoInputPins.Count >= 2;
+
+    /// <summary>[Query] Effective number of video input ports on this card.</summary>
+    public int VideoInputPortCount => Kind == NodeKind.Merge
+        ? 4
+        : Kind == NodeKind.Effect && VideoInputPins.Count >= 2 ? VideoInputPins.Count : 1;
+
+    /// <summary>[Query] Scene X coordinate of top video input pin <paramref name="port"/>.</summary>
+    public double GetVideoInputCenterX(int port)
+    {
+        if (Kind == NodeKind.Merge)
+            return X + ((Math.Clamp(port, 0, 3) + 1) / 5.0) * Width;
+        if (VideoInputPins.Count >= 2)
+            return X + VideoInputPins[Math.Clamp(port, 0, VideoInputPins.Count - 1)].CenterX;
+        return X + Width / 2d;
+    }
+
+    /// <summary>[Query] Edge label shown on a video cable entering <paramref name="port"/>.</summary>
+    public string? GetVideoInputLabel(int port)
+    {
+        if (Kind == NodeKind.Merge)
+            return (port + 1).ToString(CultureInfo.InvariantCulture);
+        if (VideoInputPins.Count >= 2)
+            return VideoInputPins[Math.Clamp(port, 0, VideoInputPins.Count - 1)].Title;
+        return null;
+    }
 
     /// <summary>Left-edge control input pins (aggregated pin + exposed param pins on video Effect/Merge, typed pins on control nodes).</summary>
     public IReadOnlyList<ControlPortPin> ControlInputs { get; }
@@ -387,9 +459,22 @@ public sealed class NodeViewModel : ObservableObject
         return false;
     }
 
-    private static double ComputeHeight(SceneNode node, int exposedPinCount)
+    private static VideoInputPin[] BuildVideoInputPins(IReadOnlyList<EffectInputPort> ports, double cardWidth)
     {
-        double height = NodeCanvasViewModel.NodeHeight;
+        VideoInputPin[] pins = new VideoInputPin[ports.Count];
+        for (int i = 0; i < ports.Count; i++)
+        {
+            double centerX = (i + 1.0) / (ports.Count + 1.0) * cardWidth;
+            pins[i] = new VideoInputPin(i, ports[i].Title, ports[i].Fallback, centerX);
+        }
+
+        return pins;
+    }
+
+    private static double ComputeHeight(SceneNode node, int exposedPinCount, bool hasMultiEffectPins)
+    {
+        double extraTop = hasMultiEffectPins ? 12d : 0d;
+        double height = NodeCanvasViewModel.NodeHeight + extraTop;
         if (node.Kind.IsControl() && ControlNodeCatalog.TryGet(node.EffectId, out ControlNodeDescriptor? desc))
         {
             int maxSidePorts = Math.Max(desc.Inputs.Count, desc.Outputs.Count);
@@ -398,15 +483,16 @@ public sealed class NodeViewModel : ObservableObject
         }
         else if (exposedPinCount > 0 && node.Kind is NodeKind.Effect or NodeKind.Merge)
         {
-            height = Math.Max(height, 44d + exposedPinCount * 16d);
+            height = Math.Max(height, 44d + extraTop + exposedPinCount * 16d);
         }
         return height;
     }
 
     private static (IReadOnlyList<ControlPortPin> Inputs, IReadOnlyList<ControlPortPin> Outputs) BuildControlPins(
         SceneNode node, double cardWidth, double cardHeight, PortKind? rerouteDomain,
-        IReadOnlyList<ExposedParamPinSpec> exposedParams)
+        IReadOnlyList<ExposedParamPinSpec> exposedParams, bool hasMultiEffectPins)
     {
+        double extraTop = hasMultiEffectPins ? 12d : 0d;
         if (node.Kind == NodeKind.Reroute)
         {
             if (rerouteDomain == PortKind.Video)
@@ -433,10 +519,10 @@ public sealed class NodeViewModel : ObservableObject
             }
 
             ControlPortPin[] pins = new ControlPortPin[exposedParams.Count + 1];
-            pins[0] = new ControlPortPin("__param__", "Модуляция параметров", PortKind.Scalar, 22d, centerX: 0d);
+            pins[0] = new ControlPortPin("__param__", "Модуляция параметров", PortKind.Scalar, 22d + extraTop, centerX: 0d);
             for (int i = 0; i < exposedParams.Count; i++)
             {
-                double y = 46d + i * 16d;
+                double y = 46d + extraTop + i * 16d;
                 pins[i + 1] = new ControlPortPin(
                     exposedParams[i].ParamId,
                     exposedParams[i].Label,

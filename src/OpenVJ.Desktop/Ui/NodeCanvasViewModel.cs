@@ -405,7 +405,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
                 : null;
             IReadOnlyList<ExposedParamPinSpec> exposedPins = BuildExposedPinSpecs(node, effect, graph.ControlEdges);
             Nodes.Add(new NodeViewModel(i, node, NodeLabels.For(node, TitleOf), hasParams, _send, OpenParams, SyncNodeBypass,
-                (id, muted) => SetViewportMute(id, muted), rerouteDomain, exposedPins)
+                (id, muted) => SetViewportMute(id, muted), rerouteDomain, exposedPins, effect?.InputPorts)
             {
                 X = x,
                 Y = y,
@@ -944,10 +944,8 @@ public sealed class NodeCanvasViewModel : ObservableObject
             if (from is null || to is null)
                 continue;
 
-            string? label = to.Kind == NodeKind.Merge ? (edge.ToPort + 1).ToString(CultureInfo.InvariantCulture) : null;
-            double toX = to.Kind == NodeKind.Merge
-                ? to.X + ((edge.ToPort + 1) / 5.0) * to.Width
-                : to.X + to.Width / 2d;
+            string? label = to.GetVideoInputLabel(edge.ToPort);
+            double toX = to.GetVideoInputCenterX(edge.ToPort);
             edges.Add(new EdgeViewModel(
                 from.X + from.Width / 2d, from.Y + from.Height,
                 toX, to.Y,
@@ -1707,9 +1705,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
                 }
                 else
                 {
-                    double portX = videoTarget.Kind == NodeKind.Merge
-                        ? videoTarget.X + ((snappedPort + 1) / 5.0) * videoTarget.Width
-                        : videoTarget.X + videoTarget.Width / 2d;
+                    double portX = videoTarget.GetVideoInputCenterX(snappedPort);
                     PendingEdge = new EdgeViewModel(pending.X1, pending.Y1, portX, videoTarget.Y,
                         fromId: pending.FromId, isControl: false);
                 }
@@ -1845,12 +1841,10 @@ public sealed class NodeCanvasViewModel : ObservableObject
             if (SceneEdit.WouldCycle(_graph, fromInstanceId, candidate.InstanceId))
                 continue;
 
-            int portCount = candidate.Kind == NodeKind.Merge ? 4 : 1;
+            int portCount = candidate.VideoInputPortCount;
             for (int p = 0; p < portCount; p++)
             {
-                double px = candidate.Kind == NodeKind.Merge
-                    ? candidate.X + ((p + 1) / 5.0) * candidate.Width
-                    : candidate.X + candidate.Width / 2d;
+                double px = candidate.GetVideoInputCenterX(p);
                 double dx = sceneX - px;
                 double dy = sceneY - candidate.Y;
                 double distSq = dx * dx + dy * dy;
@@ -2010,7 +2004,8 @@ public sealed class NodeCanvasViewModel : ObservableObject
 
         SceneGraph baseGraph = PinMissingPositions(_graph);
         string newId = NextInstanceId();
-        CanvasPosition pos = ComputeDropPosition(kind, pending.IsControl, sceneX, sceneY);
+        int videoPorts = catalogEffect?.InputPorts.Count ?? (kind == NodeKind.Merge ? 4 : 1);
+        CanvasPosition pos = ComputeDropPosition(kind, pending.IsControl, sceneX, sceneY, videoPorts);
         SceneNode added = new(newId, kind, effectId, Enabled: true, parameters, pos);
 
         if (!pending.IsControl)
@@ -2197,7 +2192,8 @@ public sealed class NodeCanvasViewModel : ObservableObject
         }
     }
 
-    private static CanvasPosition ComputeDropPosition(NodeKind kind, bool isControlCable, double sceneX, double sceneY)
+    private static CanvasPosition ComputeDropPosition(NodeKind kind, bool isControlCable, double sceneX, double sceneY,
+        int videoPortCount = 1)
     {
         if (!double.IsFinite(sceneX) || !double.IsFinite(sceneY))
             return new CanvasPosition((float)Padding, (float)Padding);
@@ -2216,7 +2212,9 @@ public sealed class NodeCanvasViewModel : ObservableObject
         }
 
         // Align the top video input pin (port 0) with the drop point so the cable lands straight down.
-        double portOffsetX = kind == NodeKind.Merge ? NodeWidth / 5.0 : NodeWidth / 2.0;
+        double portOffsetX = kind == NodeKind.Merge
+            ? NodeWidth / 5.0
+            : videoPortCount >= 2 ? NodeWidth / (videoPortCount + 1.0) : NodeWidth / 2.0;
         return new CanvasPosition((float)(sceneX - portOffsetX), (float)sceneY);
     }
 
@@ -2490,7 +2488,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
         if (PendingEdge is { IsControl: false } pending && CanExtractAudioFromVideoOutput(pending.FromId, to))
             return 0;
 
-        int ports = to.Kind == NodeKind.Merge ? 4 : 1;
+        int ports = to.VideoInputPortCount;
         bool[] taken = new bool[ports];
         IReadOnlyList<SceneEdge> edges = _graph.Edges;
         for (int i = 0; i < edges.Count; i++)

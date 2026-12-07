@@ -66,6 +66,12 @@
       <Setter Property="BorderBrush" Value="#E8E8E8" />
       <Setter Property="Background" Value="#161616" />
     </Style>
+    <Style Selector="Grid.cardContent">
+      <Setter Property="Margin" Value="10,4" />
+    </Style>
+    <Style Selector="Grid.cardContent.multiTop">
+      <Setter Property="Margin" Value="10,14,10,4" />
+    </Style>
 
     <!-- Port pins: enlarged transparent hit sockets around crisp visual dots. -->
     <Style Selector="Border.portSocket">
@@ -193,7 +199,9 @@
             PointerMoved="OnBodyMoved"
             PointerReleased="OnBodyReleased"
             PointerCaptureLost="OnBodyCaptureLost">
-      <Grid RowDefinitions="Auto,Auto,Auto,Auto" Margin="10,4">
+      <Grid Classes="cardContent"
+            Classes.multiTop="{Binding HasMultiEffectInputPorts}"
+            RowDefinitions="Auto,Auto,Auto,Auto">
         <Grid Height="18" ColumnDefinitions="Auto,*" HorizontalAlignment="Center" VerticalAlignment="Center">
           <TextBlock Text="{Binding Glyph}"
                      IsVisible="{Binding HasGlyph}"
@@ -326,6 +334,38 @@
         <Ellipse Classes="portDot" />
       </Border>
     </Canvas>
+
+    <!-- Named multi-input video pins for 2..4 port effects (e.g. A / B / Mask / Map or R / G / B / A). -->
+    <ItemsControl IsVisible="{Binding HasMultiEffectInputPorts}"
+                  ItemsSource="{Binding VideoInputPins}"
+                  ClipToBounds="False">
+      <ItemsControl.ItemsPanel>
+        <ItemsPanelTemplate>
+          <Canvas ClipToBounds="False" />
+        </ItemsPanelTemplate>
+      </ItemsControl.ItemsPanel>
+      <ItemsControl.ItemTemplate>
+        <DataTemplate x:DataType="ui:VideoInputPin">
+          <Canvas ClipToBounds="False">
+            <Border Classes="portSocket"
+                    Tag="{Binding PortTag}"
+                    Canvas.Left="{Binding CanvasLeft}"
+                    Canvas.Top="-10"
+                    ToolTip.Tip="{Binding ToolTip}">
+              <Ellipse Classes="portDot" />
+            </Border>
+            <TextBlock Text="{Binding Title}"
+                       Canvas.Left="{Binding LabelLeft}"
+                       Canvas.Top="4"
+                       Width="36"
+                       TextAlignment="Center"
+                       Foreground="#8C9999"
+                       FontSize="8.5"
+                       IsHitTestVisible="False" />
+          </Canvas>
+        </DataTemplate>
+      </ItemsControl.ItemTemplate>
+    </ItemsControl>
 
     <!-- Video output dot sits centered on bottom card edge with 20x20 hit socket. -->
     <Border Classes="portSocket"

@@ -394,6 +394,17 @@ public sealed class ParamViewModelTests
         Assert.Equal(0.85f, edits[^1].RangeMax, 3);
     }
 
+    [Fact]
+    public void EnumOptions_PrefersDeclaredEnumLabelsWhenProvided()
+    {
+        EffectParam param = new("mathOp", ParamType.Enum, "Operation", 0, 0f, 2f, 1f,
+            EnumLabels: ["Add", "Subtract", "Multiply"]);
+
+        IReadOnlyList<string> options = ParamViewModel.EnumOptions(param);
+
+        Assert.Equal(["Add", "Subtract", "Multiply"], options);
+    }
+
     private sealed class InlineEffect : IEffect
     {
         private readonly EffectParam[] _parameters;
