@@ -204,6 +204,16 @@ public sealed class NodeQuickSearchViewModel : ObservableObject
             "fx.channel_swizzle" => " channel swizzle swap invert каналы перестановка",
             "fx.color_mask" => " color mask range chroma цветовой ключ маска",
             "fx.replace_color" => " replace color swap hue замена цвета",
+            "fx.gradient_map" => " gradient map colorize palette lut градиент покраска палитра",
+            "fx.polar_coords" => " polar coordinates tunnel rays полярные координаты туннель",
+            "fx.tile_offset" => " tile offset repeat mirror grid тайл повтор сдвиг",
+            "fx.twirl" => " twirl swirl vortex twist вихрь закрутка",
+            "fx.spherize" => " spherize bulge pinch lens сфера линза",
+            "fx.radial_shear" => " radial shear warp skew сдвиг деформация",
+            "gen.fbm_noise" => " fbm perlin noise fractal шум перлин фрактал",
+            "gen.simple_noise" => " simple value noise шум",
+            "gen.voronoi" => " voronoi cells crystal edges вороной ячейки",
+            "gen.sdf_shape" => " sdf shape circle ring rect polygon star фигура круг звезда",
             _ => string.Empty,
         };
         return string.Concat(categoryTokens, baseTokens, alias);

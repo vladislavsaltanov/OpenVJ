@@ -405,6 +405,26 @@ public sealed class ParamViewModelTests
         Assert.Equal(["Add", "Subtract", "Multiply"], options);
     }
 
+    [Fact]
+    public void GradientParam_ShowsGradientEditorAndForwardsUpdates()
+    {
+        EffectParam param = new("gradient", ParamType.Gradient, "Gradient", GradientPresets.Duotone);
+        List<(string Id, GradientValue Grad)> changes = [];
+        ParamViewModel vm = ParamViewModel.Create(
+            0, 0, param, new Dictionary<string, ParamValue>(), _ => { },
+            currentGradient: GradientPresets.CyberNeon,
+            onGradientChanged: (id, g) => changes.Add((id, g)));
+
+        Assert.True(vm.ShowGradient);
+        Assert.False(vm.ShowColor);
+        Assert.False(vm.ShowSlider);
+        Assert.Equal(GradientPresets.CyberNeon, vm.Gradient);
+
+        vm.Gradient = GradientPresets.Rainbow;
+        Assert.Single(changes);
+        Assert.Equal(("gradient", GradientPresets.Rainbow), changes[0]);
+    }
+
     private sealed class InlineEffect : IEffect
     {
         private readonly EffectParam[] _parameters;

@@ -513,7 +513,8 @@ public sealed class NodeCanvasViewModel : ObservableObject
             onTogglePin: (paramId, exposed) => ToggleExposedParam(node.InstanceId, paramId, exposed),
             beginGesture: BeginGraphGesture,
             commitGesture: CommitGraphGesture,
-            cancelGesture: CancelGraphGesture);
+            cancelGesture: CancelGraphGesture,
+            onGradientChanged: (paramId, grad) => SyncNodeGradient(node.InstanceId, paramId, grad));
     }
 
     /// <summary>[Command] Opens the parameter popover for one control cable.</summary>
@@ -2603,6 +2604,42 @@ public sealed class NodeCanvasViewModel : ObservableObject
                 }
             }
             GraphEditCommitted?.Invoke(_graph, $"param:{instanceId}:{paramId}", "Параметр");
+            return;
+        }
+    }
+
+    /// <summary>[Command] Persists a <see cref="GradientValue"/> edit and pushes it live to the render scheduler.</summary>
+    public void SyncNodeGradient(string instanceId, string paramId, GradientValue gradient)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(instanceId);
+        ArgumentException.ThrowIfNullOrEmpty(paramId);
+        ArgumentNullException.ThrowIfNull(gradient);
+
+        for (int i = 0; i < _graph.Nodes.Count; i++)
+        {
+            SceneNode current = _graph.Nodes[i];
+            if (!string.Equals(current.InstanceId, instanceId, StringComparison.Ordinal))
+                continue;
+
+            Dictionary<string, GradientValue> updatedGradients = current.Gradients is null
+                ? new Dictionary<string, GradientValue>(1, StringComparer.Ordinal)
+                : new Dictionary<string, GradientValue>(current.Gradients, StringComparer.Ordinal);
+            updatedGradients[paramId] = gradient;
+
+            SceneNode[] nodes = new SceneNode[_graph.Nodes.Count];
+            for (int n = 0; n < nodes.Length; n++)
+                nodes[n] = n == i ? current with { Gradients = updatedGradients } : _graph.Nodes[n];
+
+            _graph = SceneGraph.Create(nodes, _graph.Edges, _graph.ControlEdges);
+            for (int v = 0; v < Nodes.Count; v++)
+            {
+                if (string.Equals(Nodes[v].InstanceId, instanceId, StringComparison.Ordinal))
+                {
+                    Nodes[v].UpdateGradients(updatedGradients);
+                    break;
+                }
+            }
+            SceneChanged?.Invoke(_graph);
             return;
         }
     }

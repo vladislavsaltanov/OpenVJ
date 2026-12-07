@@ -40,8 +40,8 @@ public sealed class EffectBrowserViewModelTests
     {
         EffectBrowserViewModel browser = Loaded();
 
-        Assert.Equal(50, browser.All.Count);
-        Assert.Equal(50, browser.Visible.Count);
+        Assert.Equal(60, browser.All.Count);
+        Assert.Equal(60, browser.Visible.Count);
         Assert.Contains(browser.All, item => item.Id == "gen.image");
         Assert.Contains(browser.All, item => item.Id == "gen.video_loop");
         foreach (string track2Id in new[]
@@ -51,6 +51,8 @@ public sealed class EffectBrowserViewModelTests
                      "fx.image_math", "fx.image_remap", "fx.masked_blend", "fx.displace",
                      "fx.channel_extract", "fx.channel_combine", "fx.channel_swizzle",
                      "fx.color_mask", "fx.replace_color",
+                     "fx.gradient_map", "gen.fbm_noise", "gen.simple_noise", "gen.voronoi", "gen.sdf_shape",
+                     "fx.polar_coords", "fx.tile_offset", "fx.twirl", "fx.spherize", "fx.radial_shear",
                  })
         {
             Assert.Contains(browser.All, item => item.Id == track2Id);

@@ -200,6 +200,14 @@ public sealed class NodeQuickSearchViewModelTests
         Assert.Contains(vm.Results, e => e.Id == "gen.solid");
         Assert.Contains(vm.Results, e => e.Id == "fx.image_math" && e.GroupLabel == "Математика");
         Assert.Contains(vm.Results, e => e.Id == "fx.masked_blend");
+        Assert.Contains(vm.Results, e => e.Id == "fx.gradient_map");
+        Assert.Contains(vm.Results, e => e.Id == "gen.voronoi");
+        Assert.Contains(vm.Results, e => e.Id == "fx.polar_coords");
         Assert.DoesNotContain(vm.Results, e => e.Kind == NodePaletteKind.Effect && e.Id == "core.merge");
+
+        vm.Query = "voronoi";
+        Assert.Contains(vm.Results, e => e.Id == "gen.voronoi");
+        vm.Query = "градиент";
+        Assert.Contains(vm.Results, e => e.Id == "fx.gradient_map");
     }
 }

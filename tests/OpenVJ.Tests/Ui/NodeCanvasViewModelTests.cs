@@ -1245,4 +1245,22 @@ public sealed class NodeCanvasViewModelTests
         Assert.Equal("A", canvas.Edges.Single(e => !e.IsControl && e.ToId == blend.InstanceId && e.ToPort == 0).Label);
         Assert.Equal("Mask", canvas.Edges.Single(e => !e.IsControl && e.ToId == blend.InstanceId && e.ToPort == 2).Label);
     }
+
+    [Fact]
+    public void SyncNodeGradient_PersistsInGraphAndEmitsSceneChangedWhileKeepingInspectorOpen()
+    {
+        NodeCanvasViewModel canvas = Loaded();
+        canvas.AddEffectStandalone(Catalog.Single(e => e.Id == "fx.gradient_map"), 160, 220);
+        NodeViewModel node = canvas.Nodes.Single(n => n.EffectId == "fx.gradient_map");
+        canvas.OpenParams(node);
+        SceneGraph? emitted = null;
+        canvas.SceneChanged += g => emitted = g;
+
+        canvas.SyncNodeGradient(node.InstanceId, "gradient", GradientPresets.Plasma);
+
+        Assert.NotNull(emitted);
+        Assert.NotNull(canvas.Params);
+        Assert.Equal(GradientPresets.Plasma, emitted!.Nodes.Single(n => n.InstanceId == node.InstanceId).Gradients?["gradient"]);
+        Assert.Equal(GradientPresets.Plasma, canvas.Nodes.Single(n => n.InstanceId == node.InstanceId).Gradients?["gradient"]);
+    }
 }

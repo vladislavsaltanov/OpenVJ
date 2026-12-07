@@ -121,6 +121,7 @@ public sealed class NodeViewModel : ObservableObject
         RerouteDomain = rerouteDomain;
         Params = node.Params;
         Assets = node.Assets;
+        Gradients = node.Gradients;
         Title = title;
         HasParams = hasParams;
         _videoInputPorts = videoInputPorts ?? Array.Empty<EffectInputPort>();
@@ -176,6 +177,8 @@ public sealed class NodeViewModel : ObservableObject
 
     /// <summary>Asset path bindings (e.g., <c>"path"</c>) for media generators, or null when unbound.</summary>
     public IReadOnlyDictionary<string, string>? Assets { get; private set; }
+
+    public IReadOnlyDictionary<string, GradientValue>? Gradients { get; private set; }
 
     /// <summary>[Query] Non-empty bound asset path for <paramref name="paramId"/>, or null when unset.</summary>
     public string? AssetOf(string paramId)
@@ -329,6 +332,9 @@ public sealed class NodeViewModel : ObservableObject
     public bool HasParams { get; }
 
     /// <summary>True when <c>⚙</c> or double-click can open an inspector (effects, media sources, or control nodes).</summary>
+    /// <summary>[Command] Keeps the view-model's snapshot aligned when gradients change inside the inspector.</summary>
+    internal void UpdateGradients(IReadOnlyDictionary<string, GradientValue>? gradients) => Gradients = gradients;
+
     public bool CanInspect => HasParams || Kind == NodeKind.Source || IsControlNode;
 
     public ICommand EditParamsCommand { get; }

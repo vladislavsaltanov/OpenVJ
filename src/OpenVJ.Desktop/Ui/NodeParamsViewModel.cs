@@ -88,7 +88,8 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
         Action<string, bool>? onTogglePin = null,
         Action<string?>? beginGesture = null,
         Action<string?>? commitGesture = null,
-        Action? cancelGesture = null)
+        Action? cancelGesture = null,
+        Action<string, GradientValue>? onGradientChanged = null)
     {
         ArgumentNullException.ThrowIfNull(node);
         _portLevels = null;
@@ -233,22 +234,29 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
             {
                 EffectParam declaration = declaredParams[i];
                 int width = ParamValue.SlotCountOf(declaration.Type);
-                if (width > 0 && !declaration.AutoDriven)
+                if ((width > 0 || declaration.Type == ParamType.Gradient) && !declaration.AutoDriven)
                 {
-                    ControlTarget? target = beginLearn is null || declaration.Type is ParamType.Vec2 or ParamType.Vec3 or ParamType.Color
+                    ControlTarget? target = beginLearn is null
+                        || declaration.Type is ParamType.Vec2 or ParamType.Vec3 or ParamType.Color or ParamType.Gradient
                         ? null
                         : new ControlTarget(ControlTargetKind.NodeParam, node.InstanceId, declaration.Id, 0);
                     string[]? labels = enumLabels is not null && enumLabels.TryGetValue(declaration.Id, out string[]? found)
                         ? found
                         : null;
-                    bool canPin = onTogglePin is not null && node.Kind is NodeKind.Effect or NodeKind.Merge;
+                    bool canPin = width > 0 && onTogglePin is not null && node.Kind is NodeKind.Effect or NodeKind.Merge;
                     bool isPinned = canPin && exposedParams is not null
                         && exposedParams.Any(p => string.Equals(p, declaration.Id, StringComparison.Ordinal));
+                    GradientValue? initialGrad = declaration.Type == ParamType.Gradient
+                        && node.Gradients is not null
+                        && node.Gradients.TryGetValue(declaration.Id, out GradientValue? foundGrad)
+                        ? foundGrad
+                        : null;
                     ParamViewModel row = ParamViewModel.Create(
                         node.Slot, slot, declaration, node.Params, send,
                         target, beginLearn, cancelLearn, unbind, onParamChanged,
                         labels, incomingControlEdges, resolveNodeTitle, onControlEdgeChanged, onControlEdgeDeleted,
-                        sources, canPin, isPinned, onTogglePin is null ? null : pinned => onTogglePin(declaration.Id, pinned));
+                        sources, canPin, isPinned, onTogglePin is null ? null : pinned => onTogglePin(declaration.Id, pinned),
+                        initialGrad, onGradientChanged);
                     parameters.Add(row);
                     if (HasAudioTargetPicker && string.Equals(declaration.Id, "sourceMode", StringComparison.Ordinal))
                         _sourceModeParam = row;
@@ -1238,7 +1246,9 @@ public sealed class ParamViewModel : ObservableObject
     private readonly Action? _cancelLearn;
     private readonly Func<ControlTarget, bool>? _unbind;
     private readonly Action<string, ParamValue>? _onParamChanged;
+    private readonly Action<string, GradientValue>? _onGradientChanged;
     private ParamValue _currentValue;
+    private GradientValue _gradient;
     private double _value;
     private int _selectedIndex;
     private bool _isChecked;
@@ -1260,13 +1270,16 @@ public sealed class ParamViewModel : ObservableObject
         IReadOnlyList<ControlEdge>? incomingControlEdges, Func<string, string>? resolveNodeTitle,
         Action<ControlEdge>? onControlEdgeChanged, Action<ControlEdge>? onControlEdgeDeleted,
         IReadOnlyDictionary<string, ControlSourceInfo>? sources = null,
-        bool canPin = false, bool isPinned = false, Action<bool>? onTogglePin = null)
+        bool canPin = false, bool isPinned = false, Action<bool>? onTogglePin = null,
+        GradientValue? currentGradient = null, Action<string, GradientValue>? onGradientChanged = null)
     {
         _send = send;
         _nodeSlot = nodeSlot;
         _slot = slot;
         _paramId = declaration.Id;
         _currentValue = current;
+        _gradient = currentGradient ?? (declaration.Default as GradientValue ?? GradientPresets.Thermal);
+        _onGradientChanged = onGradientChanged;
         _learnTarget = learnTarget;
         _beginLearn = beginLearn;
         _cancelLearn = cancelLearn;
@@ -1345,7 +1358,21 @@ public sealed class ParamViewModel : ObservableObject
 
     public bool ShowColor => Type == ParamType.Color && Components.Count == 4;
 
+    public bool ShowGradient => Type == ParamType.Gradient;
+
     public bool ShowVector => Components.Count > 0 && Type != ParamType.Color;
+
+    public GradientValue Gradient
+    {
+        get => _gradient;
+        set
+        {
+            ArgumentNullException.ThrowIfNull(value);
+            if (!SetProperty(ref _gradient, value))
+                return;
+            _onGradientChanged?.Invoke(_paramId, value);
+        }
+    }
 
     public bool CanPin { get; }
 
@@ -1718,7 +1745,9 @@ public sealed class ParamViewModel : ObservableObject
         IReadOnlyDictionary<string, ControlSourceInfo>? sources = null,
         bool canPin = false,
         bool isPinned = false,
-        Action<bool>? onTogglePin = null)
+        Action<bool>? onTogglePin = null,
+        GradientValue? currentGradient = null,
+        Action<string, GradientValue>? onGradientChanged = null)
     {
         ArgumentNullException.ThrowIfNull(declaration);
         ArgumentNullException.ThrowIfNull(send);
@@ -1729,7 +1758,7 @@ public sealed class ParamViewModel : ObservableObject
         return new ParamViewModel(nodeSlot, slot, declaration, current, send,
             learnTarget, beginLearn, cancelLearn, unbind, onParamChanged, customEnumLabels,
             incomingControlEdges, resolveNodeTitle, onControlEdgeChanged, onControlEdgeDeleted, sources,
-            canPin, isPinned, onTogglePin);
+            canPin, isPinned, onTogglePin, currentGradient, onGradientChanged);
     }
 
     public static IReadOnlyList<string> EnumOptions(EffectParam declaration)
