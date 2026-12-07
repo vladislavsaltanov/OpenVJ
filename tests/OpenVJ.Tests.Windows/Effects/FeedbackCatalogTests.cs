@@ -233,6 +233,132 @@ public sealed class FeedbackCatalogTests
     }
 
     [Fact]
+    public void Trails_RotationAndZoomOut_DoNotSmearClampBorderAcrossOutOfBoundsPixels()
+    {
+        // Pure red previous frame with black live input at blend=1, rotate=0.25, zoom=0.5:
+        // outer corners fall outside [0..1] history UV and must clear cleanly rather than repeating border red.
+        using EffectGoldenTests.CpuSkiaRenderHarness harness = new(64, 64);
+        harness.SetHistoryFrame(1, 255, 0, 0, 255);
+        GpuTextureRef blackLive = harness.CreateSolidSlot(0, 0, 0, 255);
+        GpuTextureRef dst = harness.CreateTexture(64, 64, TexturePixelFormat.Rgba8);
+        using IEffectInstance instance = Effect("fx.trails").Create(harness);
+        instance.Initialize(new FrameInfo(64, 64, 60, ColorMatrix.Bt709, ColorRange.Full));
+
+        ParamLayout layout = new(Effect("fx.trails").Params);
+        ParamValue[] values = layout.CreateBuffer();
+        FrameContext ctx = new(0, 0);
+        layout.Resolve(null, in ctx, values);
+        values[layout.IndexOf("decay")] = ParamValue.Of(0.95f);
+        values[layout.IndexOf("zoom")] = ParamValue.Of(0.5f);
+        values[layout.IndexOf("rotate")] = ParamValue.Of(0.25f);
+        values[layout.IndexOf("blend")] = ParamValue.Of(1f);
+
+        instance.SetParams(values);
+        instance.Process(in ctx, harness, blackLive, dst);
+        byte[] pixels = harness.ReadRgba(dst);
+
+        AssertPixel(pixels, 64, 2, 2, 0, 0, 0);
+        Assert.True(pixels[(32 * 64 + 32) * 4] >= 230, "Center inside [0..1] history still carries the red trail.");
+    }
+
+    [Fact]
+    public void Trails_HighDecay_ConvergesSmoothlyToLiveWithoutEightBitFreeze()
+    {
+        using EffectGoldenTests.CpuSkiaRenderHarness harness = new(32, 32);
+        EffectRegistry registry = new();
+        foreach (IEffect fx in FeedbackEffects.CreateAll(harness))
+            registry.Register(fx);
+        SceneCompiler compiler = new(registry, harness);
+        using GraphScheduler scheduler = new(compiler);
+
+        SceneNode trailsNode = new("tr", NodeKind.Effect, "fx.trails", true, new Dictionary<string, ParamValue>
+        {
+            ["decay"] = ParamValue.Of(0.99f),
+            ["zoom"] = ParamValue.Of(1f),
+            ["rotate"] = ParamValue.Of(0f),
+            ["blend"] = ParamValue.Of(0f),
+        });
+        scheduler.Apply(SceneGraph.Create(
+            [
+                new SceneNode("s", NodeKind.Source, "src.cam", true, SceneNode.EmptyParams),
+                trailsNode,
+                new SceneNode("out", NodeKind.Output, "core.output", true, SceneNode.EmptyParams),
+            ],
+            [new SceneEdge("s", "tr", 0), new SceneEdge("tr", "out", 0)]));
+
+        DictionarySourceProvider sources = new();
+        // Frame 1: seed history ring with darker grey (240).
+        sources.Texture = harness.CreateSolidSlot(240, 240, 240, 255);
+        scheduler.Execute(new FrameContext(0, 0.0), harness, sources, 32, 32);
+
+        // Frames 1..15: feed pure white; delta*0.01 = 0.15 < 0.5/255 deadzone must still advance cleanly toward 255.
+        sources.Texture = harness.CreateSolidSlot(255, 255, 255, 255);
+        GpuTextureRef output = default;
+        for (int frame = 1; frame <= 15; frame++)
+            output = scheduler.Execute(new FrameContext(frame, frame / 60.0), harness, sources, 32, 32);
+
+        byte[] pixels = harness.ReadRgba(output);
+        Assert.True(pixels[0] >= 248, $"Expected 8-bit trails at decay=0.99 to advance toward 255, got {pixels[0]}.");
+    }
+
+    [Fact]
+    public void SlitScan_MultiFrameThroughGraphScheduler_TracksLiveInputWithoutFreezing()
+    {
+        using EffectGoldenTests.CpuSkiaRenderHarness harness = new(64, 64);
+        EffectRegistry registry = new();
+        foreach (IEffect fx in FeedbackEffects.CreateAll(harness))
+            registry.Register(fx);
+        SceneCompiler compiler = new(registry, harness);
+        using GraphScheduler scheduler = new(compiler);
+
+        SceneNode slitNode = new("ss", NodeKind.Effect, "fx.slit_scan", true, new Dictionary<string, ParamValue>
+        {
+            ["timeWindow"] = ParamValue.Of(1f),
+            ["slices"] = ParamValue.Of(8f),
+        });
+        scheduler.Apply(SceneGraph.Create(
+            [
+                new SceneNode("s", NodeKind.Source, "src.cam", true, SceneNode.EmptyParams),
+                slitNode,
+                new SceneNode("out", NodeKind.Output, "core.output", true, SceneNode.EmptyParams),
+            ],
+            [new SceneEdge("s", "ss", 0), new SceneEdge("ss", "out", 0)]));
+
+        DictionarySourceProvider sources = new();
+        byte[]? frame9Pixels = null;
+        byte[]? frame16Pixels = null;
+
+        for (int f = 1; f <= 16; f++)
+        {
+            byte channel = (byte)(f * 15);
+            sources.Texture = harness.CreateSolidSlot(channel, (byte)(255 - channel), 40, 255);
+            GpuTextureRef output = scheduler.Execute(new FrameContext(f, 0.0), harness, sources, 64, 64);
+            if (f == 9)
+                frame9Pixels = harness.ReadRgba(output);
+            else if (f == 16)
+                frame16Pixels = harness.ReadRgba(output);
+        }
+
+        Assert.NotNull(frame9Pixels);
+        Assert.NotNull(frame16Pixels);
+        // After 8 frames, frame 16 band 0 (y=4 -> src from frame 15: R=225) must differ completely from frame 9 (R=120).
+        int band0 = (4 * 64 + 32) * 4;
+        Assert.True(frame16Pixels![band0] - frame9Pixels![band0] >= 90,
+            $"Slit scan froze or stalled: frame9 R={frame9Pixels[band0]}, frame16 R={frame16Pixels[band0]}.");
+    }
+
+    private sealed class DictionarySourceProvider : ISourceFrameProvider
+    {
+        public GpuTextureRef Texture { get; set; }
+
+        public bool TryGetSource(string sourceId, out GpuTextureRef texture)
+        {
+            texture = Texture;
+            return texture.IsValid;
+        }
+    }
+
+    [Fact]
     public void Catalog_ShipsFiveFeedbackEffects()
     {
         IReadOnlyList<IEffect> feedback = FeedbackEffects.CreateAll(StubHost);

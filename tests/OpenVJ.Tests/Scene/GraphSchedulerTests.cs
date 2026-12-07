@@ -487,6 +487,82 @@ public sealed class GraphSchedulerTests
     }
 
     [Fact]
+    public void NodeHistoryRing_IsolatesOneFrameFeedbackOutputAndMultiFrameTapInput_AndReleasesTextures()
+    {
+        FakeEffect trails = new("fx.trails", historyFrames: 1);
+        FakeEffect slitScan = new("fx.slit_scan", historyFrames: 8);
+        AllocatingEffectHost host = new();
+        EffectRegistry registry = new();
+        registry.Register(trails);
+        registry.Register(slitScan);
+
+        using GraphScheduler scheduler = new(new SceneCompiler(registry, host));
+        SceneGraph graph = SceneGraph.Create(
+            [
+                SceneFixtures.Source("s", "src.camera.1"),
+                SceneFixtures.Effect("t", "fx.trails"),
+                SceneFixtures.Effect("ss", "fx.slit_scan"),
+                SceneFixtures.Output("out"),
+            ],
+            [
+                SceneFixtures.Edge("s", "t"),
+                SceneFixtures.Edge("t", "ss"),
+                SceneFixtures.Edge("ss", "out"),
+            ]);
+        scheduler.Apply(graph);
+
+        FakeRenderContext render = new();
+        FakeSourceProvider sources = new();
+        sources.Sources["src.camera.1"] = FakeRenderContext.Texture(7, 64, 64);
+
+        // Frame 1: no prior frames in either ring -> both return invalid refs.
+        scheduler.Execute(new FrameContext(1, 0.0), render, sources, 64, 64);
+        Assert.Equal(9, host.Created.Count); // 1 for fx.trails + 8 for fx.slit_scan
+        Assert.False(trails.Instances[0].LastHistory.IsValid);
+        Assert.False(slitScan.Instances[0].LastHistory.IsValid);
+
+        // 1-frame feedback records its own dst; 8-frame tap records its primaryInput (t's dst).
+        int trailsOutputSlot = render.Rented[0].SlotId;
+        int trailsRingSlot = host.Created[0].SlotId;
+        Assert.Contains((trailsOutputSlot, trailsRingSlot), render.Blits);
+
+        int slitScanFirstInput = render.Rented[0].SlotId;
+        int slitScanRingSlot0 = host.Created[1].SlotId;
+        Assert.Contains((slitScanFirstInput, slitScanRingSlot0), render.Blits);
+
+        // Frame 2: both see their own isolated ring textures, never mixing each other's slots.
+        scheduler.Execute(new FrameContext(2, 0.016), render, sources, 64, 64);
+        Assert.Equal(trailsRingSlot, trails.Instances[0].LastHistory.SlotId);
+        Assert.Equal(slitScanRingSlot0, slitScan.Instances[0].LastHistory.SlotId);
+
+        scheduler.Dispose();
+        Assert.Equal(host.Created.Select(t => t.SlotId), host.Released.Select(t => t.SlotId));
+    }
+
+    private sealed class AllocatingEffectHost : IEffectHost
+    {
+        private int _nextSlot = 200;
+
+        public List<GpuTextureRef> Created { get; } = [];
+        public List<GpuTextureRef> Released { get; } = [];
+
+        public string ResolveAssetPath(string relativePath) => relativePath;
+        public void Log(string message) { }
+        public bool SupportsShaderLanguage(ShaderLanguage language) => true;
+        public ICompiledShader CompileShader(string source, ShaderLanguage language, ReadOnlySpan<UniformField> layout)
+            => new StubShader();
+
+        public GpuTextureRef CreateTexture(int width, int height, TexturePixelFormat format)
+        {
+            GpuTextureRef tex = new(_nextSlot++, width, height, format);
+            Created.Add(tex);
+            return tex;
+        }
+
+        public void ReleaseTexture(GpuTextureRef texture) => Released.Add(texture);
+    }
+
+    [Fact]
     public void Dispose_DisposesInstancesOnce()
     {
         FakeEffect effect = new("fx.glitch");

@@ -67,7 +67,7 @@ public sealed class GraphScheduler : IDisposable
         bool[]? reused = preserveInstances && previous.Length > 0 ? new bool[previous.Length] : null;
         NodeRuntime[] runtimes = BuildRuntimes(plan, graph, previous, reused);
 
-        DisposeRuntimes(previous, reused);
+        DisposeRuntimes(previous, reused, _compiler.Host);
 
         _runtimes = runtimes;
         _slots = new GpuTextureRef[plan.SlotCount];
@@ -198,7 +198,7 @@ public sealed class GraphScheduler : IDisposable
             return;
 
         _disposed = true;
-        DisposeRuntimes(_runtimes);
+        DisposeRuntimes(_runtimes, null, _compiler.Host);
         _runtimes = Array.Empty<NodeRuntime>();
         _plan = ExecutionPlan.Empty;
         _slots = Array.Empty<GpuTextureRef>();
@@ -246,16 +246,34 @@ public sealed class GraphScheduler : IDisposable
             {
                 // Bypass is the identity: consumers see the input unchanged. An unbound input has no texture to
                 // pass through, and a freshly rented slot holds the previous frame's pixels, so it is cleared.
+                runtime.HistoryProxy?.Reset();
                 BlitOrClear(render, primaryInput, output);
                 return;
             }
 
-            instance.ProcessMulti(in ctx, render, inputs, output);
+            int historyFrames = Math.Clamp(instance.HistoryFramesRequired, 0, MaxHistoryFrames);
+            if (historyFrames == 0)
+            {
+                instance.ProcessMulti(in ctx, render, inputs, output);
+                return;
+            }
+
+            NodeHistoryRenderProxy proxy = runtime.HistoryProxy ??= new NodeHistoryRenderProxy();
+            bool hasLocalRing = proxy.Prepare(_compiler.Host, render, historyFrames, _frameWidth, _frameHeight);
+            instance.ProcessMulti(in ctx, proxy, inputs, output);
+            if (hasLocalRing)
+            {
+                // Recursive 1-frame feedback (trails, datamosh) feeds its own previous output back so downstream
+                // nodes do not corrupt the loop; multi-frame temporal taps (slit scan, ghost) record clean input frames.
+                GpuTextureRef toRecord = historyFrames == 1 ? output : primaryInput;
+                proxy.Record(toRecord);
+            }
         }
         catch (Exception exception)
         {
             // Isolate one broken effect node: mark faulted (logs once until edited) and pass input through.
             runtime.Faulted = true;
+            runtime.HistoryProxy?.Reset();
             _compiler.Host.Log($"effect '{step.EffectId}' ({step.InstanceId}) failed at runtime, bypassing to passthrough: {exception.Message}");
             BlitOrClear(render, primaryInput, output);
         }
@@ -509,6 +527,7 @@ public sealed class GraphScheduler : IDisposable
                     NodeRuntime surviving = previous[oldStep];
                     reused[oldStep] = true;
                     runtime.Instance = surviving.Instance;
+                    runtime.HistoryProxy = surviving.HistoryProxy;
                     runtime.InitializedWidth = surviving.InitializedWidth;
                     runtime.InitializedHeight = surviving.InitializedHeight;
                     if (!ReferenceEquals(surviving.Gradients, node.Gradients))
@@ -615,14 +634,160 @@ public sealed class GraphScheduler : IDisposable
         plan.BindRequirements(requiresMask, historyFrames);
     }
 
-    private static void DisposeRuntimes(NodeRuntime[] runtimes, bool[]? reused = null)
+    private static void DisposeRuntimes(NodeRuntime[] runtimes, bool[]? reused, IEffectHost host)
     {
         for (int step = 0; step < runtimes.Length; step++)
         {
             if (reused is not null && reused[step])
                 continue;
             runtimes[step].Instance?.Dispose();
+            runtimes[step].HistoryProxy?.Dispose(host);
         }
+    }
+
+    /// <summary>
+    /// Zero-alloc per-node render proxy isolating local feedback/tap rings from downstream nodes while falling back
+    /// seamlessly to the deck ring when the host does not back persistent textures (e.g., headless stub hosts).
+    /// </summary>
+    private sealed class NodeHistoryRenderProxy : IRenderContext
+    {
+        private IRenderContext? _inner;
+        private GpuTextureRef[] _slots = Array.Empty<GpuTextureRef>();
+        private int _capacity;
+        private int _width;
+        private int _height;
+        private int _head;
+        private int _count;
+        private bool _fallbackOnly;
+        private bool _localActive;
+
+        public bool Prepare(IEffectHost host, IRenderContext inner, int requiredFrames, int width, int height)
+        {
+            _inner = inner;
+            if (width <= 0 || height <= 0 || _fallbackOnly)
+            {
+                _localActive = false;
+                return false;
+            }
+
+            if (_capacity == requiredFrames && _width == width && _height == height && _slots.Length == requiredFrames)
+            {
+                _localActive = true;
+                return true;
+            }
+
+            ReleaseTextures(host);
+            GpuTextureRef[] created = new GpuTextureRef[requiredFrames];
+            for (int i = 0; i < requiredFrames; i++)
+            {
+                GpuTextureRef tex = host.CreateTexture(width, height, TexturePixelFormat.Rgba8);
+                if (!tex.IsValid)
+                {
+                    for (int j = 0; j < i; j++)
+                        host.ReleaseTexture(created[j]);
+                    _fallbackOnly = true;
+                    _localActive = false;
+                    return false;
+                }
+                created[i] = tex;
+            }
+
+            _slots = created;
+            _capacity = requiredFrames;
+            _width = width;
+            _height = height;
+            _head = 0;
+            _count = 0;
+            _localActive = true;
+            return true;
+        }
+
+        public void Record(GpuTextureRef source)
+        {
+            if (!_localActive || _inner is null || !source.IsValid || _capacity <= 0 || _slots.Length != _capacity)
+                return;
+
+            GpuTextureRef target = _slots[_head];
+            _inner.Blit(source, target);
+            _head = _head + 1 == _capacity ? 0 : _head + 1;
+            if (_count < _capacity)
+                _count++;
+        }
+
+        public void Reset()
+        {
+            _head = 0;
+            _count = 0;
+        }
+
+        public void Dispose(IEffectHost host)
+        {
+            ReleaseTextures(host);
+            _fallbackOnly = false;
+            _localActive = false;
+            _inner = null;
+        }
+
+        private void ReleaseTextures(IEffectHost host)
+        {
+            for (int i = 0; i < _slots.Length; i++)
+            {
+                if (_slots[i].IsValid)
+                    host.ReleaseTexture(_slots[i]);
+            }
+
+            _slots = Array.Empty<GpuTextureRef>();
+            _capacity = 0;
+            _width = 0;
+            _height = 0;
+            _head = 0;
+            _count = 0;
+        }
+
+        public GpuTextureRef GetHistoryFrame(int framesAgo)
+        {
+            if (framesAgo <= 0 || !_localActive)
+                return _inner!.GetHistoryFrame(framesAgo);
+            if (framesAgo > _count)
+                return default;
+
+            int back = _head - framesAgo;
+            int index = back >= 0 ? back : back + _capacity;
+            return _slots[index];
+        }
+
+        public GpuTextureRef GetMaskTexture() => _inner!.GetMaskTexture();
+
+        public GpuTextureRef RentTempTexture(int width, int height, TexturePixelFormat format = TexturePixelFormat.Rgba8)
+            => _inner!.RentTempTexture(width, height, format);
+
+        public void DrawShader(ICompiledShader shader, GpuTextureRef target, ReadOnlySpan<byte> uniformBlock)
+            => _inner!.DrawShader(shader, target, uniformBlock);
+
+        public void DrawPass(ICompiledShader shader, GpuTextureRef source, GpuTextureRef destination,
+            ReadOnlySpan<byte> uniformBlock)
+            => _inner!.DrawPass(shader, source, destination, uniformBlock);
+
+        public void DrawPass2(ICompiledShader shader, GpuTextureRef source, GpuTextureRef history,
+            GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock)
+            => _inner!.DrawPass2(shader, source, history, destination, uniformBlock);
+
+        public void DrawPassHistory(ICompiledShader shader, GpuTextureRef source, ReadOnlySpan<GpuTextureRef> history,
+            GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock)
+            => _inner!.DrawPassHistory(shader, source, history, destination, uniformBlock);
+
+        public void DrawPassMulti(ICompiledShader shader, ReadOnlySpan<GpuTextureRef> sources,
+            ReadOnlySpan<PortFallbackKind> fallbacks, GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock)
+            => _inner!.DrawPassMulti(shader, sources, fallbacks, destination, uniformBlock);
+
+        public void Blit(GpuTextureRef source, GpuTextureRef target, BlendMode blend = BlendMode.Normal)
+            => _inner!.Blit(source, target, blend);
+
+        public void Clear(GpuTextureRef target) => _inner!.Clear(target);
+
+        public void Merge(GpuTextureRef target, ReadOnlySpan<GpuTextureRef> inputs, BlendMode blend, float opacity,
+            bool swapInputs)
+            => _inner!.Merge(target, inputs, blend, opacity, swapInputs);
     }
 
     /// <summary>Fallback for one broken effect: copies its input to its output so the bank keeps rendering.</summary>
@@ -648,6 +813,7 @@ public sealed class GraphScheduler : IDisposable
         public string InstanceId = string.Empty;
         public string EffectId = string.Empty;
         public IEffectInstance? Instance;
+        public NodeHistoryRenderProxy? HistoryProxy;
         public ParamLayout? Layout;
         public ParamValue[] Buffer = Array.Empty<ParamValue>();
         public IReadOnlyDictionary<string, ParamValue> Params = SceneNode.EmptyParams;
