@@ -104,7 +104,7 @@
                         PointerPressed="OnRowPressed"
                         PointerMoved="OnRowMoved"
                         PointerReleased="OnRowReleased"
-                        ToolTip.Tip="Перетащите в канвас: на кабель — врезка в цепь">
+                        ToolTip.Tip="{Binding ToolTip}">
                   <Grid ColumnDefinitions="*,Auto,Auto">
                     <TextBlock Text="{Binding Title}"
                                Foreground="#D6D6D6"

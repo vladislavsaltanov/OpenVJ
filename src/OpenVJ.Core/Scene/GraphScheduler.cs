@@ -192,6 +192,56 @@ public sealed class GraphScheduler : IDisposable
         return terminal >= 0 && terminal < _slots.Length ? _slots[terminal] : default;
     }
 
+    /// <summary>
+    /// [Query] Number of plan steps the last <see cref="Execute"/> walked; the node-preview pump walks them
+    /// round-robin. Zero for an empty plan or a disposed scheduler.
+    /// </summary>
+    public int OutputStepCount
+    {
+        get
+        {
+            if (_disposed)
+                return 0;
+
+            return Volatile.Read(ref _plan).Steps.Count;
+        }
+    }
+
+    /// <summary>
+    /// [Query] Output texture one step produced in the last <see cref="Execute"/>. Render thread only, after
+    /// <see cref="Execute"/> and before the frame's slot rentals are released. False for a control/output step,
+    /// a source that never produced, or a cleared slot — the caller then keeps the thumbnail it already showed
+    /// (degrade, never fail).
+    /// </summary>
+    public bool TryGetStepOutput(int step, out string instanceId, out GpuTextureRef texture)
+    {
+        instanceId = string.Empty;
+        texture = default;
+
+        if (_disposed)
+            return false;
+
+        ExecutionPlan plan = Volatile.Read(ref _plan);
+        if ((uint)step >= (uint)plan.Steps.Count)
+            return false;
+
+        PlanStep current = plan.Steps[step];
+        if (current.Kind is not (NodeKind.Source or NodeKind.Effect or NodeKind.Merge))
+            return false;
+
+        int slot = current.OutputSlot;
+        if ((uint)slot >= (uint)_slots.Length)
+            return false;
+
+        GpuTextureRef candidate = _slots[slot];
+        if (!candidate.IsValid)
+            return false;
+
+        instanceId = current.InstanceId;
+        texture = candidate;
+        return true;
+    }
+
     public void Dispose()
     {
         if (_disposed)

@@ -114,6 +114,13 @@
 
     <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
       <StackPanel>
+        <TextBlock Text="{Binding Description}"
+                   IsVisible="{Binding HasDescription}"
+                   Foreground="#8C8C8C"
+                   FontSize="11"
+                   Margin="12,0,12,10"
+                   TextWrapping="Wrap" />
+
         <TextBlock Text="{Binding Hint}"
                    IsVisible="{Binding HasHint}"
                    Foreground="#7A7A7A"
@@ -410,7 +417,7 @@
                     <Border Grid.Column="0"
                             Background="Transparent"
                             PointerPressed="OnParamHeaderPointerPressed"
-                            ToolTip.Tip="Двойной клик ЛКМ — сбросить по умолчанию">
+                            ToolTip.Tip="{Binding ToolTip}">
                       <TextBlock Text="{Binding Title}" Foreground="#D2D2D2" FontSize="12" VerticalAlignment="Center" />
                     </Border>
                     <Button Grid.Column="1"
@@ -484,7 +491,7 @@
                                   BandEdgeChangedCommand="{Binding BandEdgeChangedCommand}"
                                   ResetCommand="{Binding ResetToDefaultCommand}"
                                   IsVisible="{Binding ShowSlider}"
-                                  ToolTip.Tip="Двойной клик ЛКМ — сбросить по умолчанию.&#x0a;Тяните края зелёной полосы, чтобы задать нижнюю и верхнюю границу значения; «Сила» и «Сдвиг» маршрута пересчитаются." />
+                                  ToolTip.Tip="{Binding SliderToolTip}" />
                   <TextBlock Text="{Binding ReachText}"
                              IsVisible="{Binding HasModulation}"
                              HorizontalAlignment="Right"

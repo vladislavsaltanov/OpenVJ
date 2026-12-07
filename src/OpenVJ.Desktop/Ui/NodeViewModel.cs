@@ -1,7 +1,12 @@
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Windows.Input;
+using Avalonia;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform;
 using OpenVJ.Control.Commands;
 using OpenVJ.Core.Scene;
+using OpenVJ.Desktop.Rendering;
 using OpenVJ.Plugin.Contract;
 
 namespace OpenVJ.Desktop.Ui;
@@ -101,14 +106,19 @@ public sealed class NodeViewModel : ObservableObject
     private double _rawLiveSignal;
     private bool _hasLiveSignal;
     private int _incomingControlCount;
+    private WriteableBitmap? _preview;
+    private byte[]? _previewScratch;
+    private long _previewVersion;
 
     /// <param name="slot">Index of the node in the scene graph the engine holds; the command address.</param>
     /// <param name="hasParams">True when the catalog declares editable params for this node kind.</param>
+    /// <param name="description">One-line explanation shown by the card tooltip and the inspector header.</param>
     public NodeViewModel(int slot, SceneNode node, string title, bool hasParams, Action<FrameCommand> send,
         Action<NodeViewModel> openParams, Action<string, bool>? onBypassChanged = null,
         Action<string, bool>? onViewportMuteChanged = null, PortKind? rerouteDomain = null,
         IReadOnlyList<ExposedParamPinSpec>? exposedParams = null,
-        IReadOnlyList<EffectInputPort>? videoInputPorts = null)
+        IReadOnlyList<EffectInputPort>? videoInputPorts = null,
+        string description = "")
     {
         ArgumentNullException.ThrowIfNull(node);
         ArgumentNullException.ThrowIfNull(send);
@@ -123,6 +133,7 @@ public sealed class NodeViewModel : ObservableObject
         Assets = node.Assets;
         Gradients = node.Gradients;
         Title = title;
+        Description = description ?? string.Empty;
         HasParams = hasParams;
         _videoInputPorts = videoInputPorts ?? Array.Empty<EffectInputPort>();
         _enabled = node.Enabled;
@@ -172,6 +183,14 @@ public sealed class NodeViewModel : ObservableObject
 
     public string Title { get; }
 
+    /// <summary>One-line explanation of what this node does; empty when the node kind declares no text.</summary>
+    public string Description { get; }
+
+    public bool HasDescription => Description.Length > 0;
+
+    /// <summary>[Query] Card tooltip: the title plus the explanation when there is one.</summary>
+    public string ToolTip => HasDescription ? $"{Title}\n{Description}" : Title;
+
     /// <summary>Node parameter overrides as the scene declared them, updated in place on UI edits.</summary>
     public IReadOnlyDictionary<string, ParamValue> Params { get; private set; }
 
@@ -208,6 +227,56 @@ public sealed class NodeViewModel : ObservableObject
     }
 
     public bool IsControlNode => Kind.IsControl();
+    /// <summary>
+    /// [Query] True for the node kinds that produce a picture, so the card may show a live thumbnail of its own
+    /// output. Control nodes keep their live signal bar instead; reroutes and the Output sink show none.
+    /// </summary>
+    public bool CanPreview => Kind is NodeKind.Source or NodeKind.Effect or NodeKind.Merge;
+
+    /// <summary>
+    /// [Query] Lazily created 128x72 thumbnail of this node's output; null until the first frame was copied in.
+    /// The UI thread owns the bitmap; the render thread never sees it (invariant 4).
+    /// </summary>
+    public WriteableBitmap? Preview => _preview;
+
+    /// <summary>
+    /// [Command] UI thread: copies a newer thumbnail out of <paramref name="store"/> into this card's bitmap.
+    /// True only when something was copied, so an unchanged or off-screen card costs nothing.
+    /// </summary>
+    internal bool UpdatePreview(NodePreviewStore store)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        if (!CanPreview)
+            return false;
+
+        _previewScratch ??= new byte[NodePreviewStore.ByteCount];
+        if (!store.TryRead(InstanceId, _previewVersion, _previewScratch, out long version))
+            return false;
+
+        _preview ??= new WriteableBitmap(
+            new PixelSize(NodePreviewStore.Width, NodePreviewStore.Height),
+            new Vector(96, 96),
+            PixelFormat.Rgba8888,
+            AlphaFormat.Premul);
+
+        using (ILockedFramebuffer locked = _preview.Lock())
+        {
+            // Row pitch can exceed width*4, so the copy walks rows instead of assuming one contiguous block.
+            int rowBytes = NodePreviewStore.Width * 4;
+            for (int row = 0; row < NodePreviewStore.Height; row++)
+            {
+                Marshal.Copy(
+                    _previewScratch,
+                    row * rowBytes,
+                    locked.Address + row * locked.RowBytes,
+                    rowBytes);
+            }
+        }
+
+        _previewVersion = version;
+        OnPropertyChanged(nameof(Preview));
+        return true;
+    }
 
     public bool IsAudioControl => IsControlNode && EffectId.StartsWith("ctrl.audio", StringComparison.Ordinal);
 
@@ -480,7 +549,11 @@ public sealed class NodeViewModel : ObservableObject
     private static double ComputeHeight(SceneNode node, int exposedPinCount, bool hasMultiEffectPins)
     {
         double extraTop = hasMultiEffectPins ? 12d : 0d;
-        double height = NodeCanvasViewModel.NodeHeight + extraTop;
+        // The live mini-preview band sits above the title row on every video node (Track 4).
+        double previewBand = node.Kind is NodeKind.Source or NodeKind.Effect or NodeKind.Merge
+            ? NodeCanvasViewModel.PreviewBandHeight
+            : 0d;
+        double height = NodeCanvasViewModel.NodeHeight + extraTop + previewBand;
         if (node.Kind.IsControl() && ControlNodeCatalog.TryGet(node.EffectId, out ControlNodeDescriptor? desc))
         {
             int maxSidePorts = Math.Max(desc.Inputs.Count, desc.Outputs.Count);
@@ -489,7 +562,7 @@ public sealed class NodeViewModel : ObservableObject
         }
         else if (exposedPinCount > 0 && node.Kind is NodeKind.Effect or NodeKind.Merge)
         {
-            height = Math.Max(height, 44d + extraTop + exposedPinCount * 16d);
+            height = Math.Max(height, 44d + extraTop + previewBand + exposedPinCount * 16d);
         }
         return height;
     }
@@ -517,6 +590,8 @@ public sealed class NodeViewModel : ObservableObject
 
         if (node.Kind is NodeKind.Effect or NodeKind.Merge)
         {
+            // Effect/Merge cards carry the preview band above the title row, so the pin rows start below it.
+            double band = NodeCanvasViewModel.PreviewBandHeight;
             if (exposedParams.Count == 0)
             {
                 return (
@@ -525,10 +600,10 @@ public sealed class NodeViewModel : ObservableObject
             }
 
             ControlPortPin[] pins = new ControlPortPin[exposedParams.Count + 1];
-            pins[0] = new ControlPortPin("__param__", "Модуляция параметров", PortKind.Scalar, 22d + extraTop, centerX: 0d);
+            pins[0] = new ControlPortPin("__param__", "Модуляция параметров", PortKind.Scalar, 22d + extraTop + band, centerX: 0d);
             for (int i = 0; i < exposedParams.Count; i++)
             {
-                double y = 46d + extraTop + i * 16d;
+                double y = 46d + extraTop + band + i * 16d;
                 pins[i + 1] = new ControlPortPin(
                     exposedParams[i].ParamId,
                     exposedParams[i].Label,

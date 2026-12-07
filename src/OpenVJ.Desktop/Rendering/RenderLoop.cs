@@ -75,6 +75,8 @@ internal sealed class RenderLoop : IDisposable
     private readonly Func<FrameMetricsSnapshotInput> _captureMetricsSnapshot;
     private readonly AssetSession _assets;
     private readonly AudioStreamSession _audioStreams;
+    private readonly NodePreviewStore _previews = new();
+    private readonly NodePreviewPump _previewPump;
     private readonly OpenVJ.Audio.AudioOutputMixer? _outputMixer;
     private readonly FileAudioPlaybackSnapshot _filePlayback = new();
     private bool _loopExited;
@@ -169,6 +171,7 @@ internal sealed class RenderLoop : IDisposable
         _applyMidiCommand = ApplyMidiCommand;
         _setSceneSource = scene is not null ? scene.SetSource : static (_, _) => { };
         _assets = new AssetSession(backend, assetDecoder, captureRig);
+        _previewPump = new NodePreviewPump(backend, _previews);
         _outputMixer = outputMixer;
         _audioStreams = new AudioStreamSession(audioStreamHost, ReadFilePlaybackState, _assets.GetVideoPlaybackState, outputMixer);
 
@@ -181,6 +184,12 @@ internal sealed class RenderLoop : IDisposable
     }
     /// <summary>[Query] Render-thread owner for <c>gen.image</c> and <c>gen.video_loop</c> GPU assets and statuses.</summary>
     public AssetSession Assets => _assets;
+
+    /// <summary>
+    /// [Query] Node mini-preview hand-off: the UI thread sets the requested ids and reads published thumbnails
+    /// from it; the render thread fills it through the pump. No GPU type crosses this seam.
+    /// </summary>
+    public NodePreviewStore Previews => _previews;
 
     /// <summary>[Query] True while a recording is open; the UI reads it to label the button.</summary>
     public bool IsRecording => _recording;
@@ -521,7 +530,14 @@ internal sealed class RenderLoop : IDisposable
 
                         skipRender = _degrade.FrameDivisor > 1 && (frameNumber % _degrade.FrameDivisor) != 0 && _hasInput;
                         if (!skipRender)
+                        {
                             RenderScene(ctx, render);
+
+                            // Node mini-previews: inside the frame, while every step's output texture is still alive.
+                            // Budgeted and best-effort — a failure here must never cost the frame.
+                            if (_scene is not null && !_sceneBroken)
+                                RunCleanupSafe(() => _previewPump.Run(_scene), "previewPump.Run");
+                        }
 
                         // Mask bus runs before the stress chain, and off the RAW capture: the scene already applied the
                         // cutout, so reading the composited frame back would feed the mask its own output.

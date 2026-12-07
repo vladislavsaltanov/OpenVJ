@@ -297,9 +297,36 @@ public sealed class DeckPair : IDisposable
         return Volatile.Read(ref slot.Graph);
     }
 
-    /// <summary>[Command] Moves the fader; the extremes put the inaudible deck to sleep.</summary>
-    public void SetCrossfader(float value)
+    /// <summary>
+    /// [Query] Number of plan steps <paramref name="deck"/> walked in the last <see cref="Render"/>; 0 for a
+    /// sleeping deck, so the node-preview pump skips a parked deck without touching its scheduler.
+    /// </summary>
+    public int NodeStepCount(Deck deck)
     {
+        if (_disposed || IsSleeping(deck))
+            return 0;
+
+        return SlotOf(deck).Scheduler.OutputStepCount;
+    }
+
+    /// <summary>
+    /// [Query] Output texture of one step of <paramref name="deck"/> from the last <see cref="Render"/>. Render
+    /// thread only, inside the frame: the slot rentals die when the frame ends.
+    /// </summary>
+    public bool TryGetNodeOutput(Deck deck, int step, out string instanceId, out GpuTextureRef texture)
+    {
+        if (_disposed || IsSleeping(deck))
+        {
+            instanceId = string.Empty;
+            texture = default;
+            return false;
+        }
+
+        return SlotOf(deck).Scheduler.TryGetStepOutput(step, out instanceId, out texture);
+    }
+
+    /// <summary>[Command] Moves the fader; the extremes put the inaudible deck to sleep.</summary>
+    public void SetCrossfader(float value)    {
         if (float.IsNaN(value))
             return; // a NaN fader would leave both decks awake at an undefined level
 

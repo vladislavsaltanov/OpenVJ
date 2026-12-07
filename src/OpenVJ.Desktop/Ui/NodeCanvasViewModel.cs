@@ -24,6 +24,15 @@ public sealed class NodeCanvasViewModel : ObservableObject
 
     public const double NodeHeight = 46;
 
+    /// <summary>
+    /// Extra card height the live mini-preview band adds to a previewable node (Track 4): a 128x72 thumbnail
+    /// inside a 1 px frame plus the gap under it.
+    /// </summary>
+    public const double PreviewBandHeight = 77;
+
+    /// <summary>Vertical distance between two ranks: a card, its preview band, and the cable gap.</summary>
+    public const double RowPitch = NodeHeight + PreviewBandHeight + RowGap;
+
     /// <summary>Diameter of a compact circular <see cref="NodeKind.Reroute"/> waypoint node.</summary>
     public const double RerouteSize = 24;
 
@@ -332,6 +341,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
             Edges = Array.Empty<EdgeViewModel>();
             OnPropertyChanged(nameof(Edges));
             CanvasHeight = 2 * Padding;
+            PreviewRequestsChanged?.Invoke();
             return;
         }
 
@@ -363,7 +373,9 @@ public sealed class NodeCanvasViewModel : ObservableObject
         double controlColumnOffset = unpinnedControlCount > 0 ? NodeWidth + ColumnGap : 0d;
         double inner = Math.Max(MinimumWidth - 2 * Padding, widest);
         double width = inner + 2 * Padding + controlColumnOffset;
-        double height = rows > 0 ? 2 * Padding + rows * NodeHeight + (rows - 1) * RowGap : 2 * Padding;
+        double height = rows > 0
+            ? 2 * Padding + rows * (NodeHeight + PreviewBandHeight) + (rows - 1) * RowGap
+            : 2 * Padding;
 
         int[] placed = new int[rows];
         int controlPlaced = 0;
@@ -389,12 +401,9 @@ public sealed class NodeCanvasViewModel : ObservableObject
                 double rowWidth = RowWidth(perRow[rank]);
                 double left = Padding + controlColumnOffset + (inner - rowWidth) / 2d;
                 x = left + placed[rank] * (NodeWidth + ColumnGap);
-                y = Padding + rank * (NodeHeight + RowGap);
+                y = Padding + rank * RowPitch;
                 placed[rank]++;
             }
-
-            width = Math.Max(width, x + NodeWidth + Padding);
-            height = Math.Max(height, y + NodeHeight + Padding);
 
             IEffect? effect = Find(node.EffectId);
             bool hasParams = effect is not null
@@ -404,18 +413,26 @@ public sealed class NodeCanvasViewModel : ObservableObject
                 ? ResolveRerouteDomain(graph, node.InstanceId)
                 : null;
             IReadOnlyList<ExposedParamPinSpec> exposedPins = BuildExposedPinSpecs(node, effect, graph.ControlEdges);
-            Nodes.Add(new NodeViewModel(i, node, NodeLabels.For(node, TitleOf), hasParams, _send, OpenParams, SyncNodeBypass,
-                (id, muted) => SetViewportMute(id, muted), rerouteDomain, exposedPins, effect?.InputPorts)
+            NodeViewModel card = new(i, node, NodeLabels.For(node, TitleOf), hasParams, _send, OpenParams, SyncNodeBypass,
+                (id, muted) => SetViewportMute(id, muted), rerouteDomain, exposedPins, effect?.InputPorts,
+                NodeDescriptions.For(node, DescriptionOf))
             {
                 X = x,
                 Y = y,
-            });
+            };
+
+            // The canvas grows with the cards it actually built: a preview band or a tall pin stack can exceed
+            // the nominal row geometry, and a clipped card is worse than a slightly larger canvas.
+            width = Math.Max(width, x + card.Width + Padding);
+            height = Math.Max(height, y + card.Height + Padding);
+            Nodes.Add(card);
         }
 
         Edges = BuildEdges(graph);
         OnPropertyChanged(nameof(Edges));
         CanvasWidth = width;
         CanvasHeight = height;
+        PreviewRequestsChanged?.Invoke();
         if (!_hasUserViewport)
             ViewFitRequested?.Invoke();
     }
@@ -617,9 +634,48 @@ public sealed class NodeCanvasViewModel : ObservableObject
         return true;
     }
 
-    /// <summary>[Command] Updates live meter levels on control node cards from a metrics snapshot.</summary>
-    public void UpdateControlLevels(IReadOnlyDictionary<string, float>? levels)
+    /// <summary>
+    /// [Query] Instance ids of the loaded graph's video nodes, in engine node order — exactly the set the preview
+    /// store must keep a slot for. Recomputed on every <see cref="Load"/>; the window forwards it to the session.
+    /// </summary>
+    public IReadOnlyList<string> PreviewRequests
     {
+        get
+        {
+            List<string> ids = new(Nodes.Count);
+            for (int i = 0; i < Nodes.Count; i++)
+            {
+                if (Nodes[i].CanPreview)
+                    ids.Add(Nodes[i].InstanceId);
+            }
+
+            return ids;
+        }
+    }
+
+    /// <summary>Raised after a <see cref="Load"/> so the window can republish <see cref="PreviewRequests"/>.</summary>
+    public event Action? PreviewRequestsChanged;
+
+    /// <summary>
+    /// [Command] UI tick: copies newer thumbnails into the cards. Returns how many cards actually changed, so a
+    /// quiet graph costs one dictionary probe per card and nothing else.
+    /// </summary>
+    internal int RefreshPreviews(Rendering.NodePreviewStore store)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+
+        int updated = 0;
+        for (int i = 0; i < Nodes.Count; i++)
+        {
+            if (Nodes[i].UpdatePreview(store))
+                updated++;
+        }
+
+        return updated;
+    }
+
+    /// <summary>[Command] Updates live meter levels on control node cards from a metrics snapshot.</summary>
+    public void UpdateControlLevels(IReadOnlyDictionary<string, float>? levels)    {
         if (levels is null || levels.Count == 0)
             return;
 
@@ -2719,6 +2775,8 @@ public sealed class NodeCanvasViewModel : ObservableObject
     }
 
     private string? TitleOf(string effectId) => Find(effectId)?.Title;
+
+    private string? DescriptionOf(string effectId) => Find(effectId)?.Description;
 
     private IEffect? Find(string effectId)
     {

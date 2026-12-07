@@ -58,6 +58,18 @@ public interface IEngineRenderBackend : IRenderBackend
 
     void CaptureRgb256(GpuTextureRef source, Span<byte> rgb, int size);
 
+    /// <summary>
+    /// [Command] Reads a small aspect-fitted RGBA8888 thumbnail of <paramref name="source"/> into
+    /// <paramref name="rgba"/> (letterboxed on opaque black, row-major, unpremultiplied). This is the second
+    /// sanctioned readback next to the 256x256 mask feed: it never feeds the frame path and is budgeted by the
+    /// caller's per-frame capture count.
+    /// <para>
+    /// The default implementation returns <c>false</c> — "this backend has no thumbnail support" — so every fake
+    /// and test backend keeps compiling and the UI simply shows no preview (degrade, never fail).
+    /// </para>
+    /// </summary>
+    bool TryCaptureRgba(GpuTextureRef source, Span<byte> rgba, int width, int height) => false;
+
     void DebugCaptureRgba(GpuTextureRef source, Span<byte> rgba, int size);
 
     void DrawPass(ICompiledShader shader, GpuTextureRef source, GpuTextureRef destination,

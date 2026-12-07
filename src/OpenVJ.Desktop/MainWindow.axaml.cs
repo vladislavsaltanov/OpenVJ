@@ -35,6 +35,7 @@ public sealed partial class MainWindow : Window
     private bool _displaySuspended;
     private IMonitorWindow? _monitorWindow;
     private OutputWindow? _outputWindow;
+    private DispatcherTimer? _previewTimer;
     private bool _attachedOutput;
     private bool _monitorTransitioning;
     private bool _closing;
@@ -123,9 +124,39 @@ public sealed partial class MainWindow : Window
         return viewport;
     }
 
-    private async void OnViewportReady(nint childHwnd, int width, int height)
+    /// <summary>
+    /// [Command] Wires the node mini-previews (Track 4): the canvas publishes which ids it wants, the render thread
+    /// fills the store, and one ~15 Hz UI timer copies the bytes into the card bitmaps. The UI thread never sees a
+    /// GPU texture — it only moves ready bytes (invariant 4).
+    /// </summary>
+    private void AttachNodePreviews(ViewportSession session)
     {
-        if (_session is not null)
+        _shell.Nodes.PreviewRequestsChanged += () => session.NodePreviews.SetRequests(_shell.Nodes.PreviewRequests);
+        session.NodePreviews.SetRequests(_shell.Nodes.PreviewRequests);
+
+        _previewTimer = new DispatcherTimer
+        {
+            Interval = TimeSpan.FromMilliseconds(66),
+        };
+        _previewTimer.Tick += (_, _) =>
+        {
+            if (_session is null || _isMinimized || Volatile.Read(ref _displaySuspended))
+                return;
+
+            _shell.Nodes.RefreshPreviews(session.NodePreviews);
+        };
+        _previewTimer.Start();
+    }
+
+    /// <summary>[Command] Stops the preview timer; safe to call when the session never started.</summary>
+    private void DetachNodePreviews()
+    {
+        _previewTimer?.Stop();
+        _previewTimer = null;
+    }
+
+    private async void OnViewportReady(nint childHwnd, int width, int height)
+    {        if (_session is not null)
             return; // the child window is created once per attach: never replace a live GPU rig
 
         _shell.Status.Hint = "Инициализация GPU, камеры и инференса…";
@@ -179,6 +210,8 @@ public sealed partial class MainWindow : Window
         _session.SetAudioMonitor((float)_shell.AudioVolume, _shell.IsAudioMuted);
         // The palette lists what the engine actually registered: titles, params and categories come from there.
         _shell.LoadCatalog(_session.Effects);
+
+        AttachNodePreviews(session);
 
         // The drawer mirrors the session's clock and bank grid.
         _shell.AttachTransport(_session.Transport);
@@ -1149,6 +1182,7 @@ public sealed partial class MainWindow : Window
     private void OnClosing(object? sender, WindowClosingEventArgs e)
     {
         _closing = true;
+        DetachNodePreviews();
         _inspector?.AllowClose(); // the owned tool window must not cancel the app's shutdown
         _inspector?.Close();      // a hidden tool window must not outlive the main window
         _settingsWindow?.AllowClose();

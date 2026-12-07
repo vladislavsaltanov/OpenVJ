@@ -12,6 +12,10 @@ public interface IEffect
     string Title { get; }               // "RGB Shift"
     EffectCategory Category { get; }   // Glitch | Feedback | Generator | Stylize | MaskKey | Composite | Math
     bool IsVisible => true;            // palette metadata; hidden declarations remain registered for presets
+
+    /// <summary>One-line explanation shown by the palette and the node card; empty means "no text declared".</summary>
+    string Description => string.Empty;
+
     IReadOnlyList<EffectInputPort> InputPorts => DefaultSingleInput;
     IReadOnlyList<EffectParam> Params { get; }
     IEffectInstance Create(IEffectHost host);

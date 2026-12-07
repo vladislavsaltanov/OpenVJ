@@ -67,7 +67,7 @@ public static class CompositeEffects
 /// Metadata-only <c>core.merge</c>: blend mode, opacity and input order live on the node, and
 /// <see cref="IEffect.Create"/> never returns an instance — the scheduler draws the blend itself.
 /// </summary>
-internal sealed class MergeEffect : IEffect
+internal sealed class MergeEffect : IEffect, IDescribableEffect
 {
     public string Id => "core.merge";
 
@@ -75,8 +75,17 @@ internal sealed class MergeEffect : IEffect
 
     public EffectCategory Category => EffectCategory.Composite;
 
+    /// <summary>One-line explanation; empty until the catalog's description table is applied.</summary>
+    public string Description { get; private set; } = string.Empty;
+
+    void IDescribableEffect.ApplyDescription(string summary, IReadOnlyDictionary<string, string> paramTexts)
+    {
+        Description = summary;
+        Params = EffectDescriptionWriter.Describe(Params, paramTexts);
+    }
+
     /// <summary>Param order matches <see cref="BlendMode"/>: 0..6 blend modes, then opacity and input swap.</summary>
-    public IReadOnlyList<EffectParam> Params { get; } =
+    public IReadOnlyList<EffectParam> Params { get; private set; } =
     [
         new EffectParam("blendMode", ParamType.Enum, "Blend Mode", 0, 0f, 6f, 1f),
         new EffectParam("opacity", ParamType.Float, "Opacity", 1f, 0f, 1f),

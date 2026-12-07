@@ -27,10 +27,14 @@ public static class OutputNodeCatalog
 
     private static readonly EffectParam[] DeclaredParams =
     [
-        new(ResolutionParamId, ParamType.Enum, "Resolution", 0f, 0f, ResolutionLabels.Length - 1, 1f),
-        new(FpsParamId, ParamType.Enum, "Frame Rate", 0f, 0f, FpsLabels.Length - 1, 1f),
-        new(MonitorParamId, ParamType.Enum, "Monitor", 0f, 0f, MonitorLabels.Length - 1, 1f),
-        new(AudioParamId, ParamType.Toggle, "Звук на выход", true),
+        new(ResolutionParamId, ParamType.Enum, "Resolution", 0f, 0f, ResolutionLabels.Length - 1, 1f,
+            Description: "Разрешение рендера графа: Auto берёт размер вьюпорта."),
+        new(FpsParamId, ParamType.Enum, "Frame Rate", 0f, 0f, FpsLabels.Length - 1, 1f,
+            Description: "Частота кадров: Auto следует за частотой дисплея."),
+        new(MonitorParamId, ParamType.Enum, "Monitor", 0f, 0f, MonitorLabels.Length - 1, 1f,
+            Description: "На какой монитор выводить картинку; Off — только запись и превью."),
+        new(AudioParamId, ParamType.Toggle, "Звук на выход", true,
+            Description: "Писать ли звук в запись и отдавать его на выход."),
     ];
 
     /// <summary>[Query] True when an output node is enabled and its output-audio toggle allows sound (default true for legacy scene/3 presets).</summary>

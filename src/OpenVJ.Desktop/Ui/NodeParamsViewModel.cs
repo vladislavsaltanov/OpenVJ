@@ -97,6 +97,7 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
 
         Node = node;
         Title = node.Title;
+        Description = node.Description;
         CloseCommand = new RelayCommand(close);
         _beginGesture = beginGesture;
         _commitGesture = commitGesture;
@@ -289,6 +290,7 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
     {
         Node = null!;
         Title = title;
+        Description = string.Empty;
         CloseCommand = new RelayCommand(close);
         _beginGesture = beginGesture;
         _commitGesture = commitGesture;
@@ -346,6 +348,11 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
     public NodeViewModel Node { get; }
 
     public string Title { get; }
+
+    /// <summary>One-line explanation of the inspected node; empty for a cable sheet or an undeclared node.</summary>
+    public string Description { get; }
+
+    public bool HasDescription => Description.Length > 0;
 
     public IReadOnlyList<ParamViewModel> Params { get; }
 
@@ -1299,6 +1306,7 @@ public sealed class ParamViewModel : ObservableObject
         UnbindCommand = new RelayCommand(Unbind);
 
         Title = declaration.Title;
+        Description = declaration.Description ?? string.Empty;
         Type = declaration.Type;
         _min = MathF.Min(declaration.Min, declaration.Max);
         _max = MathF.Max(declaration.Min, declaration.Max);
@@ -1346,6 +1354,27 @@ public sealed class ParamViewModel : ObservableObject
     public string Id => _paramId;
 
     public string Title { get; }
+
+    /// <summary>One-line explanation of this parameter; empty when the declaration ships no text.</summary>
+    public string Description { get; }
+
+    public bool HasDescription => Description.Length > 0;
+
+    /// <summary>[Query] Row tooltip: what the parameter changes, plus the double-click reset hint.</summary>
+    public string ToolTip => HasDescription
+        ? $"{Description}\n\nДвойной клик ЛКМ — сбросить по умолчанию"
+        : "Двойной клик ЛКМ — сбросить по умолчанию";
+
+    /// <summary>[Query] Slider tooltip: the explanation plus the band-edge hint.</summary>
+    public string SliderToolTip
+    {
+        get
+        {
+            const string Hint = "Двойной клик ЛКМ — сбросить по умолчанию.\n"
+                + "Тяните края зелёной полосы, чтобы задать нижнюю и верхнюю границу значения; «Сила» и «Сдвиг» маршрута пересчитаются.";
+            return HasDescription ? $"{Description}\n\n{Hint}" : Hint;
+        }
+    }
 
     public ParamType Type { get; }
 

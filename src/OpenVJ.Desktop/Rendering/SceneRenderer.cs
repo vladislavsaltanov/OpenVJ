@@ -124,6 +124,19 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
     /// <summary>[Query] The graph running on <paramref name="deck"/> right now.</summary>
     public SceneGraph GraphOf(Deck deck) => _decks.GraphOf(deck);
 
+    /// <summary>
+    /// [Query] Number of plan steps the edit deck walked in the last <see cref="Render"/>; 0 while that deck sleeps.
+    /// The node-preview pump walks these steps round-robin for the canvas thumbnails.
+    /// </summary>
+    public int NodeStepCount => _decks.NodeStepCount(_decks.EditDeck);
+
+    /// <summary>
+    /// [Query] Output texture of one edit-deck step from the last <see cref="Render"/>. Render thread only, inside
+    /// the frame: the slot rentals die when the frame ends.
+    /// </summary>
+    public bool TryGetNodeOutput(int step, out string instanceId, out GpuTextureRef texture)
+        => _decks.TryGetNodeOutput(_decks.EditDeck, step, out instanceId, out texture);
+
     /// <summary>True when an awake deck asks for the person mask (fx.cutout, fx.bg_replace).</summary>
     public bool RequiresPersonMask => _decks.RequiresPersonMask;
 

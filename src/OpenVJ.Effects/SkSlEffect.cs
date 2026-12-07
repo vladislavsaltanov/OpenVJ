@@ -10,7 +10,7 @@ namespace OpenVJ.Effects;
 /// compilation arrives as <see cref="IEffectHost.CompileShader"/> when a node is instantiated, drawing as
 /// <see cref="IRenderContext.DrawPass"/> once per frame.
 /// </summary>
-public sealed class SkSlEffect : IEffect
+public sealed class SkSlEffect : IEffect, IDescribableEffect
 {
     /// <summary>Child slot every single-input pass source declares and <c>DrawPass</c> binds.</summary>
     private const string SourceChild = "srcTex";
@@ -166,11 +166,20 @@ public sealed class SkSlEffect : IEffect
 
     public EffectCategory Category { get; }
 
+    /// <summary>One-line explanation; empty until the catalog's description table is applied.</summary>
+    public string Description { get; private set; } = string.Empty;
+
     public bool IsVisible { get; init; } = true;
 
     public IReadOnlyList<EffectInputPort> InputPorts => _inputPorts;
 
-    public IReadOnlyList<EffectParam> Params { get; }
+    public IReadOnlyList<EffectParam> Params { get; private set; }
+
+    void IDescribableEffect.ApplyDescription(string summary, IReadOnlyDictionary<string, string> paramTexts)
+    {
+        Description = summary;
+        Params = EffectDescriptionWriter.Describe(Params, paramTexts);
+    }
 
     /// <summary>First pass source; the headless catalog test compiles it with <c>SKRuntimeEffect</c>.</summary>
     public string SkSl => _passes[0];

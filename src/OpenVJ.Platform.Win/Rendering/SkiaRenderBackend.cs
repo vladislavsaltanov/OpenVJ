@@ -64,6 +64,14 @@ public sealed class SkiaRenderBackend : IEngineRenderBackend
     private byte[] _captureRgba = Array.Empty<byte>();
     private GCHandle _capturePin;
 
+    // Node mini-previews: a second, independent readback cache (its own surface and pinned scratch) so the square
+    // mask capture keeps its geometry and nothing is shared between the two paths.
+    private SKSurface? _previewSurface;
+    private int _previewWidth;
+    private int _previewHeight;
+    private byte[] _previewRgba = Array.Empty<byte>();
+    private GCHandle _previewPin;
+
     // Sampled capture planes live outside the slot table: Skia references the D3D12 resource but never owns it
     // (no releaseProc), so a wrap is cached per (resource, size, format) and dropped when the session ends.
     private readonly Dictionary<ExternalKey, ExternalTexture> _externalTextures = new();
@@ -859,6 +867,66 @@ public sealed class SkiaRenderBackend : IEngineRenderBackend
     }
 
     /// <summary>
+    /// [Command] Track 4 node mini-preview: draws <paramref name="source"/> aspect-fitted and centred into a small
+    /// offscreen surface and reads it back as unpremultiplied RGBA8888. False means "no thumbnail this time"
+    /// (unknown slot, readback failure) — the caller keeps the last thumbnail and the frame keeps running.
+    /// </summary>
+    public bool TryCaptureRgba(GpuTextureRef source, Span<byte> rgba, int width, int height)
+    {
+        if (_disposed || width <= 0 || height <= 0 || rgba.Length < width * height * 4)
+            return false;
+        if (!_slots.TryGetValue(source.SlotId, out TextureSlot? sourceSlot))
+            return false;
+
+        SKSurface surface = EnsurePreviewSurface(width, height);
+        PreviewRect fit = PreviewFit.Compute(sourceSlot.Width, sourceSlot.Height, width, height);
+        surface.Canvas.Clear(new SKColor(0, 0, 0, 255)); // opaque black backdrop: letterbox bars stay clean
+        _blitPaint.BlendMode = SKBlendMode.SrcOver;
+        surface.Canvas.Save();
+        surface.Canvas.Translate(fit.X, fit.Y);
+        surface.Canvas.Scale(fit.ScaleX, fit.ScaleY);
+        sourceSlot.Surface.Draw(surface.Canvas, 0, 0, _blitPaint);
+        surface.Canvas.Restore();
+
+        byte[] scratch = EnsurePreviewScratch(width * height * 4);
+        SKImageInfo info = new(width, height, SKColorType.Rgba8888, SKAlphaType.Unpremul);
+        if (!surface.ReadPixels(info, _previewPin.AddrOfPinnedObject(), width * 4, 0, 0))
+            return false;
+
+        scratch.AsSpan(0, width * height * 4).CopyTo(rgba);
+        return true;
+    }
+
+    /// <summary>Offscreen thumbnail target for <see cref="TryCaptureRgba"/>, created once per geometry.</summary>
+    private SKSurface EnsurePreviewSurface(int width, int height)
+    {
+        if (_previewSurface is not null && _previewWidth == width && _previewHeight == height)
+            return _previewSurface;
+
+        _previewSurface?.Dispose();
+        _previewSurface = SKSurface.Create(_gr, budgeted: false,
+            new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Premul))
+            ?? throw new InvalidOperationException($"SKSurface.Create failed for the {width}x{height} preview surface.");
+        _previewWidth = width;
+        _previewHeight = height;
+        return _previewSurface;
+    }
+
+    /// <summary>Preview readback scratch, pinned once per geometry for the same reason as the mask capture.</summary>
+    private byte[] EnsurePreviewScratch(int length)
+    {
+        if (_previewRgba.Length >= length)
+            return _previewRgba;
+
+        if (_previewPin.IsAllocated)
+            _previewPin.Free();
+
+        _previewRgba = new byte[length];
+        _previewPin = GCHandle.Alloc(_previewRgba, GCHandleType.Pinned);
+        return _previewRgba;
+    }
+
+    /// <summary>
     /// [Command] TEMPORARY diagnostic: RGBA readback of one slot at <paramref name="size"/> squared, so a black
     /// viewport can be attributed to zero pixels or to zero alpha. Runs at most a few times per session.
     /// </summary>
@@ -1078,6 +1146,10 @@ public sealed class SkiaRenderBackend : IEngineRenderBackend
         _captureSurface = null;
         if (_capturePin.IsAllocated)
             _capturePin.Free();
+        _previewSurface?.Dispose();
+        _previewSurface = null;
+        if (_previewPin.IsAllocated)
+            _previewPin.Free();
         _frameContext = null;
 
         foreach (TextureSlot slot in _slots.Values)

@@ -46,8 +46,8 @@ public sealed class NodeCanvasViewModelTests
         Assert.Equal(camera.Y, background.Y);
         Assert.Equal(glitch.Y, cutout.Y);
 
-        // Each rank sits exactly one row below the previous one.
-        double rowStep = NodeCanvasViewModel.NodeHeight + NodeCanvasViewModel.RowGap;
+        // Each rank sits exactly one row below the previous one (card + preview band + cable gap).
+        double rowStep = NodeCanvasViewModel.RowPitch;
         Assert.Equal(NodeCanvasViewModel.Padding, camera.Y, 3);
         Assert.Equal(camera.Y + rowStep, glitch.Y, 3);
         Assert.Equal(glitch.Y + rowStep, merge.Y, 3);
@@ -62,7 +62,8 @@ public sealed class NodeCanvasViewModelTests
         Assert.Equal(NodeCanvasViewModel.Padding + (inner - NodeCanvasViewModel.NodeWidth) / 2, merge.X, 3);
 
         Assert.Equal(NodeCanvasViewModel.MinimumWidth, canvas.CanvasWidth, 3);
-        double expectedHeight = 2 * NodeCanvasViewModel.Padding + 5 * NodeCanvasViewModel.NodeHeight
+        double expectedHeight = 2 * NodeCanvasViewModel.Padding
+            + 5 * (NodeCanvasViewModel.NodeHeight + NodeCanvasViewModel.PreviewBandHeight)
             + 4 * NodeCanvasViewModel.RowGap;
         Assert.Equal(expectedHeight, canvas.CanvasHeight, 3);
     }

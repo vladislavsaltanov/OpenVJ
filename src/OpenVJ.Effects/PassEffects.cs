@@ -17,7 +17,7 @@ public delegate void DrawPassDelegate(ICompiledShader shader, GpuTextureRef sour
 /// <c>uniform shader srcTex; uniform float uPhase; uniform float2 uResolution;</c>, so the backend can bind any
 /// source slot as the child while the stress chain drives phase and frame size.
 /// </summary>
-public sealed class PassEffect : IEffect
+public sealed class PassEffect : IEffect, IDescribableEffect
 {
     /// <summary>Child shader slot name every pass source declares.</summary>
     public const string SourceChild = "srcTex";
@@ -58,7 +58,16 @@ public sealed class PassEffect : IEffect
 
     public EffectCategory Category => EffectCategory.Stylize;
 
-    public IReadOnlyList<EffectParam> Params { get; }
+    /// <summary>One-line explanation; empty until the catalog's description table is applied.</summary>
+    public string Description { get; private set; } = string.Empty;
+
+    void IDescribableEffect.ApplyDescription(string summary, IReadOnlyDictionary<string, string> paramTexts)
+    {
+        Description = summary;
+        Params = EffectDescriptionWriter.Describe(Params, paramTexts);
+    }
+
+    public IReadOnlyList<EffectParam> Params { get; private set; }
 
     /// <summary>SkSL source this pass compiles; exposed so a headless test can compile it directly.</summary>
     public string SkSl { get; }

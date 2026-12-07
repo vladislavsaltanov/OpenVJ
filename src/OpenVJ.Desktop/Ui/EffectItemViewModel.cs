@@ -29,6 +29,16 @@ public sealed class EffectItemViewModel : ObservableObject
 
     public string Title => Effect.Title;
 
+    /// <summary>One-line explanation declared by the catalog; empty when the effect ships no text.</summary>
+    public string Description => Effect.Description;
+
+    public bool HasDescription => Description.Length > 0;
+
+    /// <summary>[Query] Row tooltip: what the effect does, plus how the row is used.</summary>
+    public string ToolTip => HasDescription
+        ? $"{Description}\n\nПеретащите в канвас: на кабель — врезка в цепь"
+        : "Перетащите в канвас: на кабель — врезка в цепь";
+
     /// <summary>[Query] Bilingual search keywords/aliases including normalized effect ID.</summary>
     public string Keywords { get; }
 

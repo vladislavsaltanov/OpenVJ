@@ -240,6 +240,12 @@ internal sealed class ViewportSession : IDisposable
     /// <summary>[Query] Render-thread asset session for <c>gen.image</c> and <c>gen.video_loop</c> status tracking.</summary>
     public AssetSession Assets => _loop.Assets;
 
+    /// <summary>
+    /// [Query] Node mini-preview hand-off (Track 4): the canvas publishes the ids it wants, the render thread
+    /// fills the slots, and the UI timer copies the bytes into the card bitmaps.
+    /// </summary>
+    public NodePreviewStore NodePreviews => _loop.Previews;
+
     /// <summary>[Query] Declarations the session registered; the palette lists exactly what the engine can run.</summary>
     public IReadOnlyList<IEffect> Effects => _registry.All;
 
