@@ -9,15 +9,54 @@ namespace OpenVJ.Effects.Catalog;
 /// </summary>
 public static class CompositeEffects
 {
+    private static readonly string[] MaskChannelLabels = ["Luma", "R", "G", "B", "A"];
+
     /// <summary>
-    /// [Query] Declarations only: nothing compiles here; <see cref="MergeEffect"/> produces no GPU work at all.
+    /// [Query] Declarations only: <see cref="MergeEffect"/> compiles nothing; <c>fx.masked_blend</c>
+    /// compiles on <see cref="SkSlEffect.Create"/>.
     /// </summary>
     public static IReadOnlyList<IEffect> CreateAll(IEffectHost host)
     {
         ArgumentNullException.ThrowIfNull(host);
 
-        return [new MergeEffect()];
+        return
+        [
+            new MergeEffect(),
+
+            new SkSlEffect("fx.masked_blend", "Masked Blend", EffectCategory.Composite, MaskedBlendSkSl,
+                new EffectParam("maskChannel", ParamType.Enum, "Mask Channel", 0, 0f, 4f, 1f, EnumLabels: MaskChannelLabels),
+                new EffectParam("invertMask", ParamType.Toggle, "Invert Mask", false, 0f, 1f, 1f),
+                new EffectParam("opacity", ParamType.Float, "Opacity", 1f, 0f, 1f, 0.01f))
+                .WithInputs(
+                    new EffectInputPort("a", "A", PortFallbackKind.Transparent),
+                    new EffectInputPort("b", "B", PortFallbackKind.Transparent),
+                    new EffectInputPort("mask", "Mask", PortFallbackKind.Black)),
+        ];
     }
+
+    private const string MaskedBlendSkSl = """
+        uniform shader srcTex0;
+        uniform shader srcTex1;
+        uniform shader srcTex2;
+        uniform float maskChannel;
+        uniform float invertMask;
+        uniform float opacity;
+
+        half4 main(float2 p) {
+            half4 a = srcTex0.eval(p);
+            half4 b = srcTex1.eval(p);
+            half4 m = srcTex2.eval(p);
+            int ch = int(floor(maskChannel + 0.5));
+            float factor = dot(float3(m.rgb), float3(0.299, 0.587, 0.114));
+            if (ch == 1) factor = float(m.r);
+            else if (ch == 2) factor = float(m.g);
+            else if (ch == 3) factor = float(m.b);
+            else if (ch == 4) factor = float(m.a);
+            factor = mix(factor, 1.0 - factor, step(0.5, invertMask));
+            factor = clamp(factor * clamp(opacity, 0.0, 1.0), 0.0, 1.0);
+            return mix(a, b, half(factor));
+        }
+        """;
 }
 
 /// <summary>

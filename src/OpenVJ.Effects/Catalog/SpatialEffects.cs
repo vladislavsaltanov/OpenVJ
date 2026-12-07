@@ -51,6 +51,17 @@ public static class SpatialEffects
                 new EffectParam("octaves", ParamType.Float, "Octaves", 3f, 1f, 5f, 1f),
                 new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
                 new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+
+            new SkSlEffect("fx.displace", "Displace", EffectCategory.Stylize, DisplaceSkSl,
+                new EffectParam("strengthX", ParamType.Float, "Strength X", 0.15f, -1f, 1f, 0.005f),
+                new EffectParam("strengthY", ParamType.Float, "Strength Y", 0.15f, -1f, 1f, 0.005f),
+                new EffectParam("center", ParamType.Float, "Center", 0.5f, 0f, 1f, 0.01f),
+                new EffectParam("edgeMode", ParamType.Enum, "Edge Mode", 0, 0f, 2f, 1f, EnumLabels: ["Clamp", "Repeat", "Mirror"]),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true),
+                new EffectParam(SkSlEffect.HasInputsId, ParamType.Color, "Has Inputs", default(ParamValue), 0f, 1f, 1f, AutoDriven: true))
+                .WithInputs(
+                    new EffectInputPort("source", "Source", PortFallbackKind.Transparent),
+                    new EffectInputPort("map", "Map", PortFallbackKind.Gray05)),
         ];
     }
 
@@ -245,6 +256,41 @@ public static class SpatialEffects
             float denom = max(norm, 0.0001);
             float2 delta = (float2(nx / denom, ny / denom) - 0.5) * 2.0 * (ampAmount * res.y);
             return srcTex.eval(clamp(p + delta, minCoord, maxCoord));
+        }
+        """;
+
+    private const string DisplaceSkSl = """
+        uniform shader srcTex0;
+        uniform shader srcTex1;
+        uniform float strengthX;
+        uniform float strengthY;
+        uniform float center;
+        uniform float edgeMode;
+        uniform float2 uResolution;
+        uniform half4 uHasInputs;
+
+        float2 wrapUv(float2 uv, int mode) {
+            if (mode == 1) return fract(uv);
+            if (mode == 2) {
+                float2 m = uv - 2.0 * floor(uv * 0.5);
+                return min(m, 2.0 - m);
+            }
+            return clamp(uv, 0.0, 1.0);
+        }
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            float2 minCoord = float2(0.5);
+            float2 maxCoord = max(res - 0.5, minCoord);
+            if (uHasInputs.y < 0.5)
+                return srcTex0.eval(clamp(p, minCoord, maxCoord));
+
+            half4 mapSample = srcTex1.eval(clamp(p, minCoord, maxCoord));
+            float mapA = float(mapSample.a);
+            float2 mapRg = mapA > 0.0001 ? float2(mapSample.r, mapSample.g) / mapA : float2(center);
+            float2 uv = (p / res) + (mapRg - center) * float2(strengthX, strengthY);
+            float2 wrapped = wrapUv(uv, int(floor(edgeMode + 0.5)));
+            return srcTex0.eval(clamp(wrapped * res, minCoord, maxCoord));
         }
         """;
 }

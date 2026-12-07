@@ -1,0 +1,254 @@
+using OpenVJ.Plugin.Contract;
+
+namespace OpenVJ.Effects.Catalog;
+
+/// <summary>
+/// Track-2 pixel math and channel manipulation pack: per-pixel frame math, curve/value remapping,
+/// and channel extraction/combining/swizzling.
+/// </summary>
+public static class MathEffects
+{
+    private static readonly string[] MathOpLabels =
+        ["Add", "Subtract", "Multiply", "Divide", "Min", "Max", "AbsDiff", "Power", "Step", "Modulo"];
+
+    private static readonly string[] RemapOpLabels =
+        ["Smoothstep", "Step", "Remap", "Invert", "Power", "Abs", "Frac", "Posterize", "Sin", "Cos"];
+
+    private static readonly string[] RemapChannelLabels = ["RGB", "Luma", "Alpha"];
+    private static readonly string[] ExtractChannelLabels = ["R", "G", "B", "A", "Luma"];
+    private static readonly string[] CombineAlphaLabels = ["Luma", "Alpha"];
+    private static readonly string[] SwizzleSourceLabels = ["R", "G", "B", "A", "0", "1"];
+
+    /// <summary>[Query] Declarations only: shaders compile on <see cref="SkSlEffect.Create"/>.</summary>
+    public static IReadOnlyList<IEffect> CreateAll(IEffectHost host)
+    {
+        ArgumentNullException.ThrowIfNull(host);
+
+        return
+        [
+            new SkSlEffect("fx.image_math", "Image Math", EffectCategory.Math, ImageMathSkSl,
+                new EffectParam("mathOp", ParamType.Enum, "Operation", 0, 0f, 9f, 1f, EnumLabels: MathOpLabels),
+                new EffectParam("valueB", ParamType.Color, "Value B", new ParamValue(0.5f, 0.5f, 0.5f, 1f)),
+                new EffectParam("clamp01", ParamType.Toggle, "Clamp [0..1]", true, 0f, 1f, 1f),
+                new EffectParam("affectAlpha", ParamType.Toggle, "Affect Alpha", false, 0f, 1f, 1f),
+                new EffectParam(SkSlEffect.HasInputsId, ParamType.Color, "Has Inputs", default(ParamValue), 0f, 1f, 1f, AutoDriven: true))
+                .WithInputs(
+                    new EffectInputPort("a", "A", PortFallbackKind.Transparent),
+                    new EffectInputPort("b", "B", PortFallbackKind.Black)),
+
+            new SkSlEffect("fx.image_remap", "Image Remap", EffectCategory.Math, ImageRemapSkSl,
+                new EffectParam("remapOp", ParamType.Enum, "Mode", 0, 0f, 9f, 1f, EnumLabels: RemapOpLabels),
+                new EffectParam("channel", ParamType.Enum, "Channel", 0, 0f, 2f, 1f, EnumLabels: RemapChannelLabels),
+                new EffectParam("edge0", ParamType.Float, "Edge 0 / In Min", 0f, -2f, 2f, 0.01f),
+                new EffectParam("edge1", ParamType.Float, "Edge 1 / In Max", 1f, -2f, 2f, 0.01f),
+                new EffectParam("outMin", ParamType.Float, "Out Min", 0f, -2f, 2f, 0.01f),
+                new EffectParam("outMax", ParamType.Float, "Out Max", 1f, -2f, 2f, 0.01f),
+                new EffectParam("gamma", ParamType.Float, "Gamma", 1f, 0.05f, 8f, 0.01f),
+                new EffectParam("steps", ParamType.Float, "Steps / Freq", 4f, 1f, 32f, 0.5f)),
+
+            new SkSlEffect("fx.channel_extract", "Channel Extract", EffectCategory.Math, ChannelExtractSkSl,
+                new EffectParam("channel", ParamType.Enum, "Channel", 4, 0f, 4f, 1f, EnumLabels: ExtractChannelLabels),
+                new EffectParam("invert", ParamType.Toggle, "Invert", false, 0f, 1f, 1f)),
+
+            new SkSlEffect("fx.channel_combine", "Channel Combine", EffectCategory.Math, ChannelCombineSkSl,
+                new EffectParam("alphaSource", ParamType.Enum, "Alpha Input", 0, 0f, 1f, 1f, EnumLabels: CombineAlphaLabels))
+                .WithInputs(
+                    new EffectInputPort("r", "R", PortFallbackKind.Black),
+                    new EffectInputPort("g", "G", PortFallbackKind.Black),
+                    new EffectInputPort("b", "B", PortFallbackKind.Black),
+                    new EffectInputPort("a", "A", PortFallbackKind.White)),
+
+            new SkSlEffect("fx.channel_swizzle", "Channel Swizzle", EffectCategory.Math, ChannelSwizzleSkSl,
+                new EffectParam("outR", ParamType.Enum, "Out R", 0, 0f, 5f, 1f, EnumLabels: SwizzleSourceLabels),
+                new EffectParam("outG", ParamType.Enum, "Out G", 1, 0f, 5f, 1f, EnumLabels: SwizzleSourceLabels),
+                new EffectParam("outB", ParamType.Enum, "Out B", 2, 0f, 5f, 1f, EnumLabels: SwizzleSourceLabels),
+                new EffectParam("outA", ParamType.Enum, "Out A", 3, 0f, 5f, 1f, EnumLabels: SwizzleSourceLabels),
+                new EffectParam("invertR", ParamType.Toggle, "Invert R", false, 0f, 1f, 1f),
+                new EffectParam("invertG", ParamType.Toggle, "Invert G", false, 0f, 1f, 1f),
+                new EffectParam("invertB", ParamType.Toggle, "Invert B", false, 0f, 1f, 1f),
+                new EffectParam("invertA", ParamType.Toggle, "Invert A", false, 0f, 1f, 1f)),
+        ];
+    }
+
+    private const string ImageMathSkSl = """
+        uniform shader srcTex0;
+        uniform shader srcTex1;
+        uniform float mathOp;
+        uniform half4 valueB;
+        uniform float clamp01;
+        uniform float affectAlpha;
+        uniform half4 uHasInputs;
+
+        float4 safeDivide(float4 a, float4 b) {
+            float4 s = mix(float4(-1.0), float4(1.0), step(float4(0.0), b));
+            return a / (s * max(abs(b), float4(0.0001)));
+        }
+
+        half4 main(float2 p) {
+            half4 aPre = srcTex0.eval(p);
+            float aAlpha = float(aPre.a);
+            float3 aRgb = aAlpha > 0.0001 ? float3(aPre.rgb) / aAlpha : float3(0.0);
+            float4 a = float4(aRgb, aAlpha);
+
+            half4 bPre = srcTex1.eval(p);
+            float bAlphaTex = float(bPre.a);
+            float3 bRgbTex = bAlphaTex > 0.0001 ? float3(bPre.rgb) / bAlphaTex : float3(0.0);
+            float4 b = uHasInputs.y >= 0.5 ? float4(bRgbTex, bAlphaTex) : float4(valueB);
+
+            int op = int(floor(mathOp + 0.5));
+            float4 r = a + b;
+            if (op == 1) r = a - b;
+            else if (op == 2) r = a * b;
+            else if (op == 3) r = safeDivide(a, b);
+            else if (op == 4) r = min(a, b);
+            else if (op == 5) r = max(a, b);
+            else if (op == 6) r = abs(a - b);
+            else if (op == 7) r = pow(max(a, float4(0.0)), max(b, float4(0.0)));
+            else if (op == 8) r = step(b, a);
+            else if (op == 9) {
+                float4 d = max(abs(b), float4(0.0001));
+                r = a - d * floor(a / d);
+            }
+
+            if (clamp01 >= 0.5)
+                r = clamp(r, 0.0, 1.0);
+
+            float outA = clamp(mix(aAlpha, r.a, step(0.5, affectAlpha)), 0.0, 1.0);
+            float3 outRgb = max(r.rgb, float3(0.0)) * outA;
+            return half4(half3(outRgb), half(outA));
+        }
+        """;
+
+    private const string ImageRemapSkSl = """
+        uniform shader srcTex;
+        uniform float remapOp;
+        uniform float channel;
+        uniform float edge0;
+        uniform float edge1;
+        uniform float outMin;
+        uniform float outMax;
+        uniform float gamma;
+        uniform float steps;
+
+        float evalRemap(float x) {
+            int op = int(floor(remapOp + 0.5));
+            if (op == 0) {
+                float lo = min(edge0, edge1);
+                float hi = max(edge0, edge1);
+                if (hi - lo < 0.0001) hi = lo + 0.0001;
+                return smoothstep(lo, hi, x);
+            }
+            if (op == 1) return step(edge0, x);
+            if (op == 2) {
+                float denom = abs(edge1 - edge0) > 0.0001 ? (edge1 - edge0) : 0.0001;
+                return mix(outMin, outMax, clamp((x - edge0) / denom, 0.0, 1.0));
+            }
+            if (op == 3) return 1.0 - x;
+            if (op == 4) return pow(max(x, 0.0), max(gamma, 0.01));
+            if (op == 5) return abs(x - edge0);
+            if (op == 6) return fract(x * max(steps, 0.1));
+            if (op == 7) {
+                float n = max(floor(steps + 0.5), 2.0);
+                return floor(clamp(x, 0.0, 1.0) * n) / max(n - 1.0, 1.0);
+            }
+            float phase = x * max(steps, 0.1) * 6.2831853 + edge0 * 6.2831853;
+            if (op == 8) return 0.5 + 0.5 * sin(phase);
+            return 0.5 + 0.5 * cos(phase);
+        }
+
+        half4 main(float2 p) {
+            half4 c = srcTex.eval(p);
+            float a = float(c.a);
+            float3 rgb = a > 0.0001 ? float3(c.rgb) / a : float3(0.0);
+            int ch = int(floor(channel + 0.5));
+            if (ch == 1) {
+                float y = clamp(evalRemap(dot(rgb, float3(0.299, 0.587, 0.114))), 0.0, 1.0);
+                return half4(half3(y * a), c.a);
+            }
+            if (ch == 2) {
+                float outA = clamp(evalRemap(a), 0.0, 1.0);
+                return half4(half3(rgb * outA), half(outA));
+            }
+            float3 mapped = float3(
+                clamp(evalRemap(rgb.r), 0.0, 1.0),
+                clamp(evalRemap(rgb.g), 0.0, 1.0),
+                clamp(evalRemap(rgb.b), 0.0, 1.0));
+            return half4(half3(mapped * a), c.a);
+        }
+        """;
+
+    private const string ChannelExtractSkSl = """
+        uniform shader srcTex;
+        uniform float channel;
+        uniform float invert;
+
+        half4 main(float2 p) {
+            half4 c = srcTex.eval(p);
+            float a = float(c.a);
+            float3 rgb = a > 0.0001 ? float3(c.rgb) / a : float3(0.0);
+            int ch = int(floor(channel + 0.5));
+            float v = dot(rgb, float3(0.299, 0.587, 0.114));
+            if (ch == 0) v = rgb.r;
+            else if (ch == 1) v = rgb.g;
+            else if (ch == 2) v = rgb.b;
+            else if (ch == 3) v = a;
+            v = mix(v, 1.0 - v, step(0.5, invert));
+            v = clamp(v, 0.0, 1.0);
+            return half4(half3(v), 1.0);
+        }
+        """;
+
+    private const string ChannelCombineSkSl = """
+        uniform shader srcTex0;
+        uniform shader srcTex1;
+        uniform shader srcTex2;
+        uniform shader srcTex3;
+        uniform float alphaSource;
+
+        half4 main(float2 p) {
+            half4 cR = srcTex0.eval(p);
+            half4 cG = srcTex1.eval(p);
+            half4 cB = srcTex2.eval(p);
+            half4 cA = srcTex3.eval(p);
+            float lumaA = dot(float3(cA.rgb), float3(0.299, 0.587, 0.114));
+            float outA = clamp(mix(lumaA, float(cA.a), step(0.5, alphaSource)), 0.0, 1.0);
+            float3 rgb = clamp(float3(float(cR.r), float(cG.g), float(cB.b)), 0.0, 1.0);
+            return half4(half3(rgb * outA), half(outA));
+        }
+        """;
+
+    private const string ChannelSwizzleSkSl = """
+        uniform shader srcTex;
+        uniform float outR;
+        uniform float outG;
+        uniform float outB;
+        uniform float outA;
+        uniform float invertR;
+        uniform float invertG;
+        uniform float invertB;
+        uniform float invertA;
+
+        float pickChannel(float3 rgb, float a, float sel, float inv) {
+            int idx = int(floor(sel + 0.5));
+            float v = 0.0;
+            if (idx == 0) v = rgb.r;
+            else if (idx == 1) v = rgb.g;
+            else if (idx == 2) v = rgb.b;
+            else if (idx == 3) v = a;
+            else if (idx == 5) v = 1.0;
+            v = mix(v, 1.0 - v, step(0.5, inv));
+            return clamp(v, 0.0, 1.0);
+        }
+
+        half4 main(float2 p) {
+            half4 c = srcTex.eval(p);
+            float a = float(c.a);
+            float3 rgb = a > 0.0001 ? float3(c.rgb) / a : float3(0.0);
+            float r = pickChannel(rgb, a, outR, invertR);
+            float g = pickChannel(rgb, a, outG, invertG);
+            float b = pickChannel(rgb, a, outB, invertB);
+            float oa = pickChannel(rgb, a, outA, invertA);
+            return half4(half3(float3(r, g, b) * oa), half(oa));
+        }
+        """;
+}

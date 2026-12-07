@@ -10,10 +10,9 @@ namespace OpenVJ.Effects;
 public static class EffectCatalog
 {
     /// <summary>
-    /// [Query] Declarations only, 41 entries: glitch 8, stylize 15 (MVP 5 + Stage-2 foundation 3 + spatial 5 +
+    /// [Query] Declarations only, 50 entries: glitch 8, stylize 16 (MVP 5 + Stage-2 foundation 3 + spatial 6 +
     /// Track-2 edge/invert 2), generators 8 (<c>gen.plasma</c> keeps its hand-written effect), feedback 5,
-    /// mask/key 4, and the metadata-only <c>core.merge</c>. Nothing compiles here — <paramref name="host"/> is
-    /// forwarded so each pack keeps the same factory shape.
+    /// mask/key 6, math 5, and composite 2 (<c>core.merge</c> + <c>fx.masked_blend</c>).
     /// </summary>
     public static IReadOnlyList<IEffect> CreateAll(IEffectHost host)
     {
@@ -31,6 +30,7 @@ public static class EffectCatalog
             new GenPlasmaEffect((source, language, layout) => host.CompileShader(source, language, layout)),
             .. FeedbackEffects.CreateAll(host),
             .. MaskKeyEffects.CreateAll(host),
+            .. MathEffects.CreateAll(host),
             .. CompositeEffects.CreateAll(host),
         ];
     }
@@ -48,7 +48,7 @@ public static class EffectCatalog
         for (int i = 0; i < effects.Count; i++)
         {
             IEffect effect = effects[i];
-            if (effect.Category == EffectCategory.Composite)
+            if (string.Equals(effect.Id, "core.merge", StringComparison.Ordinal))
                 continue; // core.merge is a graph operator; the scheduler executes it, Create throws by design
             try
             {

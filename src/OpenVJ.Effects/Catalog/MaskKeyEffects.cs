@@ -49,6 +49,19 @@ public static class MaskKeyEffects
                 new EffectParam("spill", ParamType.Float, "Spill Suppress", 0.50f, 0f, 1f, 0.01f),
                 new EffectParam("invert", ParamType.Toggle, "Invert", false, 0f, 1f, 1f),
                 new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+
+            new SkSlEffect("fx.color_mask", "Color Mask", EffectCategory.MaskKey, ColorMaskSkSl,
+                new EffectParam("keyColor", ParamType.Color, "Key Color", new ParamValue(0f, 1f, 0f, 1f)),
+                new EffectParam("range", ParamType.Float, "Range", 0.25f, 0f, 1.5f, 0.005f),
+                new EffectParam("fuzziness", ParamType.Float, "Fuzziness", 0.15f, 0f, 1f, 0.005f),
+                new EffectParam("invert", ParamType.Toggle, "Invert", false, 0f, 1f, 1f)),
+
+            new SkSlEffect("fx.replace_color", "Replace Color", EffectCategory.MaskKey, ReplaceColorSkSl,
+                new EffectParam("fromColor", ParamType.Color, "From Color", new ParamValue(0f, 1f, 0f, 1f)),
+                new EffectParam("toColor", ParamType.Color, "To Color", new ParamValue(0.2f, 0.5f, 1f, 1f)),
+                new EffectParam("range", ParamType.Float, "Range", 0.25f, 0f, 1.5f, 0.005f),
+                new EffectParam("fuzziness", ParamType.Float, "Fuzziness", 0.15f, 0f, 1f, 0.005f),
+                new EffectParam("preserveLuma", ParamType.Toggle, "Preserve Luma", true, 0f, 1f, 1f)),
         ];
     }
 
@@ -216,6 +229,58 @@ public static class MaskKeyEffects
             float outA = clamp(srcA * key, 0.0, 1.0);
             float3 outRgb = clamp(despilled, 0.0, 1.0) * outA;
             return half4(half3(outRgb.r, outRgb.g, outRgb.b), half(outA));
+        }
+        """;
+
+    private const string ColorMaskSkSl = """
+        uniform shader srcTex;
+        uniform half4 keyColor;
+        uniform float range;
+        uniform float fuzziness;
+        uniform float invert;
+
+        half4 main(float2 p) {
+            half4 c = srcTex.eval(p);
+            float a = float(c.a);
+            float3 rgb = a > 0.0001 ? clamp(float3(c.rgb) / a, 0.0, 1.0) : float3(0.0);
+            float3 target = clamp(float3(keyColor.rgb), 0.0, 1.0);
+            float d = distance(rgb, target);
+            float r = max(range, 0.0);
+            float f = max(fuzziness, 0.001);
+            float mask = (1.0 - smoothstep(r, r + f, d)) * step(0.001, a);
+            mask = clamp(mix(mask, 1.0 - mask, step(0.5, invert)), 0.0, 1.0);
+            return half4(half3(mask), 1.0);
+        }
+        """;
+
+    private const string ReplaceColorSkSl = """
+        uniform shader srcTex;
+        uniform half4 fromColor;
+        uniform half4 toColor;
+        uniform float range;
+        uniform float fuzziness;
+        uniform float preserveLuma;
+
+        half4 main(float2 p) {
+            half4 c = srcTex.eval(p);
+            float a = float(c.a);
+            if (a <= 0.0001)
+                return half4(0.0);
+
+            float3 rgb = clamp(float3(c.rgb) / a, 0.0, 1.0);
+            float3 srcKey = clamp(float3(fromColor.rgb), 0.0, 1.0);
+            float3 dstKey = clamp(float3(toColor.rgb), 0.0, 1.0);
+            float d = distance(rgb, srcKey);
+            float r = max(range, 0.0);
+            float f = max(fuzziness, 0.001);
+            float m = clamp(1.0 - smoothstep(r, r + f, d), 0.0, 1.0);
+
+            float srcLuma = dot(rgb, float3(0.299, 0.587, 0.114));
+            float dstLuma = max(dot(dstKey, float3(0.299, 0.587, 0.114)), 0.001);
+            float3 lumaMatched = clamp(dstKey * (srcLuma / dstLuma), 0.0, 1.0);
+            float3 replacement = mix(dstKey, lumaMatched, step(0.5, preserveLuma));
+            float3 outRgb = mix(rgb, replacement, m) * a;
+            return half4(half3(outRgb), half(a));
         }
         """;
 }
