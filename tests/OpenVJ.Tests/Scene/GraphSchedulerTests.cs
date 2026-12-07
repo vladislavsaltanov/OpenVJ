@@ -429,6 +429,64 @@ public sealed class GraphSchedulerTests
     }
 
     [Fact]
+    public void ApplyPreservingInstances_ReusesSurvivingEffectsAndDisposesOnlyRemovedNodes()
+    {
+        FakeEffect fbm = new("gen.fbm_noise");
+        FakeEffect blur = new("fx.blur");
+        FakeEffect color = new("fx.color");
+        using GraphScheduler scheduler = new(SceneFixtures.Compiler(fbm, blur, color));
+
+        SceneGraph initial = SceneGraph.Create(
+            [
+                SceneFixtures.Source("s", "src.camera.1"),
+                SceneFixtures.Effect("e_fbm", "gen.fbm_noise"),
+                SceneFixtures.Effect("e_blur", "fx.blur"),
+                SceneFixtures.Output("out"),
+            ],
+            [
+                SceneFixtures.Edge("s", "e_fbm"),
+                SceneFixtures.Edge("e_fbm", "e_blur"),
+                SceneFixtures.Edge("e_blur", "out"),
+            ]);
+
+        scheduler.Apply(initial);
+        FakeEffectInstance survivingFbm = Assert.Single(fbm.Instances);
+        FakeEffectInstance removedBlur = Assert.Single(blur.Instances);
+        FakeRenderContext render = new();
+        FakeSourceProvider sources = new();
+        sources.Sources["src.camera.1"] = FakeRenderContext.Texture(7, 64, 64);
+
+        scheduler.Execute(Frame, render, sources, 64, 64);
+        Assert.Equal(1, survivingFbm.InitializeCount);
+
+        // Delete "e_blur" and add "e_color": "e_fbm" stays alive without dispose/recreate/re-init.
+        SceneGraph rewired = SceneGraph.Create(
+            [
+                SceneFixtures.Source("s", "src.camera.1"),
+                SceneFixtures.Effect("e_fbm", "gen.fbm_noise"),
+                SceneFixtures.Effect("e_color", "fx.color"),
+                SceneFixtures.Output("out"),
+            ],
+            [
+                SceneFixtures.Edge("s", "e_fbm"),
+                SceneFixtures.Edge("e_fbm", "e_color"),
+                SceneFixtures.Edge("e_color", "out"),
+            ]);
+
+        scheduler.ApplyPreservingInstances(rewired);
+        scheduler.Execute(new FrameContext(2, 0.516), render, sources, 64, 64);
+
+        Assert.Single(fbm.Instances);
+        Assert.Equal(0, survivingFbm.DisposeCount);
+        Assert.Equal(1, survivingFbm.InitializeCount);
+        Assert.Equal(2, survivingFbm.ProcessCount);
+        Assert.Equal(1, removedBlur.DisposeCount);
+        FakeEffectInstance addedColor = Assert.Single(color.Instances);
+        Assert.Equal(1, addedColor.InitializeCount);
+        Assert.Equal(1, addedColor.ProcessCount);
+    }
+
+    [Fact]
     public void Dispose_DisposesInstancesOnce()
     {
         FakeEffect effect = new("fx.glitch");

@@ -192,7 +192,7 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
 
         SceneBank bank = CurrentBank() with { Graph = graph };
         Volatile.Write(ref _banks[IndexOf(bank)], bank);
-        _decks.Load(_decks.EditDeck, bank);
+        _decks.ApplyTopologyEdit(_decks.EditDeck, bank);
         _host.Log($"scene applied: {_decks.GraphOf(_decks.EditDeck).Nodes.Count} nodes on deck {_decks.EditDeck}");
     }
 

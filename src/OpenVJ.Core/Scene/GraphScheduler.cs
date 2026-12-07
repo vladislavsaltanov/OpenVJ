@@ -49,22 +49,32 @@ public sealed class GraphScheduler : IDisposable
     /// [Command] Compiles the scene and rebuilds its instances (UI thread, between frames). A rejected scene
     /// leaves the previous plan and its instances running, so a bad preset cannot black the output.
     /// </summary>
-    public void Apply(SceneGraph graph)
+    public void Apply(SceneGraph graph) => ApplyCore(graph, preserveInstances: false);
+
+    /// <summary>
+    /// [Command] Compiles an updated topology while keeping live <see cref="IEffectInstance"/> instances (and
+    /// stateful phase/history accumulators) for surviving nodes whose id, effect type, and assets are unchanged.
+    /// </summary>
+    public void ApplyPreservingInstances(SceneGraph graph) => ApplyCore(graph, preserveInstances: true);
+
+    private void ApplyCore(SceneGraph graph, bool preserveInstances)
     {
         ArgumentNullException.ThrowIfNull(graph);
         ObjectDisposedException.ThrowIf(_disposed, this);
 
         ExecutionPlan plan = _compiler.Compile(graph);
-        NodeRuntime[] runtimes = BuildRuntimes(plan, graph);
+        NodeRuntime[] previous = _runtimes;
+        bool[]? reused = preserveInstances && previous.Length > 0 ? new bool[previous.Length] : null;
+        NodeRuntime[] runtimes = BuildRuntimes(plan, graph, previous, reused);
 
-        DisposeRuntimes(_runtimes);
+        DisposeRuntimes(previous, reused);
 
         _runtimes = runtimes;
         _slots = new GpuTextureRef[plan.SlotCount];
         _sourceTextures = new GpuTextureRef[plan.Steps.Count];
         _rentSlot = PlanRentedSlots(plan);
-        // The frame size survives a scene change: a generator-only scene has no source to measure, and
-        // forgetting the last size would leave it rendering nothing forever.
+        // Force EnsureInitialized to check per-runtime dimensions so new instances initialize on next frame
+        // while already-initialized surviving instances skip redundant Initialize calls at unchanged resolution.
         _initializedWidth = 0;
         _initializedHeight = 0;
         BindRequirements(plan);
@@ -119,6 +129,8 @@ public sealed class GraphScheduler : IDisposable
             if (runtime.Faulted && nodeChanged)
             {
                 runtime.Faulted = false;
+                runtime.InitializedWidth = 0;
+                runtime.InitializedHeight = 0;
                 _initializedWidth = 0;
                 _initializedHeight = 0;
             }
@@ -435,10 +447,14 @@ public sealed class GraphScheduler : IDisposable
             NodeRuntime runtime = _runtimes[step];
             if (runtime.Faulted || runtime.Instance is not { } instance)
                 continue;
+            if (runtime.InitializedWidth == _frameWidth && runtime.InitializedHeight == _frameHeight)
+                continue;
 
             try
             {
                 instance.Initialize(in frame);
+                runtime.InitializedWidth = _frameWidth;
+                runtime.InitializedHeight = _frameHeight;
             }
             catch (Exception exception)
             {
@@ -452,26 +468,66 @@ public sealed class GraphScheduler : IDisposable
         _initializedHeight = _frameHeight;
     }
 
-    private NodeRuntime[] BuildRuntimes(ExecutionPlan plan, SceneGraph graph)
+    private NodeRuntime[] BuildRuntimes(ExecutionPlan plan, SceneGraph graph, NodeRuntime[] previous, bool[]? reused)
     {
+        Dictionary<string, int>? reusableByInstanceId = null;
+        if (reused is not null)
+        {
+            reusableByInstanceId = new Dictionary<string, int>(previous.Length, StringComparer.Ordinal);
+            for (int i = 0; i < previous.Length; i++)
+            {
+                NodeRuntime candidate = previous[i];
+                if (!candidate.Faulted && !candidate.UsesFallback && candidate.Instance is not null
+                    && !string.IsNullOrEmpty(candidate.InstanceId))
+                {
+                    reusableByInstanceId.TryAdd(candidate.InstanceId, i);
+                }
+            }
+        }
+
         NodeRuntime[] runtimes = new NodeRuntime[plan.Steps.Count];
         for (int step = 0; step < runtimes.Length; step++)
         {
             PlanStep current = plan.Steps[step];
             SceneNode node = graph.Nodes[current.NodeIndex];
-            NodeRuntime runtime = new() { Params = node.Params, Gradients = node.Gradients };
+            NodeRuntime runtime = new()
+            {
+                InstanceId = current.InstanceId,
+                EffectId = current.EffectId,
+                Params = node.Params,
+                Gradients = node.Gradients,
+                Assets = node.Assets,
+            };
             if (current.Kind == NodeKind.Effect && _compiler.Registry.TryGet(current.EffectId, out IEffect effect))
             {
-                try
+                if (reusableByInstanceId is not null
+                    && reusableByInstanceId.TryGetValue(current.InstanceId, out int oldStep)
+                    && !reused![oldStep]
+                    && string.Equals(previous[oldStep].EffectId, current.EffectId, StringComparison.Ordinal)
+                    && AssetsEqual(previous[oldStep].Assets, node.Assets))
                 {
-                    runtime.Instance = effect.Create(_compiler.Host);
-                    runtime.Instance.SetGradients(runtime.Gradients);
+                    NodeRuntime surviving = previous[oldStep];
+                    reused[oldStep] = true;
+                    runtime.Instance = surviving.Instance;
+                    runtime.InitializedWidth = surviving.InitializedWidth;
+                    runtime.InitializedHeight = surviving.InitializedHeight;
+                    if (!ReferenceEquals(surviving.Gradients, node.Gradients))
+                        runtime.Instance!.SetGradients(runtime.Gradients);
                 }
-                catch (Exception exception)
+                else
                 {
-                    // One broken node must not reject the whole bank: degrade this node to a blit.
-                    _compiler.Host.Log($"effect '{effect.Id}' failed to instantiate, using passthrough: {exception.Message}");
-                    runtime.Instance = new PassthroughEffectInstance();
+                    try
+                    {
+                        runtime.Instance = effect.Create(_compiler.Host);
+                        runtime.Instance.SetGradients(runtime.Gradients);
+                    }
+                    catch (Exception exception)
+                    {
+                        // One broken node must not reject the whole bank: degrade this node to a blit.
+                        _compiler.Host.Log($"effect '{effect.Id}' failed to instantiate, using passthrough: {exception.Message}");
+                        runtime.Instance = new PassthroughEffectInstance();
+                        runtime.UsesFallback = true;
+                    }
                 }
                 runtime.Layout = new ParamLayout(effect.Params);
                 runtime.Buffer = runtime.Layout.CreateBuffer();
@@ -496,6 +552,27 @@ public sealed class GraphScheduler : IDisposable
         }
 
         return runtimes;
+    }
+
+    private static bool AssetsEqual(IReadOnlyDictionary<string, string>? left, IReadOnlyDictionary<string, string>? right)
+    {
+        int leftCount = left?.Count ?? 0;
+        int rightCount = right?.Count ?? 0;
+        if (leftCount != rightCount)
+            return false;
+        if (leftCount == 0)
+            return true;
+
+        foreach (KeyValuePair<string, string> pair in left!)
+        {
+            if (!right!.TryGetValue(pair.Key, out string? other)
+                || !string.Equals(pair.Value, other, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -538,10 +615,14 @@ public sealed class GraphScheduler : IDisposable
         plan.BindRequirements(requiresMask, historyFrames);
     }
 
-    private static void DisposeRuntimes(NodeRuntime[] runtimes)
+    private static void DisposeRuntimes(NodeRuntime[] runtimes, bool[]? reused = null)
     {
         for (int step = 0; step < runtimes.Length; step++)
+        {
+            if (reused is not null && reused[step])
+                continue;
             runtimes[step].Instance?.Dispose();
+        }
     }
 
     /// <summary>Fallback for one broken effect: copies its input to its output so the bank keeps rendering.</summary>
@@ -564,11 +645,17 @@ public sealed class GraphScheduler : IDisposable
     /// <summary>Per-step state the plan does not carry: the live instance, its packed layout and the node's overrides.</summary>
     private sealed class NodeRuntime
     {
+        public string InstanceId = string.Empty;
+        public string EffectId = string.Empty;
         public IEffectInstance? Instance;
         public ParamLayout? Layout;
         public ParamValue[] Buffer = Array.Empty<ParamValue>();
         public IReadOnlyDictionary<string, ParamValue> Params = SceneNode.EmptyParams;
         public IReadOnlyDictionary<string, GradientValue>? Gradients;
+        public IReadOnlyDictionary<string, string>? Assets;
+        public int InitializedWidth;
+        public int InitializedHeight;
+        public bool UsesFallback;
         public bool HasAssetParam;
         public string? AssetSourceKey;
         public bool Faulted;

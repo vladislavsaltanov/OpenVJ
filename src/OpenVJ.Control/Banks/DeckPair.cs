@@ -70,7 +70,15 @@ public sealed class DeckPair : IDisposable
     /// [Command] Compiles the bank and binds its sources and routes atomically. A bank the engine rejects keeps the
     /// previous one running and is logged: a bad preset must not black a deck out.
     /// </summary>
-    public void Load(Deck deck, SceneBank bank)
+    public void Load(Deck deck, SceneBank bank) => LoadCore(deck, bank, preserveMatchingInstances: false);
+
+    /// <summary>
+    /// [Command] Applies a live structural edit (add/delete/rewire node) while preserving existing effect instances
+    /// for surviving nodes so procedural phase/time accumulators keep running without resetting.
+    /// </summary>
+    public void ApplyTopologyEdit(Deck deck, SceneBank bank) => LoadCore(deck, bank, preserveMatchingInstances: true);
+
+    private void LoadCore(Deck deck, SceneBank bank, bool preserveMatchingInstances)
     {
         ArgumentNullException.ThrowIfNull(bank);
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -78,7 +86,10 @@ public sealed class DeckPair : IDisposable
         DeckSlot slot = SlotOf(deck);
         try
         {
-            slot.Scheduler.Apply(bank.Graph);
+            if (preserveMatchingInstances)
+                slot.Scheduler.ApplyPreservingInstances(bank.Graph);
+            else
+                slot.Scheduler.Apply(bank.Graph);
         }
         catch (Exception exception)
         {
@@ -187,7 +198,7 @@ public sealed class DeckPair : IDisposable
     private static void ApplyEditsToScheduler(DeckSlot slot, SceneGraph next)
     {
         if (!slot.Scheduler.ApplyNodeEdits(next))
-            slot.Scheduler.Apply(next);
+            slot.Scheduler.ApplyPreservingInstances(next);
         else
             slot.Matrix.UpdateControlParams(next);
         slot.EditsPending = false;

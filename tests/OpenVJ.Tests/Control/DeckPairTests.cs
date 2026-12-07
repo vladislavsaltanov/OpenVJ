@@ -484,6 +484,47 @@ public sealed class DeckPairTests
         Assert.Equal(neon, liveEdgeInstance.LastGradients["gradient"]);
     }
 
+    [Fact]
+    public void ApplyTopologyEdit_PreservesSurvivingEffectsWhenAnotherNodeIsDeleted()
+    {
+        FakeEffect fbm = new("gen.fbm_noise");
+        FakeEffect extra = new("fx.extra");
+        using DeckPair pair = NewPair(fbm, extra);
+
+        SceneGraph initial = SceneGraph.Create(
+            [
+                SceneFixtures.Source("s", CameraSource),
+                SceneFixtures.Effect("e_fbm", fbm.Id),
+                SceneFixtures.Effect("e_extra", extra.Id),
+                SceneFixtures.Output("out"),
+            ],
+            [
+                SceneFixtures.Edge("s", "e_fbm"),
+                SceneFixtures.Edge("e_fbm", "e_extra"),
+                SceneFixtures.Edge("e_extra", "out"),
+            ]);
+        pair.Load(Deck.A, new SceneBank("live", "Live", initial));
+        pair.SetEditDeck(Deck.A);
+
+        SceneGraph afterDelete = SceneGraph.Create(
+            [
+                SceneFixtures.Source("s", CameraSource),
+                SceneFixtures.Effect("e_fbm", fbm.Id),
+                SceneFixtures.Output("out"),
+            ],
+            [
+                SceneFixtures.Edge("s", "e_fbm"),
+                SceneFixtures.Edge("e_fbm", "out"),
+            ]);
+
+        pair.ApplyTopologyEdit(Deck.A, new SceneBank("live", "Live", afterDelete));
+
+        FakeEffectInstance surviving = Assert.Single(fbm.Instances);
+        Assert.Equal(0, surviving.DisposeCount);
+        FakeEffectInstance removed = Assert.Single(extra.Instances);
+        Assert.Equal(1, removed.DisposeCount);
+    }
+
     private const string CameraSource = "src.camera.1";
 
     private static DeckPair NewPair(params FakeEffect[] effects)
