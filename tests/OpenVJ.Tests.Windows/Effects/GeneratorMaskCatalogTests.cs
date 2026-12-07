@@ -24,8 +24,8 @@ public sealed class GeneratorMaskCatalogTests
     private static readonly string[] ExpectedIds =
     [
         "gen.noise", "gen.gradient", "gen.solid", "gen.checker", "gen.grid", "gen.image", "gen.video_loop",
-        "fx.cutout", "fx.bg_replace", "fx.luma_key", "fx.chroma_key",
-        "core.merge",
+        "fx.cutout", "fx.bg_replace", "fx.luma_key", "fx.chroma_key", "fx.color_mask", "fx.replace_color",
+        "core.merge", "fx.masked_blend",
     ];
 
     private static readonly string[] GeneratorIds =
@@ -54,7 +54,15 @@ public sealed class GeneratorMaskCatalogTests
 
         Assert.True(shader is not null && string.IsNullOrEmpty(errors), $"{id}: {errors}");
         IReadOnlyList<string> children = shader.Children ?? [];
-        Assert.Contains("srcTex", children);
+        if (body.InputPorts.Count >= 2)
+        {
+            for (int p = 0; p < body.InputPorts.Count; p++)
+                Assert.Contains(SkSlEffect.MultiSourceChildName(p), children);
+        }
+        else
+        {
+            Assert.Contains("srcTex", children);
+        }
 
         IReadOnlyList<string> uniforms = shader.Uniforms ?? [];
         UniformField[] layout = body.Layout.ToArray();
@@ -177,17 +185,17 @@ public sealed class GeneratorMaskCatalogTests
         IReadOnlyList<IEffect> composite = CompositeEffects.CreateAll(StubHost);
 
         Assert.Equal(7, generators.Count);
-        Assert.Equal(4, maskKey.Count);
-        Assert.Single(composite);
+        Assert.Equal(6, maskKey.Count);
+        Assert.Equal(2, composite.Count);
         Assert.All(generators, effect => Assert.Equal(EffectCategory.Generator, effect.Category));
         Assert.All(maskKey, effect => Assert.Equal(EffectCategory.MaskKey, effect.Category));
         Assert.All(composite, effect => Assert.Equal(EffectCategory.Composite, effect.Category));
 
         string[] actual = [.. CreateCatalog().Select(effect => effect.Id)];
-        Assert.Equal(12, actual.Length);
+        Assert.Equal(15, actual.Length);
         Assert.Equal(actual.Distinct(StringComparer.Ordinal).Count(), actual.Length);
         Assert.Equal(ExpectedIds.Order(StringComparer.Ordinal), actual.Order(StringComparer.Ordinal));
-        Assert.Equal(11, CreateCatalog().Count(effect => effect is SkSlEffect));
+        Assert.Equal(14, CreateCatalog().Count(effect => effect is SkSlEffect));
     }
 
     [Fact]
@@ -206,7 +214,10 @@ public sealed class GeneratorMaskCatalogTests
             ["fx.bg_replace"] = ["bgSource", "fit", "parallax", "uResolution", "uMaskSize"],
             ["fx.luma_key"] = ["threshold", "softness", "invert", "spill", "uResolution"],
             ["fx.chroma_key"] = ["keyHue", "tolerance", "softness", "satMin", "valMin", "spill", "invert", "uResolution"],
+            ["fx.color_mask"] = ["keyColor", "range", "fuzziness", "invert", "uResolution"],
+            ["fx.replace_color"] = ["fromColor", "toColor", "range", "fuzziness", "preserveLuma", "uResolution"],
             ["core.merge"] = ["blendMode", "opacity", "swapInputs"],
+            ["fx.masked_blend"] = ["maskChannel", "invertMask", "opacity", "uResolution"],
         };
 
         foreach ((string id, string[] ids) in expected)
@@ -270,11 +281,22 @@ public sealed class GeneratorMaskCatalogTests
 
             instance.Process(default, render, SourceTexture, DestinationTexture);
 
-            DrawPassCall pass = Assert.Single(render.Passes);
-            Assert.Equal(0, instance.HistoryFramesRequired);
-            Assert.Equal(SourceTexture, pass.Source);
-            Assert.Equal(DestinationTexture, pass.Destination);
-            Assert.NotEmpty(pass.Block);
+            if (effect.InputPorts.Count >= 2)
+            {
+                MultiDrawCall multi = Assert.Single(render.MultiPasses);
+                Assert.Equal(0, instance.HistoryFramesRequired);
+                Assert.Equal(SourceTexture, multi.Sources[0]);
+                Assert.Equal(DestinationTexture, multi.Destination);
+                Assert.NotEmpty(multi.Block);
+            }
+            else
+            {
+                DrawPassCall pass = Assert.Single(render.Passes);
+                Assert.Equal(0, instance.HistoryFramesRequired);
+                Assert.Equal(SourceTexture, pass.Source);
+                Assert.Equal(DestinationTexture, pass.Destination);
+                Assert.NotEmpty(pass.Block);
+            }
         }
     }
 

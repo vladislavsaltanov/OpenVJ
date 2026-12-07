@@ -26,7 +26,8 @@ public static class CompositeEffects
             new SkSlEffect("fx.masked_blend", "Masked Blend", EffectCategory.Composite, MaskedBlendSkSl,
                 new EffectParam("maskChannel", ParamType.Enum, "Mask Channel", 0, 0f, 4f, 1f, EnumLabels: MaskChannelLabels),
                 new EffectParam("invertMask", ParamType.Toggle, "Invert Mask", false, 0f, 1f, 1f),
-                new EffectParam("opacity", ParamType.Float, "Opacity", 1f, 0f, 1f, 0.01f))
+                new EffectParam("opacity", ParamType.Float, "Opacity", 1f, 0f, 1f, 0.01f),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true))
                 .WithInputs(
                     new EffectInputPort("a", "A", PortFallbackKind.Transparent),
                     new EffectInputPort("b", "B", PortFallbackKind.Transparent),
@@ -41,11 +42,14 @@ public static class CompositeEffects
         uniform float maskChannel;
         uniform float invertMask;
         uniform float opacity;
+        uniform float2 uResolution;
 
         half4 main(float2 p) {
-            half4 a = srcTex0.eval(p);
-            half4 b = srcTex1.eval(p);
-            half4 m = srcTex2.eval(p);
+            float2 res = max(uResolution, float2(1.0));
+            float2 q = clamp(p, float2(0.5), max(res - 0.5, float2(0.5)));
+            half4 a = srcTex0.eval(q);
+            half4 b = srcTex1.eval(q);
+            half4 m = srcTex2.eval(q);
             int ch = int(floor(maskChannel + 0.5));
             float factor = dot(float3(m.rgb), float3(0.299, 0.587, 0.114));
             if (ch == 1) factor = float(m.r);

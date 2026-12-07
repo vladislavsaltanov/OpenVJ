@@ -31,6 +31,7 @@ public static class MathEffects
                 new EffectParam("valueB", ParamType.Color, "Value B", new ParamValue(0.5f, 0.5f, 0.5f, 1f)),
                 new EffectParam("clamp01", ParamType.Toggle, "Clamp [0..1]", true, 0f, 1f, 1f),
                 new EffectParam("affectAlpha", ParamType.Toggle, "Affect Alpha", false, 0f, 1f, 1f),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true),
                 new EffectParam(SkSlEffect.HasInputsId, ParamType.Color, "Has Inputs", default(ParamValue), 0f, 1f, 1f, AutoDriven: true))
                 .WithInputs(
                     new EffectInputPort("a", "A", PortFallbackKind.Transparent),
@@ -44,14 +45,17 @@ public static class MathEffects
                 new EffectParam("outMin", ParamType.Float, "Out Min", 0f, -2f, 2f, 0.01f),
                 new EffectParam("outMax", ParamType.Float, "Out Max", 1f, -2f, 2f, 0.01f),
                 new EffectParam("gamma", ParamType.Float, "Gamma", 1f, 0.05f, 8f, 0.01f),
-                new EffectParam("steps", ParamType.Float, "Steps / Freq", 4f, 1f, 32f, 0.5f)),
+                new EffectParam("steps", ParamType.Float, "Steps / Freq", 4f, 1f, 32f, 0.5f),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
 
             new SkSlEffect("fx.channel_extract", "Channel Extract", EffectCategory.Math, ChannelExtractSkSl,
                 new EffectParam("channel", ParamType.Enum, "Channel", 4, 0f, 4f, 1f, EnumLabels: ExtractChannelLabels),
-                new EffectParam("invert", ParamType.Toggle, "Invert", false, 0f, 1f, 1f)),
+                new EffectParam("invert", ParamType.Toggle, "Invert", false, 0f, 1f, 1f),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
 
             new SkSlEffect("fx.channel_combine", "Channel Combine", EffectCategory.Math, ChannelCombineSkSl,
-                new EffectParam("alphaSource", ParamType.Enum, "Alpha Input", 0, 0f, 1f, 1f, EnumLabels: CombineAlphaLabels))
+                new EffectParam("alphaSource", ParamType.Enum, "Alpha Input", 0, 0f, 1f, 1f, EnumLabels: CombineAlphaLabels),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true))
                 .WithInputs(
                     new EffectInputPort("r", "R", PortFallbackKind.Black),
                     new EffectInputPort("g", "G", PortFallbackKind.Black),
@@ -66,7 +70,8 @@ public static class MathEffects
                 new EffectParam("invertR", ParamType.Toggle, "Invert R", false, 0f, 1f, 1f),
                 new EffectParam("invertG", ParamType.Toggle, "Invert G", false, 0f, 1f, 1f),
                 new EffectParam("invertB", ParamType.Toggle, "Invert B", false, 0f, 1f, 1f),
-                new EffectParam("invertA", ParamType.Toggle, "Invert A", false, 0f, 1f, 1f)),
+                new EffectParam("invertA", ParamType.Toggle, "Invert A", false, 0f, 1f, 1f),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
         ];
     }
 
@@ -77,6 +82,7 @@ public static class MathEffects
         uniform half4 valueB;
         uniform float clamp01;
         uniform float affectAlpha;
+        uniform float2 uResolution;
         uniform half4 uHasInputs;
 
         float4 safeDivide(float4 a, float4 b) {
@@ -85,12 +91,14 @@ public static class MathEffects
         }
 
         half4 main(float2 p) {
-            half4 aPre = srcTex0.eval(p);
+            float2 res = max(uResolution, float2(1.0));
+            float2 q = clamp(p, float2(0.5), max(res - 0.5, float2(0.5)));
+            half4 aPre = srcTex0.eval(q);
             float aAlpha = float(aPre.a);
             float3 aRgb = aAlpha > 0.0001 ? float3(aPre.rgb) / aAlpha : float3(0.0);
             float4 a = float4(aRgb, aAlpha);
 
-            half4 bPre = srcTex1.eval(p);
+            half4 bPre = srcTex1.eval(q);
             float bAlphaTex = float(bPre.a);
             float3 bRgbTex = bAlphaTex > 0.0001 ? float3(bPre.rgb) / bAlphaTex : float3(0.0);
             float4 b = uHasInputs.y >= 0.5 ? float4(bRgbTex, bAlphaTex) : float4(valueB);
@@ -129,6 +137,7 @@ public static class MathEffects
         uniform float outMax;
         uniform float gamma;
         uniform float steps;
+        uniform float2 uResolution;
 
         float evalRemap(float x) {
             int op = int(floor(remapOp + 0.5));
@@ -157,7 +166,8 @@ public static class MathEffects
         }
 
         half4 main(float2 p) {
-            half4 c = srcTex.eval(p);
+            float2 res = max(uResolution, float2(1.0));
+            half4 c = srcTex.eval(clamp(p, float2(0.5), max(res - 0.5, float2(0.5))));
             float a = float(c.a);
             float3 rgb = a > 0.0001 ? float3(c.rgb) / a : float3(0.0);
             int ch = int(floor(channel + 0.5));
@@ -181,9 +191,11 @@ public static class MathEffects
         uniform shader srcTex;
         uniform float channel;
         uniform float invert;
+        uniform float2 uResolution;
 
         half4 main(float2 p) {
-            half4 c = srcTex.eval(p);
+            float2 res = max(uResolution, float2(1.0));
+            half4 c = srcTex.eval(clamp(p, float2(0.5), max(res - 0.5, float2(0.5))));
             float a = float(c.a);
             float3 rgb = a > 0.0001 ? float3(c.rgb) / a : float3(0.0);
             int ch = int(floor(channel + 0.5));
@@ -204,12 +216,15 @@ public static class MathEffects
         uniform shader srcTex2;
         uniform shader srcTex3;
         uniform float alphaSource;
+        uniform float2 uResolution;
 
         half4 main(float2 p) {
-            half4 cR = srcTex0.eval(p);
-            half4 cG = srcTex1.eval(p);
-            half4 cB = srcTex2.eval(p);
-            half4 cA = srcTex3.eval(p);
+            float2 res = max(uResolution, float2(1.0));
+            float2 q = clamp(p, float2(0.5), max(res - 0.5, float2(0.5)));
+            half4 cR = srcTex0.eval(q);
+            half4 cG = srcTex1.eval(q);
+            half4 cB = srcTex2.eval(q);
+            half4 cA = srcTex3.eval(q);
             float lumaA = dot(float3(cA.rgb), float3(0.299, 0.587, 0.114));
             float outA = clamp(mix(lumaA, float(cA.a), step(0.5, alphaSource)), 0.0, 1.0);
             float3 rgb = clamp(float3(float(cR.r), float(cG.g), float(cB.b)), 0.0, 1.0);
@@ -227,6 +242,7 @@ public static class MathEffects
         uniform float invertG;
         uniform float invertB;
         uniform float invertA;
+        uniform float2 uResolution;
 
         float pickChannel(float3 rgb, float a, float sel, float inv) {
             int idx = int(floor(sel + 0.5));
@@ -241,7 +257,8 @@ public static class MathEffects
         }
 
         half4 main(float2 p) {
-            half4 c = srcTex.eval(p);
+            float2 res = max(uResolution, float2(1.0));
+            half4 c = srcTex.eval(clamp(p, float2(0.5), max(res - 0.5, float2(0.5))));
             float a = float(c.a);
             float3 rgb = a > 0.0001 ? float3(c.rgb) / a : float3(0.0);
             float r = pickChannel(rgb, a, outR, invertR);

@@ -28,11 +28,12 @@ public sealed class EffectCatalogTests
         "fx.bad_tracking", "fx.crt",
         "fx.ascii", "fx.dither", "fx.halftone", "fx.posterize", "fx.kuwahara", "fx.edge_detect", "fx.invert_threshold",
         "fx.transform", "fx.color_grade", "fx.blur",
-        "fx.kaleidoscope", "fx.pixelate", "fx.mirror_tile", "fx.zoom_blur", "fx.noise_displace",
+        "fx.kaleidoscope", "fx.pixelate", "fx.mirror_tile", "fx.zoom_blur", "fx.noise_displace", "fx.displace",
         "gen.plasma", "gen.noise", "gen.gradient", "gen.solid", "gen.checker", "gen.grid", "gen.image", "gen.video_loop",
         "fx.trails", "fx.datamosh_lite", "fx.frame_hold", "fx.ghost", "fx.slit_scan",
-        "fx.cutout", "fx.bg_replace", "fx.luma_key", "fx.chroma_key",
-        "core.merge",
+        "fx.cutout", "fx.bg_replace", "fx.luma_key", "fx.chroma_key", "fx.color_mask", "fx.replace_color",
+        "fx.image_math", "fx.image_remap", "fx.channel_extract", "fx.channel_combine", "fx.channel_swizzle",
+        "core.merge", "fx.masked_blend",
     ];
 
     private static readonly string[] FeedbackIds =
@@ -56,8 +57,8 @@ public sealed class EffectCatalogTests
         IReadOnlyList<IEffect> catalog = CreateCatalog();
         string[] actual = [.. catalog.Select(effect => effect.Id)];
 
-        Assert.Equal(41, actual.Length);
-        Assert.Equal(41, actual.Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(50, actual.Length);
+        Assert.Equal(50, actual.Distinct(StringComparer.Ordinal).Count());
         Assert.Equal(ExpectedIds.Order(StringComparer.Ordinal), actual.Order(StringComparer.Ordinal));
         Assert.All(catalog, effect => Assert.False(string.IsNullOrWhiteSpace(effect.Title), effect.Id));
     }
@@ -67,7 +68,7 @@ public sealed class EffectCatalogTests
     {
         IReadOnlyList<IEffect> catalog = CreateCatalog();
 
-        Assert.Equal(41, catalog.Count);
+        Assert.Equal(50, catalog.Count);
         Assert.All(catalog, effect => Assert.True(effect.IsVisible, $"{effect.Id} should be visible in Track 3."));
     }
 
@@ -77,11 +78,12 @@ public sealed class EffectCatalogTests
         IReadOnlyList<IEffect> catalog = CreateCatalog();
 
         Assert.Equal(8, catalog.Count(effect => effect.Category == EffectCategory.Glitch));
-        Assert.Equal(15, catalog.Count(effect => effect.Category == EffectCategory.Stylize));
+        Assert.Equal(16, catalog.Count(effect => effect.Category == EffectCategory.Stylize));
         Assert.Equal(8, catalog.Count(effect => effect.Category == EffectCategory.Generator));
         Assert.Equal(5, catalog.Count(effect => effect.Category == EffectCategory.Feedback));
-        Assert.Equal(4, catalog.Count(effect => effect.Category == EffectCategory.MaskKey));
-        Assert.Single(catalog, effect => effect.Category == EffectCategory.Composite);
+        Assert.Equal(6, catalog.Count(effect => effect.Category == EffectCategory.MaskKey));
+        Assert.Equal(5, catalog.Count(effect => effect.Category == EffectCategory.Math));
+        Assert.Equal(2, catalog.Count(effect => effect.Category == EffectCategory.Composite));
     }
 
     [Theory]
@@ -96,7 +98,16 @@ public sealed class EffectCatalogTests
             using SKRuntimeEffect shader = SKRuntimeEffect.CreateShader(pass, out string errors);
 
             Assert.True(shader is not null && string.IsNullOrEmpty(errors), $"{id}: {errors}");
-            Assert.Contains("srcTex", shader.Children ?? []);
+            IReadOnlyList<string> children = shader.Children ?? [];
+            if (body.InputPorts.Count >= 2)
+            {
+                for (int p = 0; p < body.InputPorts.Count; p++)
+                    Assert.Contains(SkSlEffect.MultiSourceChildName(p), children);
+            }
+            else
+            {
+                Assert.Contains("srcTex", children);
+            }
         }
     }
 
@@ -264,6 +275,10 @@ internal sealed class CatalogRenderContext : IRenderContext
     public void DrawPassHistory(ICompiledShader shader, GpuTextureRef source,
         ReadOnlySpan<GpuTextureRef> history, GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock)
         => HistoryPasses.Add(new CatalogDrawCall(shader, source, history[0], destination, uniformBlock.ToArray()));
+
+    public void DrawPassMulti(ICompiledShader shader, ReadOnlySpan<GpuTextureRef> sources,
+        ReadOnlySpan<PortFallbackKind> fallbacks, GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock)
+        => Passes.Add(new CatalogDrawCall(shader, sources.Length > 0 ? sources[0] : default, default, destination, uniformBlock.ToArray()));
 
     public void Clear(GpuTextureRef target)
     {

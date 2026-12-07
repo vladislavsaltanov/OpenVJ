@@ -51,17 +51,19 @@ public static class MaskKeyEffects
                 new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
 
             new SkSlEffect("fx.color_mask", "Color Mask", EffectCategory.MaskKey, ColorMaskSkSl,
-                new EffectParam("keyColor", ParamType.Color, "Key Color", new ParamValue(0f, 1f, 0f, 1f)),
+                new EffectParam("keyColor", ParamType.Color, "Key Color", new ParamValue(1f, 1f, 1f, 1f)),
                 new EffectParam("range", ParamType.Float, "Range", 0.25f, 0f, 1.5f, 0.005f),
                 new EffectParam("fuzziness", ParamType.Float, "Fuzziness", 0.15f, 0f, 1f, 0.005f),
-                new EffectParam("invert", ParamType.Toggle, "Invert", false, 0f, 1f, 1f)),
+                new EffectParam("invert", ParamType.Toggle, "Invert", false, 0f, 1f, 1f),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
 
             new SkSlEffect("fx.replace_color", "Replace Color", EffectCategory.MaskKey, ReplaceColorSkSl,
                 new EffectParam("fromColor", ParamType.Color, "From Color", new ParamValue(0f, 1f, 0f, 1f)),
                 new EffectParam("toColor", ParamType.Color, "To Color", new ParamValue(0.2f, 0.5f, 1f, 1f)),
                 new EffectParam("range", ParamType.Float, "Range", 0.25f, 0f, 1.5f, 0.005f),
                 new EffectParam("fuzziness", ParamType.Float, "Fuzziness", 0.15f, 0f, 1f, 0.005f),
-                new EffectParam("preserveLuma", ParamType.Toggle, "Preserve Luma", true, 0f, 1f, 1f)),
+                new EffectParam("preserveLuma", ParamType.Toggle, "Preserve Luma", true, 0f, 1f, 1f),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
         ];
     }
 
@@ -238,9 +240,11 @@ public static class MaskKeyEffects
         uniform float range;
         uniform float fuzziness;
         uniform float invert;
+        uniform float2 uResolution;
 
         half4 main(float2 p) {
-            half4 c = srcTex.eval(p);
+            float2 res = max(uResolution, float2(1.0));
+            half4 c = srcTex.eval(clamp(p, float2(0.5), max(res - 0.5, float2(0.5))));
             float a = float(c.a);
             float3 rgb = a > 0.0001 ? clamp(float3(c.rgb) / a, 0.0, 1.0) : float3(0.0);
             float3 target = clamp(float3(keyColor.rgb), 0.0, 1.0);
@@ -260,9 +264,11 @@ public static class MaskKeyEffects
         uniform float range;
         uniform float fuzziness;
         uniform float preserveLuma;
+        uniform float2 uResolution;
 
         half4 main(float2 p) {
-            half4 c = srcTex.eval(p);
+            float2 res = max(uResolution, float2(1.0));
+            half4 c = srcTex.eval(clamp(p, float2(0.5), max(res - 0.5, float2(0.5))));
             float a = float(c.a);
             if (a <= 0.0001)
                 return half4(0.0);

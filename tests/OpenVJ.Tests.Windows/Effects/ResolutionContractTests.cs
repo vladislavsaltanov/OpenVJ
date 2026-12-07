@@ -86,7 +86,11 @@ public sealed class ResolutionContractTests
             new GpuTextureRef(99, 1920, 1080, TexturePixelFormat.Rgba8));
 
         UniformField field = effect.Layout.ToArray().Single(candidate => candidate.Name == SkSlEffect.ResolutionId);
-        byte[] block = render.Passes.Count > 0 ? render.Passes[0].Block : render.HistoryPasses[0].Block;
+        byte[] block = render.Passes.Count > 0
+            ? render.Passes[0].Block
+            : render.MultiPasses.Count > 0
+                ? render.MultiPasses[0].Block
+                : render.HistoryPasses[0].Block;
         Assert.Equal(1920f, BinaryPrimitives.ReadSingleLittleEndian(block.AsSpan(field.ByteOffset)));
         Assert.Equal(1080f, BinaryPrimitives.ReadSingleLittleEndian(block.AsSpan(field.ByteOffset + sizeof(float))));
     }
