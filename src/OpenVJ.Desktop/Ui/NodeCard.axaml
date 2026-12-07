@@ -193,8 +193,8 @@
             PointerMoved="OnBodyMoved"
             PointerReleased="OnBodyReleased"
             PointerCaptureLost="OnBodyCaptureLost">
-      <Grid RowDefinitions="*,Auto,Auto" Margin="10,4">
-        <Grid ColumnDefinitions="Auto,*" HorizontalAlignment="Center" VerticalAlignment="Center">
+      <Grid RowDefinitions="Auto,Auto,Auto,Auto" Margin="10,4">
+        <Grid Height="18" ColumnDefinitions="Auto,*" HorizontalAlignment="Center" VerticalAlignment="Center">
           <TextBlock Text="{Binding Glyph}"
                      IsVisible="{Binding HasGlyph}"
                      Foreground="#9A9A9A"
@@ -267,6 +267,36 @@
                   Height="2"
                   Width="{Binding LiveMeterWidth}" />
         </Border>
+
+        <!-- Exposed/modulated parameter pin labels aligned 1:1 with left-edge control sockets. -->
+        <ItemsControl Grid.Row="3"
+                      ItemsSource="{Binding ExposedPins}"
+                      IsVisible="{Binding HasExposedPins}"
+                      Margin="0,2,0,0"
+                      IsHitTestVisible="False">
+          <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate>
+              <StackPanel Orientation="Vertical" />
+            </ItemsPanelTemplate>
+          </ItemsControl.ItemsPanel>
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="ui:ControlPortPin">
+              <Grid Height="16" ColumnDefinitions="Auto,*">
+                <TextBlock Text="•"
+                           Foreground="#4FD1C5"
+                           FontSize="10"
+                           Margin="0,0,4,0"
+                           VerticalAlignment="Center" />
+                <TextBlock Grid.Column="1"
+                           Text="{Binding Title}"
+                           Foreground="#9ED8D2"
+                           FontSize="9.5"
+                           TextTrimming="CharacterEllipsis"
+                           VerticalAlignment="Center" />
+              </Grid>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
       </Grid>
     </Border>
 
@@ -331,8 +361,8 @@
     <Border IsVisible="{Binding HasMultiControlBadge}"
             IsHitTestVisible="False"
             HorizontalAlignment="Left"
-            VerticalAlignment="Center"
-            Margin="-7,-22,0,0"
+            VerticalAlignment="Top"
+            Margin="-7,2,0,0"
             Padding="3,0"
             MinWidth="13"
             Height="13"

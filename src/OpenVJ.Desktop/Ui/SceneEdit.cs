@@ -374,6 +374,51 @@ public static class SceneEdit
     }
 
     /// <summary>
+    /// [Command] Pins or unpins <paramref name="paramId"/> in <see cref="SceneNode.ExposedParams"/> on
+    /// <paramref name="instanceId"/> so the parameter shows as a direct modulation socket on the node card.
+    /// </summary>
+    public static SceneGraph SetParamExposed(SceneGraph graph, string instanceId, string paramId, bool exposed)
+    {
+        ArgumentNullException.ThrowIfNull(graph);
+        ArgumentException.ThrowIfNullOrEmpty(instanceId);
+        ArgumentException.ThrowIfNullOrEmpty(paramId);
+
+        int idx = IndexOfNode(graph, instanceId);
+        if (idx < 0)
+            return graph;
+
+        SceneNode node = graph.Nodes[idx];
+        IReadOnlyList<string> current = node.ExposedParams ?? SceneNode.EmptyExposedParams;
+        bool already = false;
+        for (int i = 0; i < current.Count; i++)
+        {
+            if (string.Equals(current[i], paramId, StringComparison.Ordinal))
+            {
+                already = true;
+                break;
+            }
+        }
+
+        if (already == exposed)
+            return graph;
+
+        List<string> next = new(current.Count + (exposed ? 1 : 0));
+        for (int i = 0; i < current.Count; i++)
+        {
+            if (exposed || !string.Equals(current[i], paramId, StringComparison.Ordinal))
+                next.Add(current[i]);
+        }
+        if (exposed)
+            next.Add(paramId);
+
+        SceneNode[] nodes = new SceneNode[graph.Nodes.Count];
+        for (int i = 0; i < nodes.Length; i++)
+            nodes[i] = i == idx ? node with { ExposedParams = next } : graph.Nodes[i];
+
+        return SceneGraph.Create(nodes, graph.Edges, graph.ControlEdges);
+    }
+
+    /// <summary>
     /// [Command] Wires a control edge. If targeting a control node's signal input port, any existing edge on that
     /// input port is replaced; if targeting a parameter, exact-matching source/target/component replaces in place.
     /// </summary>

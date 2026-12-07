@@ -65,6 +65,20 @@
       <Setter Property="HorizontalContentAlignment" Value="Stretch" />
       <Setter Property="Cursor" Value="Hand" />
     </Style>
+    <Style Selector="Button.pinBtn">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderBrush" Value="#3A3A3A" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="Padding" Value="4,2" />
+      <Setter Property="MinWidth" Value="0" />
+      <Setter Property="Foreground" Value="#7A7A7A" />
+      <Setter Property="Cursor" Value="Hand" />
+    </Style>
+    <Style Selector="Button.pinBtn.pinned">
+      <Setter Property="Background" Value="#102423" />
+      <Setter Property="BorderBrush" Value="#4FD1C5" />
+      <Setter Property="Foreground" Value="#4FD1C5" />
+    </Style>
   </UserControl.Styles>
 
   <Grid RowDefinitions="Auto,*">
@@ -132,20 +146,22 @@
                   <TextBlock Grid.Column="2" Classes="value" Text="{Binding OffsetText}" Width="44" />
                 </Grid>
                 <Grid ColumnDefinitions="Auto,*,Auto">
-                  <TextBlock Classes="lane" Text="Диапазон" Width="56"
-                             ToolTip.Tip="Какая часть сигнала источника участвует: ниже «от» значения прижимаются к нижнему краю, выше «до» — к верхнему. «весь сигнал» — окно выключено." />
-                  <Grid Grid.Column="1" ColumnDefinitions="*,80">
-                    <Slider Classes="param" Minimum="0" Maximum="1" Value="{Binding RangeMin, Mode=TwoWay}" TickFrequency="0.01" />
-                    <Slider Grid.Column="1" Classes="param" Minimum="0" Maximum="1" Margin="6,2,0,0" Value="{Binding RangeMax, Mode=TwoWay}" TickFrequency="0.01" />
-                  </Grid>
-                  <TextBlock Grid.Column="2" Classes="value" Text="{Binding WindowText}" Width="64" />
+                  <TextBlock Classes="lane" Text="Мин" Width="56" />
+                  <Slider Grid.Column="1" Classes="param" Minimum="0" Maximum="1" Value="{Binding RangeMin, Mode=TwoWay}" TickFrequency="0.01" />
+                  <TextBlock Grid.Column="2" Classes="value" Text="{Binding RangeMinText}" Width="44" />
                 </Grid>
-                <Grid ColumnDefinitions="Auto,*,Auto,Auto">
+                <Grid ColumnDefinitions="Auto,*,Auto">
+                  <TextBlock Classes="lane" Text="Макс" Width="56" />
+                  <Slider Grid.Column="1" Classes="param" Minimum="0" Maximum="1" Value="{Binding RangeMax, Mode=TwoWay}" TickFrequency="0.01" />
+                  <TextBlock Grid.Column="2" Classes="value" Text="{Binding RangeMaxText}" Width="44" />
+                </Grid>
+                <Grid ColumnDefinitions="Auto,*,Auto,Auto,Auto">
                   <TextBlock Classes="lane" Text="Кривая" Width="56"
                              ToolTip.Tip="Как сигнал перераспределяется внутри диапазона: линия — равномерно, экспонента — ближе к низу, логарифм — ближе к верху, S-кривая — мягкие края." />
                   <ComboBox Grid.Column="1" ItemsSource="{Binding Curves}" SelectedIndex="{Binding CurveIndex, Mode=TwoWay}" FontSize="11" Padding="6,2" MinHeight="22" HorizontalAlignment="Stretch" />
-                  <CheckBox Grid.Column="2" Content="±" IsChecked="{Binding Bipolar, Mode=TwoWay}" Margin="6,0,0,0" ToolTip.Tip="Биполярно вокруг значения" />
-                  <CheckBox Grid.Column="3" Content="Mute" IsChecked="{Binding Bypass, Mode=TwoWay}" Margin="6,0,0,0" ToolTip.Tip="Временно отключить связь" />
+                  <CheckBox Grid.Column="2" Content="Инв." IsChecked="{Binding Invert, Mode=TwoWay}" Margin="6,0,0,0" ToolTip.Tip="Инвертировать сигнал (1 − x)" />
+                  <CheckBox Grid.Column="3" Content="±" IsChecked="{Binding Bipolar, Mode=TwoWay}" Margin="6,0,0,0" ToolTip.Tip="Биполярно вокруг значения" />
+                  <CheckBox Grid.Column="4" Content="Mute" IsChecked="{Binding Bypass, Mode=TwoWay}" Margin="6,0,0,0" ToolTip.Tip="Временно отключить связь" />
                 </Grid>
                 <Border Margin="0,6,0,0" BorderBrush="#3A2222" BorderThickness="1">
                   <Button Background="Transparent" BorderThickness="0" Foreground="#D08080" FontSize="11" Padding="8,4" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Content="Удалить связь" Command="{Binding DeleteCommand}" />
@@ -390,9 +406,20 @@
             <DataTemplate x:DataType="ui:ParamViewModel">
               <Border BorderBrush="#242424" BorderThickness="0,0,0,1" Padding="12,8">
                 <StackPanel>
-                  <Grid ColumnDefinitions="*,Auto,Auto,Auto">
-                    <TextBlock Text="{Binding Title}" Foreground="#D2D2D2" FontSize="12" />
-                    <Border Grid.Column="1"
+                  <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto">
+                    <TextBlock Text="{Binding Title}" Foreground="#D2D2D2" FontSize="12" VerticalAlignment="Center" />
+                    <Button Grid.Column="1"
+                            Classes="pinBtn"
+                            Classes.pinned="{Binding IsPinned}"
+                            Margin="0,0,4,0"
+                            IsVisible="{Binding CanPin}"
+                            Command="{Binding TogglePinCommand}"
+                            ToolTip.Tip="Вынести пин параметра на карточку ноды">
+                      <PathIcon Width="10"
+                                Height="10"
+                                Data="M9.5,1.5 L14.5,6.5 L12.8,8.2 L11.7,7.1 L8.5,10.3 L9.3,12.5 L8.1,13.7 L5.2,10.8 L1.8,14.2 L0.8,13.2 L4.2,9.8 L1.3,6.9 L2.5,5.7 L4.7,6.5 L7.9,3.3 L6.8,2.2 Z" />
+                    </Button>
+                    <Border Grid.Column="2"
                             Classes="lfo"
                             Classes.on="{Binding IsLearning}"
                             Margin="0,0,4,0"
@@ -401,7 +428,7 @@
                               Command="{Binding LearnCommand}"
                               ToolTip.Tip="MIDI Learn (повторный клик — отмена)" />
                     </Border>
-                    <Button Grid.Column="2"
+                    <Button Grid.Column="3"
                             Classes="close"
                             Content="&#x2715;"
                             FontSize="9"
@@ -409,12 +436,13 @@
                             IsVisible="{Binding HasBinding}"
                             Command="{Binding UnbindCommand}"
                             ToolTip.Tip="Сбросить MIDI-привязку параметра" />
-                    <TextBlock Grid.Column="3"
+                    <TextBlock Grid.Column="4"
                                Text="{Binding ValueText}"
                                IsVisible="{Binding ShowSlider}"
                                Foreground="#A8A8A8"
                                FontSize="12"
-                               FontFamily="Consolas" />
+                               FontFamily="Consolas"
+                               VerticalAlignment="Center" />
                   </Grid>
 
                   <ui:ParamSlider Minimum="{Binding Min}"
@@ -538,11 +566,12 @@
                                   </Grid>
                                   <TextBlock Grid.Column="2" Classes="value" Text="{Binding WindowText}" Width="64" />
                                 </Grid>
-                                <Grid ColumnDefinitions="52,*,Auto">
+                                <Grid ColumnDefinitions="52,*,Auto,Auto">
                                   <TextBlock Classes="lane" Text="Кривая"
                                              ToolTip.Tip="Как сигнал перераспределяется внутри диапазона: линия — равномерно, экспонента — ближе к низу, логарифм — ближе к верху, S-кривая — мягкие края." />
                                   <ComboBox Grid.Column="1" ItemsSource="{Binding Curves}" SelectedIndex="{Binding CurveIndex, Mode=TwoWay}" FontSize="10" Padding="4,1" MinHeight="20" HorizontalAlignment="Stretch" />
-                                  <CheckBox Grid.Column="2" Content="±" IsChecked="{Binding Bipolar, Mode=TwoWay}" FontSize="10" Margin="6,0,0,0" ToolTip.Tip="Биполярно" />
+                                  <CheckBox Grid.Column="2" Content="Инв." IsChecked="{Binding Invert, Mode=TwoWay}" FontSize="10" Margin="5,0,0,0" ToolTip.Tip="Инвертировать сигнал (1 − x)" />
+                                  <CheckBox Grid.Column="3" Content="±" IsChecked="{Binding Bipolar, Mode=TwoWay}" FontSize="10" Margin="5,0,0,0" ToolTip.Tip="Биполярно" />
                                 </Grid>
                               </StackPanel>
                             </StackPanel>

@@ -1200,4 +1200,24 @@ public sealed class NodeCanvasViewModelTests
         Assert.DoesNotContain(canvas.Nodes, n => n.IsReroute);
         Assert.Contains(canvas.Graph.Edges, e => e.FromInstanceId == videoEdge.FromId && e.ToInstanceId == videoEdge.ToId);
     }
+
+    [Fact]
+    public void DropControlCableOnExposedParamPin_WiresDirectlyWithoutTargetPicker()
+    {
+        NodeCanvasViewModel canvas = Loaded();
+        canvas.AddControlNode(ControlNodeCatalog.SineId, 20, 120);
+        NodeViewModel sine = canvas.Nodes.Single(n => n.EffectId == ControlNodeCatalog.SineId);
+
+        Assert.True(canvas.ToggleExposedParam("n_glitch", "amount", true));
+        NodeViewModel glitch = canvas.Nodes.Single(n => n.InstanceId == "n_glitch");
+        ControlPortPin exposedPin = glitch.ExposedPins.Single(p => p.PortId == "amount");
+
+        canvas.BeginControlCable(sine, "value", PortKind.Scalar);
+        bool wired = canvas.TryCompleteControlCable(glitch, exposedPin, out _, out IReadOnlyList<ControlTargetCandidate> candidates);
+
+        Assert.True(wired);
+        Assert.Empty(candidates);
+        Assert.Contains(canvas.Graph.ControlEdges, e =>
+            e.FromInstanceId == sine.InstanceId && e.ToInstanceId == "n_glitch" && e.ToTargetId == "amount");
+    }
 }

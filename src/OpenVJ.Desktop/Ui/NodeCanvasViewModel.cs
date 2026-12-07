@@ -285,8 +285,9 @@ public sealed class NodeCanvasViewModel : ObservableObject
             PortKind? rerouteDomain = node.Kind == NodeKind.Reroute
                 ? ResolveRerouteDomain(graph, node.InstanceId)
                 : null;
+            IReadOnlyList<ExposedParamPinSpec> exposedPins = BuildExposedPinSpecs(node, effect, graph.ControlEdges);
             Nodes.Add(new NodeViewModel(i, node, NodeLabels.For(node, TitleOf), hasParams, _send, OpenParams, SyncNodeBypass,
-                (id, muted) => SetViewportMute(id, muted), rerouteDomain)
+                (id, muted) => SetViewportMute(id, muted), rerouteDomain, exposedPins)
             {
                 X = x,
                 Y = y,
@@ -389,7 +390,9 @@ public sealed class NodeCanvasViewModel : ObservableObject
             unsubscribeAssetStatus: UnsubscribeAssetStatus,
             audioCatalog: QueryAudioCatalog?.Invoke(),
             queryAudioStatus: QueryAudioStreamStatus,
-            setAudioTarget: target => SetAudioTargetAsset(node.InstanceId, target));
+            setAudioTarget: target => SetAudioTargetAsset(node.InstanceId, target),
+            exposedParams: FindGraphNode(_graph, node.InstanceId)?.ExposedParams,
+            onTogglePin: (paramId, exposed) => ToggleExposedParam(node.InstanceId, paramId, exposed));
     }
 
     /// <summary>[Command] Opens the parameter popover for one control cable.</summary>
@@ -685,6 +688,34 @@ public sealed class NodeCanvasViewModel : ObservableObject
         return true;
     }
 
+    /// <summary>[Command] Pins or unpins a parameter socket on a node card without closing its open inspector.</summary>
+    public bool ToggleExposedParam(string instanceId, string paramId, bool exposed)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(instanceId);
+        ArgumentException.ThrowIfNullOrEmpty(paramId);
+
+        SceneGraph baseGraph = PinMissingPositions(_graph);
+        SceneGraph updated = SceneEdit.SetParamExposed(baseGraph, instanceId, paramId, exposed);
+        if (ReferenceEquals(updated, baseGraph))
+            return false;
+
+        NodeParamsViewModel? openParams = Params;
+        bool wasSelected = string.Equals(Selected?.InstanceId, instanceId, StringComparison.Ordinal);
+
+        // Temporarily detach Params so Load doesn't dispose the open inspector while refreshing card pin geometry.
+        _params = null;
+        Load(updated);
+        _params = openParams;
+        OnPropertyChanged(nameof(Params));
+        OnPropertyChanged(nameof(IsParamsOpen));
+
+        if (wasSelected && FindNodeView(instanceId) is { } restoredSelected)
+            Select(restoredSelected);
+
+        SceneChanged?.Invoke(updated);
+        return true;
+    }
+
     /// <summary>[Command] Removes any node by instance id cleanly without moving siblings; reroutes bridge their chain.</summary>
     public bool RemoveNodeById(string instanceId)
     {
@@ -800,7 +831,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
         }
 
         Dictionary<string, int> incomingCountByNode = new(StringComparer.Ordinal);
-        Dictionary<string, int> paramFanTotal = new(StringComparer.Ordinal);
+        Dictionary<(string NodeId, string PinKey), int> paramFanTotal = new();
         for (int i = 0; i < graph.ControlEdges.Count; i++)
         {
             ControlEdge cEdge = graph.ControlEdges[i];
@@ -810,13 +841,17 @@ public sealed class NodeCanvasViewModel : ObservableObject
 
             incomingCountByNode[to.InstanceId] = incomingCountByNode.GetValueOrDefault(to.InstanceId) + 1;
             if (!IsControlSignalPort(to, cEdge.ToTargetId))
-                paramFanTotal[to.InstanceId] = paramFanTotal.GetValueOrDefault(to.InstanceId) + 1;
+            {
+                string pinKey = to.HasExposedPin(cEdge.ToTargetId) ? cEdge.ToTargetId : "__param__";
+                (string, string) bucket = (to.InstanceId, pinKey);
+                paramFanTotal[bucket] = paramFanTotal.GetValueOrDefault(bucket) + 1;
+            }
         }
 
         for (int n = 0; n < Nodes.Count; n++)
             Nodes[n].IncomingControlCount = incomingCountByNode.GetValueOrDefault(Nodes[n].InstanceId);
 
-        Dictionary<string, int> paramFanIndex = new(StringComparer.Ordinal);
+        Dictionary<(string NodeId, string PinKey), int> paramFanIndex = new();
         for (int i = 0; i < graph.ControlEdges.Count; i++)
         {
             ControlEdge cEdge = graph.ControlEdges[i];
@@ -829,21 +864,24 @@ public sealed class NodeCanvasViewModel : ObservableObject
             double y1 = from.ControlOutputSceneY(cEdge.FromPortId);
             double x2 = to.X;
             bool isSignalPort = IsControlSignalPort(to, cEdge.ToTargetId);
+            bool hasExposedPin = !isSignalPort && to.HasExposedPin(cEdge.ToTargetId);
+            string pinKey = hasExposedPin ? cEdge.ToTargetId : "__param__";
             double y2 = isSignalPort
                 ? to.ControlInputSceneY(cEdge.ToTargetId)
-                : to.ControlInputSceneY("__param__");
+                : to.ControlInputSceneY(pinKey);
 
             double labelT = 0.72;
             double labelOffsetY = 0d;
             if (!isSignalPort)
             {
-                int total = paramFanTotal.GetValueOrDefault(to.InstanceId);
+                (string, string) bucket = (to.InstanceId, pinKey);
+                int total = paramFanTotal.GetValueOrDefault(bucket);
                 if (total > 1)
                 {
-                    int slot = paramFanIndex.GetValueOrDefault(to.InstanceId);
-                    paramFanIndex[to.InstanceId] = slot + 1;
+                    int slot = paramFanIndex.GetValueOrDefault(bucket);
+                    paramFanIndex[bucket] = slot + 1;
                     double centered = slot - (total - 1) / 2.0;
-                    double maxFan = Math.Min(12.0, (total - 1) * 4.0);
+                    double maxFan = Math.Min(hasExposedPin ? 5.0 : 12.0, (total - 1) * (hasExposedPin ? 2.5 : 4.0));
                     double stepY = (maxFan * 2.0) / (total - 1);
                     y2 += centered * stepY;
                     labelT = 0.64 + (slot % 2) * 0.11;
@@ -856,7 +894,9 @@ public sealed class NodeCanvasViewModel : ObservableObject
                 ? string.Empty
                 : (isSignalPort
                     ? cEdge.ToTargetId
-                    : $"{cEdge.ToTargetId} ×{cEdge.Amount.ToString("0.##", CultureInfo.InvariantCulture)}");
+                    : hasExposedPin
+                        ? $"×{cEdge.Amount.ToString("0.##", CultureInfo.InvariantCulture)}"
+                        : $"{cEdge.ToTargetId} ×{cEdge.Amount.ToString("0.##", CultureInfo.InvariantCulture)}");
 
             edges.Add(new EdgeViewModel(
                 x1, y1, x2, y2, label,
@@ -1602,9 +1642,11 @@ public sealed class NodeCanvasViewModel : ObservableObject
                 ControlPortPin pin = candidate.ControlInputs[p];
                 bool compatible = candidate.IsReroute
                     ? candidate.RerouteDomain is null
-                    : string.Equals(pin.PortId, "__param__", StringComparison.Ordinal)
-                        ? signalKind != PortKind.Spectrum && BuildControlTargetCandidates(candidate, signalKind).Count > 0
-                        : ControlNodeCatalog.ArePortsCompatible(signalKind, pin.Kind);
+                    : pin.IsExposedParam
+                        ? signalKind != PortKind.Spectrum
+                        : string.Equals(pin.PortId, "__param__", StringComparison.Ordinal)
+                            ? signalKind != PortKind.Spectrum && BuildControlTargetCandidates(candidate, signalKind).Count > 0
+                            : ControlNodeCatalog.ArePortsCompatible(signalKind, pin.Kind);
                 if (!compatible)
                     continue;
 
@@ -1745,6 +1787,22 @@ public sealed class NodeCanvasViewModel : ObservableObject
         if (to.IsReroute)
             return CommitControlEdge(ControlEdge.ForPort(
                 pending.FromId, pending.FromPortId, to.InstanceId, SceneGraph.RerouteInputPortId));
+
+        if (explicitControlPin is { IsExposedParam: true })
+        {
+            IReadOnlyList<ControlTargetCandidate> matching = BuildControlTargetCandidates(to, pending.SignalKind)
+                .Where(c => !c.IsSignalPort && string.Equals(c.TargetId, explicitControlPin.PortId, StringComparison.Ordinal))
+                .ToArray();
+            if (matching.Count <= 1)
+            {
+                int comp = matching.Count == 1 ? matching[0].Component : 0;
+                return CommitControlEdge(ControlEdge.ForParam(
+                    pending.FromId, pending.FromPortId, to.InstanceId, explicitControlPin.PortId, comp));
+            }
+
+            candidates = matching;
+            return false;
+        }
 
         if (explicitControlPin is not null && !string.Equals(explicitControlPin.PortId, "__param__", StringComparison.Ordinal))
             return CommitControlEdge(ControlEdge.ForPort(
@@ -2054,6 +2112,9 @@ public sealed class NodeCanvasViewModel : ObservableObject
             return false;
         if (hover.IsReroute)
             return hover.RerouteDomain is null;
+
+        if (hoverPin is { IsExposedParam: true })
+            return pending.SignalKind != PortKind.Spectrum;
 
         if (hoverPin is not null && !string.Equals(hoverPin.PortId, "__param__", StringComparison.Ordinal))
             return ControlNodeCatalog.ArePortsCompatible(pending.SignalKind, hoverPin.Kind);
@@ -2425,6 +2486,59 @@ public sealed class NodeCanvasViewModel : ObservableObject
             _graph = SceneGraph.Create(nodes, _graph.Edges, _graph.ControlEdges);
             return;
         }
+    }
+
+    private static IReadOnlyList<ExposedParamPinSpec> BuildExposedPinSpecs(
+        SceneNode node, IEffect? effect, IReadOnlyList<ControlEdge> controlEdges)
+    {
+        if (node.Kind is not (NodeKind.Effect or NodeKind.Merge))
+            return Array.Empty<ExposedParamPinSpec>();
+
+        List<string> orderedIds = new();
+        HashSet<string> seen = new(StringComparer.Ordinal);
+        if (node.ExposedParams is { Count: > 0 } pinned)
+        {
+            for (int i = 0; i < pinned.Count; i++)
+            {
+                if (!string.IsNullOrWhiteSpace(pinned[i]) && seen.Add(pinned[i]))
+                    orderedIds.Add(pinned[i]);
+            }
+        }
+
+        for (int i = 0; i < controlEdges.Count; i++)
+        {
+            ControlEdge edge = controlEdges[i];
+            if (string.Equals(edge.ToInstanceId, node.InstanceId, StringComparison.Ordinal)
+                && !string.IsNullOrWhiteSpace(edge.ToTargetId)
+                && seen.Add(edge.ToTargetId))
+            {
+                orderedIds.Add(edge.ToTargetId);
+            }
+        }
+
+        if (orderedIds.Count == 0)
+            return Array.Empty<ExposedParamPinSpec>();
+
+        ExposedParamPinSpec[] specs = new ExposedParamPinSpec[orderedIds.Count];
+        for (int i = 0; i < orderedIds.Count; i++)
+        {
+            string id = orderedIds[i];
+            string label = id;
+            if (effect is not null)
+            {
+                for (int p = 0; p < effect.Params.Count; p++)
+                {
+                    if (string.Equals(effect.Params[p].Id, id, StringComparison.Ordinal))
+                    {
+                        label = effect.Params[p].Title;
+                        break;
+                    }
+                }
+            }
+            specs[i] = new ExposedParamPinSpec(id, label);
+        }
+
+        return specs;
     }
 
     private string? TitleOf(string effectId) => Find(effectId)?.Title;

@@ -372,6 +372,28 @@ public sealed class ParamViewModelTests
         Assert.Equal(1, ParamSlider.HitBandEdge(x: 91, loX: 50, hiX: 90, valueX: 20));
     }
 
+    [Fact]
+    public void ControlEdgeRouteViewModel_ExposesInvertAndRangeReadouts()
+    {
+        List<ControlEdge> edits = new();
+        ControlEdge edge = ControlEdge.ForParam("c1", "value", "n_eff", "amount");
+        ControlEdgeRouteViewModel route = new(edge, "LFO · value", edits.Add, _ => { });
+
+        Assert.False(route.Invert);
+        Assert.Equal("0.00", route.RangeMinText);
+        Assert.Equal("1.00", route.RangeMaxText);
+
+        route.RangeMin = 0.25;
+        route.RangeMax = 0.85;
+        route.Invert = true;
+
+        Assert.Equal("0.25", route.RangeMinText);
+        Assert.Equal("0.85", route.RangeMaxText);
+        Assert.True(edits[^1].Invert);
+        Assert.Equal(0.25f, edits[^1].RangeMin, 3);
+        Assert.Equal(0.85f, edits[^1].RangeMax, 3);
+    }
+
     private sealed class InlineEffect : IEffect
     {
         private readonly EffectParam[] _parameters;

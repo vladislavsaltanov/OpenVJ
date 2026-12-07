@@ -80,7 +80,9 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
         Action<Action>? dispatchToUi = null,
         IAudioCaptureCatalog? audioCatalog = null,
         Func<string, string>? queryAudioStatus = null,
-        Action<string?>? setAudioTarget = null)
+        Action<string?>? setAudioTarget = null,
+        IReadOnlyList<string>? exposedParams = null,
+        Action<string, bool>? onTogglePin = null)
     {
         ArgumentNullException.ThrowIfNull(node);
         _portLevels = null;
@@ -230,11 +232,14 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
                     string[]? labels = enumLabels is not null && enumLabels.TryGetValue(declaration.Id, out string[]? found)
                         ? found
                         : null;
+                    bool canPin = onTogglePin is not null && node.Kind is NodeKind.Effect or NodeKind.Merge;
+                    bool isPinned = canPin && exposedParams is not null
+                        && exposedParams.Any(p => string.Equals(p, declaration.Id, StringComparison.Ordinal));
                     ParamViewModel row = ParamViewModel.Create(
                         node.Slot, slot, declaration, node.Params, send,
                         target, beginLearn, cancelLearn, unbind, onParamChanged,
                         labels, incomingControlEdges, resolveNodeTitle, onControlEdgeChanged, onControlEdgeDeleted,
-                        sources);
+                        sources, canPin, isPinned, onTogglePin is null ? null : pinned => onTogglePin(declaration.Id, pinned));
                     parameters.Add(row);
                     if (HasAudioTargetPicker && string.Equals(declaration.Id, "sourceMode", StringComparison.Ordinal))
                         _sourceModeParam = row;
@@ -1002,6 +1007,21 @@ public sealed class ControlEdgeRouteViewModel : ObservableObject
         }
     }
 
+    public bool Invert
+    {
+        get => _edge.Invert;
+        set
+        {
+            if (value == _edge.Invert)
+                return;
+            Update(_edge with { Invert = value });
+        }
+    }
+
+    public string RangeMinText => _edge.RangeMin.ToString("0.00", CultureInfo.InvariantCulture);
+
+    public string RangeMaxText => _edge.RangeMax.ToString("0.00", CultureInfo.InvariantCulture);
+
     /// <summary>[Query] True for an audio-domain source; the accent follows the domain, not the route.</summary>
     public bool IsAudio => _source is { } source
         && (source.EffectId.StartsWith("src.", StringComparison.Ordinal)
@@ -1197,6 +1217,8 @@ public sealed class ParamViewModel : ObservableObject
     private bool _isLearning;
     private bool _hasBinding;
     private string _learnText = "MIDI";
+    private readonly Action<bool>? _onTogglePin;
+    private bool _isPinned;
     private double _bandLo = double.NaN;
     private double _bandHi = double.NaN;
     private double _liveValue = double.NaN;
@@ -1209,7 +1231,8 @@ public sealed class ParamViewModel : ObservableObject
         Action<string, ParamValue>? onParamChanged, string[]? customEnumLabels,
         IReadOnlyList<ControlEdge>? incomingControlEdges, Func<string, string>? resolveNodeTitle,
         Action<ControlEdge>? onControlEdgeChanged, Action<ControlEdge>? onControlEdgeDeleted,
-        IReadOnlyDictionary<string, ControlSourceInfo>? sources = null)
+        IReadOnlyDictionary<string, ControlSourceInfo>? sources = null,
+        bool canPin = false, bool isPinned = false, Action<bool>? onTogglePin = null)
     {
         _send = send;
         _nodeSlot = nodeSlot;
@@ -1221,6 +1244,10 @@ public sealed class ParamViewModel : ObservableObject
         _cancelLearn = cancelLearn;
         _unbind = unbind;
         _onParamChanged = onParamChanged;
+        _onTogglePin = onTogglePin;
+        _isPinned = isPinned;
+        CanPin = canPin && onTogglePin is not null;
+        TogglePinCommand = new RelayCommand(() => IsPinned = !IsPinned);
         HasLearn = learnTarget is not null && beginLearn is not null;
         LearnCommand = new RelayCommand(ToggleLearn);
         UnbindCommand = new RelayCommand(Unbind);
@@ -1270,6 +1297,8 @@ public sealed class ParamViewModel : ObservableObject
             incomingControlEdges, resolveNodeTitle, onControlEdgeChanged, onControlEdgeDeleted);
     }
 
+    public string Id => _paramId;
+
     public string Title { get; }
 
     public ParamType Type { get; }
@@ -1289,6 +1318,21 @@ public sealed class ParamViewModel : ObservableObject
     public bool ShowColor => Type == ParamType.Color && Components.Count == 4;
 
     public bool ShowVector => Components.Count > 0 && Type != ParamType.Color;
+
+    public bool CanPin { get; }
+
+    public ICommand TogglePinCommand { get; }
+
+    public bool IsPinned
+    {
+        get => _isPinned;
+        set
+        {
+            if (!CanPin || !SetProperty(ref _isPinned, value))
+                return;
+            _onTogglePin?.Invoke(value);
+        }
+    }
 
     public float ColorR
     {
@@ -1643,7 +1687,10 @@ public sealed class ParamViewModel : ObservableObject
         Func<string, string>? resolveNodeTitle = null,
         Action<ControlEdge>? onControlEdgeChanged = null,
         Action<ControlEdge>? onControlEdgeDeleted = null,
-        IReadOnlyDictionary<string, ControlSourceInfo>? sources = null)
+        IReadOnlyDictionary<string, ControlSourceInfo>? sources = null,
+        bool canPin = false,
+        bool isPinned = false,
+        Action<bool>? onTogglePin = null)
     {
         ArgumentNullException.ThrowIfNull(declaration);
         ArgumentNullException.ThrowIfNull(send);
@@ -1653,7 +1700,8 @@ public sealed class ParamViewModel : ObservableObject
             : ParamLayout.ToParamValue(declaration.Default);
         return new ParamViewModel(nodeSlot, slot, declaration, current, send,
             learnTarget, beginLearn, cancelLearn, unbind, onParamChanged, customEnumLabels,
-            incomingControlEdges, resolveNodeTitle, onControlEdgeChanged, onControlEdgeDeleted, sources);
+            incomingControlEdges, resolveNodeTitle, onControlEdgeChanged, onControlEdgeDeleted, sources,
+            canPin, isPinned, onTogglePin);
     }
 
     public static IReadOnlyList<string> EnumOptions(EffectParam declaration)

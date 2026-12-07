@@ -10,7 +10,8 @@ public sealed class ControlPortPin
 {
     public const double HitRadius = 11d;
 
-    public ControlPortPin(string portId, string title, PortKind kind, double centerY, double centerX = 0d)
+    public ControlPortPin(string portId, string title, PortKind kind, double centerY, double centerX = 0d,
+        bool isExposedParam = false)
     {
         PortId = portId;
         Title = title;
@@ -18,7 +19,8 @@ public sealed class ControlPortPin
         CenterY = centerY;
         CanvasLeft = centerX - HitRadius;
         CanvasTop = centerY - HitRadius;
-        ToolTip = $"{title} ({kind})";
+        IsExposedParam = isExposedParam;
+        ToolTip = isExposedParam ? $"Параметр: {title}" : $"{title} ({kind})";
     }
 
     public string PortId { get; }
@@ -35,8 +37,13 @@ public sealed class ControlPortPin
 
     public string ToolTip { get; }
 
+    public bool IsExposedParam { get; }
+
     public bool IsSpectrum => Kind == PortKind.Spectrum;
 }
+
+/// <summary>Descriptor for one parameter pin displayed on a video node card.</summary>
+public readonly record struct ExposedParamPinSpec(string ParamId, string Label);
 
 /// <summary>
 /// One card on the DAG canvas. Video nodes flow top-to-bottom; control nodes flow left-to-right with side
@@ -63,7 +70,8 @@ public sealed class NodeViewModel : ObservableObject
     /// <param name="hasParams">True when the catalog declares editable params for this node kind.</param>
     public NodeViewModel(int slot, SceneNode node, string title, bool hasParams, Action<FrameCommand> send,
         Action<NodeViewModel> openParams, Action<string, bool>? onBypassChanged = null,
-        Action<string, bool>? onViewportMuteChanged = null, PortKind? rerouteDomain = null)
+        Action<string, bool>? onViewportMuteChanged = null, PortKind? rerouteDomain = null,
+        IReadOnlyList<ExposedParamPinSpec>? exposedParams = null)
     {
         ArgumentNullException.ThrowIfNull(node);
         ArgumentNullException.ThrowIfNull(send);
@@ -86,6 +94,7 @@ public sealed class NodeViewModel : ObservableObject
         EditParamsCommand = new RelayCommand(() => openParams(this));
         ToggleViewportMuteCommand = new RelayCommand(() => IsViewportMuted = !IsViewportMuted);
 
+        IReadOnlyList<ExposedParamPinSpec> exposedList = exposedParams ?? Array.Empty<ExposedParamPinSpec>();
         if (Kind == NodeKind.Reroute)
         {
             Width = NodeCanvasViewModel.RerouteSize;
@@ -93,10 +102,11 @@ public sealed class NodeViewModel : ObservableObject
         }
         else
         {
-            Height = ComputeHeight(node);
+            Height = ComputeHeight(node, exposedList.Count);
         }
 
-        (ControlInputs, ControlOutputs) = BuildControlPins(node, Width, Height, rerouteDomain);
+        (ControlInputs, ControlOutputs) = BuildControlPins(node, Width, Height, rerouteDomain, exposedList);
+        ExposedPins = ControlInputs.Where(p => p.IsExposedParam).ToArray();
     }
 
     public int Slot { get; }
@@ -232,8 +242,13 @@ public sealed class NodeViewModel : ObservableObject
     /// <summary>True for multi-input merge nodes showing four top input pins.</summary>
     public bool HasMergeInputPorts => Kind == NodeKind.Merge;
 
-    /// <summary>Left-edge control input pins (aggregated pin on video Effect/Merge, typed pins on control nodes).</summary>
+    /// <summary>Left-edge control input pins (aggregated pin + exposed param pins on video Effect/Merge, typed pins on control nodes).</summary>
     public IReadOnlyList<ControlPortPin> ControlInputs { get; }
+
+    /// <summary>Subset of <see cref="ControlInputs"/> representing pinned/modulated parameter sockets drawn with labels.</summary>
+    public IReadOnlyList<ControlPortPin> ExposedPins { get; }
+
+    public bool HasExposedPins => ExposedPins.Count > 0;
 
     /// <summary>Right-edge control output pins (only on control-domain nodes).</summary>
     public IReadOnlyList<ControlPortPin> ControlOutputs { get; }
@@ -361,7 +376,18 @@ public sealed class NodeViewModel : ObservableObject
         }
     }
 
-    private static double ComputeHeight(SceneNode node)
+    /// <summary>[Query] True when this card exposes a dedicated left-edge socket for <paramref name="paramId"/>.</summary>
+    public bool HasExposedPin(string paramId)
+    {
+        for (int i = 0; i < ControlInputs.Count; i++)
+        {
+            if (ControlInputs[i].IsExposedParam && string.Equals(ControlInputs[i].PortId, paramId, StringComparison.Ordinal))
+                return true;
+        }
+        return false;
+    }
+
+    private static double ComputeHeight(SceneNode node, int exposedPinCount)
     {
         double height = NodeCanvasViewModel.NodeHeight;
         if (node.Kind.IsControl() && ControlNodeCatalog.TryGet(node.EffectId, out ControlNodeDescriptor? desc))
@@ -370,11 +396,16 @@ public sealed class NodeViewModel : ObservableObject
             if (maxSidePorts > 2)
                 height = Math.Max(height, maxSidePorts * 16d + 14d);
         }
+        else if (exposedPinCount > 0 && node.Kind is NodeKind.Effect or NodeKind.Merge)
+        {
+            height = Math.Max(height, 44d + exposedPinCount * 16d);
+        }
         return height;
     }
 
     private static (IReadOnlyList<ControlPortPin> Inputs, IReadOnlyList<ControlPortPin> Outputs) BuildControlPins(
-        SceneNode node, double cardWidth, double cardHeight, PortKind? rerouteDomain)
+        SceneNode node, double cardWidth, double cardHeight, PortKind? rerouteDomain,
+        IReadOnlyList<ExposedParamPinSpec> exposedParams)
     {
         if (node.Kind == NodeKind.Reroute)
         {
@@ -394,9 +425,27 @@ public sealed class NodeViewModel : ObservableObject
 
         if (node.Kind is NodeKind.Effect or NodeKind.Merge)
         {
-            return (
-                [new ControlPortPin("__param__", "Модуляция параметров", PortKind.Scalar, cardHeight / 2d, centerX: 0d)],
-                Array.Empty<ControlPortPin>());
+            if (exposedParams.Count == 0)
+            {
+                return (
+                    [new ControlPortPin("__param__", "Модуляция параметров", PortKind.Scalar, cardHeight / 2d, centerX: 0d)],
+                    Array.Empty<ControlPortPin>());
+            }
+
+            ControlPortPin[] pins = new ControlPortPin[exposedParams.Count + 1];
+            pins[0] = new ControlPortPin("__param__", "Модуляция параметров", PortKind.Scalar, 22d, centerX: 0d);
+            for (int i = 0; i < exposedParams.Count; i++)
+            {
+                double y = 46d + i * 16d;
+                pins[i + 1] = new ControlPortPin(
+                    exposedParams[i].ParamId,
+                    exposedParams[i].Label,
+                    PortKind.Scalar,
+                    y,
+                    centerX: 0d,
+                    isExposedParam: true);
+            }
+            return (pins, Array.Empty<ControlPortPin>());
         }
 
         if (!ControlNodeCatalog.TryGetForNode(node, out ControlNodeDescriptor? desc))
