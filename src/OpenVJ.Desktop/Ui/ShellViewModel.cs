@@ -38,30 +38,52 @@ public sealed class ShellViewModel : ObservableObject
     private string _diagQuality = "Полное качество";
     private string _diagFile = "Нет";
     private IReadOnlyList<SceneBank> _banks = Array.Empty<SceneBank>();
+    private readonly SceneHistory _historyA = new();
+    private readonly SceneHistory _historyB = new();
+    private readonly TimeProvider _timeProvider;
+    private Deck _activeDeck = Deck.A;
+    private bool _hasDeckAInitialized;
+    private bool _hasDeckBInitialized;
 
-    public ShellViewModel()
+    public ShellViewModel(TimeProvider? timeProvider = null)
     {
+        _timeProvider = timeProvider ?? TimeProvider.System;
         Effects = new EffectBrowserViewModel();
         Transport = new TransportViewModel(command => SendCommand(command));
         Nodes = new NodeCanvasViewModel(command => SendCommand(command));
         Status = new StatusViewModel();
+        UndoCommand = new RelayCommand(() => Undo());
+        RedoCommand = new RelayCommand(() => Redo());
 
         // A bank or deck switch reloads the canvas from the live engine graph when bound, falling back to bank list.
         Transport.BankSelected += index =>
         {
             if (BankGraphProvider?.Invoke(index) is { } liveBank)
             {
-                Nodes.Load(liveBank.Graph);
+                LoadScene(liveBank.Graph);
                 return;
             }
 
             if (index >= 0 && index < _banks.Count)
-                Nodes.Load(_banks[index].Graph);
+                LoadScene(_banks[index].Graph);
         };
         Transport.DeckSelected += deck =>
         {
+            _activeDeck = deck;
             if (DeckGraphProvider?.Invoke(deck) is { } deckGraph)
+            {
                 Nodes.Load(deckGraph);
+                bool initialized = deck == Deck.B ? _hasDeckBInitialized : _hasDeckAInitialized;
+                if (!initialized)
+                {
+                    ActiveHistory.Reset(deckGraph);
+                    if (deck == Deck.B)
+                        _hasDeckBInitialized = true;
+                    else
+                        _hasDeckAInitialized = true;
+                }
+            }
+            NotifyHistoryChanged();
         };
 
         PauseCommand = new RelayCommand(() => IsPaused = !IsPaused);
@@ -83,7 +105,70 @@ public sealed class ShellViewModel : ObservableObject
         TogglePaletteCommand = new RelayCommand(() => IsPaletteCollapsed = !IsPaletteCollapsed);
 
         Effects.AddRequested += effect => Nodes.AddEffect(effect);
-        Nodes.SceneChanged += graph => SceneChanged?.Invoke(graph);
+        Nodes.GestureStarted += label => ActiveHistory.BeginGesture(Nodes.Graph, label);
+        Nodes.GestureCommitted += (graph, label) =>
+        {
+            if (ActiveHistory.CommitGesture(graph, NowMs(), label))
+                NotifyHistoryChanged();
+        };
+        Nodes.GestureCancelled += () => ActiveHistory.CancelGesture();
+        Nodes.GraphEditCommitted += (graph, mergeKey, label) =>
+        {
+            if (!Nodes.IsHistorySuppressed && !Nodes.IsGestureActive
+                && ActiveHistory.Record(graph, NowMs(), mergeKey, label))
+            {
+                NotifyHistoryChanged();
+            }
+        };
+        Nodes.SceneChanged += graph =>
+        {
+            if (!Nodes.IsHistorySuppressed && !Nodes.IsGestureActive
+                && ActiveHistory.Record(graph, NowMs()))
+            {
+                NotifyHistoryChanged();
+            }
+            SceneChanged?.Invoke(graph);
+        };
+    }
+
+    private SceneHistory ActiveHistory => _activeDeck == Deck.B ? _historyB : _historyA;
+
+    public bool CanUndo => ActiveHistory.CanUndo;
+
+    public bool CanRedo => ActiveHistory.CanRedo;
+
+    public ICommand UndoCommand { get; }
+
+    public ICommand RedoCommand { get; }
+
+    /// <summary>[Command] Reverts the active deck's graph by one Undo step.</summary>
+    public bool Undo()
+    {
+        if (!ActiveHistory.TryUndo(out SceneGraph previous))
+            return false;
+
+        Nodes.ApplyHistorySnapshot(previous);
+        NotifyHistoryChanged();
+        return true;
+    }
+
+    /// <summary>[Command] Reapplies the active deck's most recently undone graph snapshot.</summary>
+    public bool Redo()
+    {
+        if (!ActiveHistory.TryRedo(out SceneGraph next))
+            return false;
+
+        Nodes.ApplyHistorySnapshot(next);
+        NotifyHistoryChanged();
+        return true;
+    }
+
+    private long NowMs() => _timeProvider.GetUtcNow().ToUnixTimeMilliseconds();
+
+    private void NotifyHistoryChanged()
+    {
+        OnPropertyChanged(nameof(CanUndo));
+        OnPropertyChanged(nameof(CanRedo));
     }
 
     public EffectBrowserViewModel Effects { get; }
@@ -468,8 +553,24 @@ public sealed class ShellViewModel : ObservableObject
         Nodes.SetCatalog(effects);
     }
 
-    /// <summary>[Command] Draws a scene; the engine is started from the same graph in the session ctor.</summary>
-    public void LoadScene(SceneGraph graph) => Nodes.Load(graph);
+    /// <summary>[Command] Draws a scene; optionally records the load as a reversible Undo step (preset load).</summary>
+    public void LoadScene(SceneGraph graph, bool recordInHistory = false)
+    {
+        ArgumentNullException.ThrowIfNull(graph);
+
+        Nodes.Load(graph);
+        if (recordInHistory)
+            ActiveHistory.Record(graph, NowMs(), label: "Загрузка пресета");
+        else
+            ActiveHistory.Reset(graph);
+
+        if (_activeDeck == Deck.B)
+            _hasDeckBInitialized = true;
+        else
+            _hasDeckAInitialized = true;
+
+        NotifyHistoryChanged();
+    }
 
     /// <summary>[Command] Binds the clock the transport readout mirrors (the session owns it).</summary>
     public void AttachTransport(ITransportClock clock) => Transport.Attach(clock);
@@ -480,7 +581,9 @@ public sealed class ShellViewModel : ObservableObject
         ArgumentNullException.ThrowIfNull(banks);
 
         _banks = banks;
+        _activeDeck = editDeck;
         Transport.LoadBanks(banks, editDeck);
+        NotifyHistoryChanged();
     }
 
     /// <summary>[Command] Repaints the transport readout from the clock; the window calls it from the metrics tick.</summary>

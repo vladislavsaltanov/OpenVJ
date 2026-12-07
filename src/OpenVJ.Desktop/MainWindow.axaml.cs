@@ -416,7 +416,7 @@ public sealed partial class MainWindow : Window
 
             SceneGraph fileScene = SceneRenderer.CreateFileScene(path);
             _session.SetScene(fileScene);
-            _shell.LoadScene(fileScene);
+            _shell.LoadScene(fileScene, recordInHistory: true);
             _shell.Status.Hint = $"Видео: {Path.GetFileName(path)}";
         }
         catch (OperationCanceledException)
@@ -531,11 +531,11 @@ public sealed partial class MainWindow : Window
                 updated[i] = new SceneBank(bank.Id, bank.Title, bank.Graph, bank.Sources, bank.Routes);
             }
             _shell.LoadBanks(updated, _session.EditDeck);
-            _shell.LoadScene(updated[0].Graph);
+            _shell.LoadScene(updated[0].Graph, recordInHistory: true);
         }
         else
         {
-            _shell.LoadScene(preset.Graph);
+            _shell.LoadScene(preset.Graph, recordInHistory: true);
         }
 
         _shell.Status.ProjectText = string.IsNullOrWhiteSpace(preset.Title) ? Path.GetFileNameWithoutExtension(path) : preset.Title;
@@ -561,6 +561,9 @@ public sealed partial class MainWindow : Window
             e.Handled = true;
             return;
         }
+
+        if (TryHandleUndoRedoHotkey(e, this))
+            return;
 
         if (e.Key != Key.Escape || _session?.ControlRouter.PendingLearn is null)
             return;
@@ -684,9 +687,9 @@ public sealed partial class MainWindow : Window
     /// [Query] True while the keyboard focus sits in a text or numeric field, or in a descendant of one (the
     /// TextBox inside a NumericUpDown), which is the one case where VJ keys must stay out of the way.
     /// </summary>
-    private bool IsEditingText()
+    private static bool IsEditingTextIn(TopLevel? root)
     {
-        Visual? current = FocusManager?.GetFocusedElement() as Visual;
+        Visual? current = root?.FocusManager?.GetFocusedElement() as Visual;
         while (current is not null)
         {
             if (current is TextBox or NumericUpDown)
@@ -696,6 +699,47 @@ public sealed partial class MainWindow : Window
 
         return false;
     }
+
+    private bool IsEditingText() => IsEditingTextIn(this);
+
+    private bool TryHandleUndoRedoHotkey(KeyEventArgs e, TopLevel? focusRoot)
+    {
+        if (e.Handled)
+            return false;
+
+        bool primaryMod = e.KeyModifiers.HasFlag(KeyModifiers.Control) || e.KeyModifiers.HasFlag(KeyModifiers.Meta);
+        if (!primaryMod || e.KeyModifiers.HasFlag(KeyModifiers.Alt))
+            return false;
+        if (IsEditingTextIn(focusRoot))
+            return false;
+
+        bool isShift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
+        if (e.Key == Key.Z && !isShift)
+        {
+            if (FindNodeCanvas()?.CancelActiveInteraction() == true)
+            {
+                e.Handled = true;
+                return true;
+            }
+
+            _shell.UndoCommand.Execute(null);
+            e.Handled = true;
+            return true;
+        }
+
+        if ((e.Key == Key.Z && isShift) || (e.Key == Key.Y && !isShift))
+        {
+            _shell.RedoCommand.Execute(null);
+            e.Handled = true;
+            return true;
+        }
+
+        return false;
+    }
+
+    private NodeCanvas? FindNodeCanvas()
+        => this.FindControl<Shell>("ShellRoot")?.FindControl<NodeCanvas>("NodeCanvasView")
+            ?? this.GetVisualDescendants().OfType<NodeCanvas>().FirstOrDefault();
 
     /// <summary>
     /// The inspector follows the shell's params state: a new node while it is open swaps the data context,
@@ -717,6 +761,7 @@ public sealed partial class MainWindow : Window
         {
             InspectorWindow window = new(this, () => _shell.Transport.Bpm);
             window.CloseRequested += () => _shell.Nodes.CloseParams();
+            window.KeyDownForwarded += e => TryHandleUndoRedoHotkey(e, window);
             _inspector = window;
         }
 

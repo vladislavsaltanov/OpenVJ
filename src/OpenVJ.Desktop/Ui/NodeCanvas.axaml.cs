@@ -49,6 +49,7 @@ public sealed partial class NodeCanvas : UserControl
     private TextBlock? _quickSearchEmpty;
     private readonly NodeQuickSearchViewModel _quickSearch = new();
     private NodeCanvasViewModel? _attachedModel;
+    private MenuFlyout? _controlTargetPickerFlyout;
     private IPointer? _panPointer;
     private MouseButton _panButton;
     private Point _panLastScreen;
@@ -373,7 +374,7 @@ public sealed partial class NodeCanvas : UserControl
         return (dx * dx) + (dy * dy) >= CableDropMenuThresholdPx * CableDropMenuThresholdPx;
     }
 
-    private static void OpenControlTargetPicker(
+    private void OpenControlTargetPicker(
         NodeCanvasViewModel model,
         EdgeViewModel pending,
         NodeViewModel target,
@@ -389,9 +390,40 @@ public sealed partial class NodeCanvas : UserControl
             flyout.Items.Add(item);
         }
 
+        _controlTargetPickerFlyout = flyout;
         // Guarantee no preview wire remains stuck if the user dismisses the flyout via Esc or outside click.
-        flyout.Closed += (_, _) => model.CancelCable();
+        flyout.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_controlTargetPickerFlyout, flyout))
+                _controlTargetPickerFlyout = null;
+            model.CancelCable();
+        };
         flyout.ShowAt(anchor, showAtPointer: true);
+    }
+
+    /// <summary>[Command] Cancels any in-flight canvas interaction (quick search, target picker, or dragged cable).</summary>
+    public bool CancelActiveInteraction()
+    {
+        if (_quickSearch.IsOpen)
+        {
+            CloseQuickSearch();
+            return true;
+        }
+
+        if (_controlTargetPickerFlyout is { IsOpen: true } flyout)
+        {
+            flyout.Hide();
+            Model?.CancelCable();
+            return true;
+        }
+
+        if (Model?.PendingEdge is not null)
+        {
+            Model.CancelCable();
+            return true;
+        }
+
+        return false;
     }
 
     private void OnViewportCaptureLost(object? sender, PointerCaptureLostEventArgs e)

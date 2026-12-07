@@ -26,6 +26,9 @@ public sealed record AudioTargetChoice(string? TargetId, string Label);
 /// </summary>
 public sealed class NodeParamsViewModel : ObservableObject, IDisposable
 {
+    private readonly Action<string?>? _beginGesture;
+    private readonly Action<string?>? _commitGesture;
+    private readonly Action? _cancelGesture;
     private readonly Action<ControlTarget>? _beginLearn;
     private readonly Action? _cancelLearn;
     private readonly Func<ControlTarget, ControlBinding?>? _queryBinding;
@@ -82,7 +85,10 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
         Func<string, string>? queryAudioStatus = null,
         Action<string?>? setAudioTarget = null,
         IReadOnlyList<string>? exposedParams = null,
-        Action<string, bool>? onTogglePin = null)
+        Action<string, bool>? onTogglePin = null,
+        Action<string?>? beginGesture = null,
+        Action<string?>? commitGesture = null,
+        Action? cancelGesture = null)
     {
         ArgumentNullException.ThrowIfNull(node);
         _portLevels = null;
@@ -91,6 +97,9 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
         Node = node;
         Title = node.Title;
         CloseCommand = new RelayCommand(close);
+        _beginGesture = beginGesture;
+        _commitGesture = commitGesture;
+        _cancelGesture = cancelGesture;
         _beginLearn = beginLearn;
         _cancelLearn = cancelLearn;
         _queryBinding = queryBinding;
@@ -267,11 +276,15 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
     }
 
     private NodeParamsViewModel(ControlEdge edge, string title, Action close,
-        Action<ControlEdge> onChanged, Action<ControlEdge> onDeleted, ControlSourceInfo? source = null)
+        Action<ControlEdge> onChanged, Action<ControlEdge> onDeleted, ControlSourceInfo? source = null,
+        Action<string?>? beginGesture = null, Action<string?>? commitGesture = null, Action? cancelGesture = null)
     {
         Node = null!;
         Title = title;
         CloseCommand = new RelayCommand(close);
+        _beginGesture = beginGesture;
+        _commitGesture = commitGesture;
+        _cancelGesture = cancelGesture;
         LearnBypassCommand = new RelayCommand(() => { });
         UnbindBypassCommand = new RelayCommand(() => { });
         SelectCamera1Command = new RelayCommand(() => { });
@@ -302,12 +315,25 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
         Action close,
         Action<ControlEdge> onChanged,
         Action<ControlEdge> onDeleted,
-        ControlSourceInfo? source = null)
+        ControlSourceInfo? source = null,
+        Action<string?>? beginGesture = null,
+        Action<string?>? commitGesture = null,
+        Action? cancelGesture = null)
     {
         ArgumentNullException.ThrowIfNull(edge);
         string title = $"{sourceTitle} ({edge.FromPortId}) → {targetTitle}.{edge.ToTargetId}";
-        return new NodeParamsViewModel(edge, title, close, onChanged, onDeleted, source);
+        return new NodeParamsViewModel(edge, title, close, onChanged, onDeleted, source,
+            beginGesture, commitGesture, cancelGesture);
     }
+
+    /// <summary>[Command] Begins an Undo/Redo gesture transaction for continuous slider or color drags.</summary>
+    public void BeginGesture(string? label = null) => _beginGesture?.Invoke(label);
+
+    /// <summary>[Command] Commits an Undo/Redo gesture transaction when pointer drag ends.</summary>
+    public void CommitGesture(string? label = null) => _commitGesture?.Invoke(label);
+
+    /// <summary>[Command] Cancels an uncommitted Undo/Redo gesture transaction.</summary>
+    public void CancelGesture() => _cancelGesture?.Invoke();
 
     public NodeViewModel Node { get; }
 
@@ -893,6 +919,8 @@ public sealed class ControlEdgeRouteViewModel : ObservableObject
     }
 
     public string SourceLabel { get; }
+
+    internal ControlEdge Edge => _edge;
 
     public IReadOnlyList<string> Curves => CurveNames;
 

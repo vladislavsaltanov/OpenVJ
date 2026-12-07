@@ -64,6 +64,8 @@ public sealed class NodeCanvasViewModel : ObservableObject
     private double _dragOffsetY;
     private EdgeViewModel? _pendingEdge;
     private bool _pendingEdgeInvalid;
+    private int _gestureDepth;
+    private bool _suppressHistory;
 
     public NodeCanvasViewModel(Action<FrameCommand> send)
     {
@@ -167,6 +169,122 @@ public sealed class NodeCanvasViewModel : ObservableObject
 
     /// <summary>[Command] Updates active MIDI Learn badges inside an open parameter sheet.</summary>
     public void NotifyLearnState(ControlTarget? pending) => Params?.RefreshLearnState(pending, QueryLearnBinding);
+
+    /// <summary>Raised when a parameter or bypass edit updates the graph outside a continuous gesture.</summary>
+    public event Action<SceneGraph, string?, string?>? GraphEditCommitted;
+
+    /// <summary>Raised when a continuous drag/slider gesture begins so history captures a pre-drag baseline.</summary>
+    public event Action<string?>? GestureStarted;
+
+    /// <summary>Raised when a continuous drag/slider gesture finishes.</summary>
+    public event Action<SceneGraph, string?>? GestureCommitted;
+
+    /// <summary>Raised when a continuous drag/slider gesture is cancelled.</summary>
+    public event Action? GestureCancelled;
+
+    /// <summary>True while a drag/slider gesture transaction is active.</summary>
+    public bool IsGestureActive => _gestureDepth > 0;
+
+    /// <summary>True while an Undo/Redo snapshot is being applied so listeners do not re-record it.</summary>
+    public bool IsHistorySuppressed => _suppressHistory;
+
+    /// <summary>[Command] Begins an Undo/Redo gesture transaction (supports nested pointer captures safely).</summary>
+    public void BeginGraphGesture(string? label = null)
+    {
+        if (_gestureDepth++ == 0)
+            GestureStarted?.Invoke(label);
+    }
+
+    /// <summary>[Command] Commits an active Undo/Redo gesture transaction.</summary>
+    public void CommitGraphGesture(string? label = null)
+    {
+        if (_gestureDepth <= 0)
+            return;
+
+        if (--_gestureDepth == 0)
+            GestureCommitted?.Invoke(_graph, label);
+    }
+
+    /// <summary>[Command] Cancels an active Undo/Redo gesture transaction without pushing a history step.</summary>
+    public void CancelGraphGesture()
+    {
+        if (_gestureDepth <= 0)
+            return;
+
+        _gestureDepth = 0;
+        GestureCancelled?.Invoke();
+    }
+
+    /// <summary>
+    /// [Command] Restores an Undo/Redo snapshot: updates cards/cables, closes <see cref="Params"/> if the
+    /// inspected node or control cable vanished, clears stale selection, and announces the graph without re-recording.
+    /// </summary>
+    public void ApplyHistorySnapshot(SceneGraph snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+
+        string? inspectedNodeId = Params?.Node?.InstanceId;
+        ControlEdge? inspectedEdge = Params is { HasDirectEdges: true } ? Params.DirectEdges[0].Edge : null;
+        string? selectedNodeId = Selected?.InstanceId;
+        EdgeViewModel? selectedEdge = SelectedEdge;
+
+        _gestureDepth = 0;
+        _suppressHistory = true;
+        try
+        {
+            Load(snapshot);
+
+            if (inspectedNodeId is not null && FindNodeView(inspectedNodeId) is { } restoredNode)
+            {
+                Select(restoredNode);
+                OpenParams(restoredNode);
+            }
+            else if (inspectedEdge is not null && FindEdgeView(inspectedEdge) is { } restoredEdgeView)
+            {
+                SelectEdge(restoredEdgeView);
+                OpenControlEdgeParams(restoredEdgeView);
+            }
+            else if (selectedNodeId is not null && FindNodeView(selectedNodeId) is { } restoredSelected)
+            {
+                Select(restoredSelected);
+            }
+            else if (selectedEdge is not null)
+            {
+                for (int i = 0; i < Edges.Count; i++)
+                {
+                    if (Edges[i].SameConnection(selectedEdge))
+                    {
+                        SelectEdge(Edges[i]);
+                        break;
+                    }
+                }
+            }
+
+            SceneChanged?.Invoke(snapshot);
+        }
+        finally
+        {
+            _suppressHistory = false;
+        }
+    }
+
+    private EdgeViewModel? FindEdgeView(ControlEdge edge)
+    {
+        for (int i = 0; i < Edges.Count; i++)
+        {
+            EdgeViewModel candidate = Edges[i];
+            if (candidate.IsControl
+                && candidate.TargetComponent == edge.TargetComponent
+                && string.Equals(candidate.FromId, edge.FromInstanceId, StringComparison.Ordinal)
+                && string.Equals(candidate.FromPortId, edge.FromPortId, StringComparison.Ordinal)
+                && string.Equals(candidate.ToId, edge.ToInstanceId, StringComparison.Ordinal)
+                && string.Equals(candidate.ToTargetId, edge.ToTargetId, StringComparison.Ordinal))
+            {
+                return candidate;
+            }
+        }
+        return null;
+    }
 
     /// <summary>Raised on every structural edit with the graph the engine must run next.</summary>
     public event Action<SceneGraph>? SceneChanged;
@@ -392,7 +510,10 @@ public sealed class NodeCanvasViewModel : ObservableObject
             queryAudioStatus: QueryAudioStreamStatus,
             setAudioTarget: target => SetAudioTargetAsset(node.InstanceId, target),
             exposedParams: FindGraphNode(_graph, node.InstanceId)?.ExposedParams,
-            onTogglePin: (paramId, exposed) => ToggleExposedParam(node.InstanceId, paramId, exposed));
+            onTogglePin: (paramId, exposed) => ToggleExposedParam(node.InstanceId, paramId, exposed),
+            beginGesture: BeginGraphGesture,
+            commitGesture: CommitGraphGesture,
+            cancelGesture: CancelGraphGesture);
     }
 
     /// <summary>[Command] Opens the parameter popover for one control cable.</summary>
@@ -418,7 +539,10 @@ public sealed class NodeCanvasViewModel : ObservableObject
                     CloseParams,
                     UpdateControlEdge,
                     DeleteControlEdge,
-                    SourceInfoOf(candidate.FromInstanceId));
+                    SourceInfoOf(candidate.FromInstanceId),
+                    BeginGraphGesture,
+                    CommitGraphGesture,
+                    CancelGraphGesture);
                 return;
             }
         }
@@ -1354,6 +1478,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
         ArgumentNullException.ThrowIfNull(node);
 
         Select(node);
+        BeginGraphGesture("Перемещение ноды");
         _dragging = node;
         _dragOffsetX = x - node.X;
         _dragOffsetY = y - node.Y;
@@ -1383,10 +1508,16 @@ public sealed class NodeCanvasViewModel : ObservableObject
         _dragging = null;
         HoveredEdge = null;
         if (node is null)
+        {
+            CancelGraphGesture();
             return;
+        }
 
         if (TrySplice(node, x, y))
+        {
+            CommitGraphGesture("Вставка в кабель");
             return;
+        }
 
         SceneGraph updated;
         try
@@ -1395,11 +1526,15 @@ public sealed class NodeCanvasViewModel : ObservableObject
         }
         catch (SceneValidationException)
         {
+            CancelGraphGesture();
             return; // a rejected pin keeps the running scene; the card stays where the pointer left it
         }
 
         if (ReferenceEquals(updated, _graph))
+        {
+            CancelGraphGesture();
             return;
+        }
 
         // Keep card view models intact on pure move so open popovers and pointer state stay smooth.
         _graph = updated;
@@ -1424,6 +1559,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
         CanvasWidth = Math.Max(CanvasWidth, node.X + NodeWidth + Padding);
         CanvasHeight = Math.Max(CanvasHeight, node.Y + NodeHeight + Padding);
         SceneChanged?.Invoke(updated);
+        CommitGraphGesture("Перемещение ноды");
     }
 
     private EdgeViewModel? FindSpliceTarget(NodeViewModel node, double x, double y)
@@ -1499,10 +1635,14 @@ public sealed class NodeCanvasViewModel : ObservableObject
     public void CancelDrag()
     {
         if (_dragging is null)
+        {
+            CancelGraphGesture();
             return;
+        }
 
         _dragging = null;
         HoveredEdge = null;
+        CancelGraphGesture();
         Load(_graph);
     }
 
@@ -2464,6 +2604,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
                     break;
                 }
             }
+            GraphEditCommitted?.Invoke(_graph, $"param:{instanceId}:{paramId}", "Параметр");
             return;
         }
     }
@@ -2484,6 +2625,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
                 nodes[n] = n == i ? current with { Enabled = enabled } : _graph.Nodes[n];
 
             _graph = SceneGraph.Create(nodes, _graph.Edges, _graph.ControlEdges);
+            GraphEditCommitted?.Invoke(_graph, null, "Bypass");
             return;
         }
     }
