@@ -407,7 +407,12 @@
               <Border BorderBrush="#242424" BorderThickness="0,0,0,1" Padding="12,8">
                 <StackPanel>
                   <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto">
-                    <TextBlock Text="{Binding Title}" Foreground="#D2D2D2" FontSize="12" VerticalAlignment="Center" />
+                    <Border Grid.Column="0"
+                            Background="Transparent"
+                            PointerPressed="OnParamHeaderPointerPressed"
+                            ToolTip.Tip="Двойной клик ЛКМ — сбросить по умолчанию">
+                      <TextBlock Text="{Binding Title}" Foreground="#D2D2D2" FontSize="12" VerticalAlignment="Center" />
+                    </Border>
                     <Button Grid.Column="1"
                             Classes="pinBtn"
                             Classes.pinned="{Binding IsPinned}"
@@ -436,13 +441,36 @@
                             IsVisible="{Binding HasBinding}"
                             Command="{Binding UnbindCommand}"
                             ToolTip.Tip="Сбросить MIDI-привязку параметра" />
-                    <TextBlock Grid.Column="4"
-                               Text="{Binding ValueText}"
-                               IsVisible="{Binding ShowSlider}"
-                               Foreground="#A8A8A8"
+                    <Panel Grid.Column="4"
+                           IsVisible="{Binding ShowSlider}"
+                           VerticalAlignment="Center">
+                      <Border Background="Transparent"
+                              Padding="4,1"
+                              CornerRadius="2"
+                              Cursor="IBeam"
+                              PointerPressed="OnValueReadoutPointerPressed"
+                              ToolTip.Tip="Нажмите, чтобы ввести значение с клавиатуры">
+                        <TextBlock Text="{Binding ValueText}"
+                                   Foreground="#A8A8A8"
+                                   FontSize="12"
+                                   FontFamily="Consolas"
+                                   TextAlignment="Right"
+                                   MinWidth="38" />
+                      </Border>
+                      <TextBox IsVisible="False"
                                FontSize="12"
                                FontFamily="Consolas"
-                               VerticalAlignment="Center" />
+                               Padding="4,1"
+                               MinWidth="54"
+                               MaxWidth="78"
+                               Foreground="#FFFFFF"
+                               Background="#141414"
+                               BorderBrush="#4FD1C5"
+                               BorderThickness="1"
+                               HorizontalContentAlignment="Right"
+                               KeyDown="OnValueEditorKeyDown"
+                               LostFocus="OnValueEditorLostFocus" />
+                    </Panel>
                   </Grid>
 
                   <ui:ParamSlider Minimum="{Binding Min}"
@@ -454,8 +482,9 @@
                                   LiveValue="{Binding LiveValue}"
                                   ClipHigh="{Binding HasClip}"
                                   BandEdgeChangedCommand="{Binding BandEdgeChangedCommand}"
+                                  ResetCommand="{Binding ResetToDefaultCommand}"
                                   IsVisible="{Binding ShowSlider}"
-                                  ToolTip.Tip="Тяните края зелёной полосы, чтобы задать нижнюю и верхнюю границу значения; «Сила» и «Сдвиг» маршрута пересчитаются." />
+                                  ToolTip.Tip="Двойной клик ЛКМ — сбросить по умолчанию.&#x0a;Тяните края зелёной полосы, чтобы задать нижнюю и верхнюю границу значения; «Сила» и «Сдвиг» маршрута пересчитаются." />
                   <TextBlock Text="{Binding ReachText}"
                              IsVisible="{Binding HasModulation}"
                              HorizontalAlignment="Right"

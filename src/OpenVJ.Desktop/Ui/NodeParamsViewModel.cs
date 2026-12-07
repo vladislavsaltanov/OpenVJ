@@ -1241,6 +1241,8 @@ public sealed class ParamViewModel : ObservableObject
     private readonly string _paramId;
     private readonly float _min;
     private readonly float _max;
+    private readonly ParamValue _defaultValue;
+    private readonly GradientValue _defaultGradient;
     private readonly ControlTarget? _learnTarget;
     private readonly Action<ControlTarget>? _beginLearn;
     private readonly Action? _cancelLearn;
@@ -1278,7 +1280,9 @@ public sealed class ParamViewModel : ObservableObject
         _slot = slot;
         _paramId = declaration.Id;
         _currentValue = current;
-        _gradient = currentGradient ?? (declaration.Default as GradientValue ?? GradientPresets.Thermal);
+        _defaultValue = ParamLayout.ToParamValue(declaration.Default);
+        _defaultGradient = declaration.Default as GradientValue ?? GradientPresets.Thermal;
+        _gradient = currentGradient ?? _defaultGradient;
         _onGradientChanged = onGradientChanged;
         _learnTarget = learnTarget;
         _beginLearn = beginLearn;
@@ -1289,6 +1293,7 @@ public sealed class ParamViewModel : ObservableObject
         _isPinned = isPinned;
         CanPin = canPin && onTogglePin is not null;
         TogglePinCommand = new RelayCommand(() => IsPinned = !IsPinned);
+        ResetToDefaultCommand = new RelayCommand(ResetToDefault);
         HasLearn = learnTarget is not null && beginLearn is not null;
         LearnCommand = new RelayCommand(ToggleLearn);
         UnbindCommand = new RelayCommand(Unbind);
@@ -1377,6 +1382,74 @@ public sealed class ParamViewModel : ObservableObject
     public bool CanPin { get; }
 
     public ICommand TogglePinCommand { get; }
+
+    /// <summary>[Command] Restores this parameter to its declared default value.</summary>
+    public ICommand ResetToDefaultCommand { get; }
+
+    /// <summary>[Command] Restores this parameter (scalar, enum, toggle, color, gradient, or vector) to its declared default.</summary>
+    public void ResetToDefault()
+    {
+        switch (Type)
+        {
+            case ParamType.Float:
+                Value = _defaultValue.X;
+                break;
+            case ParamType.Enum:
+                SelectedIndex = Math.Clamp((int)MathF.Round(_defaultValue.X - _min), 0, Math.Max(0, Options.Count - 1));
+                break;
+            case ParamType.Toggle:
+                IsChecked = _defaultValue.X >= 0.5f;
+                break;
+            case ParamType.Gradient:
+                Gradient = _defaultGradient;
+                break;
+            case ParamType.Color:
+                SetColorComponent(0, _defaultValue.X, nameof(ColorR));
+                SetColorComponent(1, _defaultValue.Y, nameof(ColorG));
+                SetColorComponent(2, _defaultValue.Z, nameof(ColorB));
+                SetColorComponent(3, _defaultValue.W, nameof(ColorA));
+                break;
+            case ParamType.Vec2:
+            case ParamType.Vec3:
+                float[] defaults = [_defaultValue.X, _defaultValue.Y, _defaultValue.Z, _defaultValue.W];
+                for (int i = 0; i < Components.Count && i < defaults.Length; i++)
+                    Components[i].SetScalar(defaults[i]);
+                break;
+        }
+    }
+
+    /// <summary>
+    /// [Command] Parses keyboard input (supports '.' or ',' decimals) and clamps it to [Min, Max];
+    /// returns true when a finite number was parsed and applied.
+    /// </summary>
+    public bool TrySetValueFromText(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return false;
+
+        string normalized = text.Trim().Replace(',', '.');
+        if (!double.TryParse(normalized, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed)
+            || !double.IsFinite(parsed))
+        {
+            return false;
+        }
+
+        Value = parsed;
+        return true;
+    }
+
+    /// <summary>[Query] Formats the current scalar value for inline editing, preserving decimals finer than display Step.</summary>
+    public string FormatEditableValue()
+    {
+        string display = ValueText;
+        if (double.TryParse(display, NumberStyles.Float, CultureInfo.InvariantCulture, out double displayed)
+            && Math.Abs(displayed - _value) <= 1e-5)
+        {
+            return display;
+        }
+
+        return _value.ToString("0.#####", CultureInfo.InvariantCulture);
+    }
 
     public bool IsPinned
     {
@@ -1879,8 +1952,32 @@ public sealed class ParamComponentViewModel : ObservableObject
     /// <summary>[Command] Updates displayed scalar text from the visual color picker without re-sending.</summary>
     internal void SyncFromExternal(float value)
     {
-        string formatted = ParamFormat.Scalar(value, _step);
+        string formatted = FormatPreservingPrecision(value, _step);
         SetProperty(ref _text, formatted, nameof(Text));
+    }
+
+    /// <summary>[Command] Sets a scalar value from code (e.g. default reset) and emits the frame command.</summary>
+    internal void SetScalar(float value)
+    {
+        if (!float.IsFinite(value))
+            return;
+
+        string formatted = FormatPreservingPrecision(value, _step);
+        SetProperty(ref _text, formatted, nameof(Text));
+        _onChanged?.Invoke(value);
+        _send(new FrameCommand(CommandKind.SetParam, _nodeSlot, _slot, value, float.NaN));
+    }
+
+    private static string FormatPreservingPrecision(float value, double step)
+    {
+        string formatted = ParamFormat.Scalar(value, step);
+        if (double.TryParse(formatted, NumberStyles.Float, CultureInfo.InvariantCulture, out double rounded)
+            && Math.Abs(rounded - value) <= 1e-5)
+        {
+            return formatted;
+        }
+
+        return value.ToString("0.####", CultureInfo.InvariantCulture);
     }
 
     public string Label { get; }

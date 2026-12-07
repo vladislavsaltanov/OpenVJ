@@ -58,6 +58,9 @@ public sealed class ParamSlider : Avalonia.Controls.Control
     public static readonly StyledProperty<ICommand?> BandEdgeChangedCommandProperty =
         AvaloniaProperty.Register<ParamSlider, ICommand?>(nameof(BandEdgeChangedCommand));
 
+    public static readonly StyledProperty<ICommand?> ResetCommandProperty =
+        AvaloniaProperty.Register<ParamSlider, ICommand?>(nameof(ResetCommand));
+
     private bool _dragging;
     private int _draggingBandEdge;
 
@@ -101,6 +104,13 @@ public sealed class ParamSlider : Avalonia.Controls.Control
     {
         get => GetValue(BandEdgeChangedCommandProperty);
         set => SetValue(BandEdgeChangedCommandProperty, value);
+    }
+
+    /// <summary>[Command] Invoked on LMB double-click to reset this parameter to its declared default.</summary>
+    public ICommand? ResetCommand
+    {
+        get => GetValue(ResetCommandProperty);
+        set => SetValue(ResetCommandProperty, value);
     }
 
     /// <summary>One band-edge drag step: low/high flag plus the bound in parameter units.</summary>
@@ -153,6 +163,17 @@ public sealed class ParamSlider : Avalonia.Controls.Control
         base.OnPointerPressed(e);
         if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
             return;
+
+        if (e.ClickCount == 2 && ResetCommand is { } reset && reset.CanExecute(null))
+        {
+            _dragging = false;
+            _draggingBandEdge = 0;
+            e.Pointer.Capture(null);
+            Focus();
+            reset.Execute(null);
+            e.Handled = true;
+            return;
+        }
 
         double x = e.GetPosition(this).X;
         double valueX = ValueToX(Value, Minimum, Maximum, Bounds.Width);
