@@ -10,8 +10,8 @@ namespace OpenVJ.Effects;
 public static class EffectCatalog
 {
     /// <summary>
-    /// [Query] Declarations only, 50 entries: glitch 8, stylize 16 (MVP 5 + Stage-2 foundation 3 + spatial 6 +
-    /// Track-2 edge/invert 2), generators 8 (<c>gen.plasma</c> keeps its hand-written effect), feedback 5,
+    /// [Query] Declarations only, 60 entries: glitch 8, stylize 22 (MVP 5 + foundation 4 + spatial 11 +
+    /// Track-2 edge/invert 2), generators 12 (<c>gen.plasma</c> keeps its hand-written effect), feedback 5,
     /// mask/key 6, math 5, and composite 2 (<c>core.merge</c> + <c>fx.masked_blend</c>).
     /// </summary>
     public static IReadOnlyList<IEffect> CreateAll(IEffectHost host)
