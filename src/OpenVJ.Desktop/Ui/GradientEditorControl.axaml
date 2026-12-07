@@ -64,10 +64,10 @@
               ToolTip.Tip="Удалить выбранный стоп (минимум 2)" />
     </Grid>
 
-    <!-- Selected stop color editor -->
-    <ui:ColorPickerControl x:Name="StopColorPicker" />
-
     <!-- Starter palettes in 1 click -->
     <WrapPanel x:Name="PaletteChips" Orientation="Horizontal" ItemSpacing="4" LineSpacing="4" />
+
+    <!-- Selected stop color editor -->
+    <ui:ColorPickerControl x:Name="StopColorPicker" />
   </StackPanel>
 </UserControl>

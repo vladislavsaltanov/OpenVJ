@@ -97,8 +97,8 @@ public sealed class DeckPair : IDisposable
     }
 
     /// <summary>
-    /// [Command] Updates canvas positions in place when node identities, kinds, effect ids, and edges match the
-    /// running deck, avoiding GPU instance teardown or overwriting live parameter/bypass edits on node drag.
+    /// [Command] Updates canvas positions and node gradients in place when node identities, kinds, effect ids, and
+    /// edges match the running deck, avoiding GPU instance teardown or overwriting live scalar/bypass edits.
     /// </summary>
     public bool TryUpdatePositions(Deck deck, SceneGraph positionedGraph)
     {
@@ -112,29 +112,40 @@ public sealed class DeckPair : IDisposable
 
         SceneNode[] updatedNodes = new SceneNode[current.Nodes.Count];
         bool anyPositionChanged = false;
+        bool anyGradientChanged = false;
         for (int i = 0; i < updatedNodes.Length; i++)
         {
             SceneNode live = current.Nodes[i];
-            CanvasPosition? pos = positionedGraph.Nodes[i].Position;
+            SceneNode incoming = positionedGraph.Nodes[i];
+            CanvasPosition? pos = incoming.Position;
             if (live.Position != pos)
                 anyPositionChanged = true;
-            updatedNodes[i] = live with { Position = pos };
+
+            bool gradientChanged = !GradientsEqual(live.Gradients, incoming.Gradients);
+            if (gradientChanged)
+                anyGradientChanged = true;
+
+            updatedNodes[i] = live with
+            {
+                Position = pos,
+                Gradients = gradientChanged ? incoming.Gradients : live.Gradients,
+            };
         }
 
-        if (!anyPositionChanged)
+        if (!anyPositionChanged && !anyGradientChanged)
             return true;
 
         SceneGraph next = SceneGraph.Create(updatedNodes, current.Edges, current.ControlEdges);
-        slot.AppliedGraph = next;
-        Volatile.Write(ref slot.Graph, next);
-        if (Volatile.Read(ref slot.Bank) is { } bank)
-            Volatile.Write(ref slot.Bank, bank with { Graph = next });
+        if (anyGradientChanged)
+            ApplyEditsToScheduler(slot, next);
+
+        CommitSlotGraph(slot, next);
         return true;
     }
 
     /// <summary>
     /// [Command] Rebinds control edges and modulation tables in place when video topology and node ids are unchanged,
-    /// preserving live parameter/bypass edits on the running deck and synchronizing the scheduler immediately.
+    /// preserving live scalar/bypass edits on the running deck while applying canvas positions and node gradients.
     /// </summary>
     public bool TryUpdateControlEdges(Deck deck, SceneGraph updatedGraph)
     {
@@ -152,8 +163,12 @@ public sealed class DeckPair : IDisposable
         for (int i = 0; i < mergedNodes.Length; i++)
         {
             SceneNode live = current.Nodes[i];
-            CanvasPosition? pos = updatedGraph.Nodes[i].Position ?? live.Position;
-            mergedNodes[i] = live with { Position = pos };
+            SceneNode incoming = updatedGraph.Nodes[i];
+            CanvasPosition? pos = incoming.Position ?? live.Position;
+            IReadOnlyDictionary<string, GradientValue>? gradients = GradientsEqual(live.Gradients, incoming.Gradients)
+                ? live.Gradients
+                : incoming.Gradients;
+            mergedNodes[i] = live with { Position = pos, Gradients = gradients };
         }
 
         SceneGraph next = SceneGraph.Create(mergedNodes, current.Edges, updatedGraph.ControlEdges);
@@ -164,17 +179,26 @@ public sealed class DeckPair : IDisposable
             bank?.Sources ?? Array.Empty<ModSource>(),
             bank?.Routes ?? Array.Empty<ModRoute>());
 
+        ApplyEditsToScheduler(slot, next);
+        CommitSlotGraph(slot, next);
+        return true;
+    }
+
+    private static void ApplyEditsToScheduler(DeckSlot slot, SceneGraph next)
+    {
         if (!slot.Scheduler.ApplyNodeEdits(next))
             slot.Scheduler.Apply(next);
         else
             slot.Matrix.UpdateControlParams(next);
+        slot.EditsPending = false;
+    }
 
+    private static void CommitSlotGraph(DeckSlot slot, SceneGraph next)
+    {
         slot.AppliedGraph = next;
         Volatile.Write(ref slot.Graph, next);
-        slot.EditsPending = false;
-        if (bank is not null)
+        if (Volatile.Read(ref slot.Bank) is { } bank)
             Volatile.Write(ref slot.Bank, bank with { Graph = next });
-        return true;
     }
 
     private static bool HasIdenticalTopology(SceneGraph left, SceneGraph right)
@@ -220,6 +244,26 @@ public sealed class DeckPair : IDisposable
             {
                 return false;
             }
+        }
+
+        return true;
+    }
+
+    private static bool GradientsEqual(
+        IReadOnlyDictionary<string, GradientValue>? left,
+        IReadOnlyDictionary<string, GradientValue>? right)
+    {
+        int leftCount = left?.Count ?? 0;
+        int rightCount = right?.Count ?? 0;
+        if (leftCount != rightCount)
+            return false;
+        if (leftCount == 0)
+            return true;
+
+        foreach (KeyValuePair<string, GradientValue> pair in left!)
+        {
+            if (!right!.TryGetValue(pair.Key, out GradientValue? other) || !Equals(pair.Value, other))
+                return false;
         }
 
         return true;

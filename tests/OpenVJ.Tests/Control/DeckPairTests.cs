@@ -406,6 +406,84 @@ public sealed class DeckPairTests
         Assert.InRange(effect.Instances[^1].LastParams[0].X, 0.83f, 1.0f);
     }
 
+    [Fact]
+    public void TryUpdatePositions_PropagatesGradientEditsToLiveEffectWithoutRebuild()
+    {
+        FakeEffect effect = new("fx.grad", parameters:
+        [
+            Gain(),
+            new EffectParam("gradient", ParamType.Gradient, "Gradient", GradientPresets.Thermal),
+        ]);
+        using DeckPair pair = NewPair(effect);
+        SceneBank bank = Bank("g", effect);
+        pair.Load(Deck.A, bank);
+        pair.SetEditDeck(Deck.A);
+        int instancesBefore = effect.Instances.Count;
+
+        // Live scalar edit must stay intact when UI pushes a Gradient-only graph update.
+        Assert.True(pair.ApplyCommand(new FrameCommand(CommandKind.SetParam, 1, 0, 0.65f, float.NaN)));
+        pair.FlushEdits();
+
+        GradientValue twoStop = GradientValue.Create(
+            [new(0f, 0.05f, 0.03f, 0.16f), new(1f, 1f, 0.98f, 0.72f)],
+            stepInterpolation: true);
+        SceneNode[] editedNodes = bank.Graph.Nodes.ToArray();
+        editedNodes[1] = editedNodes[1] with
+        {
+            Gradients = new Dictionary<string, GradientValue> { ["gradient"] = twoStop },
+        };
+        SceneGraph gradientUpdated = SceneGraph.Create(editedNodes, bank.Graph.Edges);
+
+        Assert.True(pair.TryUpdatePositions(Deck.A, gradientUpdated));
+        Assert.Equal(instancesBefore, effect.Instances.Count);
+
+        SceneNode live = pair.GraphOf(Deck.A).Nodes[1];
+        Assert.Equal(0.65f, live.Params["gain"].X, 4);
+        Assert.NotNull(live.Gradients);
+        Assert.Equal(twoStop, live.Gradients["gradient"]);
+
+        FakeEffectInstance liveInstance = Assert.Single(effect.Instances);
+        Assert.NotNull(liveInstance.LastGradients);
+        Assert.Equal(twoStop, liveInstance.LastGradients["gradient"]);
+    }
+
+    [Fact]
+    public void TryUpdateControlEdges_PreservesGradientEditsSynchronizedWithScheduler()
+    {
+        FakeEffect effect = new("fx.grad", parameters:
+        [
+            Gain(),
+            new EffectParam("gradient", ParamType.Gradient, "Gradient", GradientPresets.Thermal),
+        ]);
+        using DeckPair pair = NewPair(effect);
+        SceneNode lfo = new("c_sin", NodeKind.ControlSource, ControlNodeCatalog.SineId, true, SceneNode.EmptyParams);
+        SceneNode gradNode = SceneFixtures.Effect("e", effect.Id);
+        SceneGraph initial = SceneGraph.Create(
+            [SceneFixtures.Source("s", CameraSource), gradNode, SceneFixtures.Output("out"), lfo],
+            [SceneFixtures.Edge("s", "e"), SceneFixtures.Edge("e", "out")]);
+
+        pair.Load(Deck.A, new SceneBank("edge-grad", "EdgeGrad", initial));
+        pair.SetEditDeck(Deck.A);
+
+        GradientValue neon = GradientPresets.CyberNeon;
+        ControlEdge cable = new("c_sin", "value", "e", "gain", Amount: 0.5f, Bipolar: false);
+        SceneNode[] updatedNodes = initial.Nodes.ToArray();
+        updatedNodes[1] = updatedNodes[1] with
+        {
+            Gradients = new Dictionary<string, GradientValue> { ["gradient"] = neon },
+        };
+        SceneGraph controlUpdate = SceneGraph.Create(updatedNodes, initial.Edges, [cable]);
+
+        Assert.True(pair.TryUpdateControlEdges(Deck.A, controlUpdate));
+
+        SceneNode live = pair.GraphOf(Deck.A).Nodes[1];
+        Assert.NotNull(live.Gradients);
+        Assert.Equal(neon, live.Gradients["gradient"]);
+        FakeEffectInstance liveEdgeInstance = effect.Instances[^1];
+        Assert.NotNull(liveEdgeInstance.LastGradients);
+        Assert.Equal(neon, liveEdgeInstance.LastGradients["gradient"]);
+    }
+
     private const string CameraSource = "src.camera.1";
 
     private static DeckPair NewPair(params FakeEffect[] effects)
