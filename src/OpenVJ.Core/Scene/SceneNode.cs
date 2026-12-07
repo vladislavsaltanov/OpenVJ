@@ -17,7 +17,8 @@ public sealed record SceneNode(
     IReadOnlyDictionary<string, ParamValue> Params,
     CanvasPosition? Position = null,
     IReadOnlyDictionary<string, string>? Assets = null,
-    IReadOnlyList<string>? ExposedParams = null)
+    IReadOnlyList<string>? ExposedParams = null,
+    IReadOnlyDictionary<string, GradientValue>? Gradients = null)
 {
     /// <summary>
     /// Shared empty override map: a node without parameter overrides never allocates a dictionary, and a
@@ -33,6 +34,10 @@ public sealed record SceneNode(
     /// <summary>Shared empty exposed parameter list so unpinned nodes allocate nothing.</summary>
     public static IReadOnlyList<string> EmptyExposedParams { get; } =
         ImmutableArray<string>.Empty;
+
+    /// <summary>Shared empty gradient override map so nodes without gradient params allocate nothing.</summary>
+    public static IReadOnlyDictionary<string, GradientValue> EmptyGradients { get; } =
+        FrozenDictionary<string, GradientValue>.Empty;
 
     /// <summary>[Query] Non-empty asset path bound to <paramref name="paramId"/>, or null when unset.</summary>
     public string? AssetOf(string paramId)
@@ -52,14 +57,22 @@ public sealed record SceneNode(
         IReadOnlyDictionary<string, ParamValue> frozenParams = FreezeParams(Params);
         IReadOnlyDictionary<string, string>? frozenAssets = FreezeAssets(Assets);
         IReadOnlyList<string> frozenExposed = FreezeExposedParams(ExposedParams);
+        IReadOnlyDictionary<string, GradientValue>? frozenGradients = FreezeGradients(Gradients);
         if (ReferenceEquals(frozenParams, Params)
             && ReferenceEquals(frozenAssets, Assets)
-            && ReferenceEquals(frozenExposed, ExposedParams))
+            && ReferenceEquals(frozenExposed, ExposedParams)
+            && ReferenceEquals(frozenGradients, Gradients))
         {
             return this;
         }
 
-        return this with { Params = frozenParams, Assets = frozenAssets, ExposedParams = frozenExposed };
+        return this with
+        {
+            Params = frozenParams,
+            Assets = frozenAssets,
+            ExposedParams = frozenExposed,
+            Gradients = frozenGradients,
+        };
     }
 
     private static IReadOnlyDictionary<string, ParamValue> FreezeParams(IReadOnlyDictionary<string, ParamValue>? source)
@@ -113,5 +126,17 @@ public sealed record SceneNode(
         }
 
         return unique.Count == 0 ? EmptyExposedParams : unique.ToImmutableArray();
+    }
+
+    private static IReadOnlyDictionary<string, GradientValue>? FreezeGradients(IReadOnlyDictionary<string, GradientValue>? source)
+    {
+        if (source is null)
+            return null;
+        if (source.Count == 0)
+            return EmptyGradients;
+        if (source is FrozenDictionary<string, GradientValue>)
+            return source;
+
+        return source.ToFrozenDictionary(StringComparer.Ordinal);
     }
 }

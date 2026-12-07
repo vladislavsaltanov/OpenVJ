@@ -170,7 +170,7 @@ public sealed class ParamLayout
         ParamType.Color => new ParamValue(
             ClampFinite(value.X, min, max), ClampFinite(value.Y, min, max),
             ClampFinite(value.Z, min, max), ClampFinite(value.W, min, max)),
-        ParamType.Texture or ParamType.Curve => default,
+        ParamType.Texture or ParamType.Curve or ParamType.Gradient => default,
         _ => ParamValue.Of(ClampFinite(value.X, min, max)),
     };
 

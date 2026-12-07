@@ -103,9 +103,16 @@ public sealed class GraphScheduler : IDisposable
         {
             SceneNode node = graph.Nodes[plan.Steps[step].NodeIndex];
             NodeRuntime runtime = _runtimes[step];
+            bool gradientsChanged = !ReferenceEquals(runtime.Gradients, node.Gradients);
             bool nodeChanged = !ReferenceEquals(runtime.Params, node.Params)
+                || gradientsChanged
                 || plan.Steps[step].Enabled != node.Enabled;
             runtime.Params = node.Params;
+            if (gradientsChanged)
+            {
+                runtime.Gradients = node.Gradients;
+                runtime.Instance?.SetGradients(runtime.Gradients);
+            }
             runtime.AssetSourceKey = runtime.HasAssetParam
                 ? AssetPathKey.ResolveSourceKey(_deckTag, node)
                 : null;
@@ -452,12 +459,13 @@ public sealed class GraphScheduler : IDisposable
         {
             PlanStep current = plan.Steps[step];
             SceneNode node = graph.Nodes[current.NodeIndex];
-            NodeRuntime runtime = new() { Params = node.Params };
+            NodeRuntime runtime = new() { Params = node.Params, Gradients = node.Gradients };
             if (current.Kind == NodeKind.Effect && _compiler.Registry.TryGet(current.EffectId, out IEffect effect))
             {
                 try
                 {
                     runtime.Instance = effect.Create(_compiler.Host);
+                    runtime.Instance.SetGradients(runtime.Gradients);
                 }
                 catch (Exception exception)
                 {
@@ -560,6 +568,7 @@ public sealed class GraphScheduler : IDisposable
         public ParamLayout? Layout;
         public ParamValue[] Buffer = Array.Empty<ParamValue>();
         public IReadOnlyDictionary<string, ParamValue> Params = SceneNode.EmptyParams;
+        public IReadOnlyDictionary<string, GradientValue>? Gradients;
         public bool HasAssetParam;
         public string? AssetSourceKey;
         public bool Faulted;

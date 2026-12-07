@@ -648,6 +648,46 @@ public sealed class GraphSchedulerTests
         Assert.False(received[1].IsValid);
         Assert.Equal(22, received[2].SlotId);
     }
+
+    [Fact]
+    public void ApplyNodeEdits_ForwardsGradientChangesInPlaceWithoutRecompile()
+    {
+        FakeEffect fx = new("fx.gradient_map");
+        SceneCompiler compiler = SceneFixtures.Compiler(fx);
+        GradientValue initialGrad = GradientPresets.Thermal;
+        GradientValue updatedGrad = GradientPresets.Rainbow;
+
+        SceneGraph initial = SceneGraph.Create(
+            [
+                SceneFixtures.Source("s1", "src.camera.1"),
+                SceneFixtures.Effect("gm", "fx.gradient_map") with
+                {
+                    Gradients = new Dictionary<string, GradientValue> { ["gradient"] = initialGrad },
+                },
+                SceneFixtures.Output("out"),
+            ],
+            [SceneFixtures.Edge("s1", "gm"), SceneFixtures.Edge("gm", "out")]);
+
+        using GraphScheduler scheduler = new(compiler);
+        scheduler.Apply(initial);
+        Assert.Single(fx.Instances);
+        Assert.Equal(initialGrad, fx.Instances[0].LastGradients?["gradient"]);
+
+        SceneGraph edited = SceneGraph.Create(
+            [
+                initial.Nodes[0],
+                initial.Nodes[1] with
+                {
+                    Gradients = new Dictionary<string, GradientValue> { ["gradient"] = updatedGrad },
+                },
+                initial.Nodes[2],
+            ],
+            initial.Edges);
+
+        Assert.True(scheduler.ApplyNodeEdits(edited));
+        Assert.Single(fx.Instances);
+        Assert.Equal(updatedGrad, fx.Instances[0].LastGradients?["gradient"]);
+    }
 }
 
 // Shared headless doubles for the Scene suite live in this file so the plan's file list stays exact.
@@ -755,6 +795,8 @@ internal sealed class FakeEffectInstance : IEffectInstance
 
     public GpuTextureRef[] LastInputs { get; private set; } = [];
 
+    public IReadOnlyDictionary<string, GradientValue>? LastGradients { get; private set; }
+
     public GpuTextureRef LastTarget { get; private set; }
 
     /// <summary>Ring frame 1 as this instance saw it during <see cref="Process"/>; proves deck-scoped history.</summary>
@@ -787,6 +829,9 @@ internal sealed class FakeEffectInstance : IEffectInstance
         if (ThrowOnInitialize)
             throw new InvalidOperationException("Initialize failure");
     }
+
+    public void SetGradients(IReadOnlyDictionary<string, GradientValue>? gradients)
+        => LastGradients = gradients;
 
     public void ProcessMulti(in FrameContext ctx, IRenderContext render, ReadOnlySpan<GpuTextureRef> inputs, GpuTextureRef dst)
     {

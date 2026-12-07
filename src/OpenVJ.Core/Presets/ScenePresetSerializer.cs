@@ -257,7 +257,63 @@ public static class ScenePresetSerializer
             || ReadEnabled(enabledElement, instanceId);
 
         return new SceneNode(instanceId, kind, effectId, enabled, ReadParams(element, instanceId),
-            ReadPosition(element, instanceId), ReadAssets(element, instanceId), ReadExposedParams(element, instanceId));
+            ReadPosition(element, instanceId), ReadAssets(element, instanceId), ReadExposedParams(element, instanceId),
+            ReadGradients(element, instanceId));
+    }
+
+    private static IReadOnlyDictionary<string, GradientValue>? ReadGradients(JsonElement node, string instanceId)
+    {
+        if (!node.TryGetProperty("gradients", out JsonElement gradients))
+            return null;
+        if (gradients.ValueKind != JsonValueKind.Object)
+            throw new ScenePresetException($"node '{instanceId}' has a non-object 'gradients'");
+
+        Dictionary<string, GradientValue> result = new(StringComparer.Ordinal);
+        foreach (JsonProperty property in gradients.EnumerateObject())
+        {
+            if (string.IsNullOrEmpty(property.Name))
+                throw new ScenePresetException($"node '{instanceId}' has an empty gradient key");
+            if (property.Value.ValueKind != JsonValueKind.Object)
+                throw new ScenePresetException($"gradient '{instanceId}/{property.Name}' must be a JSON object");
+
+            string owner = $"gradient '{instanceId}/{property.Name}'";
+            bool step = OptionalBool(property.Value, "step", false, owner);
+            if (!property.Value.TryGetProperty("stops", out JsonElement stopsEl) || stopsEl.ValueKind != JsonValueKind.Array)
+                throw new ScenePresetException($"{owner} has no 'stops' array");
+
+            int len = stopsEl.GetArrayLength();
+            if (len < GradientValue.MinStops || len > GradientValue.MaxStops)
+            {
+                throw new ScenePresetException(
+                    $"{owner} must contain {GradientValue.MinStops}..{GradientValue.MaxStops} stops, got {len}");
+            }
+
+            GradientStop[] stops = new GradientStop[len];
+            int idx = 0;
+            foreach (JsonElement stopEl in stopsEl.EnumerateArray())
+            {
+                if (stopEl.ValueKind != JsonValueKind.Object)
+                    throw new ScenePresetException($"{owner} stop {idx} is not an object");
+                float pos = OptionalFloat(stopEl, "pos", owner)
+                    ?? throw new ScenePresetException($"{owner} stop {idx} has no 'pos'");
+                if (!stopEl.TryGetProperty("color", out JsonElement colorEl) || colorEl.ValueKind != JsonValueKind.Array
+                    || colorEl.GetArrayLength() is < 3 or > 4)
+                {
+                    throw new ScenePresetException($"{owner} stop {idx} 'color' must be [r,g,b] or [r,g,b,a]");
+                }
+
+                float r = ReadSlot(colorEl[0], instanceId, property.Name);
+                float g = ReadSlot(colorEl[1], instanceId, property.Name);
+                float b = ReadSlot(colorEl[2], instanceId, property.Name);
+                float a = colorEl.GetArrayLength() == 4 ? ReadSlot(colorEl[3], instanceId, property.Name) : 1f;
+                stops[idx++] = new GradientStop(pos, r, g, b, a);
+            }
+
+            if (!result.TryAdd(property.Name, GradientValue.Create(stops, step)))
+                throw new ScenePresetException($"node '{instanceId}' repeats gradient '{property.Name}'");
+        }
+
+        return result.Count == 0 ? SceneNode.EmptyGradients : result;
     }
 
     private static IReadOnlyList<string> ReadExposedParams(JsonElement node, string instanceId)
@@ -868,6 +924,32 @@ public static class ScenePresetSerializer
             for (int i = 0; i < exposed.Count; i++)
                 writer.WriteStringValue(exposed[i]);
             writer.WriteEndArray();
+        }
+
+        if (node.Gradients is { Count: > 0 })
+        {
+            writer.WriteStartObject("gradients");
+            foreach (KeyValuePair<string, GradientValue> entry in node.Gradients.OrderBy(e => e.Key, StringComparer.Ordinal))
+            {
+                writer.WriteStartObject(entry.Key);
+                writer.WriteBoolean("step", entry.Value.StepInterpolation);
+                writer.WriteStartArray("stops");
+                foreach (GradientStop stop in entry.Value.Stops)
+                {
+                    writer.WriteStartObject();
+                    writer.WriteNumber("pos", stop.Position);
+                    writer.WriteStartArray("color");
+                    writer.WriteNumberValue(stop.R);
+                    writer.WriteNumberValue(stop.G);
+                    writer.WriteNumberValue(stop.B);
+                    writer.WriteNumberValue(stop.A);
+                    writer.WriteEndArray();
+                    writer.WriteEndObject();
+                }
+                writer.WriteEndArray();
+                writer.WriteEndObject();
+            }
+            writer.WriteEndObject();
         }
 
         writer.WriteEndObject();
