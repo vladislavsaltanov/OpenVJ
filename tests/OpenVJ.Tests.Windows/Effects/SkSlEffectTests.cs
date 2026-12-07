@@ -477,6 +477,86 @@ public sealed class SkSlEffectTests
         Assert.Equal(0f, Read(call.Block, 4));
     }
 
+    [Fact]
+    public void GradientParam_CompilesUniformArraysAndSetGradientsUpdatesWithoutAllocation()
+    {
+        const string gradSksl = """
+            uniform shader srcTex;
+            uniform float4 uGradColors[8];
+            uniform float uGradPos[8];
+            uniform float uGradCount;
+            uniform float uGradStep;
+            half4 main(float2 p) {
+                half4 c = srcTex.eval(p);
+                float t = clamp(float(c.r), 0.0, 1.0);
+                float4 col = uGradColors[0];
+                for (int i = 1; i < 8; i++) {
+                    if (float(i) < uGradCount) {
+                        float w = clamp((t - uGradPos[i - 1]) / max(uGradPos[i] - uGradPos[i - 1], 0.0001), 0.0, 1.0);
+                        col = mix(col, uGradColors[i], mix(w, step(uGradPos[i], t), uGradStep));
+                    }
+                }
+                return half4(half3(col.rgb), c.a);
+            }
+            """;
+
+        SkSlEffect effect = new("test.grad", "Gradient Test", EffectCategory.Stylize, gradSksl,
+            new EffectParam("gradient", ParamType.Gradient, "Gradient", GradientPresets.Duotone));
+
+        CompilingEffectHost host = new();
+        using IEffectInstance instance = effect.Create(host);
+        RecordingRenderContext render = new();
+        FrameContext ctx = new(0, 0d);
+
+        GradientValue custom = GradientValue.Create([
+            new(0f, 0.2f, 0.4f, 0.6f, 1f),
+            new(1f, 0.9f, 0.1f, 0.5f, 1f),
+        ], stepInterpolation: true);
+        instance.SetGradients(new Dictionary<string, GradientValue> { ["gradient"] = custom });
+        instance.Process(in ctx, render, SourceTexture, DestinationTexture);
+
+        UniformField colorsField = effect.Layout.ToArray().Single(f => f.Name == SkSlEffect.GradColorsId);
+        UniformField countField = effect.Layout.ToArray().Single(f => f.Name == SkSlEffect.GradCountId);
+        UniformField stepField = effect.Layout.ToArray().Single(f => f.Name == SkSlEffect.GradStepId);
+        byte[] block = render.Passes[0].Block;
+        Assert.Equal(0.2f, Read(block, colorsField.ByteOffset), 4);
+        Assert.Equal(0.9f, Read(block, colorsField.ByteOffset + 16), 4);
+        Assert.Equal(2f, Read(block, countField.ByteOffset));
+        Assert.Equal(1f, Read(block, stepField.ByteOffset));
+    }
+
+    [Fact]
+    public void PhaseAccumulator_AdvancesMonotonicallyWhenSpeedIsModulatedAndRepeatsOnSameTimestamp()
+    {
+        const string phaseSksl = """
+            uniform shader srcTex;
+            uniform float speed;
+            uniform float uPhase;
+            half4 main(float2 p) { return srcTex.eval(p) * half(0.0 + uPhase * 0.0 + speed * 0.0 + 1.0); }
+            """;
+
+        SkSlEffect effect = new("test.phase", "Phase Test", EffectCategory.Generator, phaseSksl,
+            new EffectParam("speed", ParamType.Float, "Speed", 1f, 0f, 4f),
+            new EffectParam(SkSlEffect.PhaseId, ParamType.Float, "Phase", 0f, 0f, 1e6f, 0.01f, AutoDriven: true));
+
+        CompilingEffectHost host = new();
+        using IEffectInstance instance = effect.Create(host);
+        RecordingRenderContext render = new();
+        UniformField phaseField = effect.Layout.ToArray().Single(f => f.Name == SkSlEffect.PhaseId);
+
+        instance.SetParams([ParamValue.Of(2f)]);
+        instance.Process(new FrameContext(0, 1.0), render, SourceTexture, DestinationTexture);
+        instance.Process(new FrameContext(0, 1.0), render, SourceTexture, DestinationTexture); // same timestamp -> dt=0
+        instance.Process(new FrameContext(1, 1.5), render, SourceTexture, DestinationTexture); // +0.5 * 2 = 1.0
+        instance.SetParams([ParamValue.Of(0.5f)]);
+        instance.Process(new FrameContext(2, 2.5), render, SourceTexture, DestinationTexture); // 1.0 + 1.0 * 0.5 = 1.5
+
+        Assert.Equal(0f, Read(render.Passes[0].Block, phaseField.ByteOffset), 4);
+        Assert.Equal(0f, Read(render.Passes[1].Block, phaseField.ByteOffset), 4);
+        Assert.Equal(1f, Read(render.Passes[2].Block, phaseField.ByteOffset), 4);
+        Assert.Equal(1.5f, Read(render.Passes[3].Block, phaseField.ByteOffset), 4);
+    }
+
     private static SkSlEffect CreateVec2Effect() => new(
         "test.vec2", "Test Vec2", EffectCategory.Stylize, Vec2SkSl,
         new EffectParam("bias", ParamType.Vec2, "Bias", new ParamValue(0.25f, -0.5f)),

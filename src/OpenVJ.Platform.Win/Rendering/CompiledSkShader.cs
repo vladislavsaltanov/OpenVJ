@@ -175,8 +175,13 @@ public sealed class CompiledSkShader : ICompiledShader, IDisposable
                         MemoryMarshal.Read<float>(source[(3 * sizeof(float))..]));
                     break;
                 default:
+                    if (field.ByteSize > 4 * sizeof(float) && field.ByteSize % sizeof(float) == 0)
+                    {
+                        _uniforms[field.Name] = MemoryMarshal.Cast<byte, float>(source);
+                        break;
+                    }
                     throw new NotSupportedException(
-                        $"Field '{field.Name}' has {field.ByteSize} bytes; only Float, Vec2, Vec3 and Color uniforms are supported.");
+                        $"Field '{field.Name}' has {field.ByteSize} bytes; only float/vector/array uniforms aligned to 4 bytes are supported.");
             }
 
             _dirty[i] = false;
