@@ -19,7 +19,7 @@ public readonly record struct ParamValue(float X, float Y = 0f, float Z = 0f, fl
         ParamType.Vec2 => 2,
         ParamType.Vec3 => 3,
         ParamType.Color => 4,
-        ParamType.Texture or ParamType.Curve => 0,
+        ParamType.Texture or ParamType.Curve or ParamType.Gradient => 0,
         _ => 1,
     };
 }

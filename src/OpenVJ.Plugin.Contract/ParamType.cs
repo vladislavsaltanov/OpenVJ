@@ -11,4 +11,5 @@ public enum ParamType
     Toggle,
     Texture,
     Curve,
+    Gradient,
 }
