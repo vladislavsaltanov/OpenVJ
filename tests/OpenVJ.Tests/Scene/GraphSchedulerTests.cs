@@ -608,6 +608,46 @@ public sealed class GraphSchedulerTests
         Assert.Equal(1, good.Instances[0].ProcessCount);
         Assert.Equal(3, host.Logs.Count);
     }
+
+    [Fact]
+    public void ExecuteEffect_DeliversAllInputPortsAndUnwiredSlotsAsInvalid()
+    {
+        EffectInputPort[] ports =
+        [
+            new("a", "A", PortFallbackKind.Transparent),
+            new("b", "B", PortFallbackKind.Black),
+            new("mask", "Mask", PortFallbackKind.Black),
+        ];
+        FakeEffect multi = new("fx.masked_blend") { InputPortsOverride = ports };
+        SceneCompiler compiler = SceneFixtures.Compiler(multi);
+        SceneGraph graph = SceneGraph.Create(
+            [
+                SceneFixtures.Source("s1", "src.camera.1"),
+                SceneFixtures.Source("s2", "src.camera.2"),
+                SceneFixtures.Effect("mb", "fx.masked_blend"),
+                SceneFixtures.Output("out"),
+            ],
+            [
+                SceneFixtures.Edge("s1", "mb", toPort: 0),
+                SceneFixtures.Edge("s2", "mb", toPort: 2),
+                SceneFixtures.Edge("mb", "out"),
+            ]);
+
+        using GraphScheduler scheduler = new(compiler);
+        scheduler.Apply(graph);
+        FakeRenderContext render = new();
+        FakeSourceProvider sources = new();
+        sources.Sources["src.camera.1"] = FakeRenderContext.Texture(11, 1280, 720);
+        sources.Sources["src.camera.2"] = FakeRenderContext.Texture(22, 1280, 720);
+
+        scheduler.Execute(Frame, render, sources);
+
+        GpuTextureRef[] received = multi.Instances[0].LastInputs;
+        Assert.Equal(3, received.Length);
+        Assert.Equal(11, received[0].SlotId);
+        Assert.False(received[1].IsValid);
+        Assert.Equal(22, received[2].SlotId);
+    }
 }
 
 // Shared headless doubles for the Scene suite live in this file so the plan's file list stays exact.
@@ -659,6 +699,10 @@ internal sealed class FakeEffect : IEffect
 
     public EffectCategory Category => EffectCategory.Glitch;
 
+    public IReadOnlyList<EffectInputPort> InputPorts => InputPortsOverride ?? [new("in", "Вход")];
+
+    public IReadOnlyList<EffectInputPort>? InputPortsOverride { get; init; }
+
     public IReadOnlyList<EffectParam> Params => _parameters;
 
     public List<FakeEffectInstance> Instances { get; } = [];
@@ -709,6 +753,8 @@ internal sealed class FakeEffectInstance : IEffectInstance
 
     public GpuTextureRef LastSource { get; private set; }
 
+    public GpuTextureRef[] LastInputs { get; private set; } = [];
+
     public GpuTextureRef LastTarget { get; private set; }
 
     /// <summary>Ring frame 1 as this instance saw it during <see cref="Process"/>; proves deck-scoped history.</summary>
@@ -740,6 +786,12 @@ internal sealed class FakeEffectInstance : IEffectInstance
         LastFrame = frame;
         if (ThrowOnInitialize)
             throw new InvalidOperationException("Initialize failure");
+    }
+
+    public void Process(in FrameContext ctx, IRenderContext render, ReadOnlySpan<GpuTextureRef> inputs, GpuTextureRef dst)
+    {
+        LastInputs = inputs.ToArray();
+        Process(in ctx, render, inputs.Length > 0 ? inputs[0] : default, dst);
     }
 
     public void Process(in FrameContext ctx, IRenderContext render, GpuTextureRef src, GpuTextureRef dst)

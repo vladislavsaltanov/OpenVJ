@@ -48,11 +48,16 @@ public sealed class SceneCompiler
 
         // An unknown effect/control id is a scene error, reported here (between frames) instead of silently
         // bypassing a node the user believes is running.
+        Dictionary<string, int> effectPortCount = new(StringComparer.Ordinal);
         for (int i = 0; i < count; i++)
         {
             SceneNode node = nodes[i];
-            if (node.Kind == NodeKind.Effect && !Registry.TryGet(node.EffectId, out _))
-                throw new SceneValidationException($"node '{node.InstanceId}' uses unknown effect '{node.EffectId}'");
+            if (node.Kind == NodeKind.Effect)
+            {
+                if (!Registry.TryGet(node.EffectId, out IEffect effect))
+                    throw new SceneValidationException($"node '{node.InstanceId}' uses unknown effect '{node.EffectId}'");
+                effectPortCount[node.InstanceId] = Math.Clamp(effect.InputPorts.Count, 1, SceneGraph.MaxVideoInputPorts);
+            }
             if (node.Kind.IsControl() && !ControlNodeCatalog.TryGet(node.EffectId, out _))
                 throw new SceneValidationException($"node '{node.InstanceId}' uses unknown control type '{node.EffectId}'");
         }
@@ -98,6 +103,16 @@ public sealed class SceneCompiler
             if (nodes[toNode].Kind == NodeKind.Reroute)
                 continue;
 
+            if (nodes[toNode].Kind == NodeKind.Effect)
+            {
+                int allowed = effectPortCount[nodes[toNode].InstanceId];
+                if (edge.ToPort < 0 || edge.ToPort >= allowed)
+                {
+                    throw new SceneValidationException(
+                        $"node '{edge.ToInstanceId}' ({nodes[toNode].EffectId}) has {allowed} input port(s), so port {edge.ToPort} does not exist");
+                }
+            }
+
             int resolvedFrom = ResolveVideoProducer(indexById[edge.FromInstanceId], nodes, rerouteInput);
             if (resolvedFrom < 0)
                 continue;
@@ -111,7 +126,11 @@ public sealed class SceneCompiler
         int[][] inputsByStep = new int[activeCount][];
         for (int step = 0; step < activeCount; step++)
         {
-            int[] inputs = new int[SceneGraph.PortCountOf(nodes[activeNodeList[activeOrder[step]]].Kind)];
+            SceneNode stepNode = nodes[activeNodeList[activeOrder[step]]];
+            int portCount = stepNode.Kind == NodeKind.Effect
+                ? effectPortCount[stepNode.InstanceId]
+                : SceneGraph.PortCountOf(stepNode.Kind);
+            int[] inputs = new int[portCount];
             Array.Fill(inputs, -1);
             inputsByStep[step] = inputs;
         }

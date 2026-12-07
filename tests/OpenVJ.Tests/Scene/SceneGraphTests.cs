@@ -116,16 +116,46 @@ public sealed class SceneGraphTests
     }
 
     [Fact]
-    public void PortOnANonMergeNodeOtherThanZero_IsRejected()
+    public void PortOnSinglePortNodeOtherThanZero_IsRejected()
     {
         SceneValidationException error = Assert.Throws<SceneValidationException>(() =>
         {
             SceneGraph.Create(
                 [
                     SceneFixtures.Source("s", "src.camera.1"),
-                    SceneFixtures.Effect("e", "fx.glitch"),
+                    SceneFixtures.Output("out"),
                 ],
-                [SceneFixtures.Edge("s", "e", 1)]);
+                [SceneFixtures.Edge("s", "out", 1)]);
+        });
+
+        Assert.Contains("port", error.Message);
+    }
+
+    [Fact]
+    public void PortOutOfMaxRangeOnEffect_IsRejected_WhilePorts1To3AreAllowedInGraph()
+    {
+        SceneGraph multiPort = SceneGraph.Create(
+            [
+                SceneFixtures.Source("s1", "src.camera.1"),
+                SceneFixtures.Source("s2", "src.camera.2"),
+                SceneFixtures.Effect("e", "fx.image_math"),
+                SceneFixtures.Output("out"),
+            ],
+            [
+                SceneFixtures.Edge("s1", "e", 0),
+                SceneFixtures.Edge("s2", "e", 3),
+                SceneFixtures.Edge("e", "out"),
+            ]);
+        Assert.Equal(3, multiPort.Edges.Count);
+
+        SceneValidationException error = Assert.Throws<SceneValidationException>(() =>
+        {
+            SceneGraph.Create(
+                [
+                    SceneFixtures.Source("s", "src.camera.1"),
+                    SceneFixtures.Effect("e", "fx.image_math"),
+                ],
+                [SceneFixtures.Edge("s", "e", 4)]);
         });
 
         Assert.Contains("port", error.Message);

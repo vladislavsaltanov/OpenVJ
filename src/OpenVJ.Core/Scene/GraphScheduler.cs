@@ -190,15 +190,21 @@ public sealed class GraphScheduler : IDisposable
     private void ExecuteEffect(ExecutionPlan plan, in PlanStep step, int stepIndex, in FrameContext ctx,
         IRenderContext render, ISourceFrameProvider sources)
     {
-        GpuTextureRef input = InputTexture(plan, step, 0);
+        int portCount = Math.Clamp(step.InputSteps.Length, 1, SceneGraph.MaxVideoInputPorts);
+        Span<GpuTextureRef> buffer = stackalloc GpuTextureRef[SceneGraph.MaxVideoInputPorts];
+        Span<GpuTextureRef> inputs = buffer[..portCount];
+        for (int port = 0; port < portCount; port++)
+            inputs[port] = InputTexture(plan, step, port);
+
         if (_runtimes[stepIndex].HasAssetParam)
         {
-            input = _runtimes[stepIndex].AssetSourceKey is { Length: > 0 } assetKey
+            inputs[0] = _runtimes[stepIndex].AssetSourceKey is { Length: > 0 } assetKey
                 && sources.TryGetSource(assetKey, out GpuTextureRef assetTexture)
                 ? assetTexture
                 : default;
         }
 
+        GpuTextureRef primaryInput = inputs[0];
         GpuTextureRef output = _slots[step.OutputSlot];
 
         NodeRuntime runtime = _runtimes[stepIndex];
@@ -207,7 +213,7 @@ public sealed class GraphScheduler : IDisposable
         if (instance is null || layout is null || runtime.Faulted)
         {
             // Missing or faulted node degrades to passthrough so the rest of the graph stays live.
-            BlitOrClear(render, input, output);
+            BlitOrClear(render, primaryInput, output);
             return;
         }
 
@@ -221,18 +227,18 @@ public sealed class GraphScheduler : IDisposable
             {
                 // Bypass is the identity: consumers see the input unchanged. An unbound input has no texture to
                 // pass through, and a freshly rented slot holds the previous frame's pixels, so it is cleared.
-                BlitOrClear(render, input, output);
+                BlitOrClear(render, primaryInput, output);
                 return;
             }
 
-            instance.Process(in ctx, render, input, output);
+            instance.Process(in ctx, render, inputs, output);
         }
         catch (Exception exception)
         {
             // Isolate one broken effect node: mark faulted (logs once until edited) and pass input through.
             runtime.Faulted = true;
             _compiler.Host.Log($"effect '{step.EffectId}' ({step.InstanceId}) failed at runtime, bypassing to passthrough: {exception.Message}");
-            BlitOrClear(render, input, output);
+            BlitOrClear(render, primaryInput, output);
         }
     }
 

@@ -10,8 +10,11 @@ namespace OpenVJ.Core.Scene;
 /// </summary>
 public sealed class SceneGraph
 {
+    /// <summary>Maximum number of video input ports on <c>core.merge</c> and multi-input effects.</summary>
+    internal const int MaxVideoInputPorts = 4;
+
     /// <summary><c>core.merge</c> accepts four input ports (spec §7.1: "2..4 входных потока").</summary>
-    internal const int MergePortCount = 4;
+    internal const int MergePortCount = MaxVideoInputPorts;
 
     /// <summary>Canonical effect id for domain-adaptive <see cref="NodeKind.Reroute"/> nodes.</summary>
     public const string RerouteEffectId = "core.reroute";
@@ -45,8 +48,12 @@ public sealed class SceneGraph
     /// <summary>Control-domain cables routing signals/spectrum into control inputs or node parameters.</summary>
     public IReadOnlyList<ControlEdge> ControlEdges { get; }
 
-    /// <summary>[Query] Number of input ports a node kind accepts; graph port indices are <c>0 .. count - 1</c>.</summary>
-    internal static int PortCountOf(NodeKind kind) => kind == NodeKind.Merge ? MergePortCount : 1;
+    /// <summary>
+    /// [Query] Upper-bound video input port count per node kind; <see cref="SceneCompiler"/> narrows
+    /// <see cref="NodeKind.Effect"/> against each effect's declared <see cref="IEffect.InputPorts"/>.
+    /// </summary>
+    internal static int PortCountOf(NodeKind kind)
+        => kind is NodeKind.Merge or NodeKind.Effect ? MaxVideoInputPorts : 1;
 
     /// <summary>
     /// [Query] Builds a graph with video edges only; control edges default to empty.
