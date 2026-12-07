@@ -31,9 +31,10 @@ public sealed class EdgeViewModel
         SignalKind = signalKind;
         Bypass = bypass;
         Route = CableGeometry.BuildRoute(x1, y1, x2, y2, isControl);
-        (double lx, double ly) = PointAt(labelT);
-        LabelX = lx + (isControl ? 0 : 4);
-        LabelY = ly - 12 + labelOffsetY;
+        double effectiveLabelT = Route.IsTwoSegment ? 0.5 + (labelT - LabelPosition) * 0.35 : labelT;
+        (double lx, double ly) = PointAt(effectiveLabelT);
+        LabelX = lx + (isControl ? -10 : 4);
+        LabelY = ly - (Route.IsTwoSegment ? 14 : 12) + labelOffsetY;
     }
 
     public double X1 { get; }

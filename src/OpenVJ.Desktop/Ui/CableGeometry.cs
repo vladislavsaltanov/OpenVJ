@@ -41,15 +41,17 @@ public static class CableGeometry
             }
 
             double midX = (x1 + x2) * 0.5;
-            double midY = Math.Abs(dy) >= 56.0
+            double midY = Math.Abs(dy) >= 84.0
                 ? (y1 + y2) * 0.5
-                : (y1 + y2) * 0.5 + (y1 <= y2 ? 48.0 : -48.0);
-            double stub = Math.Clamp((Math.Abs(dx) * 0.25) + 24.0, 28.0, 84.0);
-            double tx = Math.Clamp((Math.Abs(dx) * 0.18) + 18.0, 18.0, 60.0);
+                : (y1 <= y2 ? Math.Max(y1, y2) + 42.0 : Math.Min(y1, y2) - 42.0);
+            double verticalSpan = Math.Max(Math.Abs(midY - y1), Math.Abs(y2 - midY));
+            double bulge = Math.Clamp(verticalSpan * 0.42, 22.0, 40.0);
+            // Compensate for the negative dx pull toward midX so both U-turns form smooth rounded elbows without fishhooks.
+            double r = Math.Clamp((bulge / 0.75) + (Math.Abs(dx) / 12.0), 32.0, 120.0);
             CablePoint mid = new(midX, midY);
 
-            CubicSegment first = new(start, new CablePoint(x1 + stub, y1), new CablePoint(midX + tx, midY), mid);
-            CubicSegment second = new(mid, new CablePoint(midX - tx, midY), new CablePoint(x2 - stub, y2), end);
+            CubicSegment first = new(start, new CablePoint(x1 + r, y1), new CablePoint(x1 + r, midY), mid);
+            CubicSegment second = new(mid, new CablePoint(x2 - r, midY), new CablePoint(x2 - r, y2), end);
             return new CableRoute(true, first, second);
         }
 
@@ -61,15 +63,16 @@ public static class CableGeometry
         }
 
         double vMidY = (y1 + y2) * 0.5;
-        double vMidX = Math.Abs(dx) >= 88.0
+        double vMidX = Math.Abs(dx) >= 120.0
             ? (x1 + x2) * 0.5
-            : (x1 + x2) * 0.5 + (x1 <= x2 ? 96.0 : -96.0);
-        double vStub = Math.Clamp((Math.Abs(dy) * 0.25) + 24.0, 28.0, 84.0);
-        double ty = Math.Clamp((Math.Abs(dy) * 0.18) + 18.0, 18.0, 60.0);
+            : (x1 <= x2 ? Math.Max(x1, x2) + 92.0 : Math.Min(x1, x2) - 92.0);
+        double hSpan = Math.Max(Math.Abs(vMidX - x1), Math.Abs(x2 - vMidX));
+        double vBulge = Math.Clamp(hSpan * 0.42, 24.0, 48.0);
+        double vr = Math.Clamp((vBulge / 0.75) + (Math.Abs(dy) / 12.0), 34.0, 120.0);
         CablePoint vMid = new(vMidX, vMidY);
 
-        CubicSegment vFirst = new(start, new CablePoint(x1, y1 + vStub), new CablePoint(vMidX, vMidY + ty), vMid);
-        CubicSegment vSecond = new(vMid, new CablePoint(vMidX, vMidY - ty), new CablePoint(x2, y2 - vStub), end);
+        CubicSegment vFirst = new(start, new CablePoint(x1, y1 + vr), new CablePoint(vMidX, y1 + vr), vMid);
+        CubicSegment vSecond = new(vMid, new CablePoint(vMidX, y2 - vr), new CablePoint(x2, y2 - vr), end);
         return new CableRoute(true, vFirst, vSecond);
     }
 

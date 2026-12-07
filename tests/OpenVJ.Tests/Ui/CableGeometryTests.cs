@@ -37,12 +37,13 @@ public sealed class CableGeometryTests
 
         Assert.True(route.IsTwoSegment);
         Assert.Equal(route.First.P3, route.Second.P0);
-        // Small vertical delta pushes midpoint Y clear of card body.
+        // Small vertical delta pushes midpoint Y cleanly below the cards.
         Assert.True(Math.Abs(route.First.P3.Y - 105.0) >= 40.0);
-        // Exits right from source and enters left into target.
+        // Smooth U-turn elbows: C1 and C2 share the same rounded X overhang per end, and flat-horizontal through midpoint.
+        Assert.Equal(route.First.C1.X, route.First.C2.X, 4);
+        Assert.Equal(route.Second.C1.X, route.Second.C2.X, 4);
         Assert.True(route.First.C1.X > route.First.P0.X);
         Assert.True(route.Second.C2.X < route.Second.P3.X);
-        // Continuous horizontal tangent at midpoint.
         Assert.Equal(route.First.P3.Y, route.First.C2.Y, 4);
         Assert.Equal(route.Second.P0.Y, route.Second.C1.Y, 4);
 
@@ -61,6 +62,8 @@ public sealed class CableGeometryTests
         Assert.Equal(route.First.P3, route.Second.P0);
         // Small horizontal delta pushes midpoint X outside the card width.
         Assert.True(Math.Abs(route.First.P3.X - 155.0) >= 80.0);
+        Assert.Equal(route.First.C1.Y, route.First.C2.Y, 4);
+        Assert.Equal(route.Second.C1.Y, route.Second.C2.Y, 4);
         Assert.True(route.First.C1.Y > route.First.P0.Y);
         Assert.True(route.Second.C2.Y < route.Second.P3.Y);
 
