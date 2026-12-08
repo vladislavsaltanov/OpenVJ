@@ -13,20 +13,27 @@ internal static class FfmpegCommandBuilder
     public static string[] BuildVideoArgs(FfmpegVideoOptions options, int width, int height, int fps, string tempVideoPath)
     {
         ArgumentNullException.ThrowIfNull(options);
-        List<string> args =
-        [
+        List<string> args = new()
+        {
             "-hide_banner", "-loglevel", "warning",
             "-y",
             "-f", "rawvideo",
             "-pixel_format", "nv12",
             "-video_size", $"{width}x{height}",
-            // Wall-clock input stamps: dropped frames leave gaps instead of compressing the timeline,
-            // so muxed duration stays real time and A/V drift does not accumulate.
-            "-use_wallclock_as_timestamps", "1",
+        };
+
+        // VFR stamps by arrival wall clock (drops leave gaps, duration stays real time);
+        // CFR stamps by frame index at the record rate (the encoder dups/drops to the grid).
+        if (string.Equals(options.FrameTiming, "cfr", StringComparison.OrdinalIgnoreCase))
+            args.AddRange(["-framerate", fps.ToString()]);
+        else
+            args.AddRange(["-use_wallclock_as_timestamps", "1"]);
+
+        args.AddRange([
             "-i", "pipe:0",
             "-an",
             "-c:v", options.VideoCodec,
-        ];
+        ]);
 
         string codec = options.VideoCodec.ToLowerInvariant();
         bool bitrateMode = string.Equals(options.QualityMode, "bitrate", StringComparison.OrdinalIgnoreCase);

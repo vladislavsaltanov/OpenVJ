@@ -73,6 +73,15 @@
           <TextBox Grid.Column="3" Width="40" Text="{Binding AudioChannelsText, Mode=TwoWay}" FontSize="11" Watermark="кан." />
         </Grid>
         <TextBox Text="{Binding ExtraArgsText, Mode=TwoWay}" FontSize="11" Watermark="Extra ffmpeg args" />
+        <ComboBox ItemsSource="{Binding FfmpegFrameTimingOptions}"
+                  SelectedIndex="{Binding SelectedFfmpegFrameTimingIndex, Mode=TwoWay}"
+                  HorizontalAlignment="Stretch" FontSize="11" />
+        <TextBlock Text="{Binding FfmpegFrameTimingNote}" Foreground="#9A9A9A" FontSize="10" TextWrapping="Wrap" />
+        <TextBlock Text="{Binding RecordingDropsText}" Foreground="#E8B33C" FontSize="11" TextWrapping="Wrap" />
+        <StackPanel Spacing="2" IsVisible="{Binding RecordingRecoveryVisible}">
+          <TextBlock Text="{Binding RecordingRecoveryText}" Foreground="#E8B33C" FontSize="11" TextWrapping="Wrap" />
+          <Button Content="Recover (смонтировать)" Command="{Binding RecoverRecordingCommand}" FontSize="11" Padding="6,2" HorizontalAlignment="Left" />
+        </StackPanel>
         <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="4">
           <ComboBox ItemsSource="{Binding RecordingPresetOptions}" SelectedIndex="{Binding SelectedRecordingPresetIndex, Mode=TwoWay}" FontSize="11" HorizontalAlignment="Stretch" />
           <Button Grid.Column="1" Content="Сохранить" Command="{Binding SaveRecordingPresetCommand}" FontSize="11" Padding="6,2" />

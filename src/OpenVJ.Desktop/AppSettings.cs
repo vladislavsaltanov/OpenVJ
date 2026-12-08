@@ -70,6 +70,9 @@ public sealed class FfmpegSettings
     /// <summary>Extra ffmpeg arguments appended to the video encode command.</summary>
     public string ExtraArgs { get; set; } = string.Empty;
 
+    /// <summary>"vfr" (wall-clock stamps) or "cfr" (constant-rate input).</summary>
+    public string FrameTiming { get; set; } = "vfr";
+
     /// <summary>User-saved recording presets (name + full settings snapshot).</summary>
     public List<RecordingPreset> UserPresets { get; set; } = [];
 }

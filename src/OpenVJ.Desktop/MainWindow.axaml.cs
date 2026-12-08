@@ -297,6 +297,19 @@ public sealed partial class MainWindow : Window
         _shell.SetRenderAdapterContext(
             session.RenderAdapters, startupSettings.RenderAdapter, session.AdapterFallbackWarning);
         _shell.LoadFfmpegSettings(startupSettings.Ffmpeg);
+        _shell.SetRecordingRecovery(session.PendingRecordingRecovery.Count);
+        _shell.RecoverRecordingRequested = () =>
+        {
+            _ = Task.Run(() =>
+            {
+                string summary = session.RecoverPendingRecordings();
+                Dispatcher.UIThread.Post(() =>
+                {
+                    _shell.ClearRecordingRecovery();
+                    _shell.Status.Hint = summary;
+                });
+            });
+        };
         _shell.SaveFfmpegRequested = () =>
         {
             try
@@ -1011,6 +1024,9 @@ public sealed partial class MainWindow : Window
             _shell.Nodes.UpdateControlPortLevels(metrics.ControlPortLevels);
             _shell.UpdateOutputAudio(metrics.OutputAudioLevel, metrics.OutputAudioDb);
             _shell.Nodes.UpdateOutputAudioLevel(metrics.OutputAudioLevel, metrics.OutputAudioDb);
+            _shell.RecordingDropsText = _session.IsRecording && _session.RecordingDroppedFrames > 0
+                ? $"пропущено кадров записи: {_session.RecordingDroppedFrames}"
+                : string.Empty;
             ReconcileMonitor(metrics.MonitorIndex);
         });
     }

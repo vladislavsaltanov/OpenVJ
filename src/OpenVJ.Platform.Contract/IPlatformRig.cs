@@ -32,6 +32,17 @@ public interface IPlatformRig : IDisposable
     /// </summary>
     IVideoEncoder? CreateFfmpegVideoEncoder(FfmpegVideoOptions options) => null;
 
+    /// <summary>
+    /// Muxes a crashed take's intermediate video (+ sidecar WAV audio) into its final file.
+    /// False with <paramref name="error"/> set when ffmpeg is unavailable or the mux fails;
+    /// the caller keeps the intermediates on failure and deletes them on success.
+    /// </summary>
+    bool MuxRecoveredRecording(FfmpegVideoOptions options, string tempVideo, string? tempAudioWav, string finalPath, out string? error)
+    {
+        error = "ffmpeg recovery is not supported on this rig.";
+        return false;
+    }
+
     /// <summary>Creates the loopback capture that feeds <paramref name="analyzer"/>; start it separately.</summary>
     IAudioCapture CreateAudioCapture(SpectrumAnalyzer analyzer);
 

@@ -51,4 +51,7 @@ public sealed record FfmpegVideoOptions
 
     /// <summary>Free-form extra ffmpeg arguments appended to the video encode command (space-split).</summary>
     public string ExtraArgs { get; init; } = string.Empty;
+
+    /// <summary>"vfr" (wall-clock stamps, drops leave gaps) or "cfr" (constant-rate input, frames dup/drop to the rate).</summary>
+    public string FrameTiming { get; init; } = "vfr";
 }

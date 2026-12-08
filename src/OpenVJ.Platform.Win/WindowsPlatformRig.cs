@@ -5,6 +5,7 @@ using OpenVJ.Inference;
 using OpenVJ.Platform.Contract;
 using OpenVJ.Platform.Win.Audio;
 using OpenVJ.Platform.Win.Capture;
+using OpenVJ.Platform.Win.Encode;
 using OpenVJ.Platform.Win.Midi;
 using OpenVJ.Platform.Win.Rendering;
 
@@ -75,6 +76,10 @@ public sealed class WindowsPlatformRig : IPlatformRig
 
     public IVideoEncoder? CreateFfmpegVideoEncoder(FfmpegVideoOptions options)
         => _capture.CreateFfmpegVideoEncoder(_backend, options);
+
+    public bool MuxRecoveredRecording(
+        FfmpegVideoOptions options, string tempVideo, string? tempAudioWav, string finalPath, out string? error)
+        => FfmpegVideoEncoder.TryMuxTake(options, tempVideo, tempAudioWav, finalPath, out error);
 
     public IAudioCapture CreateAudioCapture(SpectrumAnalyzer analyzer) => new WindowsAudioCapture(analyzer);
 

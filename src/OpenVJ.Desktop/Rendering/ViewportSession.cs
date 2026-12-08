@@ -255,6 +255,10 @@ internal sealed class ViewportSession : IDisposable
                 }
             });
         }
+
+        _pendingRecovery.AddRange(RecordingRecovery.Scan(RecordingFolder()));
+        if (_pendingRecovery.Count > 0)
+            Console.WriteLine($"[record] found {_pendingRecovery.Count} unfinished ffmpeg take(s) to recover");
     }
 
     public void RequestResize(int width, int height) => _loop.RequestResize(width, height);
@@ -411,9 +415,21 @@ internal sealed class ViewportSession : IDisposable
         IVideoEncoder encoder;
         string? fallbackNote = null;
         string? ffmpegPath = ffmpegEngaged ? FfmpegLocator.ResolvePath(settings.Ffmpeg.PathOverride) : null;
+        if (ffmpegEngaged && ffmpegPath is not null)
+        {
+            string? version = FfmpegLocator.GetVersion(ffmpegPath);
+            int major = FfmpegLocator.ParseMajorVersion(version);
+            Trace.WriteLine($"[record] ffmpeg {version ?? "?"} ({ffmpegPath})");
+            if (major >= 0 && major < FfmpegLocator.MinMajorVersion)
+            {
+                fallbackNote = $"ffmpeg версии {major} ниже минимальной ({FfmpegLocator.MinMajorVersion}), Built-in (Media Foundation)";
+                ffmpegPath = null;
+            }
+        }
+
         if (ffmpegEngaged && ffmpegPath is null)
         {
-            fallbackNote = "ffmpeg не найден, Built-in (Media Foundation)";
+            fallbackNote ??= "ffmpeg не найден, Built-in (Media Foundation)";
             encoder = CreateBuiltin();
         }
         else if (ffmpegEngaged && ffmpegPath is not null)
@@ -422,24 +438,7 @@ internal sealed class ViewportSession : IDisposable
             int recordWidth = ffmpeg.RecordWidth > 0 ? ffmpeg.RecordWidth & ~1 : width;
             int recordHeight = ffmpeg.RecordHeight > 0 ? ffmpeg.RecordHeight & ~1 : height;
             int recordFps = ffmpeg.RecordFps > 0 ? ffmpeg.RecordFps : nominalFps;
-            FfmpegVideoOptions options = new()
-            {
-                FfmpegPath = ffmpegPath,
-                Container = NormalizeContainer(ffmpeg.Container),
-                VideoCodec = ffmpeg.VideoCodec,
-                QualityMode = ffmpeg.QualityMode,
-                Crf = ffmpeg.Crf,
-                BitrateKbps = ffmpeg.BitrateKbps,
-                RateControl = ffmpeg.RateControl,
-                Preset = ffmpeg.Preset,
-                Profile = ffmpeg.Profile,
-                PixelFormat = ffmpeg.PixelFormat,
-                AudioCodec = ffmpeg.AudioCodec,
-                AudioBitrateKbps = ffmpeg.AudioBitrateKbps,
-                AudioSampleRate = ffmpeg.AudioSampleRate,
-                AudioChannels = ffmpeg.AudioChannels,
-                ExtraArgs = ffmpeg.ExtraArgs,
-            };
+            FfmpegVideoOptions options = ToFfmpegOptions(ffmpeg, ffmpegPath);
 
             IVideoEncoder? ffmpegEncoder = null;
             try
@@ -546,6 +545,9 @@ internal sealed class ViewportSession : IDisposable
     /// <summary>[Query] Encoder actually engaged for the current/last take (codec and rate after any fallback ladder).</summary>
     public string? LastRecordingNote => _lastRecordingNote;
 
+    /// <summary>[Query] Frames the live encoder dropped so far (slow producer path drops, never stalls render).</summary>
+    public long RecordingDroppedFrames => _encoder?.FramesDropped ?? 0;
+
     /// <summary>
     /// [Command] Three-step non-blocking stop: (1) disarm RenderLoop and await frame-boundary quiescence,
     /// (2) drain worker/MFT and finalize MP4 off the UI thread, (3) release Skia/D3D12/11on12 GPU surfaces on the
@@ -573,6 +575,7 @@ internal sealed class ViewportSession : IDisposable
 
             string? failure = encoder.FinalizeFailure ?? encoder.FirstFailure;
             long written = encoder.FramesWritten;
+            long dropped = encoder.FramesDropped;
 
             Action? renderCleanup = encoder.TakeRenderCleanup();
             if (renderCleanup is not null)
@@ -585,7 +588,7 @@ internal sealed class ViewportSession : IDisposable
                 ? $"Ошибка записи: {failure}"
                 : (written == 0 || size == 0
                     ? "Запись пуста (0 кадров)"
-                    : $"Сохранено ({written} к., {size / 1024} КБ): {path}");
+                    : $"Сохранено ({written} к., {size / 1024} КБ{(dropped > 0 ? $", дропов {dropped}" : string.Empty)}): {path}");
         }
         finally
         {
@@ -641,14 +644,91 @@ internal sealed class ViewportSession : IDisposable
 
     /// <summary>[Query] Where a recording lands when the shell does not name a file: the user's Videos folder.</summary>
     private string DefaultRecordingPath(string extension = ".mp4")
+        => Path.Combine(RecordingFolder(),
+            "OpenVJ-" + _time.GetLocalNow().ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + extension);
+
+    private static string RecordingFolder()
     {
         string folder = Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
-        if (folder.Length == 0)
-            folder = Path.GetTempPath();
-
-        return Path.Combine(folder,
-            "OpenVJ-" + _time.GetLocalNow().ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + extension);
+        return folder.Length == 0 ? Path.GetTempPath() : folder;
     }
+
+    private readonly List<RecordingRecoveryCandidate> _pendingRecovery = [];
+
+    /// <summary>[Query] Crashed ffmpeg takes found at startup, offered for mux in the status bar.</summary>
+    public IReadOnlyList<RecordingRecoveryCandidate> PendingRecordingRecovery => _pendingRecovery;
+
+    /// <summary>
+    /// [Command] Muxes every pending crashed take into its final file (pool thread: ffmpeg can take
+    /// seconds) and deletes the intermediates on success. Returns a user-facing summary.
+    /// </summary>
+    public string RecoverPendingRecordings()
+    {
+        if (_pendingRecovery.Count == 0)
+            return "Нет незавершённых записей для восстановления.";
+
+        AppSettings settings = AppSettingsStore.Load();
+        string? ffmpegPath = FfmpegLocator.ResolvePath(settings.Ffmpeg.PathOverride);
+        if (ffmpegPath is null)
+            return "Восстановление невозможно: ffmpeg не найден.";
+
+        FfmpegVideoOptions options = ToFfmpegOptions(settings.Ffmpeg, ffmpegPath);
+        int recovered = 0;
+        string? lastError = null;
+        foreach (RecordingRecoveryCandidate candidate in _pendingRecovery.ToArray())
+        {
+            if (_rig.MuxRecoveredRecording(options, candidate.TempVideoPath, candidate.TempAudioPath, candidate.FinalPath, out string? error))
+            {
+                TryDeleteFile(candidate.TempVideoPath);
+                if (candidate.TempAudioPath is not null)
+                    TryDeleteFile(candidate.TempAudioPath);
+                _pendingRecovery.Remove(candidate);
+                recovered++;
+            }
+            else
+            {
+                lastError = error;
+            }
+        }
+
+        return recovered > 0
+            ? $"Восстановлено записей: {recovered}."
+            : $"Восстановление не удалось: {lastError}";
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+                File.Delete(path);
+        }
+        catch
+        {
+            // Best-effort temp cleanup.
+        }
+    }
+
+    internal static FfmpegVideoOptions ToFfmpegOptions(FfmpegSettings ffmpeg, string ffmpegPath)
+        => new()
+        {
+            FfmpegPath = ffmpegPath,
+            Container = NormalizeContainer(ffmpeg.Container),
+            VideoCodec = ffmpeg.VideoCodec,
+            QualityMode = ffmpeg.QualityMode,
+            Crf = ffmpeg.Crf,
+            BitrateKbps = ffmpeg.BitrateKbps,
+            RateControl = ffmpeg.RateControl,
+            Preset = ffmpeg.Preset,
+            Profile = ffmpeg.Profile,
+            PixelFormat = ffmpeg.PixelFormat,
+            AudioCodec = ffmpeg.AudioCodec,
+            AudioBitrateKbps = ffmpeg.AudioBitrateKbps,
+            AudioSampleRate = ffmpeg.AudioSampleRate,
+            AudioChannels = ffmpeg.AudioChannels,
+            ExtraArgs = ffmpeg.ExtraArgs,
+            FrameTiming = ffmpeg.FrameTiming,
+        };
 
     private static string NormalizeContainer(string? container)
         => container?.Trim().TrimStart('.').ToLowerInvariant() switch

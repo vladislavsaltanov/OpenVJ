@@ -23,6 +23,60 @@ public static class FfmpegLocator
 
     private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(15);
 
+    /// <summary>Oldest supported ffmpeg major version (wall-clock pipe timestamps and current NVENC need it).</summary>
+    public const int MinMajorVersion = 6;
+
+    private static readonly Dictionary<string, string> VersionCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly object VersionGate = new();
+
+    /// <summary>[Query] First-line version banner for <paramref name="path"/> (cached), or null when it cannot run.</summary>
+    public static string? GetVersion(string path)
+    {
+        lock (VersionGate)
+        {
+            if (VersionCache.TryGetValue(path, out string? cached))
+                return cached;
+        }
+
+        string? version = null;
+        try
+        {
+            (int exitCode, string stdout, string stderr) = RunProcessAsync(path, ["-hide_banner", "-version"], CancellationToken.None)
+                .GetAwaiter().GetResult();
+            if (exitCode == 0)
+            {
+                version = (stdout.Length > 0 ? stdout : stderr)
+                    .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .FirstOrDefault();
+            }
+        }
+        catch
+        {
+            version = null;
+        }
+
+        lock (VersionGate)
+            VersionCache[path] = version ?? string.Empty;
+        return version;
+    }
+
+    /// <summary>[Query] Major version parsed from a version banner ("ffmpeg version 7.1.1-…" → 7), or -1 when unknown.</summary>
+    public static int ParseMajorVersion(string? versionBanner)
+    {
+        if (string.IsNullOrWhiteSpace(versionBanner))
+            return -1;
+
+        const string marker = "ffmpeg version ";
+        int at = versionBanner.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+        if (at < 0)
+            return -1;
+
+        string rest = versionBanner[(at + marker.Length)..].TrimStart();
+        int dot = rest.IndexOfAny(['.', '-', ' ']);
+        string major = dot >= 0 ? rest[..dot] : rest;
+        return int.TryParse(major, out int value) ? value : -1;
+    }
+
     /// <summary>[Query] Resolves the ffmpeg executable: existing override path, then PATH, then C:\FFmpeg\bin.</summary>
     public static string? ResolvePath(string? overridePath)
     {

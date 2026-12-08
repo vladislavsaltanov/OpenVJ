@@ -103,6 +103,7 @@ public sealed class ShellViewModel : ObservableObject
         SettingsCommand = new RelayCommand(ToggleSettings);
         CloseSettingsCommand = new RelayCommand(() => IsSettingsOpen = false);
         BrowseFfmpegCommand = new RelayCommand(() => BrowseFfmpegRequested?.Invoke());
+        RecoverRecordingCommand = new RelayCommand(() => RecoverRecordingRequested?.Invoke());
         DownloadFfmpegCommand = new RelayCommand(() => DownloadFfmpegRequested?.Invoke());
         SaveRecordingPresetCommand = new RelayCommand(SaveCurrentAsRecordingPreset);
         DeleteRecordingPresetCommand = new RelayCommand(DeleteSelectedRecordingPreset);
@@ -270,6 +271,42 @@ public sealed class ShellViewModel : ObservableObject
     public ICommand CloseSettingsCommand { get; }
 
     public ICommand BrowseFfmpegCommand { get; }
+
+    public ICommand RecoverRecordingCommand { get; }
+
+    /// <summary>Invoked to mux crashed ffmpeg takes found at startup (runs off the UI thread in the window).</summary>
+    public Action? RecoverRecordingRequested { get; set; }
+
+    private bool _recordingRecoveryVisible;
+    private string _recordingRecoveryText = string.Empty;
+
+    public bool RecordingRecoveryVisible
+    {
+        get => _recordingRecoveryVisible;
+        private set => SetProperty(ref _recordingRecoveryVisible, value);
+    }
+
+    public string RecordingRecoveryText
+    {
+        get => _recordingRecoveryText;
+        private set => SetProperty(ref _recordingRecoveryText, value);
+    }
+
+    /// <summary>[Command] Publishes the startup recovery offer (count of unfinished takes).</summary>
+    public void SetRecordingRecovery(int pendingCount)
+    {
+        RecordingRecoveryVisible = pendingCount > 0;
+        RecordingRecoveryText = pendingCount > 0
+            ? $"Найдена незавершённая запись ({pendingCount} шт.) — можно смонтировать."
+            : string.Empty;
+    }
+
+    /// <summary>[Command] Hides the recovery offer after a successful or failed attempt.</summary>
+    public void ClearRecordingRecovery()
+    {
+        RecordingRecoveryVisible = false;
+        RecordingRecoveryText = string.Empty;
+    }
 
     public ICommand DownloadFfmpegCommand { get; }
 
@@ -902,6 +939,36 @@ public sealed class ShellViewModel : ObservableObject
         }
     }
 
+    public IReadOnlyList<string> FfmpegFrameTimingOptions => ["VFR (wall-clock)", "CFR (постоянный fps)"];
+
+    private int _selectedFfmpegFrameTimingIndex;
+
+    public int SelectedFfmpegFrameTimingIndex
+    {
+        get => _selectedFfmpegFrameTimingIndex;
+        set
+        {
+            if (!SetProperty(ref _selectedFfmpegFrameTimingIndex, value))
+                return;
+            OnPropertyChanged(nameof(FfmpegFrameTimingNote));
+            PersistFfmpeg();
+        }
+    }
+
+    /// <summary>Explains the timing mode consequence next to the picker.</summary>
+    public string FfmpegFrameTimingNote => _selectedFfmpegFrameTimingIndex == 1
+        ? "CFR: при дропах кадры дублируются/пропадают под постоянный fps, длительность пишется по fps."
+        : "VFR: честные wall-clock метки, дропы остаются гэпами, длительность = время записи.";
+
+    private string _recordingDropsText = string.Empty;
+
+    /// <summary>Live dropped-frame counter while recording (updated from the metrics tick).</summary>
+    public string RecordingDropsText
+    {
+        get => _recordingDropsText;
+        set => SetProperty(ref _recordingDropsText, value);
+    }
+
     public IReadOnlyList<string> RecordingPresetOptions
     {
         get => _recordingPresetOptions;
@@ -982,6 +1049,7 @@ public sealed class ShellViewModel : ObservableObject
             OnPropertyChanged(nameof(AudioChannelsText));
             _extraArgsText = settings.ExtraArgs;
             OnPropertyChanged(nameof(ExtraArgsText));
+            SelectedFfmpegFrameTimingIndex = string.Equals(settings.FrameTiming, "cfr", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
             RefreshRecordingPresetOptions(presets: settings.UserPresets);
         }
         finally
@@ -1023,6 +1091,7 @@ public sealed class ShellViewModel : ObservableObject
             AudioSampleRate = Math.Max(0, ParseInt(_audioSampleRateText, 0)),
             AudioChannels = Math.Max(0, ParseInt(_audioChannelsText, 0)),
             ExtraArgs = _extraArgsText.Trim(),
+            FrameTiming = _selectedFfmpegFrameTimingIndex == 1 ? "cfr" : "vfr",
             UserPresets = _ffmpegSnapshot.UserPresets,
         };
     }
@@ -1088,6 +1157,7 @@ public sealed class ShellViewModel : ObservableObject
             AudioSampleRate = values.AudioSampleRate,
             AudioChannels = values.AudioChannels,
             ExtraArgs = values.ExtraArgs,
+            FrameTiming = values.FrameTiming,
             UserPresets = _ffmpegSnapshot.UserPresets,
         };
         LoadFfmpegSettings(applied);
