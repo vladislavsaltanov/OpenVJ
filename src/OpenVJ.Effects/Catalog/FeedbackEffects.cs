@@ -184,11 +184,9 @@ public static class FeedbackEffects
             float4 acc = float4(first.r, first.g, first.b, first.a);
             float weightSum = 1.0;
             for (int i = 1; i < 8; i++) {
-                // Copies past the declared count weigh nothing: SkSL wants a constant loop bound, so the
-                // cut-off lives in the weight, not in the loop.
-                float on = step(float(i) + 0.5, count);
+                if (float(i) >= count) break;
                 float t = float(i) / 8.0;
-                float w = pow(1.0 - t, mix(1.0, 0.35, clamp(opacityCurve, 0.0, 1.0))) * on;
+                float w = pow(1.0 - t, mix(1.0, 0.35, clamp(opacityCurve, 0.0, 1.0)));
                 float2 dir = float2(cos(t * 6.2831853), sin(t * 6.2831853));
                 half4 tap = historyFrame(p + dir * (spread * size.x * 0.05 * float(i)), float(i - 1));
                 acc = acc + float4(tap.r, tap.g, tap.b, tap.a) * w;

@@ -172,9 +172,8 @@ public static class GeneratorEffects
             float amp = 0.5;
             float norm = 0.0;
             for (int i = 0; i < 6; i++) {
-                // The gate zeroes every octave past the declared count instead of breaking the loop: SkSL wants
-                // a constant loop bound, so the cut-off lives in the weight.
-                float weight = step(float(i) + 0.5, oct) * amp;
+                if (float(i) >= oct) break;
+                float weight = amp;
                 sum = sum + valueNoise(q) * weight;
                 norm = norm + weight;
                 q = q * 2.03;
@@ -489,7 +488,8 @@ public static class GeneratorEffects
             float amp = 0.5;
             float norm = 0.0;
             for (int i = 0; i < 6; i++) {
-                float w = step(float(i) + 0.5, oct) * amp;
+                if (float(i) >= oct) break;
+                float w = amp;
                 sum += noise3(q) * w;
                 norm += w;
                 q = q * float3(lac, lac, lac * 0.65);

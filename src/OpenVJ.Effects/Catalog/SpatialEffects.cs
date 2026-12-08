@@ -229,9 +229,9 @@ public static class SpatialEffects
             float4 acc = float4(0.0);
             float total = 0.0;
             for (int i = 0; i < 16; i++) {
-                float active = step(float(i) + 0.5, count);
+                if (float(i) >= count) break;
                 float t = float(i) / max(count - 1.0, 1.0);
-                float w = (1.0 - t * 0.5) * active;
+                float w = 1.0 - t * 0.5;
                 float2 sampleUv = clamp(uv + dir * (t * str), float2(0.0), float2(1.0));
                 half4 s = srcTex.eval(sampleUv * res);
                 acc += float4(s.r, s.g, s.b, s.a) * w;
@@ -286,7 +286,8 @@ public static class SpatialEffects
             float amp = 0.5;
             float norm = 0.0;
             for (int i = 0; i < 5; i++) {
-                float w = step(float(i) + 0.5, oct) * amp;
+                if (float(i) >= oct) break;
+                float w = amp;
                 nx += valueNoise(q) * w;
                 ny += valueNoise(q + float2(17.3, 9.7)) * w;
                 norm += w;
