@@ -296,6 +296,77 @@ public sealed partial class MainWindow : Window
         };
         _shell.SetRenderAdapterContext(
             session.RenderAdapters, startupSettings.RenderAdapter, session.AdapterFallbackWarning);
+        _shell.LoadFfmpegSettings(startupSettings.Ffmpeg);
+        _shell.SaveFfmpegRequested = () =>
+        {
+            try
+            {
+                AppSettings settings = AppSettingsStore.Load();
+                settings.Ffmpeg = _shell.CaptureFfmpegSettings();
+                AppSettingsStore.Save(settings);
+            }
+            catch (Exception exception)
+            {
+                System.Diagnostics.Trace.WriteLine($"[ffmpeg] saving settings failed: {exception.Message}");
+            }
+        };
+        _shell.SaveRecordingPresetRequested = name =>
+        {
+            try
+            {
+                AppSettings settings = AppSettingsStore.Load();
+                settings.Ffmpeg = _shell.CaptureFfmpegSettings();
+                settings.Ffmpeg.UserPresets.RemoveAll(p => string.Equals(p.Name, name, StringComparison.Ordinal));
+                settings.Ffmpeg.UserPresets.Add(new RecordingPreset { Name = name, Values = _shell.CaptureFfmpegSettings() });
+                AppSettingsStore.Save(settings);
+                _shell.LoadFfmpegSettings(settings.Ffmpeg);
+            }
+            catch (Exception exception)
+            {
+                System.Diagnostics.Trace.WriteLine($"[ffmpeg] saving preset failed: {exception.Message}");
+            }
+        };
+        _shell.DeleteRecordingPresetRequested = name =>
+        {
+            try
+            {
+                AppSettings settings = AppSettingsStore.Load();
+                settings.Ffmpeg.UserPresets.RemoveAll(p => string.Equals(p.Name, name, StringComparison.Ordinal));
+                AppSettingsStore.Save(settings);
+                _shell.LoadFfmpegSettings(settings.Ffmpeg);
+            }
+            catch (Exception exception)
+            {
+                System.Diagnostics.Trace.WriteLine($"[ffmpeg] deleting preset failed: {exception.Message}");
+            }
+        };
+        _shell.BrowseFfmpegRequested = async () =>
+        {
+            IReadOnlyList<IStorageFile> files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = "Выбрать ffmpeg.exe",
+                AllowMultiple = false,
+                FileTypeFilter = [FfmpegFileType],
+            }).ConfigureAwait(true);
+            if (files.Count > 0)
+            {
+                _shell.FfmpegPathText = files[0].Path.LocalPath;
+                _ffmpegProbedPath = null;
+                KickFfmpegProbe();
+            }
+        };
+        _shell.DownloadFfmpegRequested = () =>
+        {
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+                    "https://www.gyan.dev/ffmpeg/builds/#release-builds") { UseShellExecute = true });
+            }
+            catch (Exception exception)
+            {
+                System.Diagnostics.Trace.WriteLine($"[ffmpeg] opening the download page failed: {exception.Message}");
+            }
+        };
         _shell.RenderAdapterChanged = index =>
         {
             try
@@ -414,14 +485,58 @@ public sealed partial class MainWindow : Window
         Patterns = ["*.map.json", "*.json"],
     };
 
+    private bool _ffmpegProbing;
+    private string? _ffmpegProbedPath;
+
+    private void KickFfmpegProbe()
+    {
+        string? path = FfmpegLocator.ResolvePath(_shell.FfmpegPathText);
+        if (_ffmpegProbedPath == path || _ffmpegProbing)
+            return;
+
+        _ffmpegProbing = true;
+        _ffmpegProbedPath = path;
+        if (path is null)
+        {
+            _ffmpegProbing = false;
+            _shell.SetFfmpegProbeResult(null, null);
+            return;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                FfmpegProbeResult result = await FfmpegLocator.ProbeAsync(path).ConfigureAwait(false);
+                await Dispatcher.UIThread.InvokeAsync(
+                    () => _shell.SetFfmpegProbeResult(result.Version, result.WorkingCodecs));
+            }
+            catch (Exception exception)
+            {
+                await Dispatcher.UIThread.InvokeAsync(
+                    () => _shell.SetFfmpegProbeResult($"ffmpeg: проба не удалась ({exception.Message})", null));
+            }
+            finally
+            {
+                _ffmpegProbing = false;
+            }
+        });
+    }
+
     private void RefreshSettingsDiagnostics()
     {
+        KickFfmpegProbe();
         if (_session is null)
             return;
 
         SessionDiagnostics diag = _session.GetDiagnostics();
         _shell.UpdateDiagnostics(diag.Capture, diag.Mask, diag.Audio, diag.Midi, diag.Quality, diag.OpenFile);
     }
+
+    private static readonly FilePickerFileType FfmpegFileType = new("ffmpeg executable")
+    {
+        Patterns = ["ffmpeg.exe"],
+    };
 
     private async Task<string?> PickVideoSourceAsync()
     {

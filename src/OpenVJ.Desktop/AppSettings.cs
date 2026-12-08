@@ -8,6 +8,77 @@ public sealed class AppSettings
 {
     /// <summary>Saved render-adapter preference, or null for Auto (first hardware adapter).</summary>
     public RenderAdapterIdentity? RenderAdapter { get; set; }
+
+    /// <summary>ffmpeg record-backend choices (used only when <see cref="FfmpegSettings.Backend"/> selects ffmpeg).</summary>
+    public FfmpegSettings Ffmpeg { get; set; } = new();
+}
+
+/// <summary>ffmpeg backend choices as edited in Settings; built-in Media Foundation recording stays the default.</summary>
+public sealed class FfmpegSettings
+{
+    /// <summary>"builtin" (Media Foundation) or "ffmpeg".</summary>
+    public string Backend { get; set; } = "builtin";
+
+    /// <summary>Explicit ffmpeg executable path; null searches PATH.</summary>
+    public string? PathOverride { get; set; }
+
+    /// <summary>Final container: mp4, mkv or mov.</summary>
+    public string Container { get; set; } = "mp4";
+
+    /// <summary>Video encoder name from the probed-working list.</summary>
+    public string VideoCodec { get; set; } = "h264_nvenc";
+
+    /// <summary>"crf" or "bitrate".</summary>
+    public string QualityMode { get; set; } = "crf";
+
+    public int Crf { get; set; } = 18;
+
+    /// <summary>"vbr" or "cbr" (bitrate mode).</summary>
+    public string RateControl { get; set; } = "vbr";
+
+    public int BitrateKbps { get; set; } = 12_000;
+
+    /// <summary>Speed preset text passed to the encoder; empty omits it.</summary>
+    public string Preset { get; set; } = string.Empty;
+
+    /// <summary>Profile name; empty lets ffmpeg choose.</summary>
+    public string Profile { get; set; } = string.Empty;
+
+    /// <summary>Output pixel format; default yuv420p.</summary>
+    public string PixelFormat { get; set; } = "yuv420p";
+
+    /// <summary>Record width; 0 = same as graph output (cropped to even).</summary>
+    public int RecordWidth { get; set; }
+
+    /// <summary>Record height; 0 = same as graph output (cropped to even).</summary>
+    public int RecordHeight { get; set; }
+
+    /// <summary>Record frame rate; 0 = output frame rate.</summary>
+    public int RecordFps { get; set; }
+
+    /// <summary>Audio codec for the mux: aac, opus, flac or pcm_s16le.</summary>
+    public string AudioCodec { get; set; } = "aac";
+
+    public int AudioBitrateKbps { get; set; } = 192;
+
+    /// <summary>Mux resample rate; 0 keeps the captured rate.</summary>
+    public int AudioSampleRate { get; set; }
+
+    /// <summary>Mux channel count; 0 keeps the captured layout.</summary>
+    public int AudioChannels { get; set; }
+
+    /// <summary>Extra ffmpeg arguments appended to the video encode command.</summary>
+    public string ExtraArgs { get; set; } = string.Empty;
+
+    /// <summary>User-saved recording presets (name + full settings snapshot).</summary>
+    public List<RecordingPreset> UserPresets { get; set; } = [];
+}
+
+/// <summary>One named user recording preset (a full <see cref="FfmpegSettings"/> snapshot).</summary>
+public sealed class RecordingPreset
+{
+    public string Name { get; set; } = string.Empty;
+    public FfmpegSettings Values { get; set; } = new();
 }
 
 /// <summary>
@@ -31,14 +102,24 @@ public static class AppSettingsStore
 
             using JsonDocument document = JsonDocument.Parse(File.ReadAllText(file));
             JsonElement root = document.RootElement;
+            AppSettings settings = new();
             if (root.TryGetProperty("renderAdapter", out JsonElement adapter)
                 && adapter.ValueKind == JsonValueKind.String
                 && RenderAdapterIdentity.TryParse(adapter.GetString(), out RenderAdapterIdentity identity))
             {
-                return new AppSettings { RenderAdapter = identity };
+                settings.RenderAdapter = identity;
             }
+
+            if (root.TryGetProperty("ffmpeg", out JsonElement ffmpeg)
+                && ffmpeg.ValueKind == JsonValueKind.Object)
+            {
+                settings.Ffmpeg = JsonSerializer.Deserialize<FfmpegSettings>(
+                    ffmpeg.GetRawText(), JsonOptions) ?? new FfmpegSettings();
+            }
+
+            return settings;
         }
-        catch (Exception exception) when (exception is IOException or JsonException or InvalidOperationException)
+        catch (Exception exception) when (exception is IOException or JsonException or InvalidOperationException or NotSupportedException)
         {
             // Corrupt or unreadable settings degrade to Auto below.
         }
@@ -59,7 +140,13 @@ public static class AppSettingsStore
         {
             ["version"] = 1,
             ["renderAdapter"] = settings.RenderAdapter?.ToString(),
+            ["ffmpeg"] = JsonSerializer.SerializeToElement(settings.Ffmpeg, JsonOptions),
         };
         File.WriteAllText(file, JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = true }));
     }
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+    };
 }

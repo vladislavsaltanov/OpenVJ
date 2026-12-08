@@ -23,6 +23,64 @@
                    Foreground="#E86A4A" FontSize="11" TextWrapping="Wrap" />
       </StackPanel>
 
+      <StackPanel Spacing="4">
+        <TextBlock Text="Запись (ffmpeg)" Foreground="#D8D8D8" FontSize="11" />
+        <ComboBox ItemsSource="{Binding FfmpegBackendOptions}"
+                  SelectedIndex="{Binding SelectedFfmpegBackendIndex, Mode=TwoWay}"
+                  HorizontalAlignment="Stretch" FontSize="11" />
+        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="4">
+          <TextBox Text="{Binding FfmpegPathText, Mode=TwoWay}" FontSize="11" />
+          <Button Grid.Column="1" Content="Обзор…" Command="{Binding BrowseFfmpegCommand}" FontSize="11" Padding="6,2" />
+          <Button Grid.Column="2" Content="Скачать" Command="{Binding DownloadFfmpegCommand}" FontSize="11" Padding="6,2" />
+        </Grid>
+        <TextBlock Text="{Binding FfmpegStatusText}" Foreground="#9A9A9A" FontSize="10" TextWrapping="Wrap" />
+        <TextBlock Text="Скачивание открывает builds gyan.dev (LGPL); сборка не встраивается в приложение." Foreground="#9A9A9A" FontSize="10" TextWrapping="Wrap" />
+        <ComboBox ItemsSource="{Binding FfmpegCodecOptions}"
+                  SelectedIndex="{Binding SelectedFfmpegCodecIndex, Mode=TwoWay}"
+                  HorizontalAlignment="Stretch" FontSize="11" />
+        <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+          <ComboBox ItemsSource="{Binding FfmpegContainerOptions}"
+                    SelectedIndex="{Binding SelectedFfmpegContainerIndex, Mode=TwoWay}"
+                    HorizontalAlignment="Stretch" FontSize="11" />
+          <ComboBox Grid.Column="1" ItemsSource="{Binding FfmpegQualityModeOptions}"
+                    SelectedIndex="{Binding SelectedFfmpegQualityModeIndex, Mode=TwoWay}"
+                    HorizontalAlignment="Stretch" FontSize="11" />
+        </Grid>
+        <Grid ColumnDefinitions="*,Auto,*" ColumnSpacing="4">
+          <TextBox Text="{Binding FfmpegQualityValueText, Mode=TwoWay}" FontSize="11" />
+          <ComboBox Grid.Column="1" ItemsSource="{Binding FfmpegRateControlOptions}"
+                    SelectedIndex="{Binding SelectedFfmpegRateControlIndex, Mode=TwoWay}"
+                    FontSize="11" />
+          <TextBox Grid.Column="2" Text="{Binding FfmpegPresetText, Mode=TwoWay}" FontSize="11" Watermark="пресет (p4/medium…)" />
+        </Grid>
+        <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+          <TextBox Text="{Binding FfmpegProfileText, Mode=TwoWay}" FontSize="11" Watermark="профиль (пусто = авто)" />
+          <ComboBox Grid.Column="1" ItemsSource="{Binding FfmpegPixelFormatOptions}"
+                    SelectedIndex="{Binding SelectedFfmpegPixelFormatIndex, Mode=TwoWay}"
+                    HorizontalAlignment="Stretch" FontSize="11" />
+        </Grid>
+        <Grid ColumnDefinitions="*,*,Auto" ColumnSpacing="4">
+          <ComboBox ItemsSource="{Binding RecordResolutionOptions}"
+                    SelectedIndex="{Binding SelectedRecordResolutionIndex, Mode=TwoWay}"
+                    HorizontalAlignment="Stretch" FontSize="11" />
+          <TextBox Grid.Column="1" Text="{Binding RecordCustomSizeText, Mode=TwoWay}" FontSize="11" Watermark="1920x1080" />
+          <TextBox Grid.Column="2" Width="64" Text="{Binding RecordFpsText, Mode=TwoWay}" FontSize="11" Watermark="fps" />
+        </Grid>
+        <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="4">
+          <ComboBox ItemsSource="{Binding AudioCodecOptions}" SelectedIndex="{Binding SelectedAudioCodecIndex, Mode=TwoWay}" FontSize="11" HorizontalAlignment="Stretch" />
+          <TextBox Grid.Column="1" Width="52" Text="{Binding AudioBitrateText, Mode=TwoWay}" FontSize="11" Watermark="kbps" />
+          <TextBox Grid.Column="2" Width="72" Text="{Binding AudioSampleRateText, Mode=TwoWay}" FontSize="11" Watermark="Гц" />
+          <TextBox Grid.Column="3" Width="40" Text="{Binding AudioChannelsText, Mode=TwoWay}" FontSize="11" Watermark="кан." />
+        </Grid>
+        <TextBox Text="{Binding ExtraArgsText, Mode=TwoWay}" FontSize="11" Watermark="Extra ffmpeg args" />
+        <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="4">
+          <ComboBox ItemsSource="{Binding RecordingPresetOptions}" SelectedIndex="{Binding SelectedRecordingPresetIndex, Mode=TwoWay}" FontSize="11" HorizontalAlignment="Stretch" />
+          <Button Grid.Column="1" Content="Сохранить" Command="{Binding SaveRecordingPresetCommand}" FontSize="11" Padding="6,2" />
+          <Button Grid.Column="2" Content="Удалить" Command="{Binding DeleteRecordingPresetCommand}" FontSize="11" Padding="6,2" />
+        </Grid>
+        <TextBox Text="{Binding RecordingPresetNameText, Mode=TwoWay}" FontSize="11" Watermark="имя своего пресета" />
+      </StackPanel>
+
       <Border BorderBrush="#262626" BorderThickness="1" Padding="8" Background="#0B0B0B">
         <StackPanel Spacing="4">
           <TextBlock Text="{Binding DiagQuality, StringFormat='Качество: {0}'}" Foreground="#D8D8D8" FontSize="11" TextWrapping="Wrap" />

@@ -102,6 +102,10 @@ public sealed class ShellViewModel : ObservableObject
         LoadPresetCommand = new RelayCommand(LoadPresetNow);
         SettingsCommand = new RelayCommand(ToggleSettings);
         CloseSettingsCommand = new RelayCommand(() => IsSettingsOpen = false);
+        BrowseFfmpegCommand = new RelayCommand(() => BrowseFfmpegRequested?.Invoke());
+        DownloadFfmpegCommand = new RelayCommand(() => DownloadFfmpegRequested?.Invoke());
+        SaveRecordingPresetCommand = new RelayCommand(SaveCurrentAsRecordingPreset);
+        DeleteRecordingPresetCommand = new RelayCommand(DeleteSelectedRecordingPreset);
         OutputWindowCommand = new RelayCommand(ToggleOutputWindow);
         OpenVideoFileCommand = new RelayCommand(OpenVideoFileNow);
         CloseVideoFileCommand = new RelayCommand(CloseVideoFileNow);
@@ -264,6 +268,14 @@ public sealed class ShellViewModel : ObservableObject
     public ICommand SettingsCommand { get; }
 
     public ICommand CloseSettingsCommand { get; }
+
+    public ICommand BrowseFfmpegCommand { get; }
+
+    public ICommand DownloadFfmpegCommand { get; }
+
+    public ICommand SaveRecordingPresetCommand { get; }
+
+    public ICommand DeleteRecordingPresetCommand { get; }
 
     /// <summary>[Command] Opens or closes the clean output window (program picture only, for external capture).</summary>
     public ICommand OutputWindowCommand { get; }
@@ -599,6 +611,553 @@ public sealed class ShellViewModel : ObservableObject
 
     private void UpdateRenderAdapterRestartNote()
         => RenderAdapterRestartVisible = RenderAdapterIdentityAt(_selectedRenderAdapterIndex) != _activeAdapterPreference;
+
+    // ---- ffmpeg recording settings (persisted through SaveFfmpegRequested) ----
+
+    private bool _suppressFfmpegSave;
+    private FfmpegSettings _ffmpegSnapshot = new();
+    private int _selectedFfmpegBackendIndex;
+    private string _ffmpegPathText = string.Empty;
+    private string _ffmpegStatusText = "ffmpeg: не проверен";
+    private IReadOnlyList<string> _ffmpegCodecOptions = [.. FfmpegCandidateCodecs];
+    private int _selectedFfmpegCodecIndex;
+    private int _selectedFfmpegContainerIndex;
+    private int _selectedFfmpegQualityModeIndex;
+    private string _ffmpegQualityValueText = "18";
+    private int _selectedFfmpegRateControlIndex;
+    private string _ffmpegPresetText = string.Empty;
+    private string _ffmpegProfileText = string.Empty;
+    private int _selectedFfmpegPixelFormatIndex;
+    private int _selectedRecordResolutionIndex;
+    private string _recordCustomSizeText = "1920x1080";
+    private string _recordFpsText = "0";
+    private int _selectedAudioCodecIndex;
+    private string _audioBitrateText = "192";
+    private string _audioSampleRateText = "0";
+    private string _audioChannelsText = "0";
+    private string _extraArgsText = string.Empty;
+    private IReadOnlyList<string> _recordingPresetOptions = [];
+    private int _selectedRecordingPresetIndex = -1;
+    private string _recordingPresetNameText = string.Empty;
+
+    /// <summary>Video codecs the probe tries, in preference order.</summary>
+    public static readonly string[] FfmpegCandidateCodecs =
+    [
+        "h264_nvenc", "hevc_nvenc", "av1_nvenc",
+        "h264_amf", "hevc_amf", "av1_amf",
+        "h264_qsv", "hevc_qsv",
+        "libx264", "libx265", "libvpx-vp9", "libsvtav1",
+    ];
+
+    private static readonly string[] FfmpegContainers = ["mp4", "mkv", "mov"];
+    private static readonly string[] FfmpegPixelFormats = ["yuv420p", "yuv444p", "p010le"];
+    private static readonly string[] AudioCodecs = ["aac", "opus", "flac", "pcm_s16le"];
+
+    /// <summary>Built-in recording presets (name + settings snapshot).</summary>
+    public static readonly (string Name, FfmpegSettings Values)[] BuiltInRecordingPresets =
+    [
+        ("Fast 1080p60", new FfmpegSettings
+        {
+            Backend = "ffmpeg", Container = "mp4", VideoCodec = "h264_nvenc", QualityMode = "crf", Crf = 20,
+            Preset = "p3", RecordWidth = 1920, RecordHeight = 1080, RecordFps = 60,
+            AudioCodec = "aac", AudioBitrateKbps = 192,
+        }),
+        ("High quality 4K60", new FfmpegSettings
+        {
+            Backend = "ffmpeg", Container = "mkv", VideoCodec = "hevc_nvenc", QualityMode = "crf", Crf = 16,
+            Preset = "p4", RecordWidth = 3840, RecordHeight = 2160, RecordFps = 60,
+            AudioCodec = "aac", AudioBitrateKbps = 192,
+        }),
+        ("Lossless-ish", new FfmpegSettings
+        {
+            Backend = "ffmpeg", Container = "mkv", VideoCodec = "libx264", QualityMode = "crf", Crf = 12,
+            Preset = "slow", PixelFormat = "yuv444p", AudioCodec = "flac",
+        }),
+    ];
+
+    /// <summary>Invoked after any ffmpeg setting change so the window can persist the snapshot.</summary>
+    public Action? SaveFfmpegRequested { get; set; }
+
+    /// <summary>Invoked with the preset name to save (MainWindow persists it).</summary>
+    public Action<string>? SaveRecordingPresetRequested { get; set; }
+
+    /// <summary>Invoked with the preset name to delete a user preset (builtin rows are ignored there).</summary>
+    public Action<string>? DeleteRecordingPresetRequested { get; set; }
+
+    /// <summary>Invoked when the user asks to browse for the ffmpeg executable.</summary>
+    public Action? BrowseFfmpegRequested { get; set; }
+
+    /// <summary>Invoked when the user asks to download ffmpeg (LGPL build page).</summary>
+    public Action? DownloadFfmpegRequested { get; set; }
+
+    public IReadOnlyList<string> FfmpegBackendOptions => ["Built-in (Media Foundation)", "ffmpeg (внешний)"];
+
+    public int SelectedFfmpegBackendIndex
+    {
+        get => _selectedFfmpegBackendIndex;
+        set
+        {
+            if (SetProperty(ref _selectedFfmpegBackendIndex, value))
+                PersistFfmpeg();
+        }
+    }
+
+    public string FfmpegPathText
+    {
+        get => _ffmpegPathText;
+        set
+        {
+            if (SetProperty(ref _ffmpegPathText, value))
+                PersistFfmpeg();
+        }
+    }
+
+    public string FfmpegStatusText
+    {
+        get => _ffmpegStatusText;
+        private set => SetProperty(ref _ffmpegStatusText, value);
+    }
+
+    public IReadOnlyList<string> FfmpegCodecOptions
+    {
+        get => _ffmpegCodecOptions;
+        private set => SetProperty(ref _ffmpegCodecOptions, value);
+    }
+
+    public int SelectedFfmpegCodecIndex
+    {
+        get => _selectedFfmpegCodecIndex;
+        set
+        {
+            if (SetProperty(ref _selectedFfmpegCodecIndex, value))
+                PersistFfmpeg();
+        }
+    }
+
+    public IReadOnlyList<string> FfmpegContainerOptions => FfmpegContainers;
+
+    public int SelectedFfmpegContainerIndex
+    {
+        get => _selectedFfmpegContainerIndex;
+        set
+        {
+            if (SetProperty(ref _selectedFfmpegContainerIndex, value))
+                PersistFfmpeg();
+        }
+    }
+
+    public IReadOnlyList<string> FfmpegQualityModeOptions => ["crf", "bitrate"];
+
+    public int SelectedFfmpegQualityModeIndex
+    {
+        get => _selectedFfmpegQualityModeIndex;
+        set
+        {
+            if (!SetProperty(ref _selectedFfmpegQualityModeIndex, value))
+                return;
+            // Keep the numeric box meaningful across mode switches.
+            _ffmpegQualityValueText = value == 1
+                ? CaptureFfmpegSettings().BitrateKbps.ToString()
+                : CaptureFfmpegSettings().Crf.ToString();
+            OnPropertyChanged(nameof(FfmpegQualityValueText));
+            PersistFfmpeg();
+        }
+    }
+
+    public string FfmpegQualityValueText
+    {
+        get => _ffmpegQualityValueText;
+        set
+        {
+            if (SetProperty(ref _ffmpegQualityValueText, value))
+                PersistFfmpeg();
+        }
+    }
+
+    public IReadOnlyList<string> FfmpegRateControlOptions => ["vbr", "cbr"];
+
+    public int SelectedFfmpegRateControlIndex
+    {
+        get => _selectedFfmpegRateControlIndex;
+        set
+        {
+            if (SetProperty(ref _selectedFfmpegRateControlIndex, value))
+                PersistFfmpeg();
+        }
+    }
+
+    public string FfmpegPresetText
+    {
+        get => _ffmpegPresetText;
+        set
+        {
+            if (SetProperty(ref _ffmpegPresetText, value))
+                PersistFfmpeg();
+        }
+    }
+
+    public string FfmpegProfileText
+    {
+        get => _ffmpegProfileText;
+        set
+        {
+            if (SetProperty(ref _ffmpegProfileText, value))
+                PersistFfmpeg();
+        }
+    }
+
+    public IReadOnlyList<string> FfmpegPixelFormatOptions => FfmpegPixelFormats;
+
+    public int SelectedFfmpegPixelFormatIndex
+    {
+        get => _selectedFfmpegPixelFormatIndex;
+        set
+        {
+            if (SetProperty(ref _selectedFfmpegPixelFormatIndex, value))
+                PersistFfmpeg();
+        }
+    }
+
+    public IReadOnlyList<string> RecordResolutionOptions => ["Same as output", "720p", "1080p", "Custom"];
+
+    public int SelectedRecordResolutionIndex
+    {
+        get => _selectedRecordResolutionIndex;
+        set
+        {
+            if (SetProperty(ref _selectedRecordResolutionIndex, value))
+                PersistFfmpeg();
+        }
+    }
+
+    public string RecordCustomSizeText
+    {
+        get => _recordCustomSizeText;
+        set
+        {
+            if (SetProperty(ref _recordCustomSizeText, value))
+                PersistFfmpeg();
+        }
+    }
+
+    public string RecordFpsText
+    {
+        get => _recordFpsText;
+        set
+        {
+            if (SetProperty(ref _recordFpsText, value))
+                PersistFfmpeg();
+        }
+    }
+
+    public IReadOnlyList<string> AudioCodecOptions => AudioCodecs;
+
+    public int SelectedAudioCodecIndex
+    {
+        get => _selectedAudioCodecIndex;
+        set
+        {
+            if (SetProperty(ref _selectedAudioCodecIndex, value))
+                PersistFfmpeg();
+        }
+    }
+
+    public string AudioBitrateText
+    {
+        get => _audioBitrateText;
+        set
+        {
+            if (SetProperty(ref _audioBitrateText, value))
+                PersistFfmpeg();
+        }
+    }
+
+    public string AudioSampleRateText
+    {
+        get => _audioSampleRateText;
+        set
+        {
+            if (SetProperty(ref _audioSampleRateText, value))
+                PersistFfmpeg();
+        }
+    }
+
+    public string AudioChannelsText
+    {
+        get => _audioChannelsText;
+        set
+        {
+            if (SetProperty(ref _audioChannelsText, value))
+                PersistFfmpeg();
+        }
+    }
+
+    public string ExtraArgsText
+    {
+        get => _extraArgsText;
+        set
+        {
+            if (SetProperty(ref _extraArgsText, value))
+                PersistFfmpeg();
+        }
+    }
+
+    public IReadOnlyList<string> RecordingPresetOptions
+    {
+        get => _recordingPresetOptions;
+        private set => SetProperty(ref _recordingPresetOptions, value);
+    }
+
+    public int SelectedRecordingPresetIndex
+    {
+        get => _selectedRecordingPresetIndex;
+        set
+        {
+            if (!SetProperty(ref _selectedRecordingPresetIndex, value))
+                return;
+            if (_suppressFfmpegSave || value < 0 || value >= _recordingPresetOptions.Count)
+                return;
+            ApplyRecordingPreset(value);
+        }
+    }
+
+    public string RecordingPresetNameText
+    {
+        get => _recordingPresetNameText;
+        set => SetProperty(ref _recordingPresetNameText, value);
+    }
+
+    /// <summary>[Command] Saves the current fields under the typed preset name via the window callback.</summary>
+    public void SaveCurrentAsRecordingPreset()
+    {
+        string name = _recordingPresetNameText.Trim();
+        if (name.Length == 0)
+            return;
+        SaveRecordingPresetRequested?.Invoke(name);
+    }
+
+    /// <summary>[Command] Deletes the selected user preset by name via the window callback.</summary>
+    public void DeleteSelectedRecordingPreset()
+    {
+        if (_selectedRecordingPresetIndex < 0 || _selectedRecordingPresetIndex >= _recordingPresetOptions.Count)
+            return;
+        DeleteRecordingPresetRequested?.Invoke(_recordingPresetOptions[_selectedRecordingPresetIndex]);
+    }
+
+    /// <summary>[Command] Publishes saved settings into the picker fields without firing save callbacks.</summary>
+    public void LoadFfmpegSettings(FfmpegSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        _ffmpegSnapshot = settings;
+        _suppressFfmpegSave = true;
+        try
+        {
+            SelectedFfmpegBackendIndex = string.Equals(settings.Backend, "ffmpeg", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+            _ffmpegPathText = settings.PathOverride ?? string.Empty;
+            OnPropertyChanged(nameof(FfmpegPathText));
+            EnsureCodecOption(settings.VideoCodec);
+            SelectedFfmpegCodecIndex = IndexOf(FfmpegCodecOptions, settings.VideoCodec);
+            SelectedFfmpegContainerIndex = IndexOf(FfmpegContainers, NormalizeContainer(settings.Container));
+            SelectedFfmpegQualityModeIndex = string.Equals(settings.QualityMode, "bitrate", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+            _ffmpegQualityValueText = SelectedFfmpegQualityModeIndex == 1
+                ? settings.BitrateKbps.ToString()
+                : settings.Crf.ToString();
+            OnPropertyChanged(nameof(FfmpegQualityValueText));
+            SelectedFfmpegRateControlIndex = string.Equals(settings.RateControl, "cbr", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+            _ffmpegPresetText = settings.Preset;
+            OnPropertyChanged(nameof(FfmpegPresetText));
+            _ffmpegProfileText = settings.Profile;
+            OnPropertyChanged(nameof(FfmpegProfileText));
+            SelectedFfmpegPixelFormatIndex = Math.Max(0, IndexOf(FfmpegPixelFormats, settings.PixelFormat));
+            (SelectedRecordResolutionIndex, _recordCustomSizeText) = ResolutionOptionFor(settings);
+            OnPropertyChanged(nameof(RecordCustomSizeText));
+            _recordFpsText = settings.RecordFps.ToString();
+            OnPropertyChanged(nameof(RecordFpsText));
+            SelectedAudioCodecIndex = Math.Max(0, IndexOf(AudioCodecs, settings.AudioCodec));
+            _audioBitrateText = settings.AudioBitrateKbps.ToString();
+            OnPropertyChanged(nameof(AudioBitrateText));
+            _audioSampleRateText = settings.AudioSampleRate.ToString();
+            OnPropertyChanged(nameof(AudioSampleRateText));
+            _audioChannelsText = settings.AudioChannels.ToString();
+            OnPropertyChanged(nameof(AudioChannelsText));
+            _extraArgsText = settings.ExtraArgs;
+            OnPropertyChanged(nameof(ExtraArgsText));
+            RefreshRecordingPresetOptions(presets: settings.UserPresets);
+        }
+        finally
+        {
+            _suppressFfmpegSave = false;
+        }
+    }
+
+    /// <summary>[Query] Snapshot of the current picker fields as settings (invalid numbers fall back to defaults).</summary>
+    public FfmpegSettings CaptureFfmpegSettings()
+    {
+        (int recordWidth, int recordHeight) = SelectedRecordResolutionIndex switch
+        {
+            1 => (1280, 720),
+            2 => (1920, 1080),
+            3 => ParseCustomSize(_recordCustomSizeText),
+            _ => (0, 0),
+        };
+        bool bitrateMode = _selectedFfmpegQualityModeIndex == 1;
+        int qualityValue = ParseInt(_ffmpegQualityValueText, _ffmpegSnapshot.Crf);
+        return new FfmpegSettings
+        {
+            Backend = _selectedFfmpegBackendIndex == 1 ? "ffmpeg" : "builtin",
+            PathOverride = string.IsNullOrWhiteSpace(_ffmpegPathText) ? null : _ffmpegPathText.Trim(),
+            Container = FfmpegContainers[Math.Clamp(_selectedFfmpegContainerIndex, 0, FfmpegContainers.Length - 1)],
+            VideoCodec = CodecAt(_selectedFfmpegCodecIndex),
+            QualityMode = bitrateMode ? "bitrate" : "crf",
+            Crf = bitrateMode ? _ffmpegSnapshot.Crf : Math.Clamp(qualityValue, 0, 63),
+            BitrateKbps = bitrateMode ? Math.Max(1, qualityValue) : _ffmpegSnapshot.BitrateKbps,
+            RateControl = _selectedFfmpegRateControlIndex == 1 ? "cbr" : "vbr",
+            Preset = _ffmpegPresetText.Trim(),
+            Profile = _ffmpegProfileText.Trim(),
+            PixelFormat = FfmpegPixelFormats[Math.Clamp(_selectedFfmpegPixelFormatIndex, 0, FfmpegPixelFormats.Length - 1)],
+            RecordWidth = recordWidth,
+            RecordHeight = recordHeight,
+            RecordFps = Math.Max(0, ParseInt(_recordFpsText, 0)),
+            AudioCodec = AudioCodecs[Math.Clamp(_selectedAudioCodecIndex, 0, AudioCodecs.Length - 1)],
+            AudioBitrateKbps = Math.Max(1, ParseInt(_audioBitrateText, 192)),
+            AudioSampleRate = Math.Max(0, ParseInt(_audioSampleRateText, 0)),
+            AudioChannels = Math.Max(0, ParseInt(_audioChannelsText, 0)),
+            ExtraArgs = _extraArgsText.Trim(),
+            UserPresets = _ffmpegSnapshot.UserPresets,
+        };
+    }
+
+    /// <summary>[Command] Shows probe results: version line and the actually-working codec list.</summary>
+    public void SetFfmpegProbeResult(string? version, string[]? workingCodecs)
+    {
+        FfmpegStatusText = version is null
+            ? "ffmpeg: не найден (укажите путь или скачайте LGPL-сборку)"
+            : $"{version} · кодеков работает: {(workingCodecs?.Length ?? 0)}";
+
+        if (workingCodecs is { Length: > 0 })
+        {
+            string current = CodecAt(_selectedFfmpegCodecIndex);
+            List<string> options = [.. workingCodecs];
+            if (!options.Contains(current))
+                options.Add(current);
+            _suppressFfmpegSave = true;
+            FfmpegCodecOptions = options;
+            SelectedFfmpegCodecIndex = IndexOf(options, current);
+            _suppressFfmpegSave = false;
+        }
+    }
+
+    private void PersistFfmpeg()
+    {
+        if (_suppressFfmpegSave)
+            return;
+        _ffmpegSnapshot = CaptureFfmpegSettings();
+        SaveFfmpegRequested?.Invoke();
+    }
+
+    private void ApplyRecordingPreset(int optionIndex)
+    {
+        FfmpegSettings? values = null;
+        int builtinCount = BuiltInRecordingPresets.Length;
+        if (optionIndex < builtinCount)
+            values = BuiltInRecordingPresets[optionIndex].Values;
+        else if (optionIndex - builtinCount < _ffmpegSnapshot.UserPresets.Count)
+            values = _ffmpegSnapshot.UserPresets[optionIndex - builtinCount].Values;
+
+        if (values is null)
+            return;
+
+        FfmpegSettings applied = new()
+        {
+            Backend = values.Backend,
+            PathOverride = values.PathOverride ?? _ffmpegSnapshot.PathOverride,
+            Container = values.Container,
+            VideoCodec = values.VideoCodec,
+            QualityMode = values.QualityMode,
+            Crf = values.Crf,
+            BitrateKbps = values.BitrateKbps,
+            RateControl = values.RateControl,
+            Preset = values.Preset,
+            Profile = values.Profile,
+            PixelFormat = values.PixelFormat,
+            RecordWidth = values.RecordWidth,
+            RecordHeight = values.RecordHeight,
+            RecordFps = values.RecordFps,
+            AudioCodec = values.AudioCodec,
+            AudioBitrateKbps = values.AudioBitrateKbps,
+            AudioSampleRate = values.AudioSampleRate,
+            AudioChannels = values.AudioChannels,
+            ExtraArgs = values.ExtraArgs,
+            UserPresets = _ffmpegSnapshot.UserPresets,
+        };
+        LoadFfmpegSettings(applied);
+        PersistFfmpeg();
+    }
+
+    private void RefreshRecordingPresetOptions(List<RecordingPreset> presets)
+    {
+        List<string> options = [];
+        foreach ((string name, _) in BuiltInRecordingPresets)
+            options.Add(name);
+        foreach (RecordingPreset preset in presets)
+            options.Add(preset.Name);
+        RecordingPresetOptions = options;
+    }
+
+    private void EnsureCodecOption(string codec)
+    {
+        if (!FfmpegCodecOptions.Contains(codec))
+            FfmpegCodecOptions = [.. FfmpegCodecOptions, codec];
+    }
+
+    private string CodecAt(int index)
+        => (uint)index < (uint)FfmpegCodecOptions.Count ? FfmpegCodecOptions[index] : "h264_nvenc";
+
+    private static int IndexOf(IReadOnlyList<string> options, string value)
+    {
+        for (int i = 0; i < options.Count; i++)
+        {
+            if (string.Equals(options[i], value, StringComparison.OrdinalIgnoreCase))
+                return i;
+        }
+
+        return -1;
+    }
+
+    private static string NormalizeContainer(string? container)
+        => container?.Trim().TrimStart('.').ToLowerInvariant() switch
+        {
+            "mkv" => "mkv",
+            "mov" => "mov",
+            _ => "mp4",
+        };
+
+    private static (int Index, string CustomText) ResolutionOptionFor(FfmpegSettings settings)
+    {
+        if (settings.RecordWidth == 1280 && settings.RecordHeight == 720)
+            return (1, "1280x720");
+        if (settings.RecordWidth == 1920 && settings.RecordHeight == 1080)
+            return (2, "1920x1080");
+        if (settings.RecordWidth > 0 && settings.RecordHeight > 0)
+            return (3, $"{settings.RecordWidth}x{settings.RecordHeight}");
+        return (0, "1920x1080");
+    }
+
+    private static (int Width, int Height) ParseCustomSize(string text)
+    {
+        string[] parts = text.Split('x', 'X', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (parts.Length == 2
+            && int.TryParse(parts[0], out int width) && int.TryParse(parts[1], out int height)
+            && width > 0 && height > 0)
+        {
+            return (width, height);
+        }
+
+        return (1920, 1080);
+    }
+
+    private static int ParseInt(string? text, int fallback)
+        => int.TryParse(text?.Trim(), out int value) ? value : fallback;
 
     public string DiagCapture
     {

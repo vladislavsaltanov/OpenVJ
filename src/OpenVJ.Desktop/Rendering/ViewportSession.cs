@@ -361,7 +361,11 @@ internal sealed class ViewportSession : IDisposable
         if (_encoder is { IsRecording: true })
             return _target;
 
-        string target = path ?? DefaultRecordingPath();
+        AppSettings settings = AppSettingsStore.Load();
+        bool ffmpegEngaged = !offlineTimestamps
+            && string.Equals(settings.Ffmpeg.Backend, "ffmpeg", StringComparison.OrdinalIgnoreCase);
+        string target = path ?? DefaultRecordingPath(
+            ffmpegEngaged ? "." + NormalizeContainer(settings.Ffmpeg.Container) : ".mp4");
         // The viewport is 1x1 until Avalonia lays it out; encoding that would either fail in MF or record a speck.
         if (_host.Width < 16 || _host.Height < 16)
             throw new InvalidOperationException("Виджет ещё не разложен: запись можно начать после первого кадра.");
@@ -385,20 +389,84 @@ internal sealed class ViewportSession : IDisposable
         // Either may be absent, and a null track degrades the take to video only (invariant 8).
         AudioTrackOptions? audio = offlineTimestamps ? _fileAudio?.Format : (_audio.IsRunning ? _audio.Format : null);
 
-        IVideoEncoder encoder = _rig.CreateVideoEncoder(preferHardware: !offlineTimestamps);
-        try
+        IVideoEncoder CreateBuiltin()
         {
-            encoder.Start(target, width, height, nominalFps, audio);
+            IVideoEncoder builtin = _rig.CreateVideoEncoder(preferHardware: !offlineTimestamps);
+            try
+            {
+                builtin.Start(target, width, height, nominalFps, audio);
+                return builtin;
+            }
+            catch
+            {
+                builtin.Dispose();
+                throw;
+            }
         }
-        catch
+
+        IVideoEncoder encoder;
+        string? fallbackNote = null;
+        string? ffmpegPath = ffmpegEngaged ? FfmpegLocator.ResolvePath(settings.Ffmpeg.PathOverride) : null;
+        if (ffmpegEngaged && ffmpegPath is null)
         {
-            encoder.Dispose();
-            throw;
+            fallbackNote = "ffmpeg не найден, Built-in (Media Foundation)";
+            encoder = CreateBuiltin();
+        }
+        else if (ffmpegEngaged && ffmpegPath is not null)
+        {
+            FfmpegSettings ffmpeg = settings.Ffmpeg;
+            int recordWidth = ffmpeg.RecordWidth > 0 ? ffmpeg.RecordWidth & ~1 : width;
+            int recordHeight = ffmpeg.RecordHeight > 0 ? ffmpeg.RecordHeight & ~1 : height;
+            int recordFps = ffmpeg.RecordFps > 0 ? ffmpeg.RecordFps : nominalFps;
+            FfmpegVideoOptions options = new()
+            {
+                FfmpegPath = ffmpegPath,
+                Container = NormalizeContainer(ffmpeg.Container),
+                VideoCodec = ffmpeg.VideoCodec,
+                QualityMode = ffmpeg.QualityMode,
+                Crf = ffmpeg.Crf,
+                BitrateKbps = ffmpeg.BitrateKbps,
+                RateControl = ffmpeg.RateControl,
+                Preset = ffmpeg.Preset,
+                Profile = ffmpeg.Profile,
+                PixelFormat = ffmpeg.PixelFormat,
+                AudioCodec = ffmpeg.AudioCodec,
+                AudioBitrateKbps = ffmpeg.AudioBitrateKbps,
+                AudioSampleRate = ffmpeg.AudioSampleRate,
+                AudioChannels = ffmpeg.AudioChannels,
+                ExtraArgs = ffmpeg.ExtraArgs,
+            };
+
+            IVideoEncoder? ffmpegEncoder = null;
+            try
+            {
+                ffmpegEncoder = _rig.CreateFfmpegVideoEncoder(options);
+                if (ffmpegEncoder is null)
+                {
+                    fallbackNote = "ffmpeg-бэкенд недоступен на этом риге, Built-in (Media Foundation)";
+                    encoder = CreateBuiltin();
+                }
+                else
+                {
+                    ffmpegEncoder.Start(target, recordWidth, recordHeight, recordFps, audio);
+                    encoder = ffmpegEncoder;
+                }
+            }
+            catch (Exception failure) when (ffmpegEncoder is not null)
+            {
+                fallbackNote = $"ffmpeg недоступен ({failure.Message}), Built-in (Media Foundation)";
+                ffmpegEncoder.Dispose();
+                encoder = CreateBuiltin();
+            }
+        }
+        else
+        {
+            encoder = CreateBuiltin();
         }
 
         _encoder = encoder;
         _target = target;
-        _lastRecordingNote = encoder.EncoderName;
+        _lastRecordingNote = fallbackNote ?? encoder.EncoderName;
         // A live take starts at the current wall clock: loopback buffered before Start belongs to the previous one.
         if (audio is not null && !offlineTimestamps)
             _audio.ResetPcm();
@@ -568,15 +636,23 @@ internal sealed class ViewportSession : IDisposable
     public void ResizeOutputWindow(int width, int height) => _loop.ResizeOutputWindow(width, height);
 
     /// <summary>[Query] Where a recording lands when the shell does not name a file: the user's Videos folder.</summary>
-    private string DefaultRecordingPath()
+    private string DefaultRecordingPath(string extension = ".mp4")
     {
         string folder = Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
         if (folder.Length == 0)
             folder = Path.GetTempPath();
 
         return Path.Combine(folder,
-            "OpenVJ-" + _time.GetLocalNow().ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + ".mp4");
+            "OpenVJ-" + _time.GetLocalNow().ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + extension);
     }
+
+    private static string NormalizeContainer(string? container)
+        => container?.Trim().TrimStart('.').ToLowerInvariant() switch
+        {
+            "mkv" => "mkv",
+            "mov" => "mov",
+            _ => "mp4",
+        };
 
     /// <summary>
     /// [Command] Opens a video file asynchronously as the live source (spec §9.1), cancelling any earlier open in
