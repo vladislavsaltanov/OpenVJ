@@ -30,7 +30,7 @@ public static class OutputNodeCatalog
         new(ResolutionParamId, ParamType.Enum, "Resolution", 0f, 0f, ResolutionLabels.Length - 1, 1f,
             Description: "Разрешение рендера графа: Auto берёт размер вьюпорта."),
         new(FpsParamId, ParamType.Enum, "Frame Rate", 0f, 0f, FpsLabels.Length - 1, 1f,
-            Description: "Частота кадров: Auto следует за частотой дисплея."),
+            Description: "Частота кадров: Auto следует за частотой дисплея; 30/60/120 ограничивают рендер сверху (60 — кап на 144/240 Гц мониторах)."),
         new(MonitorParamId, ParamType.Enum, "Monitor", 0f, 0f, MonitorLabels.Length - 1, 1f,
             Description: "На какой монитор выводить картинку; Off — только запись и превью."),
         new(AudioParamId, ParamType.Toggle, "Звук на выход", true,
