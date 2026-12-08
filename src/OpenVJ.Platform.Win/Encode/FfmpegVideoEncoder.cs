@@ -646,18 +646,70 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
             if (_jobHandle == 0)
                 return;
 
-            byte[] extended = new byte[144];
-            BinaryPrimitives.WriteUInt32LittleEndian(extended.AsSpan(16), 0x2000); // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-            if (!SetInformationJobObject(_jobHandle, 9, extended, (uint)extended.Length)
-                || !AssignProcessToJobObject(_jobHandle, process.Handle))
+            JobObjectExtendedLimitInformation limits = default;
+            limits.BasicLimitInformation.LimitFlags = 0x2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            int size = Marshal.SizeOf<JobObjectExtendedLimitInformation>();
+            nint buffer = Marshal.AllocHGlobal(size);
+            try
             {
-                CloseJobHandle();
+                Marshal.StructureToPtr(limits, buffer, false);
+                if (!SetInformationJobObject(_jobHandle, 9, buffer, (uint)size)
+                    || !AssignProcessToJobObject(_jobHandle, process.Handle))
+                {
+                    CloseJobHandle();
+                }
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
             }
         }
         catch
         {
             CloseJobHandle();
         }
+    }
+
+    /// <summary>[Query] Marshaled size of <see cref="JobObjectExtendedLimitInformation"/> (144 bytes on x64).</summary>
+    internal static int JobObjectExtendedLimitInformationSize
+        => Marshal.SizeOf<JobObjectExtendedLimitInformation>();
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JobObjectBasicLimitInformation
+    {
+        public long PerProcessUserTime;
+        public long PerJobUserTime;
+        public uint LimitFlags;
+        public uint ReservedPadding;
+        public nuint MinimumWorkingSetSize;
+        public nuint MaximumWorkingSetSize;
+        public uint ActiveProcessLimit;
+        public uint ReservedPadding2;
+        public nuint Affinity;
+        public uint PriorityClass;
+        public uint SchedulingClass;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct IoCounters
+    {
+        public ulong ReadOperationCount;
+        public ulong WriteOperationCount;
+        public ulong OtherOperationCount;
+        public ulong ReadTransferCount;
+        public ulong WriteTransferCount;
+        public ulong OtherTransferCount;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JobObjectExtendedLimitInformation
+    {
+        public JobObjectBasicLimitInformation BasicLimitInformation;
+        public IoCounters IoInfo;
+        public nuint ProcessMemoryLimit;
+        public nuint JobMemoryLimit;
+        public nuint PeakProcessMemoryUsed;
+        public nuint PeakJobMemoryUsed;
     }
 
     private void CloseJobHandle()
@@ -673,7 +725,7 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
     private static extern IntPtr CreateJobObjectW(IntPtr lpAttributes, string? lpName);
 
     [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool SetInformationJobObject(IntPtr hJob, int infoClass, byte[] lpInfo, uint cbInfo);
+    private static extern bool SetInformationJobObject(IntPtr hJob, int infoClass, IntPtr lpInfo, uint cbInfo);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hProcess);

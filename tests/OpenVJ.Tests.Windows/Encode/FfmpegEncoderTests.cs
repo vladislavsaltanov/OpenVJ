@@ -27,6 +27,13 @@ public sealed class FfmpegEncoderTests
     private const int Frames = 60;
 
     [Fact]
+    public void JobObjectLayout_HasExpectedX64Size()
+    {
+        if (IntPtr.Size == 8)
+            Assert.Equal(144, FfmpegVideoEncoder.JobObjectExtendedLimitInformationSize);
+    }
+
+    [Fact]
     public void BuildVideoArgs_NvencCrfMapsQualityAndPreset()
     {
         FfmpegVideoOptions options = new() { FfmpegPath = "ffmpeg", VideoCodec = "h264_nvenc", Crf = 20, Preset = "p3" };
