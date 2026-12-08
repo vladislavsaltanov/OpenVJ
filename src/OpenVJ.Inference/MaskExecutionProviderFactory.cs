@@ -10,8 +10,12 @@ public static class MaskExecutionProviderFactory
 {
     public const string CoreMlProvider = "CoreMLExecutionProvider";
 
-    /// <summary>[Query] Builds configured <see cref="SessionOptions"/> for <paramref name="provider"/>.</summary>
-    public static SessionOptions CreateSessionOptions(string? provider, bool allowFp16 = true)
+    /// <summary>
+    /// [Query] Builds configured <see cref="SessionOptions"/> for <paramref name="provider"/>.
+    /// <paramref name="dmlDeviceId"/> &gt;= 0 pins DirectML to that hardware-adapter ordinal
+    /// (the render adapter); -1 keeps the by-name default device.
+    /// </summary>
+    public static SessionOptions CreateSessionOptions(string? provider, bool allowFp16 = true, int dmlDeviceId = -1)
     {
         SessionOptions options = new();
         try
@@ -25,6 +29,19 @@ public static class MaskExecutionProviderFactory
                 options.ExecutionMode = ExecutionMode.ORT_SEQUENTIAL;
                 options.EnableMemoryPattern = false;
                 options.GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL;
+                if (dmlDeviceId >= 0)
+                {
+                    try
+                    {
+                        options.AppendExecutionProvider_DML(dmlDeviceId);
+                        return options;
+                    }
+                    catch (Exception)
+                    {
+                        // Device pinning is best-effort: fall through to the by-name default device.
+                    }
+                }
+
                 options.AppendExecutionProvider(provider);
                 return options;
             }

@@ -105,11 +105,26 @@ public sealed class WindowsPlatformRig : IPlatformRig
         OrtMaskSource? source = null;
         try
         {
+            // DirectML device ordinals follow hardware-adapter enumeration order (same list as _adapters).
+            int dmlDeviceId = -1;
+            if (_selectedAdapter is not null)
+            {
+                for (int i = 0; i < _adapters.Length; i++)
+                {
+                    if (ReferenceEquals(_adapters[i], _selectedAdapter))
+                    {
+                        dmlDeviceId = i;
+                        break;
+                    }
+                }
+            }
+
             source = new OrtMaskSource(
                 resolved.ModelPath,
                 inputSize: resolved.InputSize,
                 modelId: resolved.ModelId,
-                downsampleRatio: resolved.DownsampleRatio);
+                downsampleRatio: resolved.DownsampleRatio,
+                dmlDeviceId: dmlDeviceId);
             RunDetached(() => source.StartAsync(CancellationToken.None));
             return source;
         }
