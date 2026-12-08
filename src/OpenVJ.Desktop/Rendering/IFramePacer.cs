@@ -25,8 +25,18 @@ internal sealed class SystemFramePacer : IFramePacer
 
     public void WaitUntil(ManualResetEventSlim stopSignal, long targetTimestamp, TimeProvider time)
     {
-        while (!stopSignal.IsSet && time.GetTimestamp() < targetTimestamp)
-            stopSignal.Wait(2);
+        // Sleep most of the remaining interval in one wait, then spin the sub-2ms tail: polling every
+        // 2 ms overshoots by up to 2 ms (avg 1 ms), a quarter of an 8.33 ms (120 fps) budget.
+        while (!stopSignal.IsSet)
+        {
+            long now = time.GetTimestamp();
+            if (now >= targetTimestamp)
+                return;
+
+            double remainingMs = time.GetElapsedTime(now, targetTimestamp).TotalMilliseconds;
+            if (remainingMs > 2.0)
+                stopSignal.Wait((int)(remainingMs - 1.0));
+        }
     }
 
     public void SleepMilliseconds(int milliseconds)
