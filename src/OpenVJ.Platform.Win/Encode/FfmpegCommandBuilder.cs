@@ -20,7 +20,9 @@ internal static class FfmpegCommandBuilder
             "-f", "rawvideo",
             "-pixel_format", "nv12",
             "-video_size", $"{width}x{height}",
-            "-framerate", fps.ToString(),
+            // Wall-clock input stamps: dropped frames leave gaps instead of compressing the timeline,
+            // so muxed duration stays real time and A/V drift does not accumulate.
+            "-use_wallclock_as_timestamps", "1",
             "-i", "pipe:0",
             "-an",
             "-c:v", options.VideoCodec,

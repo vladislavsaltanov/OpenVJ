@@ -33,6 +33,7 @@ public sealed class FfmpegEncoderTests
 
         string[] args = FfmpegCommandBuilder.BuildVideoArgs(options, Width, Height, Fps, "take.video.mkv");
 
+        Assert.Contains("-use_wallclock_as_timestamps", args);
         Assert.Contains("-cq", args);
         Assert.Equal("20", args[Array.IndexOf(args, "-cq") + 1]);
         Assert.Equal("p3", args[Array.IndexOf(args, "-preset") + 1]);

@@ -136,6 +136,10 @@ internal sealed class ViewportSession : IDisposable
                     for (int attempt = 0; attempt < 60 && _host.Width < 16; attempt++)
                         await Task.Delay(50).ConfigureAwait(false);
 
+                    // When a preset harness is also armed it must land first, or the take records the default scene.
+                    if (Environment.GetEnvironmentVariable("OPENVJ_PRESET") is { Length: > 0 })
+                        await Task.Delay(2_000).ConfigureAwait(false);
+
                     string path = StartRecording();
                     (int recordWidth, int recordHeight) = _loop.OutputSize;
                     IVideoEncoder? recorder = _encoder;
