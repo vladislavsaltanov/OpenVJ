@@ -309,15 +309,26 @@ internal sealed class D3D11Nv12SurfacePool
                 unsafe
                 {
                     byte* source = (byte*)mapped.DataPointer;
-                    for (int y = 0; y < _height; y++)
-                        new Span<byte>(source + (long)y * pitch, _width)
-                            .CopyTo(destination.Slice(y * _width, _width));
+                    if (pitch == _width)
+                    {
+                        // Tight rows (the common 4K/1080p pitch): both planes are contiguous blocks.
+                        new Span<byte>(source, _width * _height).CopyTo(destination);
+                        byte* chroma = source + (long)pitch * _height;
+                        new Span<byte>(chroma, _width * _height / 2)
+                            .CopyTo(destination.Slice(_width * _height));
+                    }
+                    else
+                    {
+                        for (int y = 0; y < _height; y++)
+                            new Span<byte>(source + (long)y * pitch, _width)
+                                .CopyTo(destination.Slice(y * _width, _width));
 
-                    byte* chroma = source + (long)pitch * _height;
-                    int chromaOffset = _width * _height;
-                    for (int y = 0; y < _height / 2; y++)
-                        new Span<byte>(chroma + (long)y * pitch, _width)
-                            .CopyTo(destination.Slice(chromaOffset + y * _width, _width));
+                        byte* chroma = source + (long)pitch * _height;
+                        int chromaOffset = _width * _height;
+                        for (int y = 0; y < _height / 2; y++)
+                            new Span<byte>(chroma + (long)y * pitch, _width)
+                                .CopyTo(destination.Slice(chromaOffset + y * _width, _width));
+                    }
                 }
             }
             finally

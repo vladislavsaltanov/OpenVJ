@@ -92,8 +92,14 @@ internal static class FfmpegCommandBuilder
 
         if (!string.IsNullOrWhiteSpace(options.Profile))
             args.AddRange(["-profile:v", options.Profile]);
-        if (!string.IsNullOrWhiteSpace(options.PixelFormat))
+
+        // Hardware encoders take NV12 directly; forcing yuv420p only invites a CPU scaler in between.
+        bool hardwareEncoder = codec.Contains("nvenc") || codec.Contains("amf") || codec.Contains("qsv");
+        if (!string.IsNullOrWhiteSpace(options.PixelFormat)
+            && !(hardwareEncoder && string.Equals(options.PixelFormat, "yuv420p", StringComparison.OrdinalIgnoreCase)))
+        {
             args.AddRange(["-pix_fmt", options.PixelFormat]);
+        }
         args.AddRange(SplitExtra(options.ExtraArgs));
         args.AddRange(["-f", "matroska", tempVideoPath]);
         return [.. args];

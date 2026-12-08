@@ -25,7 +25,7 @@ namespace OpenVJ.Platform.Win.Encode;
 public sealed class FfmpegVideoEncoder : IVideoEncoder
 {
     private const long HnsPerSecond = 10_000_000;
-    private const int PoolSlotCount = 3;
+    private const int PoolSlotCount = 6;
     private const int StderrTailLines = 50;
     private const int FinalizeTimeoutMilliseconds = 30_000;
 
@@ -35,10 +35,13 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
     private readonly FfmpegVideoOptions _options;
 
     private Process? _process;
+    private BufferedStream? _stdin;
+    private long _workerConvertTicks;
+    private long _workerReadbackTicks;
+    private long _workerWriteTicks;
     private Thread? _worker;
     private Thread? _stderrThread;
-    private readonly BlockingCollection<int> _readySlots = new();
-    private readonly ConcurrentQueue<long> _slotTimestamps = new();
+    private readonly BlockingCollection<(int Slot, long EnqueuedTick)> _readySlots = new();
     private readonly List<string> _stderrTail = [];
     private readonly object _stderrGate = new();
     private readonly object _wavGate = new();
@@ -64,6 +67,10 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
 
     private long _framesWritten;
     private long _framesDropped;
+    private long _encodeTicks;
+    private long _encodeCalls;
+    private long _turnaroundTicks;
+    private long _turnaroundSamples;
     private long _writeFailures;
     private long _audioChunksWritten;
     private string? _firstFailure;
@@ -175,6 +182,8 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
 
         _process = Process.Start(startInfo)
             ?? throw new InvalidOperationException($"ffmpeg could not be started: {_options.FfmpegPath}");
+        // A fat buffer turns the 12MB/frame pipe writes into few large writes instead of syscall-per-chunk.
+        _stdin = new BufferedStream(_process.StandardInput.BaseStream, 1 << 20);
         AssignToKillOnCloseJob(_process);
         _stderrThread = new Thread(ReadStderr) { IsBackground = true, Name = "OpenVJ ffmpeg stderr" };
         _stderrThread.Start();
@@ -196,11 +205,11 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
     {
         try
         {
-            foreach (int slot in _readySlots.GetConsumingEnumerable())
+            foreach ((int slot, long enqueuedTick) in _readySlots.GetConsumingEnumerable())
             {
-                _slotTimestamps.TryDequeue(out _);
                 try
                 {
+                    long started = Stopwatch.GetTimestamp();
                     bool timedOut = false;
                     Exception? mutexFailure = null;
                     if (_pool is null || !_pool.TryConvertSlotToNv12(slot, 2_000, out _, out timedOut, out mutexFailure))
@@ -210,6 +219,8 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
                         continue;
                     }
 
+                    long converted = Stopwatch.GetTimestamp();
+                    _workerConvertTicks += converted - started;
                     if (!_pool.TryReadbackNv12(slot, _nv12Buffer!, out Exception? failure))
                     {
                         NoteFailure($"slot {slot} NV12 readback failed: {failure?.Message}");
@@ -217,9 +228,13 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
                         continue;
                     }
 
-                    Stream stdin = _process!.StandardInput.BaseStream;
-                    stdin.Write(_nv12Buffer, 0, _nv12Buffer.Length);
-                    stdin.Flush();
+                    long readBack = Stopwatch.GetTimestamp();
+                    _workerReadbackTicks += readBack - converted;
+                    _stdin!.Write(_nv12Buffer, 0, _nv12Buffer.Length);
+                    long finished = Stopwatch.GetTimestamp();
+                    _workerWriteTicks += finished - readBack;
+                    _turnaroundTicks += finished - enqueuedTick;
+                    _turnaroundSamples++;
                     Interlocked.Increment(ref _framesWritten);
                 }
                 catch (Exception failure)
@@ -245,18 +260,22 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
 
     public void Encode(GpuTextureRef composite, long timestampHns)
     {
+        long encodeStarted = Stopwatch.GetTimestamp();
         if (!IsRecording || _pool is null)
             return;
 
-        // The stdin rawvideo stream is constant-rate: thin the (faster) render cadence to the record
-        // rate by wall-clock stamps so the muxed duration stays real time. Thinned frames count as dropped.
+        // Thin the (faster) render cadence to the record rate on a fixed due-grid: advancing the due
+        // from the last accepted stamp instead would quantize to the render grid (48 fps from 144).
+        long interval = HnsPerSecond / Math.Max(1, _fps);
         if (timestampHns < _nextFeedDueHns)
         {
             Interlocked.Increment(ref _framesDropped);
             return;
         }
 
-        _nextFeedDueHns = timestampHns + HnsPerSecond / Math.Max(1, _fps);
+        _nextFeedDueHns = timestampHns - interval < _nextFeedDueHns
+            ? _nextFeedDueHns + interval
+            : timestampHns + interval;
 
         if (!_pool.TryAcquireRenderSlot(out int slot, out var sharedTarget))
         {
@@ -286,8 +305,9 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
             return;
         }
 
-        _slotTimestamps.Enqueue(timestampHns);
-        _readySlots.Add(slot);
+        _readySlots.Add((slot, Stopwatch.GetTimestamp()));
+        _encodeTicks += Stopwatch.GetTimestamp() - encodeStarted;
+        Interlocked.Increment(ref _encodeCalls);
     }
 
     public void EncodeAudio(ReadOnlySpan<byte> pcm, long timestampHns)
@@ -356,10 +376,24 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
             NoteFailure($"ffmpeg feeder stop failed: {failure.Message}");
         }
 
+        long written = FramesWritten;
+        if (written > 0)
+        {
+            double freq = Stopwatch.Frequency;
+            Console.WriteLine(
+                $"[record-ffmpeg] worker per frame: convert={_workerConvertTicks / freq * 1000.0 / written:F2}ms "
+                + $"readback={_workerReadbackTicks / freq * 1000.0 / written:F2}ms "
+                + $"write={_workerWriteTicks / freq * 1000.0 / written:F2}ms frames={written} dropped={FramesDropped} "
+                + $"encodeAvg={(_encodeCalls > 0 ? _encodeTicks / freq * 1000.0 / _encodeCalls : 0):F2}ms "
+                + $"turnaroundAvg={(_turnaroundSamples > 0 ? _turnaroundTicks / freq * 1000.0 / _turnaroundSamples : 0):F2}ms");
+        }
+
         CloseAudioWav();
         try
         {
-            _process?.StandardInput.Dispose();
+            // Disposing the buffered wrapper flushes and closes the underlying pipe stream.
+            _stdin?.Dispose();
+            _stdin = null;
             if (_process is not null && !_process.WaitForExit(FinalizeTimeoutMilliseconds))
             {
                 NoteFailure("ffmpeg did not exit after stdin close; killing it.");
