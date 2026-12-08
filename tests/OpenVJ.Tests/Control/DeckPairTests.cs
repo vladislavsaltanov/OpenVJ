@@ -124,6 +124,62 @@ public sealed class DeckPairTests
     }
 
     [Fact]
+    public void ApplyCommands_CoalescesToLastValuePerParameterAndLastBypass()
+    {
+        FakeEffect level = new("fx.a", parameters:
+        [
+            Gain(),
+            new EffectParam("level", ParamType.Float, "Level", 0f, 0f, 1f),
+        ]);
+        using DeckPair pair = NewPair(level);
+        pair.Load(Deck.A, Bank("a", level));
+        pair.SetEditDeck(Deck.A);
+
+        FrameCommand[] batch =
+        [
+            new(CommandKind.SetParam, 1, 0, 0.1f, float.NaN),
+            new(CommandKind.SetParam, 1, 1, 0.3f, float.NaN),
+            new(CommandKind.SetParam, 1, 0, 0.9f, float.NaN), // supersedes the first gain edit
+            new(CommandKind.SetBypass, 1, 0, 0f, float.NaN),
+            new(CommandKind.SetBypass, 1, 0, 1f, float.NaN), // last bypass wins: enabled
+        ];
+        Assert.True(pair.ApplyCommands(batch));
+        pair.FlushEdits();
+
+        SceneNode edited = pair.GraphOf(Deck.A).Nodes[1];
+        Assert.Equal(0.9f, edited.Params["gain"].X);
+        Assert.Equal(0.3f, edited.Params["level"].X);
+        Assert.True(edited.Enabled);
+
+        Assert.True(pair.Render(in Frame, new FakeRenderContext(), Camera(), Target()));
+        Assert.Equal(0.9f, level.Instances[^1].LastParams[0].X);
+        Assert.Equal(0.3f, level.Instances[^1].LastParams[1].X);
+    }
+
+    [Fact]
+    public void ApplyCommands_DeckSwitchBreaksTheSegment_SoEditsLandOnTheirOwnDeck()
+    {
+        FakeEffect levelA = new("fx.a", parameters: [Gain()]);
+        FakeEffect levelB = new("fx.b", parameters: [Gain()]);
+        using DeckPair pair = NewPair(levelA, levelB);
+        pair.Load(Deck.A, Bank("a", levelA));
+        pair.Load(Deck.B, Bank("b", levelB));
+        pair.SetEditDeck(Deck.A);
+
+        FrameCommand[] batch =
+        [
+            new(CommandKind.SetParam, 1, 0, 0.25f, float.NaN),
+            new(CommandKind.SelectDeck, 1, 0, 0f, float.NaN),
+            new(CommandKind.SetParam, 1, 0, 0.75f, float.NaN),
+        ];
+        Assert.True(pair.ApplyCommands(batch));
+        pair.FlushEdits();
+
+        Assert.Equal(0.25f, pair.GraphOf(Deck.A).Nodes[1].Params["gain"].X);
+        Assert.Equal(0.75f, pair.GraphOf(Deck.B).Nodes[1].Params["gain"].X);
+    }
+
+    [Fact]
     public void SelectDeck_MovesTheEditTarget()
     {
         FakeEffect levelA = new("fx.a", parameters: [Gain()]);

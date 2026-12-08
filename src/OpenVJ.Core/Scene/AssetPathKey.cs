@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security;
 
 namespace OpenVJ.Core.Scene;
@@ -13,6 +14,11 @@ public static class AssetPathKey
     public const string VideoLoopEffectId = "gen.video_loop";
     public const string PathParamId = "path";
 
+    // Fully-qualified paths canonicalize deterministically (no current-directory dependence), and the
+    // reconciles call this every frame with the same few asset paths — memoize those. Relative paths
+    // stay uncached: their meaning follows the process directory.
+    private static readonly ConcurrentDictionary<string, string> CanonicalCache = new(StringComparer.Ordinal);
+
     /// <summary>
     /// [Query] Canonicalizes a raw file path safely without throwing on malformed preset strings.
     /// </summary>
@@ -22,16 +28,28 @@ public static class AssetPathKey
             return string.Empty;
 
         string trimmed = rawPath.Trim();
+        if (Path.IsPathFullyQualified(trimmed))
+        {
+            if (CanonicalCache.Count > 4096)
+                CanonicalCache.Clear();
+            return CanonicalCache.GetOrAdd(trimmed, static path => FullPathOrFallback(path));
+        }
+
+        return FullPathOrFallback(trimmed);
+    }
+
+    private static string FullPathOrFallback(string path)
+    {
         try
         {
-            return Path.GetFullPath(trimmed);
+            return Path.GetFullPath(path);
         }
         catch (Exception exception) when (exception is ArgumentException
             or NotSupportedException
             or PathTooLongException
             or SecurityException)
         {
-            return trimmed;
+            return path;
         }
     }
 

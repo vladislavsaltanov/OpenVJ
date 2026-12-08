@@ -1,4 +1,5 @@
 ﻿using System.Diagnostics;
+using System.Runtime.InteropServices;
 using OpenVJ.Control.Commands;
 using OpenVJ.Core.Capture;
 using OpenVJ.Core.Inference;
@@ -60,7 +61,11 @@ internal sealed class RenderLoop : IDisposable
     private readonly Action<OpenVJ.Core.Midi.ControlTargetKind>? _onMidiShellAction;
     private readonly Action<FrameCommand> _applyMidiCommand;
     private readonly Action<string, GpuTextureRef> _setSceneSource;
-    private bool _midiChangedScene;
+
+    // Render-thread scratch: one frame's queued/MIDI commands, coalesced by SceneRenderer.ApplyCommands
+    // so a burst validates each touched node once instead of once per tick.
+    private readonly List<FrameCommand> _commandBatch = new(64);
+    private readonly List<FrameCommand> _midiCommandBatch = new(64);
 
     // Recorder sink: set by the shell on the UI thread, read on the render thread once per frame. A single
     // delegate is allocated when recording starts, never per frame.
@@ -174,7 +179,7 @@ internal sealed class RenderLoop : IDisposable
         _isActiveLoop = () => !_disposed && _started && !Volatile.Read(ref _loopExited);
         _isShuttingDown = () => Volatile.Read(ref _loopExited) || _disposed;
         _captureMetricsSnapshot = CaptureMetricsSnapshot;
-        _applyMidiCommand = ApplyMidiCommand;
+        _applyMidiCommand = CollectMidiCommand;
         _setSceneSource = scene is not null ? scene.SetSource : static (_, _) => { };
         _assets = new AssetSession(backend, assetDecoder, captureRig);
         _previewPump = new NodePreviewPump(backend, _previews);
@@ -785,10 +790,22 @@ internal sealed class RenderLoop : IDisposable
             _midiInput.Apply(slice, delta);
             if (_controlRouter is not null && _scene is not null)
             {
-                _midiChangedScene = false;
                 _controlRouter.ApplyMidiBatch(slice, _scene.Graph, _scene.Catalog, _scene.Crossfader,
                     _applyMidiCommand, _onMidiShellAction);
-                changed |= _midiChangedScene;
+                // Apply the collected commands once per drained batch: coalesced edits validate each
+                // touched node once, and the next drain iteration already routes against the new graph.
+                if (_midiCommandBatch.Count > 0)
+                {
+                    bool selectedBank = HasSelectBank(_midiCommandBatch);
+                    if (_scene.ApplyCommands(CollectionsMarshal.AsSpan(_midiCommandBatch)))
+                    {
+                        changed = true;
+                        if (selectedBank)
+                            _controlRouter?.ResetTakeover();
+                    }
+
+                    _midiCommandBatch.Clear();
+                }
             }
         }
 
@@ -799,14 +816,17 @@ internal sealed class RenderLoop : IDisposable
         }
     }
 
-    private void ApplyMidiCommand(FrameCommand command)
-    {
-        if (_scene is null || !_scene.ApplyCommand(in command))
-            return;
+    private void CollectMidiCommand(FrameCommand command) => _midiCommandBatch.Add(command);
 
-        _midiChangedScene = true;
-        if (command.Kind == CommandKind.SelectBank)
-            _controlRouter?.ResetTakeover();
+    private static bool HasSelectBank(List<FrameCommand> batch)
+    {
+        for (int i = 0; i < batch.Count; i++)
+        {
+            if (batch[i].Kind == CommandKind.SelectBank)
+                return true;
+        }
+
+        return false;
     }
 
     /// <summary>[Query] The texture the mask bus and history 0 sample: the decoder while a file plays, the camera otherwise.</summary>
@@ -1287,13 +1307,22 @@ internal sealed class RenderLoop : IDisposable
                 if (ts != 0 && (earliestTimestamp == 0 || ts < earliestTimestamp))
                     earliestTimestamp = ts;
 
-                if (_scene.ApplyCommand(buffer[i]))
-                {
-                    changed = true;
-                    if (buffer[i].Kind == CommandKind.SelectBank)
-                        _controlRouter?.ResetTakeover();
-                }
+                _commandBatch.Add(buffer[i]);
             }
+        }
+
+        // One coalesced apply for the whole frame: a drag burst validates each touched node once.
+        if (_commandBatch.Count > 0)
+        {
+            bool selectedBank = HasSelectBank(_commandBatch);
+            if (_scene.ApplyCommands(CollectionsMarshal.AsSpan(_commandBatch)))
+            {
+                changed = true;
+                if (selectedBank)
+                    _controlRouter?.ResetTakeover();
+            }
+
+            _commandBatch.Clear();
         }
 
         if (changed)

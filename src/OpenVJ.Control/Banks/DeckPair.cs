@@ -500,24 +500,123 @@ public sealed class DeckPair : IDisposable
         return true;
     }
 
-    /// <summary>[Command] Stages one node edit into a clone and validates the result before it becomes the model.</summary>
-    private bool StageEdit(DeckSlot slot, in FrameCommand command)
+    /// <summary>[Command] Applies a run of parameter/bypass edits: per edit-deck segment, the last value per
+    /// (node, parameter) wins and each touched node is cloned and revalidated once — a slider drag or MIDI
+    /// burst costs one <see cref="SceneGraph.Create"/> per node per frame instead of one per tick. Structural
+    /// commands (bank/deck/fader) break segments, so edits never move across an edit-deck switch.</summary>
+    public bool ApplyCommands(ReadOnlySpan<FrameCommand> commands)
     {
-        SceneGraph graph = slot.Graph;
-        IReadOnlyList<SceneNode> nodes = graph.Nodes;
-        if ((uint)command.Slot >= (uint)nodes.Count)
+        if (_disposed)
             return false;
 
-        SceneNode node = nodes[command.Slot];
-        SceneNode edited = command.Kind == CommandKind.SetBypass
-            ? node with { Enabled = command.Value >= 0.5f }
-            : WithParam(node, command.ParamIndex, command.Value, command.Value2);
+        bool changed = false;
+        int i = 0;
+        while (i < commands.Length)
+        {
+            if (commands[i].Kind is CommandKind.SetParam or CommandKind.SetBypass)
+            {
+                int segmentStart = i;
+                while (i < commands.Length && commands[i].Kind is CommandKind.SetParam or CommandKind.SetBypass)
+                    i++;
+                changed |= ApplyParamEdits(commands[segmentStart..i]);
+            }
+            else
+            {
+                changed |= ApplyCommand(commands[i]);
+                i++;
+            }
+        }
+
+        return changed;
+    }
+
+    /// <summary>[Command] Applies only SetParam/SetBypass edits (one edit-deck segment), coalesced per node.</summary>
+    public bool ApplyParamEdits(ReadOnlySpan<FrameCommand> edits)
+    {
+        if (_disposed || edits.IsEmpty)
+            return false;
+
+        bool changed = false;
+        DeckSlot slot = SlotOf(EditDeck);
+        Span<int> seenSlots = stackalloc int[64];
+        Span<FrameCommand> gathered = stackalloc FrameCommand[64];
+        for (int chunkStart = 0; chunkStart < edits.Length; chunkStart += 64)
+        {
+            ReadOnlySpan<FrameCommand> chunk = edits.Slice(chunkStart, Math.Min(64, edits.Length - chunkStart));
+            int seenCount = 0;
+            for (int i = 0; i < chunk.Length; i++)
+            {
+                int nodeSlot = chunk[i].Slot;
+                bool seen = false;
+                for (int s = 0; s < seenCount; s++)
+                    seen |= seenSlots[s] == nodeSlot;
+                if (seen)
+                    continue;
+
+                seenSlots[seenCount++] = nodeSlot;
+                int gatheredCount = 0;
+                for (int j = 0; j < chunk.Length; j++)
+                {
+                    if (chunk[j].Slot == nodeSlot && !HasLaterSameKey(chunk, j))
+                        gathered[gatheredCount++] = chunk[j];
+                }
+
+                changed |= StageEdits(slot, gathered[..gatheredCount]);
+            }
+        }
+
+        return changed;
+    }
+
+    private static bool HasLaterSameKey(ReadOnlySpan<FrameCommand> chunk, int index)
+    {
+        FrameCommand current = chunk[index];
+        for (int j = index + 1; j < chunk.Length; j++)
+        {
+            FrameCommand later = chunk[j];
+            if (later.Slot == current.Slot && later.Kind == current.Kind
+                && (current.Kind == CommandKind.SetBypass || later.ParamIndex == current.ParamIndex))
+                return true;
+        }
+
+        return false;
+    }
+
+    private bool StageEdit(DeckSlot slot, in FrameCommand command)
+    {
+        Span<FrameCommand> single = stackalloc FrameCommand[1];
+        single[0] = command;
+        return StageEdits(slot, single);
+    }
+
+    /// <summary>[Command] Stages all edits for one node into a clone and validates the result once.</summary>
+    private bool StageEdits(DeckSlot slot, ReadOnlySpan<FrameCommand> edits)
+    {
+        if (edits.IsEmpty)
+            return false;
+
+        SceneGraph graph = slot.Graph;
+        IReadOnlyList<SceneNode> nodes = graph.Nodes;
+        int nodeSlot = edits[0].Slot;
+        if ((uint)nodeSlot >= (uint)nodes.Count)
+            return false;
+
+        SceneNode node = nodes[nodeSlot];
+        SceneNode edited = node;
+        for (int i = 0; i < edits.Length; i++)
+        {
+            FrameCommand command = edits[i];
+            edited = command.Kind == CommandKind.SetBypass
+                ? edited with { Enabled = command.Value >= 0.5f }
+                : WithParam(edited, command.ParamIndex, command.Value, command.Value2);
+        }
+
         if (edited == node)
             return false;
 
         SceneNode[] copy = new SceneNode[nodes.Count];
         for (int i = 0; i < copy.Length; i++)
-            copy[i] = i == command.Slot ? edited : nodes[i];
+            copy[i] = i == nodeSlot ? edited : nodes[i];
 
         SceneGraph next;
         try

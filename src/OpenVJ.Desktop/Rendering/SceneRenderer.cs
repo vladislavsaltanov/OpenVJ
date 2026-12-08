@@ -351,6 +351,46 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
     }
 
     /// <summary>
+    /// [Command] Batch form of <see cref="ApplyCommand"/>: parameter/bypass runs are coalesced by the deck pair
+    /// (last value per node+parameter, one validation per node), while bank/deck switches still flush pending
+    /// edits first. The loop flushes once per frame after the whole batch.
+    /// </summary>
+    public bool ApplyCommands(ReadOnlySpan<FrameCommand> commands)
+    {
+        if (_disposed)
+            return false;
+
+        bool changed = false;
+        int i = 0;
+        while (i < commands.Length)
+        {
+            FrameCommand command = commands[i];
+            if (command.Kind is CommandKind.SetParam or CommandKind.SetBypass)
+            {
+                int segmentStart = i;
+                while (i < commands.Length && commands[i].Kind is CommandKind.SetParam or CommandKind.SetBypass)
+                    i++;
+
+                if (_decks.ApplyParamEdits(commands[segmentStart..i]))
+                {
+                    changed = true;
+                    if (_decks.EditDeck == Deck.B)
+                        _bankEditsPendingB = true;
+                    else
+                        _bankEditsPendingA = true;
+                }
+
+                continue;
+            }
+
+            changed |= ApplyCommand(command);
+            i++;
+        }
+
+        return changed;
+    }
+
+    /// <summary>
     /// [Command] Applies the staged edits and the pending modulation routes once, at the frame boundary (render
     /// thread). A route set is a whole immutable list, so the matrix never sees a half-written table.
     /// </summary>
