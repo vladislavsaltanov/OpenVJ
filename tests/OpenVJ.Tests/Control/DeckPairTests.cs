@@ -316,6 +316,43 @@ public sealed class DeckPairTests
     }
 
     [Fact]
+    public void HotFeedbackSwap_CommitsStartWithTheFeedbackBankAndStopWhenBypassed()
+    {
+        FakeEffect plain = new("fx.plain");
+        FakeEffect trail = new("fx.trail", historyFrames: 1);
+        using DeckPair pair = NewPair(plain, trail);
+        pair.Load(Deck.A, Bank("a", plain));
+        pair.SetCrossfader(0f);
+
+        DeckHistoryRecordingContext noHistory = new();
+        Assert.True(pair.Render(in Frame, noHistory, Camera(), Target()));
+        Assert.Empty(noHistory.CommittedDecks);
+
+        // Hot-swap to a feedback bank on the running deck: the plan now requires one history frame,
+        // so commits start (the backend reallocates its ring to the new depth on the next commit).
+        pair.Load(Deck.A, Bank("b", trail));
+        DeckHistoryRecordingContext withHistory = new();
+        Assert.True(pair.Render(in Frame, withHistory, Camera(), Target()));
+        Assert.Equal([Deck.A], withHistory.CommittedDecks);
+        Assert.Equal([1], withHistory.CommittedRequired);
+
+        // Bypassing the feedback node removes it from the plan requirement: commits stop again.
+        Assert.True(pair.ApplyCommand(new FrameCommand(CommandKind.SetBypass, 1, 0, 0f, float.NaN)));
+        pair.FlushEdits();
+        DeckHistoryRecordingContext bypassed = new();
+        Assert.True(pair.Render(in Frame, bypassed, Camera(), Target()));
+        Assert.Empty(bypassed.CommittedDecks);
+        Assert.Contains(Deck.A, bypassed.Released);
+
+        // Un-bypassing resumes commits without a bank reload.
+        Assert.True(pair.ApplyCommand(new FrameCommand(CommandKind.SetBypass, 1, 0, 1f, float.NaN)));
+        pair.FlushEdits();
+        DeckHistoryRecordingContext resumed = new();
+        Assert.True(pair.Render(in Frame, resumed, Camera(), Target()));
+        Assert.Equal([Deck.A], resumed.CommittedDecks);
+    }
+
+    [Fact]
     public void Render_ScopesHistoryPerDeckAndCommitsEachDecksOwnOutput()
     {
         FakeEffect effectA = new("fx.a", historyFrames: 2);
