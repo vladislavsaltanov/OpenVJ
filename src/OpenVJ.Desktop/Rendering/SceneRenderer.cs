@@ -125,17 +125,11 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
     public SceneGraph GraphOf(Deck deck) => _decks.GraphOf(deck);
 
     /// <summary>
-    /// [Query] Number of plan steps the edit deck walked in the last <see cref="Render"/>; 0 while that deck sleeps.
-    /// The node-preview pump walks these steps round-robin for the canvas thumbnails.
+    /// [Command] Forwards the node-preview hook to both decks' schedulers; it fires mid-<see cref="Render"/>
+    /// right after a step wrote its output slot, so the pump still sees that node's own pixels before a later
+    /// step reuses the slot. The caller gates on the deck being <see cref="EditDeck"/>.
     /// </summary>
-    public int NodeStepCount => _decks.NodeStepCount(_decks.EditDeck);
-
-    /// <summary>
-    /// [Query] Output texture of one edit-deck step from the last <see cref="Render"/>. Render thread only, inside
-    /// the frame: the slot rentals die when the frame ends.
-    /// </summary>
-    public bool TryGetNodeOutput(int step, out string instanceId, out GpuTextureRef texture)
-        => _decks.TryGetNodeOutput(_decks.EditDeck, step, out instanceId, out texture);
+    public void SetPreviewHook(Action<Deck, string, GpuTextureRef>? hook) => _decks.SetPreviewHook(hook);
 
     /// <summary>True when an awake deck asks for the person mask (fx.cutout, fx.bg_replace).</summary>
     public bool RequiresPersonMask => _decks.RequiresPersonMask;

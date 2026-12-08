@@ -24,14 +24,8 @@ public sealed class NodeCanvasViewModel : ObservableObject
 
     public const double NodeHeight = 46;
 
-    /// <summary>
-    /// Extra card height the live mini-preview band adds to a previewable node (Track 4): a 128x72 thumbnail
-    /// inside a 1 px frame plus the gap under it.
-    /// </summary>
-    public const double PreviewBandHeight = 77;
-
-    /// <summary>Vertical distance between two ranks: a card, its preview band, and the cable gap.</summary>
-    public const double RowPitch = NodeHeight + PreviewBandHeight + RowGap;
+    /// <summary>Vertical distance between two ranks: a compact card plus the cable gap (hover thumbnails float outside cards).</summary>
+    public const double RowPitch = NodeHeight + RowGap;
 
     /// <summary>Diameter of a compact circular <see cref="NodeKind.Reroute"/> waypoint node.</summary>
     public const double RerouteSize = 24;
@@ -374,7 +368,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
         double inner = Math.Max(MinimumWidth - 2 * Padding, widest);
         double width = inner + 2 * Padding + controlColumnOffset;
         double height = rows > 0
-            ? 2 * Padding + rows * (NodeHeight + PreviewBandHeight) + (rows - 1) * RowGap
+            ? 2 * Padding + rows * NodeHeight + (rows - 1) * RowGap
             : 2 * Padding;
 
         int[] placed = new int[rows];
@@ -635,25 +629,14 @@ public sealed class NodeCanvasViewModel : ObservableObject
     }
 
     /// <summary>
-    /// [Query] Instance ids of the loaded graph's video nodes, in engine node order — exactly the set the preview
-    /// store must keep a slot for. Recomputed on every <see cref="Load"/>; the window forwards it to the session.
+    /// [Query] Instance ids the preview store must keep a slot for: only the hovered video node (its thumbnail
+    /// is captured and shown on hover only). Empty when nothing previewable is hovered; the window forwards it
+    /// to the session on every <see cref="PreviewRequestsChanged"/>.
     /// </summary>
     public IReadOnlyList<string> PreviewRequests
-    {
-        get
-        {
-            List<string> ids = new(Nodes.Count);
-            for (int i = 0; i < Nodes.Count; i++)
-            {
-                if (Nodes[i].CanPreview)
-                    ids.Add(Nodes[i].InstanceId);
-            }
+        => _hoveredNode is { CanPreview: true } hovered ? [hovered.InstanceId] : [];
 
-            return ids;
-        }
-    }
-
-    /// <summary>Raised after a <see cref="Load"/> so the window can republish <see cref="PreviewRequests"/>.</summary>
+    /// <summary>Raised after a <see cref="Load"/> or a hover change so the window can republish <see cref="PreviewRequests"/>.</summary>
     public event Action? PreviewRequestsChanged;
 
     /// <summary>
@@ -1273,8 +1256,23 @@ public sealed class NodeCanvasViewModel : ObservableObject
     /// <summary>[Query] Instance id of the hovered or selected node whose cables should be highlighted.</summary>
     public string? ActiveNodeId => _hoveredNode?.InstanceId ?? _selected?.InstanceId;
 
-    /// <summary>[Command] Updates the hovered card for multi-modulator cable focus highlighting.</summary>
-    public void SetHoveredNode(NodeViewModel? node) => HoveredNode = node;
+    /// <summary>
+    /// [Command] Updates the hovered card: drives cable focus highlighting, the node's hover thumbnail, and
+    /// the single-id preview request the render thread captures.
+    /// </summary>
+    public void SetHoveredNode(NodeViewModel? node)
+    {
+        NodeViewModel? previous = _hoveredNode;
+        if (ReferenceEquals(previous, node))
+            return;
+
+        HoveredNode = node;
+        if (previous is not null)
+            previous.IsHovered = false;
+        if (node is not null)
+            node.IsHovered = true;
+        PreviewRequestsChanged?.Invoke();
+    }
 
     /// <summary>[Query] Cable the last click selected; Delete disconnects it.</summary>
     public EdgeViewModel? SelectedEdge

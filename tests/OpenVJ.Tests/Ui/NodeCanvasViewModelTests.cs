@@ -63,7 +63,7 @@ public sealed class NodeCanvasViewModelTests
 
         Assert.Equal(NodeCanvasViewModel.MinimumWidth, canvas.CanvasWidth, 3);
         double expectedHeight = 2 * NodeCanvasViewModel.Padding
-            + 5 * (NodeCanvasViewModel.NodeHeight + NodeCanvasViewModel.PreviewBandHeight)
+            + 5 * NodeCanvasViewModel.NodeHeight
             + 4 * NodeCanvasViewModel.RowGap;
         Assert.Equal(expectedHeight, canvas.CanvasHeight, 3);
     }

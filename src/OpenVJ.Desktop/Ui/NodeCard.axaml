@@ -202,23 +202,8 @@
             PointerCaptureLost="OnBodyCaptureLost">
       <Grid Classes="cardContent"
             Classes.multiTop="{Binding HasMultiEffectInputPorts}"
-            RowDefinitions="Auto,Auto,Auto,Auto,Auto">
-        <!-- Live mini-preview of this node's own output (Track 4); hidden until the first frame was copied in. -->
-        <Border Grid.Row="0"
-                IsVisible="{Binding CanPreview}"
-                Margin="0,0,0,3"
-                Background="#050505"
-                BorderBrush="#242424"
-                BorderThickness="1"
-                HorizontalAlignment="Center">
-          <Image Source="{Binding Preview}"
-                 Width="128"
-                 Height="72"
-                 Stretch="Fill"
-                 IsHitTestVisible="False" />
-        </Border>
-
-        <Grid Grid.Row="1" Height="18" ColumnDefinitions="Auto,*" HorizontalAlignment="Center" VerticalAlignment="Center">
+            RowDefinitions="Auto,Auto,Auto,Auto">
+        <Grid Grid.Row="0" Height="18" ColumnDefinitions="Auto,*" HorizontalAlignment="Center" VerticalAlignment="Center">
           <TextBlock Text="{Binding Glyph}"
                      IsVisible="{Binding HasGlyph}"
                      Foreground="#9A9A9A"
@@ -233,7 +218,7 @@
                      VerticalAlignment="Center" />
         </Grid>
 
-        <Grid Grid.Row="2" ColumnDefinitions="Auto,Auto,*,Auto">
+        <Grid Grid.Row="1" ColumnDefinitions="Auto,Auto,*,Auto">
           <Button Classes="gear"
                   Command="{Binding EditParamsCommand}"
                   IsVisible="{Binding CanInspect}"
@@ -279,7 +264,7 @@
         </Grid>
 
         <!-- Compact live level indicator bar for control nodes (LFO / audio envelope / math) and Output audio VU. -->
-        <Border Grid.Row="3"
+        <Border Grid.Row="2"
                 Height="2"
                 Background="#1A2626"
                 Margin="0,2,0,0"
@@ -293,7 +278,7 @@
         </Border>
 
         <!-- Exposed/modulated parameter pin labels aligned 1:1 with left-edge control sockets. -->
-        <ItemsControl Grid.Row="4"
+        <ItemsControl Grid.Row="3"
                       ItemsSource="{Binding ExposedPins}"
                       IsVisible="{Binding HasExposedPins}"
                       Margin="0,2,0,0"
@@ -322,6 +307,24 @@
           </ItemsControl.ItemTemplate>
         </ItemsControl>
       </Grid>
+    </Border>
+
+    <!-- Hover thumbnail of this node's own output: floats below the card while hovered, hit-test off so
+         hover, drag and the output dot keep working underneath it. -->
+    <Border IsVisible="{Binding ShowPreview}"
+            IsHitTestVisible="False"
+            ZIndex="5"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Bottom"
+            Margin="0,0,0,-84"
+            Background="#050505"
+            BorderBrush="#686868"
+            BorderThickness="1">
+      <Image Source="{Binding Preview}"
+             Width="128"
+             Height="72"
+             Stretch="Fill"
+             IsHitTestVisible="False" />
     </Border>
 
     <!-- Single video input pin (centered at top edge). -->

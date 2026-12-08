@@ -298,31 +298,14 @@ public sealed class DeckPair : IDisposable
     }
 
     /// <summary>
-    /// [Query] Number of plan steps <paramref name="deck"/> walked in the last <see cref="Render"/>; 0 for a
-    /// sleeping deck, so the node-preview pump skips a parked deck without touching its scheduler.
+    /// [Command] Installs (or clears, with null) the node-preview hook on both deck schedulers. The hook fires
+    /// on the render thread while a deck executes, right after the step wrote its output slot; a sleeping deck
+    /// never executes, so it never fires. The caller gates on <see cref="Deck"/> being the edit deck.
     /// </summary>
-    public int NodeStepCount(Deck deck)
+    public void SetPreviewHook(Action<Deck, string, GpuTextureRef>? hook)
     {
-        if (_disposed || IsSleeping(deck))
-            return 0;
-
-        return SlotOf(deck).Scheduler.OutputStepCount;
-    }
-
-    /// <summary>
-    /// [Query] Output texture of one step of <paramref name="deck"/> from the last <see cref="Render"/>. Render
-    /// thread only, inside the frame: the slot rentals die when the frame ends.
-    /// </summary>
-    public bool TryGetNodeOutput(Deck deck, int step, out string instanceId, out GpuTextureRef texture)
-    {
-        if (_disposed || IsSleeping(deck))
-        {
-            instanceId = string.Empty;
-            texture = default;
-            return false;
-        }
-
-        return SlotOf(deck).Scheduler.TryGetStepOutput(step, out instanceId, out texture);
+        _a.Scheduler.StepOutputHook = hook is null ? null : (instanceId, texture) => hook(Deck.A, instanceId, texture);
+        _b.Scheduler.StepOutputHook = hook is null ? null : (instanceId, texture) => hook(Deck.B, instanceId, texture);
     }
 
     /// <summary>[Command] Moves the fader; the extremes put the inaudible deck to sleep.</summary>

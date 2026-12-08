@@ -9,8 +9,8 @@ namespace OpenVJ.Tests.Rendering;
 
 /// <summary>
 /// Track 4 node mini-previews: the seqlock store (publish/read/version gating, stale-id drop), the render-thread
-/// pump (round-robin plus per-frame budget), and the canvas side that decides which cards may show a thumbnail.
-/// The UI thread never sees a GPU texture — these tests move bytes only.
+/// pump (mid-frame capture of the hovered node only), and the canvas side that decides which card may show a
+/// thumbnail. The UI thread never sees a GPU texture — these tests move bytes only.
 /// </summary>
 public sealed class NodePreviewTests
 {
@@ -120,56 +120,67 @@ public sealed class NodePreviewTests
     }
 
     [Fact]
-    public void Pump_WalksStepsRoundRobin_WithinThePerFrameBudget()
+    public void CaptureStep_PublishesOnlyTheRequestedNode_ThrottledBetweenCaptures()
     {
         FakeBackend backend = new();
-        using SceneRenderer scene = new(backend, new FakeEffectHost());
-        scene.SetSource(SceneRenderer.CameraSourceId, backend.CreateTexture(1280, 720, TexturePixelFormat.Rgba8));
-
         NodePreviewStore store = new();
+        store.SetRequests(["n_fx"]);
         NodePreviewPump pump = new(backend, store);
+        GpuTextureRef texture = backend.CreateTexture(1280, 720, TexturePixelFormat.Rgba8);
 
-        FrameContext ctx = new(1, 0.5);
-        IRenderContext render = backend.BeginFrame();
-        GpuTextureRef target = backend.CreateTexture(1280, 720, TexturePixelFormat.Rgba8);
-        scene.Render(in ctx, render, target);
+        Assert.False(pump.CaptureStep("n_other", texture)); // not hovered/requested: never captured
+        Assert.True(pump.CaptureStep("n_fx", texture));
+        Assert.Equal(1, pump.LastPublished);
 
-        int steps = scene.NodeStepCount;
-        Assert.True(steps > 0, "the default bank must have video steps");
+        byte[] destination = new byte[NodePreviewStore.ByteCount];
+        Assert.True(store.TryRead("n_fx", 0, destination, out _));
+        Assert.All(destination, b => Assert.Equal(42, b));
 
-        // Requests are published from what the frame actually produced, so the store only holds live ids.
-        IReadOnlyList<string> ids = PreviewIds(scene);
-        Assert.NotEmpty(ids);
-        store.SetRequests(ids);
-
-        int total = 0;
-        int frames = 0;
-        while (total < ids.Count && frames < steps * 4)
-        {
-            total += pump.Run(scene);
-            frames++;
-        }
-
-        Assert.True(total >= ids.Count, "every requested node must be reached by the round-robin");
-        Assert.True(pump.LastPublished <= NodePreviewPump.MaxCapturesPerFrame);
+        // Throttle: the next three step hooks skip, the fourth captures again (~36 Hz at 144 fps).
+        Assert.False(pump.CaptureStep("n_fx", texture));
+        Assert.False(pump.CaptureStep("n_fx", texture));
+        Assert.False(pump.CaptureStep("n_fx", texture));
+        Assert.True(pump.CaptureStep("n_fx", texture));
     }
 
     [Fact]
-    public void Pump_WithoutRequests_PublishesNothing()
+    public void SceneHook_CapturesTheHoveredNodeDuringTheFrame()
     {
         FakeBackend backend = new();
         using SceneRenderer scene = new(backend, new FakeEffectHost());
         scene.SetSource(SceneRenderer.CameraSourceId, backend.CreateTexture(1280, 720, TexturePixelFormat.Rgba8));
 
+        string hoveredId = scene.Graph.Nodes
+            .First(node => node.Kind is NodeKind.Source or NodeKind.Effect or NodeKind.Merge).InstanceId;
+
         NodePreviewStore store = new();
+        store.SetRequests([hoveredId]);
         NodePreviewPump pump = new(backend, store);
+        scene.SetPreviewHook((deck, instanceId, texture) =>
+        {
+            if (deck == scene.EditDeck)
+                pump.CaptureStep(instanceId, texture);
+        });
 
         FrameContext ctx = new(1, 0.5);
         IRenderContext render = backend.BeginFrame();
         GpuTextureRef target = backend.CreateTexture(1280, 720, TexturePixelFormat.Rgba8);
         scene.Render(in ctx, render, target);
 
-        Assert.Equal(0, pump.Run(scene));
+        byte[] destination = new byte[NodePreviewStore.ByteCount];
+        Assert.True(store.TryRead(hoveredId, 0, destination, out _),
+            "the mid-frame hook must publish the hovered node's thumbnail before its slot is reused");
+    }
+
+    [Fact]
+    public void CaptureStep_WithoutRequests_PublishesNothing()
+    {
+        FakeBackend backend = new();
+        NodePreviewStore store = new();
+        NodePreviewPump pump = new(backend, store);
+
+        Assert.False(pump.CaptureStep("n_fx", backend.CreateTexture(1280, 720, TexturePixelFormat.Rgba8)));
+        Assert.Equal(0, pump.LastPublished);
     }
 
     [Fact]
@@ -178,24 +189,18 @@ public sealed class NodePreviewTests
         // The default interface implementation returns false, so a backend that never heard of thumbnails
         // still renders and simply shows no preview.
         FakeBackend backend = new() { SupportsThumbnails = false };
-        using SceneRenderer scene = new(backend, new FakeEffectHost());
-        scene.SetSource(SceneRenderer.CameraSourceId, backend.CreateTexture(1280, 720, TexturePixelFormat.Rgba8));
-
         NodePreviewStore store = new();
+        store.SetRequests(["n_fx"]);
         NodePreviewPump pump = new(backend, store);
 
-        FrameContext ctx = new(1, 0.5);
-        IRenderContext render = backend.BeginFrame();
-        GpuTextureRef target = backend.CreateTexture(1280, 720, TexturePixelFormat.Rgba8);
-        scene.Render(in ctx, render, target);
+        Assert.False(pump.CaptureStep("n_fx", backend.CreateTexture(1280, 720, TexturePixelFormat.Rgba8)));
 
-        store.SetRequests(PreviewIds(scene));
-
-        Assert.Equal(0, pump.Run(scene));
+        byte[] destination = new byte[NodePreviewStore.ByteCount];
+        Assert.False(store.TryRead("n_fx", 0, destination, out _));
     }
 
     [Fact]
-    public void Canvas_RequestsOnlyVideoNodes()
+    public void Canvas_RequestsOnlyHoveredVideoNode()
     {
         NodeCanvasViewModel canvas = new(_ => { });
         canvas.Load(SceneGraph.Create(
@@ -209,8 +214,6 @@ public sealed class NodePreviewTests
             ],
             [new SceneEdge("n_cam", "n_fx", 0), new SceneEdge("n_fx", "n_merge", 0), new SceneEdge("n_merge", "n_out", 0)]));
 
-        Assert.Equal(["n_cam", "n_fx", "n_merge"], canvas.PreviewRequests);
-
         NodeViewModel source = canvas.Nodes.Single(node => node.InstanceId == "n_cam");
         NodeViewModel control = canvas.Nodes.Single(node => node.InstanceId == "n_sine");
         NodeViewModel output = canvas.Nodes.Single(node => node.InstanceId == "n_out");
@@ -219,20 +222,25 @@ public sealed class NodePreviewTests
         Assert.False(control.CanPreview);
         Assert.False(output.CanPreview);
 
-        // The preview band makes a video card taller than a control card, and the layout row pitch follows it.
-        Assert.True(source.Height > control.Height);
-    }
+        // Hover-only: nothing is requested (or captured) until a previewable card is hovered.
+        Assert.Empty(canvas.PreviewRequests);
+        Assert.False(source.ShowPreview);
 
-    private static IReadOnlyList<string> PreviewIds(SceneRenderer scene)
-    {
-        List<string> ids = new();
-        for (int step = 0; step < scene.NodeStepCount; step++)
-        {
-            if (scene.TryGetNodeOutput(step, out string instanceId, out _))
-                ids.Add(instanceId);
-        }
+        canvas.SetHoveredNode(source);
+        Assert.Equal(["n_cam"], canvas.PreviewRequests);
+        Assert.True(source.IsHovered);
+        Assert.False(source.ShowPreview); // no captured bitmap yet: the floating thumbnail stays hidden
 
-        return ids;
+        canvas.SetHoveredNode(control);
+        Assert.Empty(canvas.PreviewRequests);
+        Assert.False(source.IsHovered);
+        Assert.True(control.IsHovered);
+
+        canvas.SetHoveredNode(null);
+        Assert.Empty(canvas.PreviewRequests);
+
+        // Cards are compact again: the thumbnail floats outside the card instead of inflating its height.
+        Assert.Equal(control.Height, source.Height);
     }
 
     private sealed class FakeEffectHost : IEffectHost

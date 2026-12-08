@@ -172,6 +172,13 @@ internal sealed class RenderLoop : IDisposable
         _setSceneSource = scene is not null ? scene.SetSource : static (_, _) => { };
         _assets = new AssetSession(backend, assetDecoder, captureRig);
         _previewPump = new NodePreviewPump(backend, _previews);
+        // Hover previews capture from inside the scheduler, right after the hovered step writes its slot —
+        // after the frame that slot may already hold a later node's pixels.
+        scene?.SetPreviewHook((deck, instanceId, texture) =>
+        {
+            if (deck == scene.EditDeck)
+                _previewPump.CaptureStep(instanceId, texture);
+        });
         _outputMixer = outputMixer;
         _audioStreams = new AudioStreamSession(audioStreamHost, ReadFilePlaybackState, _assets.GetVideoPlaybackState, outputMixer);
 
@@ -532,11 +539,6 @@ internal sealed class RenderLoop : IDisposable
                         if (!skipRender)
                         {
                             RenderScene(ctx, render);
-
-                            // Node mini-previews: inside the frame, while every step's output texture is still alive.
-                            // Budgeted and best-effort — a failure here must never cost the frame.
-                            if (_scene is not null && !_sceneBroken)
-                                RunCleanupSafe(() => _previewPump.Run(_scene), "previewPump.Run");
                         }
 
                         // Mask bus runs before the stress chain, and off the RAW capture: the scene already applied the

@@ -106,6 +106,7 @@ public sealed class NodeViewModel : ObservableObject
     private double _rawLiveSignal;
     private bool _hasLiveSignal;
     private int _incomingControlCount;
+    private bool _isHovered;
     private WriteableBitmap? _preview;
     private byte[]? _previewScratch;
     private long _previewVersion;
@@ -233,6 +234,22 @@ public sealed class NodeViewModel : ObservableObject
     /// </summary>
     public bool CanPreview => Kind is NodeKind.Source or NodeKind.Effect or NodeKind.Merge;
 
+    /// <summary>[Command] Canvas hover state: the preview thumbnail is captured and shown only while hovered.</summary>
+    public bool IsHovered
+    {
+        get => _isHovered;
+        set
+        {
+            if (!SetProperty(ref _isHovered, value))
+                return;
+
+            OnPropertyChanged(nameof(ShowPreview));
+        }
+    }
+
+    /// <summary>[Query] True when the floating hover thumbnail should be on screen: previewable, hovered, captured.</summary>
+    public bool ShowPreview => CanPreview && _isHovered && _preview is not null;
+
     /// <summary>
     /// [Query] Lazily created 128x72 thumbnail of this node's output; null until the first frame was copied in.
     /// The UI thread owns the bitmap; the render thread never sees it (invariant 4).
@@ -246,7 +263,7 @@ public sealed class NodeViewModel : ObservableObject
     internal bool UpdatePreview(NodePreviewStore store)
     {
         ArgumentNullException.ThrowIfNull(store);
-        if (!CanPreview)
+        if (!CanPreview || !_isHovered)
             return false;
 
         _previewScratch ??= new byte[NodePreviewStore.ByteCount];
@@ -275,6 +292,7 @@ public sealed class NodeViewModel : ObservableObject
 
         _previewVersion = version;
         OnPropertyChanged(nameof(Preview));
+        OnPropertyChanged(nameof(ShowPreview));
         return true;
     }
 
@@ -549,11 +567,8 @@ public sealed class NodeViewModel : ObservableObject
     private static double ComputeHeight(SceneNode node, int exposedPinCount, bool hasMultiEffectPins)
     {
         double extraTop = hasMultiEffectPins ? 12d : 0d;
-        // The live mini-preview band sits above the title row on every video node (Track 4).
-        double previewBand = node.Kind is NodeKind.Source or NodeKind.Effect or NodeKind.Merge
-            ? NodeCanvasViewModel.PreviewBandHeight
-            : 0d;
-        double height = NodeCanvasViewModel.NodeHeight + extraTop + previewBand;
+        // The hover thumbnail floats outside the card, so cards stay compact (no preview band in the height).
+        double height = NodeCanvasViewModel.NodeHeight + extraTop;
         if (node.Kind.IsControl() && ControlNodeCatalog.TryGet(node.EffectId, out ControlNodeDescriptor? desc))
         {
             int maxSidePorts = Math.Max(desc.Inputs.Count, desc.Outputs.Count);
@@ -562,7 +577,7 @@ public sealed class NodeViewModel : ObservableObject
         }
         else if (exposedPinCount > 0 && node.Kind is NodeKind.Effect or NodeKind.Merge)
         {
-            height = Math.Max(height, 44d + extraTop + previewBand + exposedPinCount * 16d);
+            height = Math.Max(height, 44d + extraTop + exposedPinCount * 16d);
         }
         return height;
     }
@@ -590,8 +605,6 @@ public sealed class NodeViewModel : ObservableObject
 
         if (node.Kind is NodeKind.Effect or NodeKind.Merge)
         {
-            // Effect/Merge cards carry the preview band above the title row, so the pin rows start below it.
-            double band = NodeCanvasViewModel.PreviewBandHeight;
             if (exposedParams.Count == 0)
             {
                 return (
@@ -600,10 +613,10 @@ public sealed class NodeViewModel : ObservableObject
             }
 
             ControlPortPin[] pins = new ControlPortPin[exposedParams.Count + 1];
-            pins[0] = new ControlPortPin("__param__", "Модуляция параметров", PortKind.Scalar, 22d + extraTop + band, centerX: 0d);
+            pins[0] = new ControlPortPin("__param__", "Модуляция параметров", PortKind.Scalar, 22d + extraTop, centerX: 0d);
             for (int i = 0; i < exposedParams.Count; i++)
             {
-                double y = 46d + extraTop + band + i * 16d;
+                double y = 46d + extraTop + i * 16d;
                 pins[i + 1] = new ControlPortPin(
                     exposedParams[i].ParamId,
                     exposedParams[i].Label,

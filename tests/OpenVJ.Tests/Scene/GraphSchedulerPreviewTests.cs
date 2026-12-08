@@ -7,27 +7,18 @@ using Xunit;
 namespace OpenVJ.Tests.Scene;
 
 /// <summary>
-/// Track 4 preview surface: the scheduler exposes what every video step produced in the last frame, and a deck that
-/// sleeps reports nothing. The pump reads these inside the frame, so an unwired source or a parked deck must read
-/// as "no thumbnail", never as a stale or foreign texture.
+/// Hover-preview capture surface: the scheduler fires <see cref="GraphScheduler.StepOutputHook"/> right after
+/// each video step writes its output slot — before a later step reuses (and overwrites) that slot within the
+/// same frame. Reading outputs after the frame instead would show the hovered node whatever later writer
+/// landed in its slot, which is exactly the wrong-thumbnail bug this pins. A sleeping deck never executes,
+/// so its hook never fires.
 /// </summary>
 public sealed class GraphSchedulerPreviewTests
 {
     private static readonly FrameContext Frame = new(1, 0.5);
 
     [Fact]
-    public void EmptyPlan_ReportsZeroSteps()
-    {
-        using GraphScheduler scheduler = new(SceneFixtures.Compiler());
-
-        Assert.Equal(0, scheduler.OutputStepCount);
-        Assert.False(scheduler.TryGetStepOutput(0, out string instanceId, out GpuTextureRef texture));
-        Assert.Equal(string.Empty, instanceId);
-        Assert.False(texture.IsValid);
-    }
-
-    [Fact]
-    public void EveryVideoStep_ExposesItsOwnOutputTexture()
+    public void Hook_FiresForEveryVideoStep_InExecutionOrder_SkippingOutput()
     {
         FakeEffect effect = new("fx.glitch");
         using GraphScheduler scheduler = new(SceneFixtures.Compiler(effect));
@@ -39,71 +30,72 @@ public sealed class GraphSchedulerPreviewTests
             ],
             [SceneFixtures.Edge("s", "e"), SceneFixtures.Edge("e", "out")]));
 
-        FakeRenderContext render = new();
+        List<string> hooked = [];
+        scheduler.StepOutputHook = (instanceId, _) => hooked.Add(instanceId);
+
         FakeSourceProvider sources = new();
         GpuTextureRef camera = FakeRenderContext.Texture(7, 64, 64);
         sources.Sources["src.camera.1"] = camera;
 
-        GpuTextureRef terminal = scheduler.Execute(Frame, render, sources);
+        scheduler.Execute(Frame, new FakeRenderContext(), sources);
 
-        Assert.Equal(3, scheduler.OutputStepCount);
-
-        Assert.True(scheduler.TryGetStepOutput(0, out string sourceId, out GpuTextureRef sourceTexture));
-        Assert.Equal("s", sourceId);
-        Assert.Equal(camera.SlotId, sourceTexture.SlotId);
-
-        Assert.True(scheduler.TryGetStepOutput(1, out string effectId, out GpuTextureRef effectTexture));
-        Assert.Equal("e", effectId);
-        Assert.Equal(terminal.SlotId, effectTexture.SlotId);
-        Assert.NotEqual(camera.SlotId, effectTexture.SlotId);
-
-        // The Output step renders nothing: the pump must skip it instead of reading the terminal slot twice.
-        Assert.False(scheduler.TryGetStepOutput(2, out string outputId, out GpuTextureRef outputTexture));
-        Assert.Equal(string.Empty, outputId);
-        Assert.False(outputTexture.IsValid);
+        Assert.Equal(["s", "e"], hooked); // the Output step renders nothing and must not fire
     }
 
     [Fact]
-    public void SourceThatNeverProduced_ReportsNoTexture()
+    public void Hook_FiresBeforeLaterStepReusesTheSlot()
+    {
+        // Screenshot regression: Камера → Dither → Slit Scan → Выход with Gradient Map disconnected. The
+        // disconnected step runs last and reuses Dither's slot, so a post-frame read of Dither's output shows
+        // Gradient Map's black frame. The hook must observe Dither while its own pixels are still in the slot.
+        FakeEffect effect = new("fx.glitch");
+        using GraphScheduler scheduler = new(SceneFixtures.Compiler(effect));
+        scheduler.Apply(SceneGraph.Create(
+            [
+                SceneFixtures.Source("s", "src.camera.1"),
+                SceneFixtures.Effect("dither", "fx.glitch"),
+                SceneFixtures.Effect("slit", "fx.glitch"),
+                SceneFixtures.Effect("grad", "fx.glitch"),
+                SceneFixtures.Output("out"),
+            ],
+            [
+                SceneFixtures.Edge("s", "dither"),
+                SceneFixtures.Edge("dither", "slit"),
+                SceneFixtures.Edge("slit", "out"),
+            ]));
+
+        List<(string Id, int SlotId)> hooked = [];
+        scheduler.StepOutputHook = (instanceId, texture) => hooked.Add((instanceId, texture.SlotId));
+
+        FakeSourceProvider sources = new();
+        sources.Sources["src.camera.1"] = FakeRenderContext.Texture(7, 64, 64);
+
+        scheduler.Execute(Frame, new FakeRenderContext(), sources);
+
+        Assert.Equal(["s", "dither", "slit", "grad"], hooked.Select(h => h.Id));
+        // Dither and the disconnected node share one physical slot texture (ping-pong reuse): the hook saw
+        // Dither's capture strictly before-grad wrote that same texture.
+        Assert.Equal(hooked[1].SlotId, hooked[3].SlotId);
+    }
+
+    [Fact]
+    public void SourceThatNeverProduced_DoesNotFireTheHook()
     {
         using GraphScheduler scheduler = new(SceneFixtures.Compiler());
         scheduler.Apply(SceneGraph.Create(
             [SceneFixtures.Source("s", "src.camera.1"), SceneFixtures.Output("out")],
             [SceneFixtures.Edge("s", "out")]));
+
+        List<string> hooked = [];
+        scheduler.StepOutputHook = (instanceId, _) => hooked.Add(instanceId);
 
         scheduler.Execute(Frame, new FakeRenderContext(), new FakeSourceProvider());
 
-        Assert.False(scheduler.TryGetStepOutput(0, out _, out GpuTextureRef texture));
-        Assert.False(texture.IsValid);
+        Assert.Empty(hooked);
     }
 
     [Fact]
-    public void StepIndexOutOfRange_IsRejected()
-    {
-        using GraphScheduler scheduler = new(SceneFixtures.Compiler());
-        scheduler.Apply(SceneGraph.Create(
-            [SceneFixtures.Source("s", "src.camera.1"), SceneFixtures.Output("out")],
-            [SceneFixtures.Edge("s", "out")]));
-
-        Assert.False(scheduler.TryGetStepOutput(-1, out _, out _));
-        Assert.False(scheduler.TryGetStepOutput(99, out _, out _));
-    }
-
-    [Fact]
-    public void DisposedScheduler_ReportsNothing()
-    {
-        GraphScheduler scheduler = new(SceneFixtures.Compiler());
-        scheduler.Apply(SceneGraph.Create(
-            [SceneFixtures.Source("s", "src.camera.1"), SceneFixtures.Output("out")],
-            [SceneFixtures.Edge("s", "out")]));
-        scheduler.Dispose();
-
-        Assert.Equal(0, scheduler.OutputStepCount);
-        Assert.False(scheduler.TryGetStepOutput(0, out _, out _));
-    }
-
-    [Fact]
-    public void SleepingDeck_ReportsZeroNodeSteps()
+    public void SleepingDeck_NeverFiresTheHook()
     {
         FakeEffect effect = new("fx.glitch");
         using DeckPair decks = new(SceneFixtures.Compiler(effect), new TransportClock(TimeProvider.System));
@@ -116,13 +108,16 @@ public sealed class GraphSchedulerPreviewTests
             [SceneFixtures.Edge("s", "e"), SceneFixtures.Edge("e", "out")]));
         decks.Load(Deck.A, bank);
         decks.Load(Deck.B, bank);
+        decks.SetCrossfader(1f); // deck A sleeps; only B executes
 
-        // Fader fully on B: deck A is parked and must cost the preview pump nothing.
-        decks.SetCrossfader(1f);
+        List<Deck> hookedDecks = [];
+        decks.SetPreviewHook((deck, _, _) => hookedDecks.Add(deck));
 
-        Assert.Equal(0, decks.NodeStepCount(Deck.A));
-        Assert.False(decks.TryGetNodeOutput(Deck.A, 0, out _, out GpuTextureRef texture));
-        Assert.False(texture.IsValid);
-        Assert.Equal(3, decks.NodeStepCount(Deck.B));
+        FakeSourceProvider sources = new();
+        sources.Sources["src.camera.1"] = FakeRenderContext.Texture(7, 64, 64);
+        Assert.True(decks.Render(in Frame, new FakeRenderContext(), sources, FakeRenderContext.Texture(50, 64, 64)));
+
+        Assert.NotEmpty(hookedDecks);
+        Assert.All(hookedDecks, deck => Assert.Equal(Deck.B, deck));
     }
 }

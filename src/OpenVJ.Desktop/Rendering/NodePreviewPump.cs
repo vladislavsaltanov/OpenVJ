@@ -5,24 +5,21 @@ using OpenVJ.Plugin.Contract;
 namespace OpenVJ.Desktop.Rendering;
 
 /// <summary>
-/// Render-thread half of the node mini-previews (Track 4). After the scene has drawn and before the frame ends —
-/// the only window in which a step's output texture is still alive — it walks the edit deck's steps round-robin
-/// and captures at most <see cref="MaxCapturesPerFrame"/> thumbnails per frame.
-/// <para>
-/// The budget is what keeps a 30-node graph cheap: every node refreshes in ~15 frames (~10 Hz at 144 fps) and a
-/// single readback never costs more than a fraction of a millisecond. Every failure mode degrades to "no
-/// thumbnail": the frame keeps rendering and the card keeps the picture it already had (invariant 8).
-/// </para>
+/// Render-thread half of the hover node mini-previews. The scheduler hook calls
+/// <see cref="CaptureStep"/> right after a step writes its output slot — the only moment that texture is
+/// guaranteed to still hold this node's own pixels (slots are reused within the frame). Only the hovered node
+/// is requested, and the capture is throttled to roughly every fourth frame, which still outruns the ~15 Hz
+/// UI copy timer. Every failure degrades to "no thumbnail": the frame keeps rendering (invariant 8).
 /// </summary>
 internal sealed class NodePreviewPump
 {
-    /// <summary>Thumbnails captured per frame; a future setting can drop it to 1 or 0.</summary>
-    public const int MaxCapturesPerFrame = 2;
+    /// <summary>Frames to skip between captures of the hovered node (~36 Hz at 144 fps, above the UI timer).</summary>
+    private const int CaptureSkipFrames = 3;
 
     private readonly IEngineRenderBackend _backend;
     private readonly NodePreviewStore _store;
     private readonly byte[] _scratch = new byte[NodePreviewStore.ByteCount];
-    private int _cursor;
+    private int _cooldown;
     private bool _loggedFailure;
 
     public NodePreviewPump(IEngineRenderBackend backend, NodePreviewStore store)
@@ -31,44 +28,31 @@ internal sealed class NodePreviewPump
         _store = store ?? throw new ArgumentNullException(nameof(store));
     }
 
-    /// <summary>[Query] Thumbnails published by the last <see cref="Run"/>; the tests pin the round-robin on this.</summary>
+    /// <summary>[Query] Thumbnails published by the last <see cref="CaptureStep"/>; the tests pin the gating on this.</summary>
     public int LastPublished { get; private set; }
 
     /// <summary>
-    /// [Command] Render thread, inside the frame: captures up to <see cref="MaxCapturesPerFrame"/> requested
-    /// node outputs from the edit deck and publishes them into the store. Returns how many were published.
+    /// [Command] Render thread, from the scheduler's step hook: captures <paramref name="texture"/> into the
+    /// store when its node is the requested (hovered) one and the throttle allows. True when published.
     /// </summary>
-    public int Run(SceneRenderer scene)
+    public bool CaptureStep(string instanceId, GpuTextureRef texture)
     {
-        ArgumentNullException.ThrowIfNull(scene);
-
         LastPublished = 0;
-        int stepCount = scene.NodeStepCount;
-        if (stepCount <= 0 || _store.SlotCount == 0)
-            return 0;
+        if (!_store.IsRequested(instanceId))
+            return false;
 
-        int published = 0;
-        int visited = 0;
-        while (published < MaxCapturesPerFrame && visited < stepCount)
+        if (_cooldown > 0)
         {
-            int step = _cursor;
-            _cursor = _cursor + 1 == stepCount ? 0 : _cursor + 1;
-            visited++;
-
-            if (!scene.TryGetNodeOutput(step, out string instanceId, out GpuTextureRef texture))
-                continue;
-            if (!_store.IsRequested(instanceId))
-                continue;
-
-            if (!TryCapture(texture))
-                continue;
-
-            if (_store.Publish(instanceId, _scratch))
-                published++;
+            _cooldown--;
+            return false;
         }
 
-        LastPublished = published;
-        return published;
+        _cooldown = CaptureSkipFrames;
+        if (!TryCapture(texture) || !_store.Publish(instanceId, _scratch))
+            return false;
+
+        LastPublished = 1;
+        return true;
     }
 
     private bool TryCapture(GpuTextureRef texture)
