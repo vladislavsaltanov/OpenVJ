@@ -45,7 +45,7 @@ public sealed class GraphSchedulerTests
     }
 
     [Fact]
-    public void BypassedEffect_BlitsInputToOutput_AndNeverProcesses()
+    public void BypassedEffect_AliasesSourceInputToOutput_AndNeverProcesses()
     {
         FakeEffect effect = new("fx.glitch");
         using GraphScheduler scheduler = new(SceneFixtures.Compiler(effect));
@@ -65,8 +65,8 @@ public sealed class GraphSchedulerTests
         GpuTextureRef frame = scheduler.Execute(Frame, render, sources);
 
         Assert.True(frame.IsValid);
-        (int Source, int Target) blit = Assert.Single(render.Blits);
-        Assert.Equal((camera.SlotId, frame.SlotId), blit);
+        Assert.Equal(camera.SlotId, frame.SlotId); // source input aliases straight through: zero copy
+        Assert.Empty(render.Blits);
         FakeEffectInstance instance = effect.Instances[0];
         Assert.Equal(0, instance.ProcessCount);
         Assert.Equal(1, instance.SetParamsCount); // the once-per-frame param contract holds on a bypass too
@@ -95,7 +95,8 @@ public sealed class GraphSchedulerTests
         GpuTextureRef frame = scheduler.Execute(Frame, render, sources);
 
         Assert.True(frame.IsValid);
-        Assert.Contains(render.Blits, blit => blit.Source == camera.SlotId && blit.Target == frame.SlotId);
+        Assert.Equal(camera.SlotId, frame.SlotId); // missing-instance passthrough aliases the source input
+        Assert.Empty(render.Blits);
         Assert.Contains(host.Logs, log => log.Contains("fx.broken", StringComparison.Ordinal));
         Assert.False(scheduler.Plan.RequiresPersonMask);
         Assert.Equal(0, scheduler.Plan.HistoryFramesRequired);
@@ -220,8 +221,77 @@ public sealed class GraphSchedulerTests
         GpuTextureRef frame = scheduler.Execute(Frame, render, sources);
 
         Assert.Empty(render.Merges);
-        (int Source, int Target) blit = Assert.Single(render.Blits);
-        Assert.Equal((4, frame.SlotId), blit); // port 0 is the identity of a bypassed merge
+        Assert.Equal(4, frame.SlotId); // port 0 aliases through a bypassed merge
+        Assert.Empty(render.Blits);
+    }
+
+    [Fact]
+    public void BypassedTerminalEffect_AliasesProducerOutput()
+    {
+        FakeEffect first = new("fx.first");
+        FakeEffect last = new("fx.last");
+        using GraphScheduler scheduler = new(SceneFixtures.Compiler(first, last));
+        scheduler.Apply(SceneGraph.Create(
+            [
+                SceneFixtures.Source("s", "src.camera.1"),
+                SceneFixtures.Effect("e1", "fx.first"),
+                SceneFixtures.Effect("e2", "fx.last", enabled: false),
+                SceneFixtures.Output("out"),
+            ],
+            [
+                SceneFixtures.Edge("s", "e1"),
+                SceneFixtures.Edge("e1", "e2"),
+                SceneFixtures.Edge("e2", "out"),
+            ]));
+
+        FakeRenderContext render = new();
+        FakeSourceProvider sources = new();
+        sources.Sources["src.camera.1"] = FakeRenderContext.Texture(7, 64, 64);
+
+        GpuTextureRef frame = scheduler.Execute(Frame, render, sources);
+
+        Assert.Equal(first.Instances[0].LastTarget.SlotId, frame.SlotId);
+        Assert.Empty(render.Blits);
+        Assert.Equal(0, last.Instances[0].ProcessCount);
+    }
+
+    [Fact]
+    public void BypassedMiddleEffect_KeepsBlitWhenDownstreamReusesTheInputSlot()
+    {
+        // Linear chain: the node after the bypassed one reuses the bypassed node's input slot as its
+        // output. Aliasing would let it draw in-place over the texture it reads, so the copy stays.
+        FakeEffect first = new("fx.first");
+        FakeEffect skipped = new("fx.skipped");
+        FakeEffect next = new("fx.next");
+        using GraphScheduler scheduler = new(SceneFixtures.Compiler(first, skipped, next));
+        scheduler.Apply(SceneGraph.Create(
+            [
+                SceneFixtures.Source("s", "src.camera.1"),
+                SceneFixtures.Effect("e1", "fx.first"),
+                SceneFixtures.Effect("e2", "fx.skipped", enabled: false),
+                SceneFixtures.Effect("e3", "fx.next"),
+                SceneFixtures.Output("out"),
+            ],
+            [
+                SceneFixtures.Edge("s", "e1"),
+                SceneFixtures.Edge("e1", "e2"),
+                SceneFixtures.Edge("e2", "e3"),
+                SceneFixtures.Edge("e3", "out"),
+            ]));
+
+        FakeRenderContext render = new();
+        FakeSourceProvider sources = new();
+        sources.Sources["src.camera.1"] = FakeRenderContext.Texture(7, 64, 64);
+
+        GpuTextureRef frame = scheduler.Execute(Frame, render, sources);
+
+        Assert.True(frame.IsValid);
+        Assert.Equal(0, skipped.Instances[0].ProcessCount);
+        Assert.Equal(1, next.Instances[0].ProcessCount);
+        Assert.Equal(next.Instances[0].LastTarget.SlotId, frame.SlotId);
+        Assert.Contains(render.Blits,
+            blit => blit.Source == first.Instances[0].LastTarget.SlotId
+                && blit.Target == next.Instances[0].LastSource.SlotId);
     }
 
     [Fact]
@@ -674,7 +744,8 @@ public sealed class GraphSchedulerTests
         Assert.True(frame1.IsValid);
         Assert.Equal(1, bad.Instances[0].ProcessCount);
         Assert.Equal(1, good.Instances[0].ProcessCount);
-        Assert.Contains(render.Blits, blit => blit.Source == camera.SlotId && blit.Target == good.Instances[0].LastSource.SlotId);
+        Assert.Equal(camera.SlotId, good.Instances[0].LastSource.SlotId); // faulted node aliases its source input
+        Assert.DoesNotContain(render.Blits, blit => blit.Source == camera.SlotId);
         Assert.Single(host.Logs);
 
         // Frame 2: faulted node stays bypassed without re-throwing or spamming logs, while good keeps running.

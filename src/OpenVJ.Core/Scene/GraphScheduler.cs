@@ -23,6 +23,14 @@ public sealed class GraphScheduler : IDisposable
     private ExecutionPlan _plan = ExecutionPlan.Empty;
     private NodeRuntime[] _runtimes = Array.Empty<NodeRuntime>();
     private GpuTextureRef[] _slots = Array.Empty<GpuTextureRef>();
+
+    /// <summary>Physical rented texture per slot, never overwritten by aliasing: writers always draw here,
+    /// readers go through <see cref="_slots"/> (which may alias a bypassed step's input).</summary>
+    private GpuTextureRef[] _rentedSlots = Array.Empty<GpuTextureRef>();
+
+    /// <summary>Per-step passthrough-alias safety, computed at compile time (see ComputeAliasSafety).</summary>
+    private bool[] _aliasSafe = Array.Empty<bool>();
+
     private GpuTextureRef[] _sourceTextures = Array.Empty<GpuTextureRef>();
     private bool[] _rentSlot = Array.Empty<bool>();
     private int _frameWidth;
@@ -80,6 +88,8 @@ public sealed class GraphScheduler : IDisposable
 
         _runtimes = runtimes;
         _slots = new GpuTextureRef[plan.SlotCount];
+        _rentedSlots = new GpuTextureRef[plan.SlotCount];
+        _aliasSafe = ComputeAliasSafety(plan, runtimes);
         _sourceTextures = new GpuTextureRef[plan.Steps.Count];
         _rentSlot = PlanRentedSlots(plan);
         // Force EnsureInitialized to check per-runtime dimensions so new instances initialize on next frame
@@ -171,7 +181,10 @@ public sealed class GraphScheduler : IDisposable
         EnsureInitialized();
 
         for (int slot = 0; slot < _slots.Length; slot++)
+        {
             _slots[slot] = _rentSlot[slot] ? render.RentTempTexture(_frameWidth, _frameHeight) : default;
+            _rentedSlots[slot] = _slots[slot];
+        }
 
         Span<GpuTextureRef> mergeInputs = stackalloc GpuTextureRef[SceneGraph.MergePortCount];
 
@@ -221,6 +234,8 @@ public sealed class GraphScheduler : IDisposable
         _runtimes = Array.Empty<NodeRuntime>();
         _plan = ExecutionPlan.Empty;
         _slots = Array.Empty<GpuTextureRef>();
+        _rentedSlots = Array.Empty<GpuTextureRef>();
+        _aliasSafe = Array.Empty<bool>();
         _sourceTextures = Array.Empty<GpuTextureRef>();
         _rentSlot = Array.Empty<bool>();
     }
@@ -243,15 +258,18 @@ public sealed class GraphScheduler : IDisposable
         }
 
         GpuTextureRef primaryInput = inputs[0];
-        GpuTextureRef output = _slots[step.OutputSlot];
+        GpuTextureRef output = (uint)step.OutputSlot < (uint)_rentedSlots.Length
+            ? _rentedSlots[step.OutputSlot]
+            : _slots[step.OutputSlot];
 
         NodeRuntime runtime = _runtimes[stepIndex];
         IEffectInstance? instance = runtime.Instance;
         ParamLayout? layout = runtime.Layout;
-        if (instance is null || layout is null || runtime.Faulted)
+        if (instance is null || layout is null || runtime.Faulted || runtime.UsesFallback)
         {
-            // Missing or faulted node degrades to passthrough so the rest of the graph stays live.
-            BlitOrClear(render, primaryInput, output);
+            // Missing, faulted, or never-instantiated node degrades to passthrough so the rest of the
+            // graph stays live. UsesFallback must short-circuit here: the stub instance would blit.
+            Passthrough(render, primaryInput, output, in step, stepIndex);
             return;
         }
 
@@ -266,7 +284,7 @@ public sealed class GraphScheduler : IDisposable
                 // Bypass is the identity: consumers see the input unchanged. An unbound input has no texture to
                 // pass through, and a freshly rented slot holds the previous frame's pixels, so it is cleared.
                 runtime.HistoryProxy?.Reset();
-                BlitOrClear(render, primaryInput, output);
+                Passthrough(render, primaryInput, output, in step, stepIndex);
                 return;
             }
 
@@ -294,8 +312,109 @@ public sealed class GraphScheduler : IDisposable
             runtime.Faulted = true;
             runtime.HistoryProxy?.Reset();
             _compiler.Host.Log($"effect '{step.EffectId}' ({step.InstanceId}) failed at runtime, bypassing to passthrough: {exception.Message}");
-            BlitOrClear(render, primaryInput, output);
+            Passthrough(render, primaryInput, output, in step, stepIndex);
         }
+    }
+
+    /// <summary>
+    /// Identity passthrough for a bypassed/faulted step: when the compile-time safety flag allows it, the
+    /// step's slot simply aliases the input texture (zero copy, like source slots) and downstream readers
+    /// see the input unchanged; otherwise the input is copied as before. Writers never draw through
+    /// <see cref="_slots"/>, so an alias can never become an in-place-write target.
+    /// </summary>
+    private void Passthrough(IRenderContext render, GpuTextureRef input, GpuTextureRef rentedOutput,
+        in PlanStep step, int stepIndex)
+    {
+        if (input.IsValid
+            && (uint)stepIndex < (uint)_aliasSafe.Length && _aliasSafe[stepIndex]
+            && input.SlotId != rentedOutput.SlotId
+            && (uint)step.OutputSlot < (uint)_slots.Length)
+        {
+            _slots[step.OutputSlot] = input;
+            return;
+        }
+
+        BlitOrClear(render, input, rentedOutput);
+    }
+
+    /// <summary>
+    /// A passthrough alias keeps the input texture alive until the aliased step's last consumer ran. That
+    /// is safe only when nobody overwrites the input's physical texture in that window: source/asset inputs
+    /// are external and never written by the scheduler, and a rented input slot is safe when no later step
+    /// (up to the aliased step's last consumer, or plan end for the terminal slot) writes that slot — the
+    /// allocator would otherwise hand it to that writer, including a downstream consumer drawing in-place.
+    /// </summary>
+    private static bool[] ComputeAliasSafety(ExecutionPlan plan, NodeRuntime[] runtimes)
+    {
+        bool[] safe = new bool[plan.Steps.Count];
+        for (int step = 0; step < plan.Steps.Count; step++)
+        {
+            PlanStep current = plan.Steps[step];
+            if (current.Kind is not (NodeKind.Effect or NodeKind.Merge))
+                continue;
+
+            int producer = current.Kind == NodeKind.Effect
+                ? (current.InputSteps.Length > 0 ? current.InputSteps[0] : -1)
+                : PrimaryProducer(in current);
+            if (producer < 0)
+            {
+                // Asset-bound effects read an external texture at runtime, never a scheduler slot.
+                safe[step] = current.Kind == NodeKind.Effect
+                    && step < runtimes.Length && runtimes[step].HasAssetParam;
+                continue;
+            }
+
+            if (plan.Steps[producer].Kind == NodeKind.Source
+                || (current.Kind == NodeKind.Effect && step < runtimes.Length && runtimes[step].HasAssetParam))
+            {
+                safe[step] = true;
+                continue;
+            }
+
+            int inputSlot = plan.Steps[producer].OutputSlot;
+            if (inputSlot < 0)
+                continue;
+
+            int lastConsumer = current.OutputSlot >= 0 && current.OutputSlot == plan.TerminalSlot
+                ? plan.Steps.Count - 1
+                : LastConsumerStep(plan, step);
+            bool ok = true;
+            for (int w = step + 1; w <= lastConsumer && ok; w++)
+                ok = plan.Steps[w].OutputSlot != inputSlot;
+            safe[step] = ok;
+        }
+
+        return safe;
+    }
+
+    private static int PrimaryProducer(in PlanStep step)
+    {
+        for (int port = 0; port < step.InputSteps.Length; port++)
+        {
+            if (step.InputSteps[port] >= 0)
+                return step.InputSteps[port];
+        }
+
+        return -1;
+    }
+
+    private static int LastConsumerStep(ExecutionPlan plan, int producerStep)
+    {
+        int last = producerStep;
+        for (int step = producerStep + 1; step < plan.Steps.Count; step++)
+        {
+            int[] inputs = plan.Steps[step].InputSteps;
+            for (int port = 0; port < inputs.Length; port++)
+            {
+                if (inputs[port] == producerStep)
+                {
+                    last = step;
+                    break;
+                }
+            }
+        }
+
+        return last;
     }
 
     /// <summary>Passes the input through, or clears the target when the port has no producer.</summary>
@@ -321,12 +440,14 @@ public sealed class GraphScheduler : IDisposable
             inputs[count++] = _slots[slot];
         }
 
-        GpuTextureRef output = _slots[step.OutputSlot];
+        GpuTextureRef output = (uint)step.OutputSlot < (uint)_rentedSlots.Length
+            ? _rentedSlots[step.OutputSlot]
+            : _slots[step.OutputSlot];
         NodeRuntime runtime = _runtimes[stepIndex];
         if (!step.Enabled || runtime.Faulted)
         {
             // A bypassed or faulted merge is the identity of its first port, mirroring an effect bypass.
-            BlitOrClear(render, count > 0 ? inputs[0] : default, output);
+            Passthrough(render, count > 0 ? inputs[0] : default, output, in step, stepIndex);
             return;
         }
 
@@ -360,7 +481,7 @@ public sealed class GraphScheduler : IDisposable
         {
             runtime.Faulted = true;
             _compiler.Host.Log($"merge '{step.InstanceId}' failed at runtime, bypassing to primary input: {exception.Message}");
-            BlitOrClear(render, count > 0 ? inputs[0] : default, output);
+            Passthrough(render, count > 0 ? inputs[0] : default, output, in step, stepIndex);
         }
     }
 
