@@ -158,6 +158,32 @@ public sealed partial class MainWindow : Window
         _previewTimer = null;
     }
 
+    /// <summary>
+    /// Startup adapter preference: OPENVJ_ADAPTER_INDEX=&lt;dxgi index&gt; (or "auto") for automated
+    /// profiling runs, otherwise the saved setting. Runs off the UI thread (DXGI enumeration).
+    /// </summary>
+    private RenderAdapterIdentity? ResolveStartupAdapter(AppSettings settings)
+    {
+        string? overrideIndex = Environment.GetEnvironmentVariable("OPENVJ_ADAPTER_INDEX");
+        if (string.IsNullOrWhiteSpace(overrideIndex))
+            return settings.RenderAdapter;
+
+        if (string.Equals(overrideIndex.Trim(), "auto", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        if (int.TryParse(overrideIndex, out int dxgiIndex))
+        {
+            foreach (RenderAdapterInfo adapter in _factory.EnumerateRenderAdapters())
+            {
+                if (adapter.DxgiIndex == dxgiIndex)
+                    return adapter.Identity;
+            }
+        }
+
+        System.Diagnostics.Trace.WriteLine($"[adapter] OPENVJ_ADAPTER_INDEX='{overrideIndex}' did not match a hardware adapter; using the saved setting.");
+        return settings.RenderAdapter;
+    }
+
     private async void OnViewportReady(nint childHwnd, int width, int height)
     {        if (_session is not null)
             return; // the child window is created once per attach: never replace a live GPU rig
@@ -165,6 +191,7 @@ public sealed partial class MainWindow : Window
         _shell.Status.Hint = "Инициализация GPU, камеры и инференса…";
 
         ViewportSession session;
+        AppSettings startupSettings = AppSettingsStore.Load();
         try
         {
             // Camera/MF startup, ONNX session creation and the MIDI/WASAPI opens can take seconds. The rig is
@@ -172,7 +199,8 @@ public sealed partial class MainWindow : Window
             // every platform piece it reads is ready.
             session = await Task.Run(() =>
             {
-                IPlatformRig rig = _factory.Create(childHwnd, width, height);
+                RenderAdapterIdentity? preferred = ResolveStartupAdapter(startupSettings);
+                IPlatformRig rig = _factory.Create(childHwnd, width, height, preferred);
                 try
                 {
                     return new ViewportSession(rig, OnMetrics);
@@ -264,6 +292,21 @@ public sealed partial class MainWindow : Window
         {
             if (_session is not null)
                 _session.AutoDegradeEnabled = enabled;
+        };
+        _shell.SetRenderAdapterContext(
+            session.RenderAdapters, startupSettings.RenderAdapter, session.AdapterFallbackWarning);
+        _shell.RenderAdapterChanged = index =>
+        {
+            try
+            {
+                AppSettings settings = AppSettingsStore.Load();
+                settings.RenderAdapter = _shell.RenderAdapterIdentityAt(index);
+                AppSettingsStore.Save(settings);
+            }
+            catch (Exception exception)
+            {
+                System.Diagnostics.Trace.WriteLine($"[adapter] saving the selection failed: {exception.Message}");
+            }
         };
         _shell.RefreshSettingsRequested = RefreshSettingsDiagnostics;
         RefreshSettingsDiagnostics();

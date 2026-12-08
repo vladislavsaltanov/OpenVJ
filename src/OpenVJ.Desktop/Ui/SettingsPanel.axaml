@@ -10,6 +10,19 @@
                 Foreground="#E6E6E6"
                 FontSize="12" />
 
+      <StackPanel Spacing="4">
+        <TextBlock Text="Render adapter" Foreground="#D8D8D8" FontSize="11" />
+        <ComboBox ItemsSource="{Binding RenderAdapterOptions}"
+                  SelectedIndex="{Binding SelectedRenderAdapterIndex, Mode=TwoWay}"
+                  HorizontalAlignment="Stretch" FontSize="11" />
+        <TextBlock Text="Применится после перезапуска приложения"
+                   IsVisible="{Binding RenderAdapterRestartVisible}"
+                   Foreground="#E8B33C" FontSize="11" TextWrapping="Wrap" />
+        <TextBlock Text="{Binding RenderAdapterWarning}"
+                   IsVisible="{Binding RenderAdapterWarningVisible}"
+                   Foreground="#E86A4A" FontSize="11" TextWrapping="Wrap" />
+      </StackPanel>
+
       <Border BorderBrush="#262626" BorderThickness="1" Padding="8" Background="#0B0B0B">
         <StackPanel Spacing="4">
           <TextBlock Text="{Binding DiagQuality, StringFormat='Качество: {0}'}" Foreground="#D8D8D8" FontSize="11" TextWrapping="Wrap" />

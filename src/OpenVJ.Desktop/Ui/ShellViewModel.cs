@@ -1,5 +1,6 @@
 using System.Windows.Input;
 using OpenVJ.Control.Banks;
+using OpenVJ.Platform.Contract;
 using OpenVJ.Control.Commands;
 using OpenVJ.Control.Transport;
 using OpenVJ.Core.Scene;
@@ -21,6 +22,14 @@ public sealed class ShellViewModel : ObservableObject
     private bool _isOutputWindowOpen;
     private bool _isPaletteCollapsed;
     private bool _autoDegradeEnabled = true;
+    private IReadOnlyList<string> _renderAdapterOptions = ["Auto (первый доступный)"];
+    private IReadOnlyList<RenderAdapterInfo> _renderAdapters = [];
+    private RenderAdapterIdentity? _activeAdapterPreference;
+    private int _selectedRenderAdapterIndex;
+    private bool _suppressAdapterCallback;
+    private bool _renderAdapterRestartVisible;
+    private string? _renderAdapterWarning;
+    private bool _renderAdapterWarningVisible;
     private bool _hasVideo;
     private bool _videoPaused;
     private double _videoPositionSeconds;
@@ -491,6 +500,102 @@ public sealed class ShellViewModel : ObservableObject
             AutoDegradeChanged?.Invoke(value);
         }
     }
+
+    /// <summary>Picker entries for the render adapter: Auto first, then every hardware adapter.</summary>
+    public IReadOnlyList<string> RenderAdapterOptions
+    {
+        get => _renderAdapterOptions;
+        private set => SetProperty(ref _renderAdapterOptions, value);
+    }
+
+    /// <summary>Selected picker index (0 = Auto). Changes persist via <see cref="RenderAdapterChanged"/> and apply on restart.</summary>
+    public int SelectedRenderAdapterIndex
+    {
+        get => _selectedRenderAdapterIndex;
+        set
+        {
+            if (!SetProperty(ref _selectedRenderAdapterIndex, value))
+                return;
+
+            UpdateRenderAdapterRestartNote();
+            if (!_suppressAdapterCallback)
+                RenderAdapterChanged?.Invoke(value);
+        }
+    }
+
+    /// <summary>True when the picker selection differs from the adapter the live rig was built with.</summary>
+    public bool RenderAdapterRestartVisible
+    {
+        get => _renderAdapterRestartVisible;
+        private set => SetProperty(ref _renderAdapterRestartVisible, value);
+    }
+
+    public string? RenderAdapterWarning
+    {
+        get => _renderAdapterWarning;
+        private set
+        {
+            if (SetProperty(ref _renderAdapterWarning, value))
+                RenderAdapterWarningVisible = !string.IsNullOrEmpty(value);
+        }
+    }
+
+    public bool RenderAdapterWarningVisible
+    {
+        get => _renderAdapterWarningVisible;
+        private set => SetProperty(ref _renderAdapterWarningVisible, value);
+    }
+
+    /// <summary>Invoked with the new picker index when the user changes the render adapter selection.</summary>
+    public Action<int>? RenderAdapterChanged { get; set; }
+
+    /// <summary>
+    /// [Command] Publishes the adapter catalog and the startup resolution: the picker shows the saved
+    /// preference (Auto when it did not resolve), and the restart note appears only when the saved
+    /// preference differs from the preference the live rig actually honored.
+    /// </summary>
+    public void SetRenderAdapterContext(
+        IReadOnlyList<RenderAdapterInfo> adapters, RenderAdapterIdentity? savedPreference, string? fallbackWarning)
+    {
+        ArgumentNullException.ThrowIfNull(adapters);
+        _renderAdapters = adapters;
+        RenderAdapterInfo? resolved = RenderAdapterSelection.Resolve(adapters, savedPreference, out bool fellBack);
+        _activeAdapterPreference = fallbackWarning is null && !fellBack ? savedPreference : null;
+
+        List<string> options = ["Auto (первый доступный)"];
+        for (int i = 0; i < adapters.Count; i++)
+            options.Add(RenderAdapterSelection.Label(adapters[i]));
+        RenderAdapterOptions = options;
+
+        int selected = 0;
+        if (savedPreference is not null && !fellBack && resolved is not null)
+        {
+            for (int i = 0; i < adapters.Count; i++)
+            {
+                if (ReferenceEquals(adapters[i], resolved))
+                    selected = i + 1;
+            }
+        }
+
+        _suppressAdapterCallback = true;
+        SelectedRenderAdapterIndex = selected;
+        _suppressAdapterCallback = false;
+        UpdateRenderAdapterRestartNote();
+
+        RenderAdapterWarning = fallbackWarning
+            ?? (fellBack && savedPreference is not null
+                ? "Сохранённый GPU-адаптер не найден, использован Auto."
+                : null);
+    }
+
+    /// <summary>[Query] Identity behind a picker index (null for Auto), or null when the index is out of range.</summary>
+    public RenderAdapterIdentity? RenderAdapterIdentityAt(int pickerIndex)
+        => pickerIndex >= 1 && pickerIndex <= _renderAdapters.Count
+            ? _renderAdapters[pickerIndex - 1].Identity
+            : null;
+
+    private void UpdateRenderAdapterRestartNote()
+        => RenderAdapterRestartVisible = RenderAdapterIdentityAt(_selectedRenderAdapterIndex) != _activeAdapterPreference;
 
     public string DiagCapture
     {

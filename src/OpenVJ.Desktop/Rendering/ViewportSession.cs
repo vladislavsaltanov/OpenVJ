@@ -320,6 +320,15 @@ internal sealed class ViewportSession : IDisposable
         set => _loop.AutoDegradeEnabled = value;
     }
 
+    /// <summary>[Query] Hardware render adapters the rig enumerated for the Settings picker.</summary>
+    public IReadOnlyList<RenderAdapterInfo> RenderAdapters => _rig.RenderAdapters;
+
+    /// <summary>[Query] The adapter the live device was created on (after any startup fallback).</summary>
+    public RenderAdapterInfo? SelectedRenderAdapter => _rig.SelectedRenderAdapter;
+
+    /// <summary>[Query] Startup fallback explanation for a saved adapter preference, when it was not honored.</summary>
+    public string? AdapterFallbackWarning => _rig.AdapterFallbackWarning;
+
     /// <summary>[Query] Non-blocking snapshot of subsystem status for the Settings panel.</summary>
     public SessionDiagnostics GetDiagnostics()
     {
