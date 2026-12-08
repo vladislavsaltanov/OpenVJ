@@ -244,11 +244,21 @@ public sealed class NodeViewModel : ObservableObject
                 return;
 
             OnPropertyChanged(nameof(ShowPreview));
+            OnPropertyChanged(nameof(CardToolTip));
         }
     }
 
     /// <summary>[Query] True when the floating hover thumbnail should be on screen: previewable, hovered, captured.</summary>
     public bool ShowPreview => CanPreview && _isHovered && _preview is not null;
+
+    /// <summary>[Query] Canvas top offset of the floating hover thumbnail: 10 px below this card's bottom edge.</summary>
+    public double PreviewTop => Height + 10;
+
+    /// <summary>
+    /// [Query] Card tooltip text: the description, suppressed while the hover thumbnail is up so the tooltip
+    /// popup does not cover the very picture the user hovered for.
+    /// </summary>
+    public string? CardToolTip => ShowPreview ? null : ToolTip;
 
     /// <summary>
     /// [Query] Lazily created 128x72 thumbnail of this node's output; null until the first frame was copied in.
@@ -293,6 +303,7 @@ public sealed class NodeViewModel : ObservableObject
         _previewVersion = version;
         OnPropertyChanged(nameof(Preview));
         OnPropertyChanged(nameof(ShowPreview));
+        OnPropertyChanged(nameof(CardToolTip));
         return true;
     }
 

@@ -2,7 +2,8 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:ui="using:OpenVJ.Desktop.Ui"
              x:Class="OpenVJ.Desktop.Ui.NodeCard"
-             x:DataType="ui:NodeViewModel">
+             x:DataType="ui:NodeViewModel"
+             ClipToBounds="False">
   <UserControl.Styles>
     <Style Selector="Button.gear">
       <Setter Property="Background" Value="Transparent" />
@@ -195,7 +196,7 @@
             Classes.ctrlAudio="{Binding IsAudioControl}"
             Classes.selected="{Binding IsSelected}"
             Cursor="SizeAll"
-            ToolTip.Tip="{Binding ToolTip}"
+            ToolTip.Tip="{Binding CardToolTip}"
             PointerPressed="OnBodyPressed"
             PointerMoved="OnBodyMoved"
             PointerReleased="OnBodyReleased"
@@ -311,21 +312,22 @@
 
     <!-- Hover thumbnail of this node's own output: floats below the card while hovered, hit-test off so
          hover, drag and the output dot keep working underneath it. -->
-    <Border IsVisible="{Binding ShowPreview}"
-            IsHitTestVisible="False"
-            ZIndex="5"
-            HorizontalAlignment="Center"
-            VerticalAlignment="Bottom"
-            Margin="0,0,0,-84"
-            Background="#050505"
-            BorderBrush="#686868"
-            BorderThickness="1">
-      <Image Source="{Binding Preview}"
-             Width="128"
-             Height="72"
-             Stretch="Fill"
-             IsHitTestVisible="False" />
-    </Border>
+    <Canvas ClipToBounds="False">
+      <Border Canvas.Left="1"
+              Canvas.Top="{Binding PreviewTop}"
+              IsVisible="{Binding ShowPreview}"
+              IsHitTestVisible="False"
+              ZIndex="5"
+              Background="#050505"
+              BorderBrush="#686868"
+              BorderThickness="1">
+        <Image Source="{Binding Preview}"
+               Width="128"
+               Height="72"
+               Stretch="Fill"
+               IsHitTestVisible="False" />
+      </Border>
+    </Canvas>
 
     <!-- Single video input pin (centered at top edge). -->
     <Border Classes="portSocket"
