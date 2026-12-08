@@ -223,7 +223,7 @@ public sealed class RenderLoopMaskTests
         public GpuTextureRef CreateExternalTexture(nint resource, int width, int height, TexturePixelFormat format) => new(_nextSlot++, width, height, format);
         public void ReleaseExternalTexture(GpuTextureRef texture) { }
         public void SetCurrentInput(GpuTextureRef frame) { }
-        public void CommitHistory(DeckSlot deck, GpuTextureRef frame) { }
+        public void CommitHistory(DeckSlot deck, GpuTextureRef frame, int requiredFrames) { }
         public GpuTextureRef HistoryFrame(DeckSlot deck, int framesAgo) => default;
         public void ResetHistory() { }
         public void ReleaseHistory(DeckSlot deck) { }

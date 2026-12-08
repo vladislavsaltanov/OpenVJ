@@ -29,7 +29,8 @@ public interface IEngineRenderBackend : IRenderBackend
 
     void SetCurrentInput(GpuTextureRef frame);
 
-    void CommitHistory(DeckSlot deck, GpuTextureRef frame);
+    /// <summary>[Command] Copies the deck output into its history ring, sized to <paramref name="requiredFrames"/>.</summary>
+    void CommitHistory(DeckSlot deck, GpuTextureRef frame, int requiredFrames);
 
     GpuTextureRef HistoryFrame(DeckSlot deck, int framesAgo);
 

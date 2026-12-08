@@ -473,8 +473,14 @@ public sealed class DeckPair : IDisposable
         {
             history?.BeginDeckHistory(deck);
             GpuTextureRef output = slot.Scheduler.Execute(in ctx, render, sources, width, height);
-            if (output.IsValid)
-                history?.CommitDeckHistory(deck, output);
+            // Commit only when the deck's plan reads history frames: an unconditional commit paid a
+            // full-frame copy (and a 16-texture ring) per deck per frame for scenes with no feedback.
+            // A plan that drops to zero frees a stale ring left by the previous bank.
+            int requiredFrames = slot.Scheduler.Plan.HistoryFramesRequired;
+            if (output.IsValid && requiredFrames > 0)
+                history?.CommitDeckHistory(deck, output, requiredFrames);
+            else if (requiredFrames == 0)
+                history?.ReleaseDeckHistory(deck);
             return output;
         }
         catch (Exception exception)

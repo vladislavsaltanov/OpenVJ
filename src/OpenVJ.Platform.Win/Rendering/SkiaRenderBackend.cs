@@ -526,14 +526,24 @@ public sealed class SkiaRenderBackend : IEngineRenderBackend
     /// glitch. Runs right after the deck executes, before the crossfade merge, so a feedback pass only ever sees its
     /// own deck, and the next deck's passes cannot overwrite the pooled output before this copy is ordered.
     /// </summary>
-    public void CommitHistory(DeckSlot deck, GpuTextureRef frame)
+    public void CommitHistory(DeckSlot deck, GpuTextureRef frame, int requiredFrames)
     {
-        if (_disposed || !frame.IsValid)
+        if (_disposed || !frame.IsValid || requiredFrames <= 0)
             return;
 
+        int capacity = Math.Clamp(requiredFrames, 1, HistoryRing.DefaultCapacity);
         DeckHistory history = HistoryOf(deck == DeckSlot.A ? Deck.A : Deck.B);
-        if (history.Ring.Remember(frame.Width, frame.Height))
+        // The ring is sized to what the deck's plan actually reads (16 was the spec maximum, allocated
+        // unconditionally per deck). A depth change (feedback effect added/removed) drops the ring and
+        // reallocates cleared textures below, so reads never see a stale geometry or uninitialised slot.
+        if (history.Ring.Remember(frame.Width, frame.Height)
+            || history.Ring.Capacity != capacity
+            || history.Textures.Length != capacity)
+        {
             ReleaseHistoryTextures(history); // also frees the "nothing allocated yet" case, which is a no-op
+            history.Ring = new HistoryRing(capacity);
+            history.Ring.Remember(frame.Width, frame.Height);
+        }
 
         if (!_slots.TryGetValue(frame.SlotId, out TextureSlot? source))
             return; // an external wrap or a released slot: nothing to copy, no throw on the frame path
@@ -1550,7 +1560,7 @@ public sealed class SkiaRenderBackend : IEngineRenderBackend
     /// <summary>One deck's ring index plus the textures it hands out (spec §6.2.4).</summary>
     private sealed class DeckHistory
     {
-        public HistoryRing Ring { get; } = new();
+        public HistoryRing Ring { get; set; } = new();
 
         public GpuTextureRef[] Textures = Array.Empty<GpuTextureRef>();
     }

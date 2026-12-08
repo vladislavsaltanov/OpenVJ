@@ -18,7 +18,7 @@ internal sealed class RenderFrameContext : IRenderContext, IDeckHistoryPort
 
     public void BeginDeckHistory(Deck deck) => _activeDeck = deck;
 
-    public void CommitDeckHistory(Deck deck, GpuTextureRef frame) => _backend.CommitHistory(ToSlot(deck), frame);
+    public void CommitDeckHistory(Deck deck, GpuTextureRef frame, int requiredFrames) => _backend.CommitHistory(ToSlot(deck), frame, requiredFrames);
 
     public void ReleaseDeckHistory(Deck deck) => _backend.ReleaseHistory(ToSlot(deck));
 

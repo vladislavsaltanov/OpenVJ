@@ -409,7 +409,7 @@ public sealed class NodePreviewTests
         {
         }
 
-        public void CommitHistory(DeckSlot deck, GpuTextureRef frame)
+        public void CommitHistory(DeckSlot deck, GpuTextureRef frame, int requiredFrames)
         {
         }
 

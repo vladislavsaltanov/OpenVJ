@@ -262,8 +262,8 @@ public sealed class DeckPairTests
     [Fact]
     public void Render_ScopesHistoryPerDeckAndCommitsEachDecksOwnOutput()
     {
-        FakeEffect effectA = new("fx.a");
-        FakeEffect effectB = new("fx.b");
+        FakeEffect effectA = new("fx.a", historyFrames: 2);
+        FakeEffect effectB = new("fx.b", historyFrames: 1);
         using DeckPair pair = NewPair(effectA, effectB);
         pair.Load(Deck.A, Bank("a", effectA));
         pair.Load(Deck.B, Bank("b", effectB));
@@ -278,14 +278,30 @@ public sealed class DeckPairTests
         Assert.NotEqual(render.Committed[0].Frame.SlotId, render.Committed[1].Frame.SlotId);
         Assert.Equal(41, effectA.Instances[^1].LastHistory.SlotId);
         Assert.Equal(42, effectB.Instances[^1].LastHistory.SlotId);
+        Assert.Equal([2, 1], render.CommittedRequired); // each commit carries its deck's plan depth
         Assert.Empty(render.Released);
+    }
+
+    [Fact]
+    public void Render_WithoutHistoryEffect_DoesNotCommitAndReleasesStaleRing()
+    {
+        FakeEffect effect = new("fx.a"); // historyFrames: 0 — the plan reads no history
+        using DeckPair pair = NewPair(effect);
+        pair.Load(Deck.A, Bank("a", effect));
+        pair.SetCrossfader(0f);
+        DeckHistoryRecordingContext render = new();
+
+        Assert.True(pair.Render(in Frame, render, Camera(), Target()));
+
+        Assert.Empty(render.CommittedDecks); // no full-frame history copy for a history-free scene
+        Assert.Equal([Deck.A, Deck.B], render.Released); // A: no history reads; B: sleeping. Stale rings are freed.
     }
 
     [Fact]
     public void Render_ReleasesTheSleepingDecksHistory()
     {
-        FakeEffect effectA = new("fx.a");
-        FakeEffect effectB = new("fx.b");
+        FakeEffect effectA = new("fx.a", historyFrames: 1);
+        FakeEffect effectB = new("fx.b", historyFrames: 1);
         using DeckPair pair = NewPair(effectA, effectB);
         pair.Load(Deck.A, Bank("a", effectA));
         pair.Load(Deck.B, Bank("b", effectB));
@@ -576,10 +592,13 @@ public sealed class DeckPairTests
             Begun.Add(deck);
         }
 
-        public void CommitDeckHistory(Deck deck, GpuTextureRef frame)
+        public List<int> CommittedRequired { get; } = [];
+
+        public void CommitDeckHistory(Deck deck, GpuTextureRef frame, int requiredFrames)
         {
             Committed.Add((deck, frame));
             CommittedDecks.Add(deck);
+            CommittedRequired.Add(requiredFrames);
         }
 
         public void ReleaseDeckHistory(Deck deck) => Released.Add(deck);
