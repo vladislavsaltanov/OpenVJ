@@ -10,4 +10,15 @@ public interface IPlatformRigFactory
 
     /// <summary>Creates the rig over <paramref name="childHandle"/>; throws when the GPU stack cannot start.</summary>
     IPlatformRig Create(nint childHandle, int width, int height);
+
+    /// <summary>
+    /// Creates the rig rendering on <paramref name="preferred"/> when that adapter exists and its device
+    /// can be created; otherwise falls back to Auto (see <see cref="IPlatformRig.AdapterFallbackWarning"/>).
+    /// The default implementation ignores the preference (fakes and platforms without adapter choice).
+    /// </summary>
+    IPlatformRig Create(nint childHandle, int width, int height, RenderAdapterIdentity? preferred)
+        => Create(childHandle, width, height);
+
+    /// <summary>Enumerates hardware render adapters without creating a device; empty on fakes.</summary>
+    IReadOnlyList<RenderAdapterInfo> EnumerateRenderAdapters() => [];
 }

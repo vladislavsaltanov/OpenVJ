@@ -21,11 +21,34 @@ public sealed class WindowsPlatformRig : IPlatformRig
     private readonly SkiaRenderBackend _backend;
     private readonly WindowsCaptureRig _capture;
     private readonly WindowsAssetDecoder _assets = new();
+    private readonly RenderAdapterInfo[] _adapters;
+    private readonly RenderAdapterInfo? _selectedAdapter;
+    private readonly string? _adapterFallbackWarning;
     private bool _disposed;
 
-    public WindowsPlatformRig(nint childHandle, int width, int height)
+    public WindowsPlatformRig(nint childHandle, int width, int height, RenderAdapterIdentity? preferredAdapter = null)
     {
-        _host = new D3D12Swapchain(childHandle, width, height);
+        // One GPU universe: every device below derives from this swapchain's adapter (bridge via its
+        // D3D12 device, recorder via the adapter pointer), so choosing here chooses for the whole pipeline.
+        _adapters = [.. DxgiAdapterCatalog.Enumerate()];
+        RenderAdapterInfo? selected = RenderAdapterSelection.Resolve(_adapters, preferredAdapter, out bool fellBack);
+        string? warning = fellBack
+            ? $"Сохранённый GPU-адаптер не найден ({preferredAdapter}), использован Auto: {selected?.Name ?? "—"}."
+            : null;
+
+        if (selected is not null && preferredAdapter is not null && !fellBack
+            && !DxgiAdapterCatalog.CanCreateDevice(selected.DxgiIndex))
+        {
+            warning = $"Не удалось создать устройство на адаптере {selected.Name}, использован Auto.";
+            selected = _adapters.Length > 0 ? _adapters[0] : null;
+        }
+
+        _selectedAdapter = selected;
+        _adapterFallbackWarning = warning;
+        if (warning is not null)
+            Trace.WriteLine($"[adapter] {warning}");
+
+        _host = new D3D12Swapchain(childHandle, width, height, selected?.DxgiIndex ?? -1);
         _backend = new SkiaRenderBackend(_host);
 
         // One device universe (spec §1): Media Foundation writes the NV12 pool through the 11On12 bridge over the
@@ -40,6 +63,12 @@ public sealed class WindowsPlatformRig : IPlatformRig
     public ICaptureRig Capture => _capture;
 
     public IAssetDecoder? Assets => _assets;
+
+    public IReadOnlyList<RenderAdapterInfo> RenderAdapters => _adapters;
+
+    public RenderAdapterInfo? SelectedRenderAdapter => _selectedAdapter;
+
+    public string? AdapterFallbackWarning => _adapterFallbackWarning;
 
     public IVideoEncoder CreateVideoEncoder(bool preferHardware = true)
         => _capture.CreateVideoEncoder(_backend, preferHardware);
@@ -134,4 +163,10 @@ public sealed class WindowsPlatformRigFactory : IPlatformRigFactory
 
     public IPlatformRig Create(nint childHandle, int width, int height)
         => new WindowsPlatformRig(childHandle, width, height);
+
+    public IPlatformRig Create(nint childHandle, int width, int height, RenderAdapterIdentity? preferred)
+        => new WindowsPlatformRig(childHandle, width, height, preferred);
+
+    public IReadOnlyList<RenderAdapterInfo> EnumerateRenderAdapters()
+        => DxgiAdapterCatalog.Enumerate();
 }

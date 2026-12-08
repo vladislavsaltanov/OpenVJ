@@ -55,4 +55,13 @@ public interface IPlatformRig : IDisposable
 
     /// <summary>Creates and starts the mask bus, or null when the model or the inference runtime is unavailable.</summary>
     IMaskSource? CreateMaskSource();
+
+    /// <summary>Hardware render adapters visible to this rig (software adapters excluded); empty on fakes.</summary>
+    IReadOnlyList<RenderAdapterInfo> RenderAdapters => [];
+
+    /// <summary>The adapter the live device was created on; null on fakes without a GPU.</summary>
+    RenderAdapterInfo? SelectedRenderAdapter => null;
+
+    /// <summary>Why a saved adapter preference was not honored at startup (missing adapter, device failure); null when honored or Auto.</summary>
+    string? AdapterFallbackWarning => null;
 }

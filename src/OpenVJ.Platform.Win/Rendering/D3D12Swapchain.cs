@@ -58,7 +58,8 @@ public sealed class D3D12Swapchain : IDisposable, IRenderHost
     private volatile bool _occluded;
     private bool _disposed;
 
-    public D3D12Swapchain(nint hwnd, int width, int height)
+    /// <param name="preferredAdapterIndex">Raw DXGI enumeration index of the chosen render adapter, or -1 for Auto (first hardware adapter).</param>
+    public D3D12Swapchain(nint hwnd, int width, int height, int preferredAdapterIndex = -1)
     {
         ValidateArguments(hwnd, width, height);
 
@@ -72,12 +73,13 @@ public sealed class D3D12Swapchain : IDisposable, IRenderHost
 
         // Ganesh requires the adapter alongside device + queue (GrD3DBackendContext.h: fAdapter
         // is a gr_cp<IDXGIAdapter1>); without it GRContext.CreateDirect3D returns null.
-        IDXGIAdapter1 adapter;
+        IDXGIAdapter1? adapter = null;
+        IDXGIAdapter1? firstHardware = null;
         for (uint i = 0; ; i++)
         {
             var enumResult = factory.EnumAdapters1(i, out IDXGIAdapter1 candidate);
             if (enumResult.Failure)
-                throw new InvalidOperationException("No hardware DXGI adapter is present.");
+                break;
 
             if ((candidate.Description1.Flags & AdapterFlags.Software) != 0)
             {
@@ -85,8 +87,25 @@ public sealed class D3D12Swapchain : IDisposable, IRenderHost
                 continue;
             }
 
-            adapter = candidate;
-            break;
+            firstHardware ??= candidate;
+            if ((int)i == preferredAdapterIndex)
+            {
+                adapter = candidate;
+                break;
+            }
+
+            if (!ReferenceEquals(candidate, firstHardware))
+                candidate.Dispose();
+        }
+
+        if (adapter is null)
+        {
+            adapter = firstHardware
+                ?? throw new InvalidOperationException("No hardware DXGI adapter is present.");
+        }
+        else if (firstHardware is not null && !ReferenceEquals(firstHardware, adapter))
+        {
+            firstHardware.Dispose();
         }
 
         _adapter = adapter;
