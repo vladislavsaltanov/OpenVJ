@@ -157,6 +157,13 @@ internal sealed class NodePreviewStore
                     continue; // a write is in flight; retry
 
                 version = Volatile.Read(ref _version);
+                if (version == 0)
+                {
+                    version = knownVersion;
+                    return false; // never published into this (rebuilt) slot yet: buffer is zeroes,
+                                  // copying it would flash the card black
+                }
+
                 if (version == knownVersion)
                     return false; // nothing new for this card
 

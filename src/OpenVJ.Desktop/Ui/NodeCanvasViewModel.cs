@@ -1262,6 +1262,12 @@ public sealed class NodeCanvasViewModel : ObservableObject
     /// </summary>
     public void SetHoveredNode(NodeViewModel? node)
     {
+        // While a card is being dragged its pointer is captured and the card races the pointer; hover-out
+        // events would flicker the thumbnail (and rebuild the preview store slot). Keep the dragged card
+        // hovered until the drag ends.
+        if (node is null && _dragging is not null && ReferenceEquals(_dragging, _hoveredNode))
+            return;
+
         NodeViewModel? previous = _hoveredNode;
         if (ReferenceEquals(previous, node))
             return;

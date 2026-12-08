@@ -244,9 +244,17 @@ public sealed class NodeViewModel : ObservableObject
                 return;
 
             OnPropertyChanged(nameof(ShowPreview));
+            OnPropertyChanged(nameof(PreviewOpacity));
+            OnPropertyChanged(nameof(PreviewZIndex));
             OnPropertyChanged(nameof(CardToolTip));
         }
     }
+
+    /// <summary>[Query] Opacity of the floating thumbnail: fades in on hover (once captured), out on leave.</summary>
+    public double PreviewOpacity => ShowPreview ? 1d : 0d;
+
+    /// <summary>[Query] Canvas z-order lift for the hovered card's container, so its thumbnail floats above sibling cards.</summary>
+    public int PreviewZIndex => _isHovered ? 100 : 0;
 
     /// <summary>[Query] True when the floating hover thumbnail should be on screen: previewable, hovered, captured.</summary>
     public bool ShowPreview => CanPreview && _isHovered && _preview is not null;
@@ -303,6 +311,7 @@ public sealed class NodeViewModel : ObservableObject
         _previewVersion = version;
         OnPropertyChanged(nameof(Preview));
         OnPropertyChanged(nameof(ShowPreview));
+        OnPropertyChanged(nameof(PreviewOpacity));
         OnPropertyChanged(nameof(CardToolTip));
         return true;
     }

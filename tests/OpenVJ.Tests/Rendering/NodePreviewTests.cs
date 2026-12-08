@@ -37,6 +37,21 @@ public sealed class NodePreviewTests
     }
 
     [Fact]
+    public void Read_BeforeFirstPublish_ReturnsFalse_EvenWithStaleKnownVersion()
+    {
+        // Re-hover rebuilds the slot zeroed at version 0; a card holding an older knownVersion must not copy
+        // that zero buffer (it flashed the thumbnail black until the next capture landed).
+        NodePreviewStore store = new();
+        store.SetRequests(["n_fx"]);
+
+        byte[] destination = new byte[NodePreviewStore.ByteCount];
+        Array.Fill(destination, (byte)9);
+        Assert.False(store.TryRead("n_fx", 42, destination, out long version));
+        Assert.Equal(42, version);
+        Assert.All(destination, b => Assert.Equal(9, b));
+    }
+
+    [Fact]
     public void Read_WithTheKnownVersion_ReturnsFalseAndCopiesNothing()
     {
         NodePreviewStore store = new();
@@ -230,14 +245,25 @@ public sealed class NodePreviewTests
         Assert.Equal(["n_cam"], canvas.PreviewRequests);
         Assert.True(source.IsHovered);
         Assert.False(source.ShowPreview); // no captured bitmap yet: the floating thumbnail stays hidden
+        Assert.Equal(0, source.PreviewOpacity);
+        Assert.Equal(100, source.PreviewZIndex); // lifted above sibling cards while hovered
 
         canvas.SetHoveredNode(control);
         Assert.Empty(canvas.PreviewRequests);
         Assert.False(source.IsHovered);
+        Assert.Equal(0, source.PreviewZIndex);
         Assert.True(control.IsHovered);
 
         canvas.SetHoveredNode(null);
         Assert.Empty(canvas.PreviewRequests);
+
+        // While the card is being dragged, hover-out events (pointer racing the captured card) must not
+        // clear the hover: that flickered the thumbnail and rebuilt the store slot mid-drag.
+        canvas.SetHoveredNode(source);
+        canvas.BeginDrag(source, source.X, source.Y);
+        canvas.SetHoveredNode(null);
+        Assert.True(source.IsHovered);
+        Assert.Equal(["n_cam"], canvas.PreviewRequests);
 
         // Cards are compact again: the thumbnail floats outside the card instead of inflating its height.
         Assert.Equal(control.Height, source.Height);
