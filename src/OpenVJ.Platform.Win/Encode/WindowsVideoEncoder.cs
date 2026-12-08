@@ -99,7 +99,10 @@ public sealed class WindowsVideoEncoder : IVideoEncoder
             hardware = H264HardwareEncoder.TryCreate(
                 _adapter, _bridge.Device11Pointer, path, width, height, fps, Bitrate, audio, out string? reason);
             if (hardware is null)
+            {
                 Trace.WriteLine($"[record] zero-copy hardware encode unavailable, recording via CPU readback: {reason}");
+                Console.WriteLine($"[record] zero-copy hardware encode unavailable, recording via CPU readback: {reason}");
+            }
         }
         else
         {
