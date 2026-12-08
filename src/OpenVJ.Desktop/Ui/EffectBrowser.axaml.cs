@@ -52,4 +52,25 @@ public sealed partial class EffectBrowser : UserControl
     }
 
     private void OnRowReleased(object? sender, PointerReleasedEventArgs e) => _press = null;
+
+    private void OnRowEntered(object? sender, PointerEventArgs e)
+    {
+        if (DataContext is EffectBrowserViewModel browser
+            && sender is Avalonia.Controls.Control row
+            && row.DataContext is EffectItemViewModel item)
+        {
+            browser.SetHoveredItem(item);
+        }
+    }
+
+    private void OnRowExited(object? sender, PointerEventArgs e)
+    {
+        if (DataContext is EffectBrowserViewModel browser
+            && sender is Avalonia.Controls.Control row
+            && row.DataContext is EffectItemViewModel item
+            && ReferenceEquals(browser.HoveredItem, item))
+        {
+            browser.SetHoveredItem(null);
+        }
+    }
 }

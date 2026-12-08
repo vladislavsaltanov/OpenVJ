@@ -125,18 +125,20 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>
-    /// [Command] Wires the node mini-previews (Track 4): the canvas publishes which ids it wants, the render thread
-    /// fills the store, and one ~15 Hz UI timer copies the bytes into the card bitmaps. The UI thread never sees a
-    /// GPU texture — it only moves ready bytes (invariant 4).
+    /// [Command] Wires the live hover previews (nodes and palette): hover publishes which ids it wants, the
+    /// render thread fills the stores every frame, and one ~60 Hz UI timer copies the bytes into the card/row
+    /// bitmaps. The UI thread never sees a GPU texture — it only moves ready bytes (invariant 4).
     /// </summary>
     private void AttachNodePreviews(ViewportSession session)
     {
         _shell.Nodes.PreviewRequestsChanged += () => session.NodePreviews.SetRequests(_shell.Nodes.PreviewRequests);
         session.NodePreviews.SetRequests(_shell.Nodes.PreviewRequests);
+        _shell.Effects.PaletteRequestsChanged += () => session.PalettePreviews.SetRequests(_shell.Effects.PreviewRequests);
+        session.PalettePreviews.SetRequests(_shell.Effects.PreviewRequests);
 
         _previewTimer = new DispatcherTimer
         {
-            Interval = TimeSpan.FromMilliseconds(66),
+            Interval = TimeSpan.FromMilliseconds(16),
         };
         _previewTimer.Tick += (_, _) =>
         {
@@ -144,6 +146,7 @@ public sealed partial class MainWindow : Window
                 return;
 
             _shell.Nodes.RefreshPreviews(session.NodePreviews);
+            _shell.Effects.RefreshPreviews(session.PalettePreviews);
         };
         _previewTimer.Start();
     }

@@ -246,6 +246,10 @@ internal sealed class ViewportSession : IDisposable
     /// </summary>
     public NodePreviewStore NodePreviews => _loop.Previews;
 
+    /// <summary>[Query] Palette hover-preview hand-off: the browser publishes the hovered effect id, the render
+    /// thread fills the slot by running that effect over the current input frame.</summary>
+    public NodePreviewStore PalettePreviews => _loop.PalettePreviews;
+
     /// <summary>[Query] Declarations the session registered; the palette lists exactly what the engine can run.</summary>
     public IReadOnlyList<IEffect> Effects => _registry.All;
 

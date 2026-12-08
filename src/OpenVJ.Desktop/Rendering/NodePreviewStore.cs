@@ -28,6 +28,10 @@ internal sealed class NodePreviewStore
     /// <summary>[Query] True when <paramref name="instanceId"/> is currently requested.</summary>
     public bool IsRequested(string instanceId) => Volatile.Read(ref _layout).IndexOf(instanceId) >= 0;
 
+    /// <summary>[Query] The currently requested ids, in request order. The layout is immutable after publication,
+    /// so the render thread may read this array without allocating.</summary>
+    public IReadOnlyList<string> RequestedIds => Volatile.Read(ref _layout).Ids;
+
     /// <summary>
     /// [Command] UI thread: replaces the requested id set. Allocates only when the set actually changed, and
     /// publishes the whole immutable layout through one reference swap, so the render thread never sees a
@@ -92,6 +96,9 @@ internal sealed class NodePreviewStore
         }
 
         public Slot[] Slots { get; }
+
+        /// <summary>[Query] Requested ids in order; never mutated after the layout is published.</summary>
+        public string[] Ids => _ids;
 
         public int IndexOf(string instanceId)
             => instanceId is not null && _index.TryGetValue(instanceId, out int index) ? index : -1;

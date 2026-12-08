@@ -284,31 +284,9 @@ public sealed class NodeViewModel : ObservableObject
         if (!CanPreview || !_isHovered)
             return false;
 
-        _previewScratch ??= new byte[NodePreviewStore.ByteCount];
-        if (!store.TryRead(InstanceId, _previewVersion, _previewScratch, out long version))
+        if (!PreviewBitmap.TryCopy(store, InstanceId, ref _preview, ref _previewScratch, ref _previewVersion))
             return false;
 
-        _preview ??= new WriteableBitmap(
-            new PixelSize(NodePreviewStore.Width, NodePreviewStore.Height),
-            new Vector(96, 96),
-            PixelFormat.Rgba8888,
-            AlphaFormat.Premul);
-
-        using (ILockedFramebuffer locked = _preview.Lock())
-        {
-            // Row pitch can exceed width*4, so the copy walks rows instead of assuming one contiguous block.
-            int rowBytes = NodePreviewStore.Width * 4;
-            for (int row = 0; row < NodePreviewStore.Height; row++)
-            {
-                Marshal.Copy(
-                    _previewScratch,
-                    row * rowBytes,
-                    locked.Address + row * locked.RowBytes,
-                    rowBytes);
-            }
-        }
-
-        _previewVersion = version;
         OnPropertyChanged(nameof(Preview));
         OnPropertyChanged(nameof(ShowPreview));
         OnPropertyChanged(nameof(PreviewOpacity));
@@ -669,5 +647,46 @@ public sealed class NodeViewModel : ObservableObject
             result[i] = new ControlPortPin(ports[i].Id, ports[i].Title, ports[i].Kind, y, centerX);
         }
         return result;
+    }
+}
+
+/// <summary>
+/// Shared UI-thread copy for hover thumbnails (node cards and palette rows): pulls a newer frame out of the
+/// store into the caller's own bitmap. The render thread never sees the bitmap (invariant 4).
+/// </summary>
+internal static class PreviewBitmap
+{
+    /// <summary>
+    /// [Command] UI thread: copies a newer thumbnail for <paramref name="id"/> when one was published since
+    /// <paramref name="version"/>. True only when bytes were copied.
+    /// </summary>
+    public static bool TryCopy(NodePreviewStore store, string id, ref WriteableBitmap? bitmap, ref byte[]? scratch, ref long version)
+    {
+        scratch ??= new byte[NodePreviewStore.ByteCount];
+        if (!store.TryRead(id, version, scratch, out long newVersion))
+            return false;
+
+        bitmap ??= new WriteableBitmap(
+            new PixelSize(NodePreviewStore.Width, NodePreviewStore.Height),
+            new Vector(96, 96),
+            PixelFormat.Rgba8888,
+            AlphaFormat.Premul);
+
+        using (ILockedFramebuffer locked = bitmap.Lock())
+        {
+            // Row pitch can exceed width*4, so the copy walks rows instead of assuming one contiguous block.
+            int rowBytes = NodePreviewStore.Width * 4;
+            for (int row = 0; row < NodePreviewStore.Height; row++)
+            {
+                Marshal.Copy(
+                    scratch,
+                    row * rowBytes,
+                    locked.Address + row * locked.RowBytes,
+                    rowBytes);
+            }
+        }
+
+        version = newVersion;
+        return true;
     }
 }

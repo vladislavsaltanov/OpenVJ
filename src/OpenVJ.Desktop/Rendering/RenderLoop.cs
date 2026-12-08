@@ -76,6 +76,12 @@ internal sealed class RenderLoop : IDisposable
     private readonly AssetSession _assets;
     private readonly AudioStreamSession _audioStreams;
     private readonly NodePreviewStore _previews = new();
+    private readonly NodePreviewStore _palettePreviews = new();
+    private readonly byte[] _paletteScratch = new byte[NodePreviewStore.ByteCount];
+    private readonly PalettePreviewSourceProvider _paletteSourceProvider = new();
+    private GraphScheduler? _paletteScheduler;
+    private string _paletteEffectId = string.Empty;
+    private int _paletteCooldown;
     private readonly NodePreviewPump _previewPump;
     private readonly OpenVJ.Audio.AudioOutputMixer? _outputMixer;
     private readonly FileAudioPlaybackSnapshot _filePlayback = new();
@@ -197,6 +203,10 @@ internal sealed class RenderLoop : IDisposable
     /// from it; the render thread fills it through the pump. No GPU type crosses this seam.
     /// </summary>
     public NodePreviewStore Previews => _previews;
+
+    /// <summary>[Query] Palette hover-preview hand-off: the browser publishes the hovered effect id, the render
+    /// thread fills the slot by running that one effect over the current input frame.</summary>
+    public NodePreviewStore PalettePreviews => _palettePreviews;
 
     /// <summary>[Query] True while a recording is open; the UI reads it to label the button.</summary>
     public bool IsRecording => _recording;
@@ -433,12 +443,95 @@ internal sealed class RenderLoop : IDisposable
         if (Stop())
         {
             _stopSignal.Dispose();
+            RunCleanupSafe(DropPaletteScheduler, "palettePreview.Dispose");
             return;
         }
 
         // The render thread outlived the bounded stop: dispose the signal now and a late frame dies with
         // ObjectDisposedException outside the frame try/catch. Leak the event with the process instead.
         Trace.WriteLine("[render] render thread did not stop within 2 s; keeping the stop signal alive.");
+    }
+
+    /// <summary>Small live-preview geometry for the palette: the effect runs at 320x180, the thumbnail is 128x72.</summary>
+    private const int PalettePreviewWidth = 320;
+
+    private const int PalettePreviewHeight = 180;
+
+    /// <summary>
+    /// [Command] Render thread, inside the frame after the scene drew: when a palette row is hovered, runs the
+    /// hovered effect (catalog defaults, current input frame blitted down to preview size) on a dedicated
+    /// one-node scheduler and publishes its thumbnail. Throttled to roughly every third frame; feedback
+    /// effects warm their history ring in the preserved scheduler while the hover lasts. Best-effort: any
+    /// failure just leaves the last thumbnail (invariant 8).
+    /// </summary>
+    private void RunPalettePreview(in FrameContext ctx, IRenderContext render)
+    {
+        IReadOnlyList<string> ids = _palettePreviews.RequestedIds;
+        if (ids.Count == 0)
+        {
+            DropPaletteScheduler();
+            return;
+        }
+
+        string effectId = ids[0];
+        if (!string.Equals(effectId, _paletteEffectId, StringComparison.Ordinal))
+        {
+            DropPaletteScheduler();
+            _paletteEffectId = effectId;
+            _paletteCooldown = 0;
+            _paletteScheduler = _scene?.TryCreateEffectPreviewScheduler(effectId);
+        }
+
+        if (_paletteScheduler is null)
+            return;
+
+        if (_paletteCooldown > 0)
+        {
+            _paletteCooldown--;
+            return;
+        }
+
+        _paletteCooldown = 2;
+
+        GpuTextureRef input = CurrentInputTexture;
+        if (input.IsValid && (input.Width != PalettePreviewWidth || input.Height != PalettePreviewHeight))
+        {
+            GpuTextureRef small = render.RentTempTexture(PalettePreviewWidth, PalettePreviewHeight);
+            if (small.IsValid)
+            {
+                render.Blit(input, small);
+                input = small;
+            }
+        }
+
+        _paletteSourceProvider.Texture = input;
+        GpuTextureRef output = _paletteScheduler.Execute(in ctx, render, _paletteSourceProvider, PalettePreviewWidth, PalettePreviewHeight);
+        if (output.IsValid
+            && _backend.TryCaptureRgba(output, _paletteScratch, NodePreviewStore.Width, NodePreviewStore.Height))
+        {
+            _palettePreviews.Publish(effectId, _paletteScratch);
+        }
+    }
+
+    /// <summary>[Command] Render thread: disposes the palette preview scheduler when the hover ends or moves.</summary>
+    private void DropPaletteScheduler()
+    {
+        _paletteScheduler?.Dispose();
+        _paletteScheduler = null;
+        _paletteEffectId = string.Empty;
+        _paletteCooldown = 0;
+    }
+
+    /// <summary>Feeds the palette preview scheduler the input texture the loop just blitted for this frame.</summary>
+    private sealed class PalettePreviewSourceProvider : ISourceFrameProvider
+    {
+        public GpuTextureRef Texture;
+
+        public bool TryGetSource(string sourceId, out GpuTextureRef texture)
+        {
+            texture = Texture;
+            return texture.IsValid;
+        }
     }
 
     private void Run()
@@ -539,6 +632,10 @@ internal sealed class RenderLoop : IDisposable
                         if (!skipRender)
                         {
                             RenderScene(ctx, render);
+
+                            // Palette hover preview: still inside the frame, an extra small one-effect pass
+                            // over the current input when a palette row is hovered. Budgeted and best-effort.
+                            RunCleanupSafe(() => RunPalettePreview(in ctx, render), "palettePreview.Run");
                         }
 
                         // Mask bus runs before the stress chain, and off the RAW capture: the scene already applied the

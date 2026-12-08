@@ -131,6 +131,41 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
     /// </summary>
     public void SetPreviewHook(Action<Deck, string, GpuTextureRef>? hook) => _decks.SetPreviewHook(hook);
 
+    /// <summary>Source id the palette preview scheduler reads its input frame from (see RenderLoop).</summary>
+    public const string PalettePreviewSourceId = "src.palette";
+
+    /// <summary>
+    /// [Command] Builds a throwaway one-effect scheduler for the palette hover preview: the current input
+    /// texture → <paramref name="effectId"/> at its catalog defaults → output. Render thread only; the caller
+    /// owns the scheduler and disposes it when the hover moves on. Null for an unknown effect id.
+    /// </summary>
+    public GraphScheduler? TryCreateEffectPreviewScheduler(string effectId)
+    {
+        if (_disposed || string.IsNullOrEmpty(effectId) || !_registry.TryGet(effectId, out _))
+            return null;
+
+        GraphScheduler scheduler = new(new SceneCompiler(_registry, _host), "palette");
+        try
+        {
+            scheduler.Apply(SceneGraph.Create(
+                [
+                    new SceneNode(PalettePreviewSourceId, NodeKind.Source, PalettePreviewSourceId, Enabled: true, SceneNode.EmptyParams),
+                    new SceneNode("n_preview_fx", NodeKind.Effect, effectId, Enabled: true, SceneNode.EmptyParams),
+                    new SceneNode("n_preview_out", NodeKind.Output, "core.output", Enabled: true, SceneNode.EmptyParams),
+                ],
+                [
+                    new SceneEdge(PalettePreviewSourceId, "n_preview_fx", 0),
+                    new SceneEdge("n_preview_fx", "n_preview_out", 0),
+                ]));
+            return scheduler;
+        }
+        catch (SceneValidationException)
+        {
+            scheduler.Dispose();
+            return null;
+        }
+    }
+
     /// <summary>True when an awake deck asks for the person mask (fx.cutout, fx.bg_replace).</summary>
     public bool RequiresPersonMask => _decks.RequiresPersonMask;
 

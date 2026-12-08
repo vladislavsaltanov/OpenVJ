@@ -68,6 +68,22 @@ public sealed class NodePreviewTests
     }
 
     [Fact]
+    public void RequestedIds_ReflectsTheCurrentRequestSet()
+    {
+        NodePreviewStore store = new();
+        Assert.Empty(store.RequestedIds);
+
+        store.SetRequests(["n_a", "n_b"]);
+        Assert.Equal(["n_a", "n_b"], store.RequestedIds);
+
+        store.SetRequests(["n_b"]);
+        Assert.Equal(["n_b"], store.RequestedIds);
+
+        store.SetRequests([]);
+        Assert.Empty(store.RequestedIds);
+    }
+
+    [Fact]
     public void Publish_ForAnIdThatIsNotRequested_IsRejected()
     {
         NodePreviewStore store = new();
@@ -135,7 +151,7 @@ public sealed class NodePreviewTests
     }
 
     [Fact]
-    public void CaptureStep_PublishesOnlyTheRequestedNode_ThrottledBetweenCaptures()
+    public void CaptureStep_PublishesOnlyTheRequestedNode_EveryFrame()
     {
         FakeBackend backend = new();
         NodePreviewStore store = new();
@@ -151,10 +167,8 @@ public sealed class NodePreviewTests
         Assert.True(store.TryRead("n_fx", 0, destination, out _));
         Assert.All(destination, b => Assert.Equal(42, b));
 
-        // Throttle: the next three step hooks skip, the fourth captures again (~36 Hz at 144 fps).
-        Assert.False(pump.CaptureStep("n_fx", texture));
-        Assert.False(pump.CaptureStep("n_fx", texture));
-        Assert.False(pump.CaptureStep("n_fx", texture));
+        // Live preview: no throttle between frames — every step hook publishes a fresh frame.
+        Assert.True(pump.CaptureStep("n_fx", texture));
         Assert.True(pump.CaptureStep("n_fx", texture));
     }
 
@@ -267,6 +281,41 @@ public sealed class NodePreviewTests
 
         // Cards are compact again: the thumbnail floats outside the card instead of inflating its height.
         Assert.Equal(control.Height, source.Height);
+    }
+
+    [Fact]
+    public void Palette_RequestsOnlyTheHoveredEffect()
+    {
+        FakeBackend backend = new();
+        using SceneRenderer scene = new(backend, new FakeEffectHost());
+        EffectBrowserViewModel browser = new();
+        browser.Load(scene.Catalog);
+
+        EffectItemViewModel item = browser.All.Single(row => row.Id == "fx.dither");
+        Assert.Empty(browser.PreviewRequests);
+        Assert.False(item.ShowPreview);
+
+        browser.SetHoveredItem(item);
+        Assert.Equal(["fx.dither"], browser.PreviewRequests);
+        Assert.True(item.IsHovered);
+        Assert.Equal(100, item.PreviewZIndex);
+        Assert.Equal(0, item.PreviewOpacity); // nothing captured yet
+
+        browser.SetHoveredItem(null);
+        Assert.Empty(browser.PreviewRequests);
+        Assert.False(item.IsHovered);
+        Assert.Equal(0, item.PreviewZIndex);
+    }
+
+    [Fact]
+    public void PaletteScheduler_BuildsForAKnownEffect_AndRejectsAnUnknownOne()
+    {
+        FakeBackend backend = new();
+        using SceneRenderer scene = new(backend, new FakeEffectHost());
+
+        using GraphScheduler? scheduler = scene.TryCreateEffectPreviewScheduler("fx.dither");
+        Assert.NotNull(scheduler);
+        Assert.Null(scene.TryCreateEffectPreviewScheduler("fx.does_not_exist"));
     }
 
     private sealed class FakeEffectHost : IEffectHost
