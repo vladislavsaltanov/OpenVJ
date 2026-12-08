@@ -399,8 +399,13 @@ public sealed class DeckPair : IDisposable
             EvaluateDeckControlSafely(_b, Deck.B, in ctx);
 
         // History is deck-scoped: each deck reads and commits its own ring, and a deck that sleeps frees it.
-        GpuTextureRef a = ExecuteDeckSafely(_a, Deck.A, awakeA, history, in ctx, render, sources, target.Width, target.Height);
-        GpuTextureRef b = ExecuteDeckSafely(_b, Deck.B, awakeB, history, in ctx, render, sources, target.Width, target.Height);
+        // A single awake deck renders straight into the presentation target (no final blit); with both
+        // decks awake the merge writes the target and each deck keeps its own temp.
+        bool singleDeck = awakeA ^ awakeB;
+        GpuTextureRef a = ExecuteDeckSafely(_a, Deck.A, awakeA, history, in ctx, render, sources, target.Width, target.Height,
+            singleDeck && awakeA ? target : default);
+        GpuTextureRef b = ExecuteDeckSafely(_b, Deck.B, awakeB, history, in ctx, render, sources, target.Width, target.Height,
+            singleDeck && awakeB ? target : default);
 
         if (awakeA && awakeB)
         {
@@ -423,7 +428,9 @@ public sealed class DeckPair : IDisposable
         if (!single.IsValid)
             return false;
 
-        render.Blit(single, target);
+        // A terminal passthrough/source alias hands back a texture other than the target: copy it over.
+        if (single.SlotId != target.SlotId)
+            render.Blit(single, target);
         return true;
     }
 
@@ -461,7 +468,8 @@ public sealed class DeckPair : IDisposable
     }
 
     private GpuTextureRef ExecuteDeckSafely(DeckSlot slot, Deck deck, bool awake, IDeckHistoryPort? history,
-        in FrameContext ctx, IRenderContext render, ISourceFrameProvider sources, int width, int height)
+        in FrameContext ctx, IRenderContext render, ISourceFrameProvider sources, int width, int height,
+        GpuTextureRef outputOverride = default)
     {
         if (!awake)
         {
@@ -472,7 +480,7 @@ public sealed class DeckPair : IDisposable
         try
         {
             history?.BeginDeckHistory(deck);
-            GpuTextureRef output = slot.Scheduler.Execute(in ctx, render, sources, width, height);
+            GpuTextureRef output = slot.Scheduler.Execute(in ctx, render, sources, width, height, outputOverride);
             // Commit only when the deck's plan reads history frames: an unconditional commit paid a
             // full-frame copy (and a 16-texture ring) per deck per frame for scenes with no feedback.
             // A plan that drops to zero frees a stale ring left by the previous bank.

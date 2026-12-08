@@ -226,6 +226,38 @@ public sealed class GraphSchedulerTests
     }
 
     [Fact]
+    public void Execute_WithOutputOverride_TerminalStepWritesTheTargetDirectly()
+    {
+        FakeEffect first = new("fx.first");
+        FakeEffect last = new("fx.last");
+        using GraphScheduler scheduler = new(SceneFixtures.Compiler(first, last));
+        scheduler.Apply(SceneGraph.Create(
+            [
+                SceneFixtures.Source("s", "src.camera.1"),
+                SceneFixtures.Effect("e1", "fx.first"),
+                SceneFixtures.Effect("e2", "fx.last"),
+                SceneFixtures.Output("out"),
+            ],
+            [
+                SceneFixtures.Edge("s", "e1"),
+                SceneFixtures.Edge("e1", "e2"),
+                SceneFixtures.Edge("e2", "out"),
+            ]));
+
+        FakeRenderContext render = new();
+        FakeSourceProvider sources = new();
+        sources.Sources["src.camera.1"] = FakeRenderContext.Texture(7, 64, 64);
+        GpuTextureRef target = FakeRenderContext.Texture(50, 64, 64);
+
+        GpuTextureRef frame = scheduler.Execute(Frame, render, sources, outputOverride: target);
+
+        Assert.Equal(target.SlotId, frame.SlotId);
+        Assert.Equal(target.SlotId, last.Instances[0].LastTarget.SlotId);
+        Assert.NotEqual(target.SlotId, first.Instances[0].LastTarget.SlotId);
+        Assert.Empty(render.Blits);
+    }
+
+    [Fact]
     public void BypassedTerminalEffect_AliasesProducerOutput()
     {
         FakeEffect first = new("fx.first");

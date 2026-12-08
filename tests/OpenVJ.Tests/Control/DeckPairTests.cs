@@ -35,9 +35,10 @@ public sealed class DeckPairTests
 
         Assert.Equal(1, effectA.Instances[^1].ProcessCount);
         Assert.Equal(0, effectB.Instances[^1].ProcessCount); // a sleeping deck is never executed
-        Assert.Single(render.Rented);                        // and it rents nothing
+        Assert.Empty(render.Rented);                          // terminal slot aliases the target: no rent, no blit
         Assert.Empty(render.Merges);
-        Assert.Single(render.Blits);                          // the awake deck writes the target directly
+        Assert.Empty(render.Blits);
+        Assert.Equal(Target().SlotId, effectA.Instances[^1].LastTarget.SlotId);
         Assert.True(pair.IsSleeping(Deck.B));
         Assert.False(pair.IsSleeping(Deck.A));
         Assert.Equal(1f, pair.LevelFor(Deck.A));
@@ -50,7 +51,8 @@ public sealed class DeckPairTests
 
         Assert.Equal(1, effectB.Instances[^1].ProcessCount);
         Assert.Equal(processedByA, effectA.Instances[^1].ProcessCount);
-        Assert.Single(awakeB.Rented);
+        Assert.Empty(awakeB.Rented);
+        Assert.Empty(awakeB.Blits);
     }
 
     [Fact]

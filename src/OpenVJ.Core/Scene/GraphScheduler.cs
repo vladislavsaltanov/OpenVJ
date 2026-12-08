@@ -165,7 +165,7 @@ public sealed class GraphScheduler : IDisposable
     /// scene is empty or has no usable source yet — the shell then presents black).
     /// </summary>
     public GpuTextureRef Execute(in FrameContext ctx, IRenderContext render, ISourceFrameProvider sources,
-        int targetWidth = 0, int targetHeight = 0)
+        int targetWidth = 0, int targetHeight = 0, GpuTextureRef outputOverride = default)
     {
         ArgumentNullException.ThrowIfNull(render);
         ArgumentNullException.ThrowIfNull(sources);
@@ -180,8 +180,19 @@ public sealed class GraphScheduler : IDisposable
 
         EnsureInitialized();
 
+        // A valid override aliases the terminal slot to the caller's target for the whole frame:
+        // intermediate writers reusing that slot draw into the target (overwritten by the terminal
+        // step last), so the composited result lands in the target without a final copy.
+        int overrideSlot = outputOverride.IsValid ? plan.TerminalSlot : -1;
         for (int slot = 0; slot < _slots.Length; slot++)
         {
+            if (slot == overrideSlot)
+            {
+                _slots[slot] = outputOverride;
+                _rentedSlots[slot] = outputOverride;
+                continue;
+            }
+
             _slots[slot] = _rentSlot[slot] ? render.RentTempTexture(_frameWidth, _frameHeight) : default;
             _rentedSlots[slot] = _slots[slot];
         }
