@@ -44,6 +44,14 @@ public sealed class WindowsCaptureRig : ICaptureRig
         return new WindowsVideoEncoder(_bridge, backend, _adapter, preferHardware);
     }
 
+    /// <summary>Creates the ffmpeg record path on this rig's bridge/adapter; the platform rig is the only caller.</summary>
+    internal IVideoEncoder CreateFfmpegVideoEncoder(IEngineRenderBackend backend, FfmpegVideoOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(backend);
+        ArgumentNullException.ThrowIfNull(options);
+        return new FfmpegVideoEncoder(_bridge, backend, _adapter, options);
+    }
+
     public async Task<IVideoSource> CreateFileSourceAsync(string path, bool offline, bool startPaused,
         CancellationToken cancellationToken = default)
     {

@@ -26,6 +26,12 @@ public interface IPlatformRig : IDisposable
     /// </summary>
     IVideoEncoder CreateVideoEncoder(bool preferHardware = true);
 
+    /// <summary>
+    /// Creates the ffmpeg-backed record path for <paramref name="options"/>, or null when this rig has no
+    /// ffmpeg support (the shell then records through <see cref="CreateVideoEncoder"/>).
+    /// </summary>
+    IVideoEncoder? CreateFfmpegVideoEncoder(FfmpegVideoOptions options) => null;
+
     /// <summary>Creates the loopback capture that feeds <paramref name="analyzer"/>; start it separately.</summary>
     IAudioCapture CreateAudioCapture(SpectrumAnalyzer analyzer);
 

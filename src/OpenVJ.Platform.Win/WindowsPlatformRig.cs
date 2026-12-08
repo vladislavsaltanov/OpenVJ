@@ -73,6 +73,9 @@ public sealed class WindowsPlatformRig : IPlatformRig
     public IVideoEncoder CreateVideoEncoder(bool preferHardware = true)
         => _capture.CreateVideoEncoder(_backend, preferHardware);
 
+    public IVideoEncoder? CreateFfmpegVideoEncoder(FfmpegVideoOptions options)
+        => _capture.CreateFfmpegVideoEncoder(_backend, options);
+
     public IAudioCapture CreateAudioCapture(SpectrumAnalyzer analyzer) => new WindowsAudioCapture(analyzer);
 
     public IAudioStreamHost? CreateAudioStreamHost(AudioStreamRegistry registry)
