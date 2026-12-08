@@ -527,33 +527,69 @@ public sealed partial class H264HardwareEncoder : IDisposable
                 if (activates[i] is null)
                     continue;
                 object activateObject = Marshal.GetObjectForIUnknown((nint)activates[i]);
-                IMFTransform? transform = null;
+                string friendly = $"#{i}";
                 try
                 {
-                    Guid transformId = typeof(IMFTransform).GUID;
-                    transform = (IMFTransform)((IMFActivate)activateObject).ActivateObject(&transformId);
-                    transform.GetAttributes(out IMFAttributes attributes);
-                    try
+                    IMFActivate activate = (IMFActivate)activateObject;
+                    Guid friendlyKey = new Guid("314FFBAE-5B41-4C95-9C19-4E7D586FACE3"); // MFT_FRIENDLY_NAME
+                    activate.GetStringLength(&friendlyKey, out uint length);
+                    if (length > 0 && length < 512)
                     {
-                        Guid unlockKey = PInvoke.MF_TRANSFORM_ASYNC_UNLOCK;
-                        attributes.SetUINT32(&unlockKey, 1);
-                    }
-                    finally
-                    {
-                        ReleaseCom(attributes);
-                    }
+                        char[] buffer = new char[length + 1];
+                        fixed (char* p = buffer)
+                        {
+                            uint written = 0;
+                            activate.GetString(&friendlyKey, new PWSTR(p), (uint)buffer.Length, &written);
+                        }
 
-                    transform.ProcessMessage(MFT_MESSAGE_TYPE.MFT_MESSAGE_SET_D3D_MANAGER, (nuint)managerPtr);
-                    ConfigureTypes(transform);
-                    ConfigureCodecApi(transform);
-                    _encoderName = $"hardware H.264 MFT #{i}";
-                    return transform;
+                        string friendlyName = new string(buffer).TrimEnd('\0');
+                        if (!string.IsNullOrWhiteSpace(friendlyName))
+                            friendly = $"#{i} '{friendlyName}'";
+                    }
                 }
-                catch (Exception failure)
+                catch
                 {
-                    rejections.Add($"#{i}: {failure.GetType().Name} 0x{failure.HResult:X8} {failure.Message}");
-                    Trace.WriteLine($"[encode] hardware MFT #{i} rejected: {failure.Message}");
-                    ReleaseCom(transform);
+                    // Friendly name is diagnostics only.
+                }
+
+                try
+                {
+                    // Some vendors (NVENC) reject output-type-first configuration; retry input-first
+                    // with a freshly activated transform before rejecting the MFT outright.
+                    foreach (bool outputFirst in new[] { true, false })
+                    {
+                        IMFTransform? transform = null;
+                        string step = "ActivateObject";
+                        try
+                        {
+                            Guid transformId = typeof(IMFTransform).GUID;
+                            transform = (IMFTransform)((IMFActivate)activateObject).ActivateObject(&transformId);
+                            step = "GetAttributes";
+                            transform.GetAttributes(out IMFAttributes attributes);
+                            try
+                            {
+                                Guid unlockKey = PInvoke.MF_TRANSFORM_ASYNC_UNLOCK;
+                                attributes.SetUINT32(&unlockKey, 1);
+                            }
+                            finally
+                            {
+                                ReleaseCom(attributes);
+                            }
+
+                            step = "SET_D3D_MANAGER";
+                            transform.ProcessMessage(MFT_MESSAGE_TYPE.MFT_MESSAGE_SET_D3D_MANAGER, (nuint)managerPtr);
+                            ConfigureTypes(transform, outputFirst, s => step = s);
+                            ConfigureCodecApi(transform);
+                            _encoderName = $"hardware H.264 MFT #{i}";
+                            return transform;
+                        }
+                        catch (Exception failure)
+                        {
+                            rejections.Add($"{friendly}({(outputFirst ? "out-first" : "in-first")}@{step}): {failure.GetType().Name} 0x{failure.HResult:X8} {failure.Message}");
+                            Trace.WriteLine($"[encode] hardware MFT {friendly} rejected at {step}: {failure.Message}");
+                            ReleaseCom(transform);
+                        }
+                    }
                 }
                 finally
                 {
@@ -572,32 +608,51 @@ public sealed partial class H264HardwareEncoder : IDisposable
             string.Join(" | ", rejections));
     }
 
-    private unsafe void ConfigureTypes(IMFTransform transform)
+    private unsafe void ConfigureTypes(IMFTransform transform, bool outputFirst, Action<string> noteStep)
     {
-        PInvoke.MFCreateMediaType(out IMFMediaType outputType);
-        try
+        void SetOutputType()
         {
-            H264Mp4Muxer.ConfigureVideoType(
-                outputType, PInvoke.MFVideoFormat_H264, _width, _height, _fps, _bitrate, includeBitrate: true);
-            transform.SetOutputType(0, outputType, 0);
-        }
-        finally
-        {
-            ReleaseCom(outputType);
+            PInvoke.MFCreateMediaType(out IMFMediaType outputType);
+            try
+            {
+                H264Mp4Muxer.ConfigureVideoType(
+                    outputType, PInvoke.MFVideoFormat_H264, _width, _height, _fps, _bitrate, includeBitrate: true);
+                noteStep("SetOutputType(H264)");
+                transform.SetOutputType(0, outputType, 0);
+            }
+            finally
+            {
+                ReleaseCom(outputType);
+            }
         }
 
-        PInvoke.MFCreateMediaType(out IMFMediaType inputType);
-        try
+        void SetInputType()
         {
-            H264Mp4Muxer.ConfigureVideoType(
-                inputType, PInvoke.MFVideoFormat_NV12, _width, _height, _fps, _bitrate, includeBitrate: false);
-            Guid strideKey = PInvoke.MF_MT_DEFAULT_STRIDE;
-            inputType.SetUINT32(&strideKey, (uint)_width);
-            transform.SetInputType(0, inputType, 0);
+            PInvoke.MFCreateMediaType(out IMFMediaType inputType);
+            try
+            {
+                H264Mp4Muxer.ConfigureVideoType(
+                    inputType, PInvoke.MFVideoFormat_NV12, _width, _height, _fps, _bitrate, includeBitrate: false);
+                Guid strideKey = PInvoke.MF_MT_DEFAULT_STRIDE;
+                inputType.SetUINT32(&strideKey, (uint)_width);
+                noteStep("SetInputType(NV12)");
+                transform.SetInputType(0, inputType, 0);
+            }
+            finally
+            {
+                ReleaseCom(inputType);
+            }
         }
-        finally
+
+        if (outputFirst)
         {
-            ReleaseCom(inputType);
+            SetOutputType();
+            SetInputType();
+        }
+        else
+        {
+            SetInputType();
+            SetOutputType();
         }
     }
 
