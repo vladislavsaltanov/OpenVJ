@@ -431,9 +431,24 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
             return;
         }
 
-        string[] muxArgs = FfmpegCommandBuilder.BuildMuxArgs(
-            _options, _tempVideoPath, hasAudio ? _tempAudioPath : null, _finalPath);
-        ProcessStartInfo startInfo = new(_options.FfmpegPath)
+        if (!TryMuxTake(_options, _tempVideoPath, hasAudio ? _tempAudioPath : null, _finalPath, out string? muxError))
+            throw new InvalidOperationException(muxError);
+
+        TryDelete(_tempVideoPath);
+        if (_tempAudioPath is not null)
+            TryDelete(_tempAudioPath);
+    }
+
+    /// <summary>
+    /// [Command] Runs the final mux (video copy + audio transcode) synchronously with the finalize
+    /// timeout; shared by take finalization and crash recovery. Temps are deleted by the caller.
+    /// </summary>
+    internal static bool TryMuxTake(
+        FfmpegVideoOptions options, string tempVideoPath, string? tempAudioWavPath, string finalPath, out string? error)
+    {
+        error = null;
+        string[] muxArgs = FfmpegCommandBuilder.BuildMuxArgs(options, tempVideoPath, tempAudioWavPath, finalPath);
+        ProcessStartInfo startInfo = new(options.FfmpegPath)
         {
             UseShellExecute = false,
             RedirectStandardOutput = true,
@@ -445,37 +460,44 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
 
         using Process mux = Process.Start(startInfo)
             ?? throw new InvalidOperationException("ffmpeg mux could not be started.");
-        StringBuilderCapture(stderr: mux.StandardError);
-        if (!mux.WaitForExit(FinalizeTimeoutMilliseconds))
-        {
-            mux.Kill(entireProcessTree: true);
-            throw new InvalidOperationException($"ffmpeg mux timed out after {FinalizeTimeoutMilliseconds} ms.");
-        }
-
-        if (mux.ExitCode != 0)
-            throw new InvalidOperationException($"ffmpeg mux exited with code {mux.ExitCode}: {StderrTailText()}");
-
-        TryDelete(_tempVideoPath);
-        if (_tempAudioPath is not null)
-            TryDelete(_tempAudioPath);
-    }
-
-    private void StringBuilderCapture(StreamReader stderr)
-    {
-        // Drain synchronously on this thread is not possible while waiting; capture on a pool thread.
-        ThreadPool.QueueUserWorkItem(_ =>
+        List<string> tail = [];
+        Task capture = Task.Run(() =>
         {
             try
             {
                 string? line;
-                while ((line = stderr.ReadLine()) is not null)
-                    AppendStderr(line);
+                while ((line = mux.StandardError.ReadLine()) is not null)
+                {
+                    lock (tail)
+                    {
+                        tail.Add(line);
+                        if (tail.Count > 20)
+                            tail.RemoveAt(0);
+                    }
+                }
             }
             catch
             {
-                // Process teardown races are expected here.
+                // Process teardown races.
             }
         });
+
+        if (!mux.WaitForExit(FinalizeTimeoutMilliseconds))
+        {
+            mux.Kill(entireProcessTree: true);
+            error = $"ffmpeg mux timed out after {FinalizeTimeoutMilliseconds} ms.";
+            return false;
+        }
+
+        capture.Wait(1_000);
+        if (mux.ExitCode != 0)
+        {
+            lock (tail)
+                error = $"ffmpeg mux exited with code {mux.ExitCode}: {string.Join(" | ", tail.TakeLast(5))}";
+            return false;
+        }
+
+        return true;
     }
 
     private void OpenAudioWav(AudioTrackOptions format)
