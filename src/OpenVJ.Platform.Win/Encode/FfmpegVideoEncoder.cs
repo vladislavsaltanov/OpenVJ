@@ -24,6 +24,7 @@ namespace OpenVJ.Platform.Win.Encode;
 /// </summary>
 public sealed class FfmpegVideoEncoder : IVideoEncoder
 {
+    private const long HnsPerSecond = 10_000_000;
     private const int PoolSlotCount = 3;
     private const int StderrTailLines = 50;
     private const int FinalizeTimeoutMilliseconds = 30_000;
@@ -51,6 +52,7 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
     private byte[]? _nv12Buffer;
     private int _width;
     private int _height;
+    private int _fps;
     private string _finalPath = string.Empty;
     private string _tempVideoPath = string.Empty;
     private string? _tempAudioPath;
@@ -108,12 +110,14 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
 
         _width = width;
         _height = height;
+        _fps = fps;
         _finalPath = path;
         _tempVideoPath = path + ".video.mkv";
         _tempAudioPath = audio is null ? null : path + ".audio.wav";
         _audioFormat = audio;
         _framesWritten = 0;
         _framesDropped = 0;
+        _nextFeedDueHns = 0;
         _writeFailures = 0;
         _audioChunksWritten = 0;
         _firstFailure = null;
@@ -237,10 +241,22 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
         Trace.WriteLine($"[record-ffmpeg] {message}");
     }
 
+    private long _nextFeedDueHns;
+
     public void Encode(GpuTextureRef composite, long timestampHns)
     {
         if (!IsRecording || _pool is null)
             return;
+
+        // The stdin rawvideo stream is constant-rate: thin the (faster) render cadence to the record
+        // rate by wall-clock stamps so the muxed duration stays real time. Thinned frames count as dropped.
+        if (timestampHns < _nextFeedDueHns)
+        {
+            Interlocked.Increment(ref _framesDropped);
+            return;
+        }
+
+        _nextFeedDueHns = timestampHns + HnsPerSecond / Math.Max(1, _fps);
 
         if (!_pool.TryAcquireRenderSlot(out int slot, out var sharedTarget))
         {
