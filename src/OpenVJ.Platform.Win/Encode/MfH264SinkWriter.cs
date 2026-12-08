@@ -35,7 +35,8 @@ public sealed partial class MfH264SinkWriter : IDisposable
     private readonly int _height;
     private readonly int _fps;
     private readonly int _bitrate;
-    private readonly long _frameDurationHns;
+    private long _frameDurationHns;
+    private string _configStep = string.Empty;
     private readonly AudioTrackOptions? _audio;
     private readonly bool _forceAudioInputTypeFailure;
 
@@ -157,6 +158,22 @@ public sealed partial class MfH264SinkWriter : IDisposable
         }
     }
 
+    // MF_E_INVALIDMEDIATYPE: the encoder behind the sink writer refused the video media type
+    // (measured at high fps/resolution on some encoder builds). The configuration ladder below
+    // retries at lower frame rates before giving up.
+    private const int InvalidMediaTypeHResult = unchecked((int)0xC00D36BA);
+
+    /// <summary>[Query] Frame-rate ladder for video media-type configuration: requested, then 60, then 30 (distinct, clamped).</summary>
+    internal static int[] FpsAttempts(int fps)
+    {
+        List<int> attempts = [fps];
+        if (fps > 60)
+            attempts.Add(60);
+        if (fps > 30)
+            attempts.Add(30);
+        return [.. attempts];
+    }
+
     // [Command] Opens the SinkWriter and configures the video stream. A rejected audio configuration leaves the
     // stream registered with no input type, and BeginWriting rejects that writer, so this rebuilds it video-only
     // over the same path (the URL factory opens the file delete-if-exist).
@@ -173,17 +190,48 @@ public sealed partial class MfH264SinkWriter : IDisposable
             // Throttling stays ON: disabling it lets the writer accept samples faster than the encoder drains them and
             // the muxer then drops most of the file (measured: 174 of 240 frames kept). Back-pressure is what makes the
             // offline pass write every frame it renders.
-            PInvoke.MFCreateSinkWriterFromURL(_path, null, null, out writer);
-            if (writer is null)
-                throw new COMException($"Media Foundation could not open '{_path}' for H.264 encoding.");
+            int[] attempts = FpsAttempts(_fps);
+            int effectiveFps = _fps;
+            for (int attemptIndex = 0; attemptIndex < attempts.Length; attemptIndex++)
+            {
+                effectiveFps = attempts[attemptIndex];
+                try
+                {
+                    _configStep = "MFCreateSinkWriterFromURL";
+                    PInvoke.MFCreateSinkWriterFromURL(_path, null, null, out writer);
+                    if (writer is null)
+                        throw new COMException($"Media Foundation could not open '{_path}' for H.264 encoding.");
 
-            ConfigureVideoStreams(writer);
+                    ConfigureVideoStreams(writer, effectiveFps);
+                    break;
+                }
+                catch (COMException failure) when (failure.HResult == InvalidMediaTypeHResult
+                    && attemptIndex + 1 < attempts.Length)
+                {
+                    Trace.WriteLine(
+                        $"[encode] media type rejected at {_configStep} ({_width}x{_height}@{effectiveFps}fps), retrying at {attempts[attemptIndex + 1]}fps: {failure.Message}");
+                    ReleaseCom(writer);
+                    writer = null;
+                }
+                catch (COMException failure)
+                {
+                    throw new InvalidOperationException(
+                        $"Запись не настроилась: {_configStep} отклонил медиа-тип {_width}x{_height}@{effectiveFps}fps (0x{failure.HResult:X8}): {failure.Message}",
+                        failure);
+                }
+            }
+
+            if (effectiveFps != _fps)
+            {
+                _frameDurationHns = TimestampHns(1, effectiveFps);
+                Trace.WriteLine($"[encode] recording at reduced {_width}x{_height}@{effectiveFps}fps (requested {_fps}fps was rejected)");
+            }
 
             if (_audio is { } audio)
             {
                 try
                 {
-                    ConfigureAudioStreams(writer, audio);
+                    ConfigureAudioStreams(writer!, audio);
                 }
                 catch (Exception failure)
                 {
@@ -197,11 +245,11 @@ public sealed partial class MfH264SinkWriter : IDisposable
                     PInvoke.MFCreateSinkWriterFromURL(_path, null, null, out writer);
                     if (writer is null)
                         throw new COMException($"Media Foundation could not reopen '{_path}' for H.264 encoding.");
-                    ConfigureVideoStreams(writer);
+                    ConfigureVideoStreams(writer, effectiveFps);
                 }
             }
 
-            IMFSinkWriter configured = writer;
+            IMFSinkWriter configured = writer!;
             writer = null; // ownership moves to the caller
             return configured;
         }
@@ -387,16 +435,17 @@ public sealed partial class MfH264SinkWriter : IDisposable
 
     // [Command] Output type describes the file, input type describes the textures handed over. The SinkWriter
     // negotiates the conversion between them itself (that is what the hardware-transform flag enables).
-    private unsafe void ConfigureVideoStreams(IMFSinkWriter writer)
+    private unsafe void ConfigureVideoStreams(IMFSinkWriter writer, int effectiveFps)
     {
         PInvoke.MFCreateMediaType(out IMFMediaType outputType);
         try
         {
-            ConfigureVideoType(outputType, PInvoke.MFVideoFormat_H264);
+            ConfigureVideoType(outputType, PInvoke.MFVideoFormat_H264, effectiveFps);
 
             Guid bitrateKey = PInvoke.MF_MT_AVG_BITRATE;
             outputType.SetUINT32(&bitrateKey, (uint)_bitrate);
 
+            _configStep = "AddStream(H264)";
             writer.AddStream(outputType, out _streamIndex);
         }
         finally
@@ -410,7 +459,8 @@ public sealed partial class MfH264SinkWriter : IDisposable
         PInvoke.MFCreateMediaType(out IMFMediaType inputType);
         try
         {
-            ConfigureVideoType(inputType, PInvoke.MFVideoFormat_RGB32);
+            ConfigureVideoType(inputType, PInvoke.MFVideoFormat_RGB32, effectiveFps);
+            _configStep = "SetInputMediaType(RGB32)";
             writer.SetInputMediaType(_streamIndex, inputType, null);
         }
         finally
@@ -482,7 +532,7 @@ public sealed partial class MfH264SinkWriter : IDisposable
         => mediaType.SetUINT32(&key, value);
 
     // [Command] Frame size, rate and progressive sweep are the same on both sides: only the subtype differs.
-    private unsafe void ConfigureVideoType(IMFMediaType mediaType, Guid subtype)
+    private unsafe void ConfigureVideoType(IMFMediaType mediaType, Guid subtype, int effectiveFps)
     {
         Guid majorKey = PInvoke.MF_MT_MAJOR_TYPE;
         Guid videoId = PInvoke.MFMediaType_Video;
@@ -495,7 +545,7 @@ public sealed partial class MfH264SinkWriter : IDisposable
         mediaType.SetUINT64(&frameSizeKey, PackPair(_width, _height));
 
         Guid frameRateKey = PInvoke.MF_MT_FRAME_RATE;
-        mediaType.SetUINT64(&frameRateKey, PackPair(_fps, 1));
+        mediaType.SetUINT64(&frameRateKey, PackPair(effectiveFps, 1));
 
         Guid interlaceKey = PInvoke.MF_MT_INTERLACE_MODE;
         mediaType.SetUINT32(&interlaceKey, InterlaceProgressive);

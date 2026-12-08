@@ -54,6 +54,61 @@ public sealed class SinkWriterTimestampsTests
             MfH264SinkWriter.TimestampHns(-1, 60);
         });
 
+    [Theory]
+    [InlineData(120, new[] { 120, 60, 30 })]
+    [InlineData(60, new[] { 60, 30 })]
+    [InlineData(30, new[] { 30 })]
+    [InlineData(24, new[] { 24 })]
+    public void FpsAttempts_LaddersDownTo60Then30(int fps, int[] expected)
+        => Assert.Equal(expected, MfH264SinkWriter.FpsAttempts(fps));
+
+    [Fact]
+    public void StartAt120Fps_ProducesNonEmptyMp4()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        string path = Path.Combine(Path.GetTempPath(), $"openvj-rec120-{Guid.NewGuid():N}.mp4");
+        Exception? staError = null;
+        MfH264SinkWriter? writer = null;
+        try
+        {
+            RunOnThread(ApartmentState.STA, () =>
+            {
+                try
+                {
+                    writer = new MfH264SinkWriter(path, 64, 64, fps: 120);
+                    writer.Start();
+                }
+                catch (Exception ex)
+                {
+                    staError = ex;
+                }
+            });
+            Assert.Null(staError);
+            Assert.NotNull(writer);
+
+            byte[] frame = new byte[64 * 64 * 4];
+            RunOnThread(ApartmentState.MTA, () =>
+            {
+                for (int i = 0; i < 15; i++)
+                    writer!.WriteFrame(frame, 64 * 4, MfH264SinkWriter.TimestampHns(i, 120));
+            });
+
+            RunOnThread(ApartmentState.STA, () => writer!.Stop());
+
+            Assert.Null(writer!.FirstFailure);
+            Assert.Equal(15, writer.FramesWritten);
+            Assert.True(new FileInfo(path).Length > 0);
+        }
+        finally
+        {
+            writer?.Dispose();
+            if (File.Exists(path))
+                File.Delete(path);
+        }
+    }
+
     [Fact]
     public void StartFromStaThread_WriteFromMtaThread_ProducesNonEmptyMp4()
     {
