@@ -224,6 +224,9 @@ public sealed class ShellViewModel : ObservableObject
     /// <summary>[Query] Summary of the last finalized recording or error shown in the status bar on stop.</summary>
     public Func<string?>? RecordStopSummary { get; set; }
 
+    /// <summary>[Query] Encoder engaged for the take just started (codec/rate after fallback), shown right after start.</summary>
+    public Func<string?>? RecordStartSummary { get; set; }
+
     public bool IsRecording
     {
         get => _isRecording;
@@ -752,7 +755,8 @@ public sealed class ShellViewModel : ObservableObject
             IsRecording = path is not null;
             Status.Hint = path is null
                 ? (RecordStopSummary?.Invoke() is { Length: > 0 } summary ? summary : "Запись остановлена")
-                : "Запись: " + path;
+                : "Запись: " + path
+                    + (RecordStartSummary?.Invoke() is { Length: > 0 } engaged ? $" ({engaged})" : string.Empty);
         }
         catch (Exception exception)
         {

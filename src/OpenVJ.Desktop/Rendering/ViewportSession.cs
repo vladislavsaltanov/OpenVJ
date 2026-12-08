@@ -56,6 +56,7 @@ internal sealed class ViewportSession : IDisposable
     private readonly RenderLoop _loop;
     private string _target = string.Empty;
     private string _lastRecordingSummary = string.Empty;
+    private string? _lastRecordingNote;
     private bool _disposed;
 
     public ViewportSession(IPlatformRig rig, Action<FrameMetrics> onMetrics, TimeProvider? timeProvider = null)
@@ -397,6 +398,7 @@ internal sealed class ViewportSession : IDisposable
 
         _encoder = encoder;
         _target = target;
+        _lastRecordingNote = encoder.EncoderName;
         // A live take starts at the current wall clock: loopback buffered before Start belongs to the previous one.
         if (audio is not null && !offlineTimestamps)
             _audio.ResetPcm();
@@ -468,6 +470,9 @@ internal sealed class ViewportSession : IDisposable
 
     /// <summary>[Query] Summary of the most recent finalized recording for the UI status bar.</summary>
     public string LastRecordingSummary => _lastRecordingSummary;
+
+    /// <summary>[Query] Encoder actually engaged for the current/last take (codec and rate after any fallback ladder).</summary>
+    public string? LastRecordingNote => _lastRecordingNote;
 
     /// <summary>
     /// [Command] Three-step non-blocking stop: (1) disarm RenderLoop and await frame-boundary quiescence,

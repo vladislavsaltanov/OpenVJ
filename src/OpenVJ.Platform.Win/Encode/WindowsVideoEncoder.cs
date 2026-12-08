@@ -77,7 +77,8 @@ public sealed class WindowsVideoEncoder : IVideoEncoder
 
     public string? FinalizeFailure => _hardware?.FinalizeFailure ?? _writer?.FinalizeFailure ?? _finalFailure;
 
-    public string? EncoderName => _hardware?.EncoderName ?? (_writer is null ? null : "CPU readback");
+    public string? EncoderName => _hardware?.EncoderName
+        ?? (_writer is null ? null : $"CPU readback ({_writer.EffectiveVideo})");
 
     public string? CodecConfiguration => _hardware?.CodecConfiguration;
 
