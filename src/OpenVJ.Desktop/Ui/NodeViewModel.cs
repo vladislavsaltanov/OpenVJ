@@ -1,7 +1,9 @@
+using System.ComponentModel;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Windows.Input;
 using Avalonia;
+using Avalonia.Controls;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using OpenVJ.Control.Commands;
@@ -688,5 +690,22 @@ internal static class PreviewBitmap
 
         version = newVersion;
         return true;
+    }
+
+    /// <summary>
+    /// [Command] Subscribes <paramref name="image"/> to repaint whenever <paramref name="source"/> announces a
+    /// fresh bitmap copy. Mutating the same <see cref="WriteableBitmap"/> instance does not by itself
+    /// invalidate the owning Image (the property value is unchanged), so without this the thumbnail freezes
+    /// on its first frame once the fade-in animation — the only thing forcing repaints — completes.
+    /// </summary>
+    public static PropertyChangedEventHandler AttachInvalidation(Image image, INotifyPropertyChanged source, string propertyName)
+    {
+        PropertyChangedEventHandler handler = (_, e) =>
+        {
+            if (e.PropertyName == propertyName)
+                image.InvalidateVisual();
+        };
+        source.PropertyChanged += handler;
+        return handler;
     }
 }

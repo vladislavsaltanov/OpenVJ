@@ -491,7 +491,7 @@ internal sealed class RenderLoop : IDisposable
             return;
         }
 
-        _paletteCooldown = 2;
+        _paletteCooldown = 4;
 
         GpuTextureRef input = CurrentInputTexture;
         if (input.IsValid && (input.Width != PalettePreviewWidth || input.Height != PalettePreviewHeight))

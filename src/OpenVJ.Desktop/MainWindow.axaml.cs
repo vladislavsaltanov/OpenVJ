@@ -126,7 +126,7 @@ public sealed partial class MainWindow : Window
 
     /// <summary>
     /// [Command] Wires the live hover previews (nodes and palette): hover publishes which ids it wants, the
-    /// render thread fills the stores every frame, and one ~60 Hz UI timer copies the bytes into the card/row
+    /// render thread fills the stores at ~30 Hz, and one ~30 Hz UI timer copies the bytes into the card/row
     /// bitmaps. The UI thread never sees a GPU texture — it only moves ready bytes (invariant 4).
     /// </summary>
     private void AttachNodePreviews(ViewportSession session)
@@ -138,7 +138,7 @@ public sealed partial class MainWindow : Window
 
         _previewTimer = new DispatcherTimer
         {
-            Interval = TimeSpan.FromMilliseconds(16),
+            Interval = TimeSpan.FromMilliseconds(33),
         };
         _previewTimer.Tick += (_, _) =>
         {

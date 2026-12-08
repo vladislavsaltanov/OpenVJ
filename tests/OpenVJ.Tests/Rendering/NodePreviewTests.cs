@@ -151,7 +151,7 @@ public sealed class NodePreviewTests
     }
 
     [Fact]
-    public void CaptureStep_PublishesOnlyTheRequestedNode_EveryFrame()
+    public void CaptureStep_PublishesOnlyTheRequestedNode_ThrottledToAbout30Hz()
     {
         FakeBackend backend = new();
         NodePreviewStore store = new();
@@ -167,8 +167,11 @@ public sealed class NodePreviewTests
         Assert.True(store.TryRead("n_fx", 0, destination, out _));
         Assert.All(destination, b => Assert.Equal(42, b));
 
-        // Live preview: no throttle between frames — every step hook publishes a fresh frame.
-        Assert.True(pump.CaptureStep("n_fx", texture));
+        // ~30 Hz throttle: the next four step hooks skip, the fifth captures again.
+        Assert.False(pump.CaptureStep("n_fx", texture));
+        Assert.False(pump.CaptureStep("n_fx", texture));
+        Assert.False(pump.CaptureStep("n_fx", texture));
+        Assert.False(pump.CaptureStep("n_fx", texture));
         Assert.True(pump.CaptureStep("n_fx", texture));
     }
 

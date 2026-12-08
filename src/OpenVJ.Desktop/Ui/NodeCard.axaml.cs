@@ -1,6 +1,9 @@
+using System;
+using System.ComponentModel;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.VisualTree;
 using OpenVJ.Core.Scene;
 
@@ -29,6 +32,8 @@ public sealed partial class NodeCard : UserControl
 
     private Border? _cardBody;
     private Border? _rerouteBody;
+    private PropertyChangedEventHandler? _previewInvalidation;
+    private NodeViewModel? _invalidationNode;
     private IPointer? _capturedPointer;
     private Point _pressScreenPos;
     private Point _pressScenePos;
@@ -45,6 +50,41 @@ public sealed partial class NodeCard : UserControl
                 canvas.SetHoveredNode(null);
         };
         DetachedFromVisualTree += (_, _) => CancelLocalDrag();
+        Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
+        DataContextChanged += OnDataContextChanged;
+    }
+
+    // The thumbnail Image must repaint on every bitmap copy; mutating the same WriteableBitmap instance
+    // does not invalidate it on its own (see PreviewBitmap.AttachInvalidation).
+    private void OnLoaded(object? sender, RoutedEventArgs e) => AttachPreviewInvalidation();
+
+    private void OnDataContextChanged(object? sender, EventArgs e)
+    {
+        DetachPreviewInvalidation();
+        AttachPreviewInvalidation();
+    }
+
+    private void OnUnloaded(object? sender, RoutedEventArgs e) => DetachPreviewInvalidation();
+
+    private void AttachPreviewInvalidation()
+    {
+        if (_invalidationNode is not null)
+            return;
+
+        if (Node is { } node && this.FindControl<Image>("PreviewImage") is { } image)
+        {
+            _invalidationNode = node;
+            _previewInvalidation = PreviewBitmap.AttachInvalidation(image, node, nameof(NodeViewModel.Preview));
+        }
+    }
+
+    private void DetachPreviewInvalidation()
+    {
+        if (_previewInvalidation is not null && _invalidationNode is not null)
+            _invalidationNode.PropertyChanged -= _previewInvalidation;
+        _previewInvalidation = null;
+        _invalidationNode = null;
     }
 
     private NodeCanvas? CanvasControl => this.FindAncestorOfType<NodeCanvas>();

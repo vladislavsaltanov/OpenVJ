@@ -118,6 +118,8 @@
                         PointerReleased="OnRowReleased"
                         PointerEntered="OnRowEntered"
                         PointerExited="OnRowExited"
+                        Loaded="OnRowLoaded"
+                        Unloaded="OnRowUnloaded"
                         ToolTip.Tip="{Binding CardToolTip}">
                   <Panel>
                     <Grid ColumnDefinitions="*,Auto,Auto">
@@ -150,7 +152,8 @@
                               Background="#050505"
                               BorderBrush="#686868"
                               BorderThickness="1">
-                        <Image Source="{Binding Preview}"
+                        <Image x:Name="PreviewRowImage"
+                               Source="{Binding Preview}"
                                Width="128"
                                Height="72"
                                Stretch="Fill"
