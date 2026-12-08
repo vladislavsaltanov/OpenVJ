@@ -227,6 +227,29 @@ internal sealed class ViewportSession : IDisposable
                 }
             });
         }
+
+        // Harness: OPENVJ_PRESET=<path> loads a scene/3 preset at startup, so automated GPU profiling
+        // (PIX timing captures) can drive a chosen scene without UI clicks.
+        if (Environment.GetEnvironmentVariable("OPENVJ_PRESET") is { Length: > 0 } presetPath)
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    for (int attempt = 0; attempt < 60 && _host.Width < 16; attempt++)
+                        await Task.Delay(50).ConfigureAwait(false);
+
+                    string json = await File.ReadAllTextAsync(presetPath).ConfigureAwait(false);
+                    var preset = OpenVJ.Core.Presets.ScenePresetSerializer.Deserialize(json);
+                    _loop.RequestPreset(preset);
+                    Console.WriteLine($"[preset] loaded {presetPath} id={preset.Id} nodes={preset.Graph.Nodes.Count}");
+                }
+                catch (Exception exception)
+                {
+                    Console.WriteLine($"[preset] load failed: {exception.GetType().Name}: {exception.Message}");
+                }
+            });
+        }
     }
 
     public void RequestResize(int width, int height) => _loop.RequestResize(width, height);
