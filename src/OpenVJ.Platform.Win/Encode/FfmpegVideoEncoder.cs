@@ -25,7 +25,7 @@ namespace OpenVJ.Platform.Win.Encode;
 public sealed class FfmpegVideoEncoder : IVideoEncoder
 {
     private const long HnsPerSecond = 10_000_000;
-    private const int PoolSlotCount = 6;
+    private const int PoolSlotCount = 3;
     private const int StderrTailLines = 50;
     private const int FinalizeTimeoutMilliseconds = 30_000;
 
