@@ -26,7 +26,7 @@ public sealed class FeedbackCatalogTests
 
     private static readonly string[] ExpectedIds =
     [
-        "fx.trails", "fx.datamosh_lite", "fx.frame_hold", "fx.ghost", "fx.slit_scan",
+        "fx.trails", "fx.datamosh_lite", "fx.frame_hold", "fx.ghost", "fx.slit_scan", "fx.slit_glitch",
     ];
 
     /// <summary>Spec §7.4 table ids, plus the engine-written <c>uTime</c>/<c>uResolution</c> slots.</summary>
@@ -37,6 +37,7 @@ public sealed class FeedbackCatalogTests
         ["fx.frame_hold"] = ["holdSec", "release", "uTime", "uResolution"],
         ["fx.ghost"] = ["copies", "spread", "opacityCurve", "uResolution"],
         ["fx.slit_scan"] = ["timeWindow", "slices", "uTime", "uResolution"],
+        ["fx.slit_glitch"] = ["timeWindow", "slices", "shear", "uTime", "uResolution"],
     };
 
     /// <summary>Ring depth per the table: frame-hold owns a private capture; the taps take eight.</summary>
@@ -47,6 +48,7 @@ public sealed class FeedbackCatalogTests
         ["fx.frame_hold"] = 0,
         ["fx.ghost"] = 8,
         ["fx.slit_scan"] = 8,
+        ["fx.slit_glitch"] = 1,
     };
 
     public static TheoryData<string> EffectIds() => Data(ExpectedIds);
@@ -233,6 +235,19 @@ public sealed class FeedbackCatalogTests
     }
 
     [Fact]
+    public void SlitGlitch_TearsLowerBandsTowardPreviousOutput()
+    {
+        // Resonant node: band phase 0 keeps the live frame; the last band mixes 7/8 toward the previous output
+        // (red here), so white live green/blue collapse toward 32 while red stays saturated.
+        byte[] pixels = RenderSolidFeedback("fx.slit_glitch", 64, 64,
+            harness => harness.SetHistoryFrame(1, 255, 0, 0, 255),
+            ("slices", 8f), ("timeWindow", 1f), ("shear", 1f));
+
+        AssertPixel(pixels, 64, 32, 4, 255, 255, 255);
+        AssertPixel(pixels, 64, 32, 60, 255, 32, 32);
+    }
+
+    [Fact]
     public void Trails_RotationAndZoomOut_DoNotSmearClampBorderAcrossOutOfBoundsPixels()
     {
         // Pure red previous frame with black live input at blend=1, rotate=0.25, zoom=0.5:
@@ -359,11 +374,11 @@ public sealed class FeedbackCatalogTests
     }
 
     [Fact]
-    public void Catalog_ShipsFiveFeedbackEffects()
+    public void Catalog_ShipsSixFeedbackEffects()
     {
         IReadOnlyList<IEffect> feedback = FeedbackEffects.CreateAll(StubHost);
 
-        Assert.Equal(5, feedback.Count);
+        Assert.Equal(6, feedback.Count);
         Assert.All(feedback, effect => Assert.Equal(EffectCategory.Feedback, effect.Category));
         Assert.Equal(
             ExpectedIds.Order(StringComparer.Ordinal),
@@ -390,6 +405,7 @@ public sealed class FeedbackCatalogTests
     [InlineData("fx.datamosh_lite")]
     [InlineData("fx.frame_hold")]
     [InlineData("fx.slit_scan")]
+    [InlineData("fx.slit_glitch")]
     public void AnimatedEffects_DeclareAutoDrivenTime(string id)
     {
         EffectParam time = Assert.Single(Effect(id).Params, parameter => parameter.Id == "uTime");

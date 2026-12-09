@@ -33,7 +33,7 @@ public sealed class EffectCatalogTests
         "fx.gradient_map",
         "gen.plasma", "gen.noise", "gen.gradient", "gen.solid", "gen.checker", "gen.grid", "gen.image", "gen.video_loop",
         "gen.fbm_noise", "gen.simple_noise", "gen.voronoi", "gen.sdf_shape",
-        "fx.trails", "fx.datamosh_lite", "fx.frame_hold", "fx.ghost", "fx.slit_scan",
+        "fx.trails", "fx.datamosh_lite", "fx.frame_hold", "fx.ghost", "fx.slit_scan", "fx.slit_glitch",
         "fx.cutout", "fx.bg_replace", "fx.luma_key", "fx.chroma_key", "fx.color_mask", "fx.replace_color",
         "fx.image_math", "fx.image_remap", "fx.channel_extract", "fx.channel_combine", "fx.channel_swizzle",
         "core.merge", "fx.masked_blend",
@@ -41,7 +41,7 @@ public sealed class EffectCatalogTests
 
     private static readonly string[] FeedbackIds =
     [
-        "fx.trails", "fx.datamosh_lite", "fx.frame_hold", "fx.ghost", "fx.slit_scan",
+        "fx.trails", "fx.datamosh_lite", "fx.frame_hold", "fx.ghost", "fx.slit_scan", "fx.slit_glitch",
     ];
 
     private static readonly string[] MaskCompositeIds = ["fx.cutout", "fx.bg_replace"];
@@ -60,8 +60,8 @@ public sealed class EffectCatalogTests
         IReadOnlyList<IEffect> catalog = CreateCatalog();
         string[] actual = [.. catalog.Select(effect => effect.Id)];
 
-        Assert.Equal(60, actual.Length);
-        Assert.Equal(60, actual.Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(61, actual.Length);
+        Assert.Equal(61, actual.Distinct(StringComparer.Ordinal).Count());
         Assert.Equal(ExpectedIds.Order(StringComparer.Ordinal), actual.Order(StringComparer.Ordinal));
         Assert.All(catalog, effect => Assert.False(string.IsNullOrWhiteSpace(effect.Title), effect.Id));
     }
@@ -71,7 +71,7 @@ public sealed class EffectCatalogTests
     {
         IReadOnlyList<IEffect> catalog = CreateCatalog();
 
-        Assert.Equal(60, catalog.Count);
+        Assert.Equal(61, catalog.Count);
         Assert.All(catalog, effect => Assert.True(effect.IsVisible, $"{effect.Id} should be visible in Track 3."));
     }
 
@@ -83,7 +83,7 @@ public sealed class EffectCatalogTests
         Assert.Equal(8, catalog.Count(effect => effect.Category == EffectCategory.Glitch));
         Assert.Equal(22, catalog.Count(effect => effect.Category == EffectCategory.Stylize));
         Assert.Equal(12, catalog.Count(effect => effect.Category == EffectCategory.Generator));
-        Assert.Equal(5, catalog.Count(effect => effect.Category == EffectCategory.Feedback));
+        Assert.Equal(6, catalog.Count(effect => effect.Category == EffectCategory.Feedback));
         Assert.Equal(6, catalog.Count(effect => effect.Category == EffectCategory.MaskKey));
         Assert.Equal(5, catalog.Count(effect => effect.Category == EffectCategory.Math));
         Assert.Equal(2, catalog.Count(effect => effect.Category == EffectCategory.Composite));

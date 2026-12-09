@@ -54,6 +54,16 @@ public static class FeedbackEffects
                 new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
                 new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true))
                 .WithHistory(8),
+
+            // Resonant sibling of slit-scan: a one-frame ring records this node's own output (see GraphScheduler),
+            // so each band tears the previous output instead of sampling clean input history. Deliberately unstable.
+            new SkSlEffect("fx.slit_glitch", "Slit Glitch", EffectCategory.Feedback, SlitGlitchSkSl,
+                new EffectParam("timeWindow", ParamType.Float, "Time Window", 0.5f),
+                new EffectParam("slices", ParamType.Float, "Slices", 8f, 2f, 24f, 1f),
+                new EffectParam("shear", ParamType.Float, "Shear", 0.35f, 0f, 1f, 0.01f),
+                new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true))
+                .WithHistory(1),
         ];
     }
 
@@ -222,6 +232,45 @@ public static class FeedbackEffects
                 float4(live.r, live.g, live.b, live.a),
                 float4(past.r, past.g, past.b, past.a),
                 smoothstep(0.0, 0.125, window));
+            return half4(half3(outColor.r, outColor.g, outColor.b), outColor.a);
+        }
+        """;
+
+    /// <summary>
+    /// The pre-isolation slit-scan look, kept as its own node: bands sample the previous <em>output</em> frame
+    /// displaced vertically by band phase, plus a per-band horizontal tear redrawn on a coarse time tick. Because
+    /// the one-frame ring records this node's output, tears feed themselves and the pattern keeps evolving on a
+    /// static input — resonance by design, unlike <c>fx.slit_scan</c> which reads clean committed input frames.
+    /// </summary>
+    private const string SlitGlitchSkSl = """
+        uniform shader srcTex;
+        uniform shader histTex;
+        uniform float timeWindow;
+        uniform float slices;
+        uniform float shear;
+        uniform float uTime;
+        uniform float2 uResolution;
+
+        float hash11(float n) {
+            return fract(sin(n * 127.1) * 43758.5453);
+        }
+
+        half4 main(float2 p) {
+            float2 size = max(uResolution, float2(1.0));
+            float count = clamp(floor(slices), 2.0, 24.0);
+            float band = floor(clamp(p.y / size.y, 0.0, 0.999) * count);
+            float phase = fract(band / count + uTime * 0.05);
+            float window = clamp(timeWindow, 0.0, 1.0);
+            float amt = clamp(shear, 0.0, 1.0) * window;
+            float tick = floor(uTime * 24.0);
+            float tear = (hash11(band * 17.0 + tick * 131.0) - 0.5) * amt * size.x * 0.25;
+            float2 q = clamp(p + float2(tear, phase * amt * size.y), float2(0.0), size);
+            half4 past = histTex.eval(q);
+            half4 live = srcTex.eval(p);
+            float4 outColor = mix(
+                float4(live.r, live.g, live.b, live.a),
+                float4(past.r, past.g, past.b, past.a),
+                clamp(phase * mix(0.35, 1.0, window), 0.0, 1.0));
             return half4(half3(outColor.r, outColor.g, outColor.b), outColor.a);
         }
         """;
