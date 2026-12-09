@@ -67,7 +67,7 @@ public sealed class D3D12Swapchain : IDisposable, IRenderHost
         using IDXGIFactory2 factory = DXGI.CreateDXGIFactory2<IDXGIFactory2>(debug: false)
             ?? throw new InvalidOperationException("CreateDXGIFactory2 returned null.");
         using IDXGIFactory5 factory5 = factory.QueryInterface<IDXGIFactory5>();
-        return factory5.CheckFeatureSupport<bool>(Vortice.DXGI.Feature.PresentAllowTearing, false);
+        return factory5.CheckFeatureSupport<uint>(Vortice.DXGI.Feature.PresentAllowTearing, 0);
     }
 
     /// <summary>True when this swapchain presents with ALLOW_TEARING (no vsync; the pacer owns the rate).</summary>
@@ -84,6 +84,7 @@ public sealed class D3D12Swapchain : IDisposable, IRenderHost
         _ownsGpu = true;
         _syncInterval = 1;
         _allowTearing = allowTearing && SupportsAllowTearing();
+        Console.WriteLine($"[present] tearing requested={allowTearing} enabled={_allowTearing}");
         if (_allowTearing)
             _swapChainFlags = SwapChainFlags.AllowTearing;
 
@@ -263,7 +264,7 @@ public sealed class D3D12Swapchain : IDisposable, IRenderHost
         WaitForGpuIdle();
         ReleaseBackBuffers();
         // CheckError fails loudly rather than leaving 1x1 back buffers stretched across the viewport.
-        _swapChain.ResizeBuffers(BufferCount, (uint)width, (uint)height, Format.R8G8B8A8_UNorm, SwapChainFlags.None)
+        _swapChain.ResizeBuffers(BufferCount, (uint)width, (uint)height, Format.R8G8B8A8_UNorm, _swapChainFlags)
             .CheckError();
         CacheBackBuffers();
         Array.Clear(_bufferFenceValues);
