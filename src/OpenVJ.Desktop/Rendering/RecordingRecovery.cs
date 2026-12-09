@@ -21,6 +21,8 @@ public static class RecordingRecovery
         List<RecordingRecoveryCandidate> candidates = [];
         foreach (string tempVideo in Directory.EnumerateFiles(folder, "*" + VideoSuffix))
         {
+            if (new FileInfo(tempVideo).Length == 0)
+                continue; // a take that died before its first frame cannot be muxed
             string finalPath = tempVideo[..^VideoSuffix.Length];
             string audioPath = finalPath + AudioSuffix;
             candidates.Add(new RecordingRecoveryCandidate(
