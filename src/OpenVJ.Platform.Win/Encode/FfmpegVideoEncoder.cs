@@ -62,6 +62,8 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
     private FileStream? _wavStream;
     private AudioTrackOptions? _audioFormat;
     private long _wavDataBytes;
+    private long _audioFirstStamp;
+    private long _audioSamplesTotal;
     private nint _jobHandle;
     private Action? _pendingRenderCleanup;
 
@@ -130,6 +132,8 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
         _firstFailure = null;
         _finalizeFailure = null;
         _wavDataBytes = 0;
+        _audioFirstStamp = 0;
+        _audioSamplesTotal = 0;
         _nv12Buffer = new byte[width * height * 3 / 2];
 
         // Encoder-side D3D11 device on the render adapter (NV12 conversion targets live there).
@@ -316,6 +320,10 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
         if (pcm.IsEmpty || _wavStream is null || _audioFormat is not { } format)
             return;
 
+        if (_audioFirstStamp == 0)
+            _audioFirstStamp = Stopwatch.GetTimestamp();
+        _audioSamplesTotal += pcm.Length / Math.Max(1, format.Channels * (format.BitsPerSample / 8));
+
         lock (_wavGate)
         {
             try
@@ -431,8 +439,13 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
             return;
         }
 
-        if (!TryMuxTake(_options, _tempVideoPath, hasAudio ? _tempAudioPath : null, _finalPath, out string? muxError))
+        int measuredRate = MeasureAudioRateHz();
+        if (!TryMuxTake(
+                _options, _tempVideoPath, hasAudio ? _tempAudioPath : null, _finalPath,
+                measuredRate, _audioFormat?.SampleRate ?? 0, out string? muxError))
+        {
             throw new InvalidOperationException(muxError);
+        }
 
         TryDelete(_tempVideoPath);
         if (_tempAudioPath is not null)
@@ -443,11 +456,30 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
     /// [Command] Runs the final mux (video copy + audio transcode) synchronously with the finalize
     /// timeout; shared by take finalization and crash recovery. Temps are deleted by the caller.
     /// </summary>
+    /// <summary>
+    /// [Query] Capture-device rate measured from chunk arrivals (samples / wall seconds) for mux
+    /// compensation; 0 when the take is too short or silent to measure.
+    /// </summary>
+    private int MeasureAudioRateHz()
+    {
+        if (_audioFirstStamp == 0 || _audioSamplesTotal <= 0 || _audioFormat is not { } format)
+            return 0;
+
+        double elapsedSeconds = (Stopwatch.GetTimestamp() - _audioFirstStamp) / (double)Stopwatch.Frequency;
+        if (elapsedSeconds < 5.0)
+            return 0;
+
+        int measured = (int)Math.Round(_audioSamplesTotal / elapsedSeconds);
+        return measured != format.SampleRate ? measured : 0;
+    }
+
     internal static bool TryMuxTake(
-        FfmpegVideoOptions options, string tempVideoPath, string? tempAudioWavPath, string finalPath, out string? error)
+        FfmpegVideoOptions options, string tempVideoPath, string? tempAudioWavPath, string finalPath,
+        int audioInputRateHz, int nominalRateHz, out string? error)
     {
         error = null;
-        string[] muxArgs = FfmpegCommandBuilder.BuildMuxArgs(options, tempVideoPath, tempAudioWavPath, finalPath);
+        string[] muxArgs = FfmpegCommandBuilder.BuildMuxArgs(
+            options, tempVideoPath, tempAudioWavPath, finalPath, audioInputRateHz, nominalRateHz);
         ProcessStartInfo startInfo = new(options.FfmpegPath)
         {
             UseShellExecute = false,

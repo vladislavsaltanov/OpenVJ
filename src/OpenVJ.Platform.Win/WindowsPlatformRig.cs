@@ -79,7 +79,7 @@ public sealed class WindowsPlatformRig : IPlatformRig
 
     public bool MuxRecoveredRecording(
         FfmpegVideoOptions options, string tempVideo, string? tempAudioWav, string finalPath, out string? error)
-        => FfmpegVideoEncoder.TryMuxTake(options, tempVideo, tempAudioWav, finalPath, out error);
+        => FfmpegVideoEncoder.TryMuxTake(options, tempVideo, tempAudioWav, finalPath, 0, 0, out error);
 
     public IAudioCapture CreateAudioCapture(SpectrumAnalyzer analyzer) => new WindowsAudioCapture(analyzer);
 

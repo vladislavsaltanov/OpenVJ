@@ -120,8 +120,14 @@ internal static class FfmpegCommandBuilder
         return [.. args];
     }
 
-    /// <summary>[Query] Arguments for the final mux: video copy from the intermediate, audio transcoded from WAV.</summary>
-    public static string[] BuildMuxArgs(FfmpegVideoOptions options, string tempVideoPath, string? tempAudioWavPath, string finalPath)
+    /// <summary>
+    /// [Query] Arguments for the final mux: video copy from the intermediate, audio transcoded from WAV.
+    /// <paramref name="audioInputRateHz"/> &gt; 0 reinterprets the WAV at the measured device rate
+    /// (clock-skew compensation) and resamples the output back to the nominal captured rate.
+    /// </summary>
+    public static string[] BuildMuxArgs(
+        FfmpegVideoOptions options, string tempVideoPath, string? tempAudioWavPath, string finalPath,
+        int audioInputRateHz = 0, int nominalRateHz = 0)
     {
         ArgumentNullException.ThrowIfNull(options);
         List<string> args =
@@ -131,7 +137,11 @@ internal static class FfmpegCommandBuilder
             "-i", tempVideoPath,
         ];
         if (!string.IsNullOrEmpty(tempAudioWavPath))
+        {
+            if (audioInputRateHz > 0)
+                args.AddRange(["-ar", audioInputRateHz.ToString()]);
             args.AddRange(["-i", tempAudioWavPath]);
+        }
 
         args.AddRange(["-map", "0:v:0"]);
         if (!string.IsNullOrEmpty(tempAudioWavPath))
@@ -145,6 +155,8 @@ internal static class FfmpegCommandBuilder
 
             if (options.AudioSampleRate > 0)
                 args.AddRange(["-ar", options.AudioSampleRate.ToString()]);
+            else if (audioInputRateHz > 0 && nominalRateHz > 0)
+                args.AddRange(["-ar", nominalRateHz.ToString()]);
             if (options.AudioChannels > 0)
                 args.AddRange(["-ac", options.AudioChannels.ToString()]);
         }
