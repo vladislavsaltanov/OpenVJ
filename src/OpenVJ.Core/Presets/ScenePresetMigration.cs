@@ -112,8 +112,9 @@ public static class ScenePresetMigration
     /// <c>valueB</c> (a float4 in presets) becomes the scalar the per-operation nodes take now — its red
     /// channel, which for the grays users actually picked is the value they saw. Legacy
     /// <c>fx.math_smoothstep</c> (<c>edge0</c> lower edge + color <c>valueB</c> upper edge + a B texture port)
-    /// becomes the Unity form: <c>edge1</c>/<c>edge2</c> scalar fields and no B port, so edges wired into
-    /// port 1+ of a smoothstep node are dropped. Applied to every schema version on load.
+    /// becomes the Unity three-input form (In / Edge1 / Edge2): <c>edge0</c> and the scalar from the old
+    /// color <c>valueB</c> become the unwired-port fallbacks <c>edge1</c>/<c>edge2</c>, and an edge wired into
+    /// the old B port (1) is remapped to the Edge2 port (2). Applied to every schema version on load.
     /// </summary>
     public static (SceneNode[] Nodes, SceneEdge[] Edges) RewriteLegacyMathNodes(SceneNode[] nodes, SceneEdge[] edges)
     {
@@ -121,11 +122,11 @@ public static class ScenePresetMigration
         ArgumentNullException.ThrowIfNull(edges);
 
         List<SceneNode>? rewritten = null;
-        HashSet<string>? singlePortSmoothsteps = null;
+        HashSet<string>? smoothstepIds = null;
         for (int i = 0; i < nodes.Length; i++)
         {
             SceneNode node = nodes[i];
-            SceneNode? migrated = node.Kind == NodeKind.Effect ? MigrateMathNode(node, ref singlePortSmoothsteps) : null;
+            SceneNode? migrated = node.Kind == NodeKind.Effect ? MigrateMathNode(node, ref smoothstepIds) : null;
             if (migrated is null)
             {
                 rewritten?.Add(node);
@@ -142,26 +143,28 @@ public static class ScenePresetMigration
         }
 
         SceneNode[] resultNodes = rewritten is null ? nodes : [.. rewritten];
-        if (singlePortSmoothsteps is null)
+        if (smoothstepIds is null)
             return (resultNodes, edges);
 
-        List<SceneEdge>? kept = null;
+        // Old smoothstep port 1 was the B texture = upper edge; in the Unity form that is port 2 (Edge2).
+        List<SceneEdge>? remapped = null;
         for (int i = 0; i < edges.Length; i++)
         {
             SceneEdge edge = edges[i];
-            if (edge.ToPort >= 1 && singlePortSmoothsteps.Contains(edge.ToInstanceId))
+            if (edge.ToPort == 1 && smoothstepIds.Contains(edge.ToInstanceId))
             {
-                kept ??= new List<SceneEdge>(edges.Length);
+                remapped ??= new List<SceneEdge>(edges.Length);
                 for (int j = 0; j < i; j++)
-                    kept.Add(edges[j]);
-                continue; // dropped: smoothstep no longer has a B/Edge2 texture port
+                    remapped.Add(edges[j]);
+                remapped.Add(edge with { ToPort = 2 });
+                continue;
             }
-            kept?.Add(edge);
+            remapped?.Add(edge);
         }
-        return (resultNodes, kept is null ? edges : [.. kept]);
+        return (resultNodes, remapped is null ? edges : [.. remapped]);
     }
 
-    private static SceneNode? MigrateMathNode(SceneNode node, ref HashSet<string>? singlePortSmoothsteps)
+    private static SceneNode? MigrateMathNode(SceneNode node, ref HashSet<string>? smoothstepIds)
     {
         if (string.Equals(node.EffectId, "fx.image_math", StringComparison.Ordinal))
         {
@@ -180,10 +183,10 @@ public static class ScenePresetMigration
 
         if (string.Equals(node.EffectId, "fx.math_smoothstep", StringComparison.Ordinal))
         {
-            // Pre-Unity form only: params still carry edge0/valueB (or a B-port edge exists, handled by caller
-            // via the singlePortSmoothsteps set). Already-migrated nodes have edge1/edge2 and no edge0/valueB.
+            // Pre-Unity form only: params still carry edge0/valueB (a B-port edge is remapped by the caller
+            // via the smoothstepIds set). Already-migrated nodes have edge1/edge2 and no edge0/valueB.
             bool legacyShape = node.Params.ContainsKey("edge0") || node.Params.ContainsKey("valueB");
-            (singlePortSmoothsteps ??= new HashSet<string>(StringComparer.Ordinal)).Add(node.InstanceId);
+            (smoothstepIds ??= new HashSet<string>(StringComparer.Ordinal)).Add(node.InstanceId);
             if (!legacyShape)
                 return null;
 

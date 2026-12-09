@@ -253,6 +253,28 @@ public sealed class EffectGoldenTests
     }
 
     [Fact]
+    public void MathSmoothStep_WiredEdgeTexturesOverrideScalarEdges()
+    {
+        using CpuSkiaRenderHarness harness = new(Width, Height);
+        IEffect effect = EffectCatalog.CreateAll(harness).Single(e => e.Id == "fx.math_smoothstep");
+        using IEffectInstance instance = effect.Create(harness);
+        instance.Initialize(new FrameInfo(Width, Height, 60.0, ColorMatrix.Bt709, ColorRange.Full));
+        ParamLayout layout = new(effect.Params);
+        ParamValue[] values = layout.CreateBuffer();
+        GpuTextureRef aTex = harness.CreateSolidSlot(51, 51, 51, 255); // In ~0.2
+        GpuTextureRef edge1Tex = harness.CreateSolidSlot(0, 0, 0, 255); // Edge1 = 0
+        GpuTextureRef edge2Tex = harness.CreateSolidSlot(128, 128, 128, 255); // Edge2 ~0.502
+        FrameContext ctx = new(1, 0d);
+        layout.Resolve(null, in ctx, values);
+
+        // smoothstep(0, 0.502, 0.2) = 0.352 -> ~90 per channel (scalar defaults would give ~27).
+        byte[] mapped = harness.ExecuteMulti(instance, in ctx, values, aTex, edge1Tex, edge2Tex);
+        Assert.InRange(mapped[0], 80, 100);
+        Assert.InRange(mapped[1], 80, 100);
+        Assert.InRange(mapped[2], 80, 100);
+    }
+
+    [Fact]
     public void ImageRemap_InvertModeInvertsSourceChannels()
     {
         using CpuSkiaRenderHarness harness = new(Width, Height);

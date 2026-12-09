@@ -264,6 +264,48 @@ public sealed class ScenePresetTests
     }
 
     [Fact]
+    public void Deserialize_LegacySmoothstep_RemapsEdgePortAndParams()
+    {
+        const string json = """
+            {
+              "schema": "scene/3",
+              "schemaVersion": 3,
+              "id": "legacy-smoothstep",
+              "title": "smoothstep",
+              "nodes": [
+                { "instanceId": "cam1", "kind": "source", "effectId": "src.camera.1", "enabled": true },
+                { "instanceId": "cam2", "kind": "source", "effectId": "src.camera.2", "enabled": true },
+                {
+                  "instanceId": "ss",
+                  "kind": "effect",
+                  "effectId": "fx.math_smoothstep",
+                  "enabled": true,
+                  "params": { "edge0": 0.8, "valueB": [0.5, 0.5, 0.5, 1] }
+                },
+                { "instanceId": "out", "kind": "output", "effectId": "core.output", "enabled": true }
+              ],
+              "edges": [
+                { "from": "cam1", "to": "ss", "toPort": 0 },
+                { "from": "cam2", "to": "ss", "toPort": 1 },
+                { "from": "ss", "to": "out", "toPort": 0 }
+              ]
+            }
+            """;
+
+        ScenePreset preset = ScenePresetSerializer.Deserialize(json);
+        SceneNode node = preset.Graph.Nodes.Single(candidate => candidate.InstanceId == "ss");
+
+        // Legacy edge0 (lower) -> edge1 scalar fallback; legacy color valueB (upper) -> edge2 scalar fallback.
+        Assert.Equal(ParamValue.Of(0.8f), node.Params["edge1"]);
+        Assert.Equal(ParamValue.Of(0.5f), node.Params["edge2"]);
+        Assert.False(node.Params.ContainsKey("edge0"));
+        Assert.False(node.Params.ContainsKey("valueB"));
+        // The old B texture edge becomes the Edge2 port (port 2), not dropped.
+        Assert.Contains(preset.Graph.Edges, edge => edge.FromInstanceId == "cam2" && edge.ToInstanceId == "ss" && edge.ToPort == 2);
+        Assert.Contains(preset.Graph.Edges, edge => edge.FromInstanceId == "cam1" && edge.ToInstanceId == "ss" && edge.ToPort == 0);
+    }
+
+    [Fact]
     public void Deserialize_RejectsUnsupportedSchemaVersion()
     {
         string json = SampleJson.Replace("\"schemaVersion\": 2", "\"schemaVersion\": 3", StringComparison.Ordinal);

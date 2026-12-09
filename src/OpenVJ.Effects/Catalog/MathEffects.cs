@@ -105,8 +105,8 @@ public static class MathEffects
     }
 
     /// <summary>
-    /// Unity Smoothstep: single texture port In plus Edge1/Edge2 scalar fields (defaults 0 and 1).
-    /// Edges are fields, not textures — wiring edge textures is deferred with multi-texture inputs.
+    /// Unity Smoothstep: texture ports In / Edge1 / Edge2 (all dynamic inputs in Shader Graph). An unwired
+    /// edge port falls back to its scalar field (Edge1 default 0, Edge2 default 1); an unwired In is transparent.
     /// </summary>
     private static SkSlEffect SmoothstepEffect()
     {
@@ -117,9 +117,13 @@ public static class MathEffects
             new EffectParam("clamp01", ParamType.Toggle, "Clamp [0..1]", true, 0f, 1f, 1f),
             new EffectParam("affectAlpha", ParamType.Toggle, "Affect Alpha", false, 0f, 1f, 1f),
             new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true),
+            new EffectParam(SkSlEffect.HasInputsId, ParamType.Color, "Has Inputs", default(ParamValue), 0f, 1f, 1f, AutoDriven: true),
         ];
         return new SkSlEffect("fx.math_smoothstep", "Math Smoothstep", EffectCategory.Math, SmoothstepTemplate, parameters)
-            .WithInputs(new EffectInputPort("in", "In", PortFallbackKind.Transparent));
+            .WithInputs(
+                new EffectInputPort("in", "In", PortFallbackKind.Transparent),
+                new EffectInputPort("edge1", "Edge1", PortFallbackKind.Black),
+                new EffectInputPort("edge2", "Edge2", PortFallbackKind.Black));
     }
 
     // __EXPR__ is the single per-node operation over the straight-RGB float4 pair (a, b).
@@ -170,25 +174,34 @@ public static class MathEffects
         }
         """;
 
-    // Unity Smoothstep over the straight-RGB float4 of the single In texture; edges are scalar fields.
-    // safeSmoothstep guards edge1 >= edge2 (degenerate range acts as a hard step at edge1).
+    // Unity Smoothstep over straight-RGB float4 values: In from port 0, edges from texture ports 1/2 when
+    // wired, else the scalar edge1/edge2 fields broadcast. The denominator guard makes edge1 >= edge2 act
+    // as a hard step at edge1 instead of the undefined HLSL smoothstep result.
     private const string SmoothstepTemplate = """
-        uniform shader srcTex;
+        uniform shader srcTex0;
+        uniform shader srcTex1;
+        uniform shader srcTex2;
         uniform float edge1;
         uniform float edge2;
         uniform float clamp01;
         uniform float affectAlpha;
         uniform float2 uResolution;
+        uniform half4 uHasInputs;
+
+        float4 toStraight(half4 c) {
+            float a = float(c.a);
+            return float4(a > 0.0001 ? float3(c.rgb) / a : float3(0.0), a);
+        }
 
         half4 main(float2 p) {
             float2 res = max(uResolution, float2(1.0));
             float2 q = clamp(p, float2(0.5), max(res - 0.5, float2(0.5)));
-            half4 aPre = srcTex.eval(q);
-            float aAlpha = float(aPre.a);
-            float3 aRgb = aAlpha > 0.0001 ? float3(aPre.rgb) / aAlpha : float3(0.0);
-            float4 a = float4(aRgb, aAlpha);
+            float4 a = toStraight(srcTex0.eval(q));
+            float aAlpha = a.a;
+            float4 e1 = uHasInputs.y >= 0.5 ? toStraight(srcTex1.eval(q)) : float4(edge1);
+            float4 e2 = uHasInputs.z >= 0.5 ? toStraight(srcTex2.eval(q)) : float4(edge2);
 
-            float4 t = clamp((a - float4(edge1)) / max(float4(edge2) - float4(edge1), float4(0.0001)), 0.0, 1.0);
+            float4 t = clamp((a - e1) / max(e2 - e1, float4(0.0001)), 0.0, 1.0);
             float4 r = t * t * (3.0 - 2.0 * t);
 
             if (clamp01 >= 0.5)

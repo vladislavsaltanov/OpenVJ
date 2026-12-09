@@ -68,7 +68,7 @@ Never: не заводить вторую ноду коррекции там, г
 | Absolute / Negate / One Minus | `Abs` / `Subtract` из нуля / `Invert` в remap | есть |
 | Exponential / Log / Reciprocal | — | **пробел P2** (по одной строке в remap) |
 | Length / Normalize / Dot / Cross / Distance | — (dot только фиксированные веса luma_key) | пробел P3 |
-| Lerp / Inverse Lerp / Smoothstep | `fx.masked_blend`/`core.merge` opacity; `Remap` с out 0..1 = inverse+прямой lerp; `Smoothstep` в remap + `fx.math_smoothstep` (In + Edge1/Edge2, как в Unity) | частично |
+| Lerp / Inverse Lerp / Smoothstep | `fx.masked_blend`/`core.merge` opacity; `Remap` с out 0..1 = inverse+прямой lerp; `Smoothstep` в remap + `fx.math_smoothstep` (In + Edge1/Edge2 текстурами или скалярами, как в Unity) | частично |
 | Clamp / Saturate / Fraction / Min / Max | remap клампит выход; `fx.math_min` / `fx.math_max` / `fx.math_absdiff` / `fx.math_modulo` | есть |
 | Remap | `fx.image_remap` op Remap (edge0/edge1/outMin/outMax) | есть |
 | Random Range | `ctrl.random` (control-домен) | есть |
