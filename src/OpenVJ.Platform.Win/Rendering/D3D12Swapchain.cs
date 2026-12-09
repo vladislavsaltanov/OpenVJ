@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using OpenVJ.Platform.Contract;
 using SharpGen.Runtime;
@@ -162,6 +163,17 @@ public sealed class D3D12Swapchain : IDisposable, IRenderHost
     /// <summary>Zero-based index of the back buffer the latest AcquireBackBuffer handed out.</summary>
     public int CurrentIndex => _currentBufferIndex;
 
+    private long _acquireWaitTicks;
+    private int _acquireCount;
+    private long _presentTicks;
+    private int _presentCount;
+
+    /// <summary>[Query] Mean fence-wait duration inside AcquireBackBuffer (BeginFrame blocking attribution).</summary>
+    public double AcquireWaitAvgMs => _acquireCount == 0 ? 0 : _acquireWaitTicks / (double)Stopwatch.Frequency * 1000.0 / _acquireCount;
+
+    /// <summary>[Query] Mean duration of the DXGI Present call itself.</summary>
+    public double PresentAvgMs => _presentCount == 0 ? 0 : _presentTicks / (double)Stopwatch.Frequency * 1000.0 / _presentCount;
+
     /// <summary>
     /// Waits until the GPU finished the last frame that used the current back buffer, then returns
     /// that buffer's native ID3D12Resource*. Never hands out a buffer that present still owns.
@@ -171,7 +183,11 @@ public sealed class D3D12Swapchain : IDisposable, IRenderHost
         ThrowIfDisposed();
 
         int index = (int)_swapChain.CurrentBackBufferIndex;
-        if (!WaitForFenceValue(_bufferFenceValues[index], IdleTimeoutMilliseconds))
+        long waitStarted = Stopwatch.GetTimestamp();
+        bool signaled = WaitForFenceValue(_bufferFenceValues[index], IdleTimeoutMilliseconds);
+        _acquireWaitTicks += Stopwatch.GetTimestamp() - waitStarted;
+        _acquireCount++;
+        if (!signaled)
             throw new InvalidOperationException("GPU fence wait timed out on the frame path; the D3D12 device is wedged.");
         _currentBufferIndex = index;
         return _backBuffers[index]!.NativePointer;
@@ -200,7 +216,10 @@ public sealed class D3D12Swapchain : IDisposable, IRenderHost
         _fenceValue++;
         _queue.Signal(_fence, _fenceValue);
         _bufferFenceValues[_currentBufferIndex] = _fenceValue;
+        long presentStarted = Stopwatch.GetTimestamp();
         Result result = _swapChain.Present(_syncInterval, PresentFlags.None);
+        _presentTicks += Stopwatch.GetTimestamp() - presentStarted;
+        _presentCount++;
         if (result.Code == DxgiStatusOccluded)
         {
             _occluded = true;

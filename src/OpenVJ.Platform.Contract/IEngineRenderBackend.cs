@@ -90,4 +90,10 @@ public interface IEngineRenderBackend : IRenderBackend
         => DrawPass(shader, sources.Length > 0 ? sources[0] : default, destination, uniformBlock);
 
     void BlitExternal(GpuTextureRef source, GpuTextureRef destination);
+
+    /// <summary>[Query] Mean swapchain back-buffer fence-wait time (BeginFrame blocking attribution); 0 on fakes.</summary>
+    double SwapchainAcquireWaitAvgMs => 0;
+
+    /// <summary>[Query] Mean DXGI Present call duration; 0 on fakes.</summary>
+    double SwapchainPresentAvgMs => 0;
 }

@@ -25,7 +25,11 @@ internal readonly record struct FrameMetrics(double Fps, double MsAvg, double Ms
     long CaptureDroppedFrames = 0, long FileDroppedFrames = 0, long MaskDroppedFrames = 0,
     double? EventToPixelMs = null,
     float OutputAudioLevel = 0f,
-    float OutputAudioDb = -48f);
+    float OutputAudioDb = -48f,
+    long PacerMisses = 0,
+    long PacerFrames = 0,
+    double AcquireWaitAvgMs = 0,
+    double PresentCallAvgMs = 0);
 
 /// <summary>
 /// Frame loop on its own MTA thread: BeginFrame -> scene DAG (or capture CONV) -> Present -> EndFrame.
@@ -113,6 +117,8 @@ internal sealed class RenderLoop : IDisposable
     private int _outputHeight;
     private int _outputFps;
     private long _nextFrameDue;
+    private long _pacerFrames;
+    private long _pacerMisses;
     private readonly OpenVJ.Control.Transport.AutoDegradeController _degrade;
 
     /// <summary>Decode target of the video file source; a separate slot so a camera frame is never overwritten.</summary>
@@ -1191,6 +1197,11 @@ internal sealed class RenderLoop : IDisposable
         if (_nextFrameDue == 0 || now - _nextFrameDue > period * 4)
             _nextFrameDue = now;
 
+        // Slot accounting: a frame that starts more than a tenth of a period late already missed its slot.
+        _pacerFrames++;
+        if (now - _nextFrameDue > period / 10)
+            _pacerMisses++;
+
         _pacer.WaitUntil(_stopSignal, _nextFrameDue, _time);
 
         _nextFrameDue += period;
@@ -1384,7 +1395,11 @@ internal sealed class RenderLoop : IDisposable
             _mask?.DroppedFrames ?? 0,
             _lastEventToPixelMs,
             _outputMixer?.OutputMeterLevel ?? 0f,
-            _outputMixer?.OutputDb ?? OpenVJ.Audio.AudioOutputMixer.MinMeterDb);
+            _outputMixer?.OutputDb ?? OpenVJ.Audio.AudioOutputMixer.MinMeterDb,
+            _pacerMisses,
+            _pacerFrames,
+            _backend.SwapchainAcquireWaitAvgMs,
+            _backend.SwapchainPresentAvgMs);
     }
 
     /// <summary>[Query] Which deck is on air for the HUD: "A", "B" or "A+B" while the fader is in between.</summary>

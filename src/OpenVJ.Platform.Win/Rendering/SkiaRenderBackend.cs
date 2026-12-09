@@ -313,6 +313,10 @@ public sealed class SkiaRenderBackend : IEngineRenderBackend
     /// here (not in EndFrame): DXGI presents whatever the queue has already executed.
     /// STEP 2 honours Preview only; Record/Vcam arrive with the capture rig.
     /// </summary>
+    public double SwapchainAcquireWaitAvgMs => _swapchain.AcquireWaitAvgMs;
+
+    public double SwapchainPresentAvgMs => _swapchain.PresentAvgMs;
+
     public void Present(GpuTextureRef frame, OutputTargets targets)
     {
         ThrowIfDisposed();
