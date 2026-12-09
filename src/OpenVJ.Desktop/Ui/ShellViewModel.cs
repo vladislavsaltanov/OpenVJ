@@ -27,6 +27,27 @@ public sealed class ShellViewModel : ObservableObject
     private RenderAdapterIdentity? _activeAdapterPreference;
     private int _selectedRenderAdapterIndex;
     private bool _suppressAdapterCallback;
+    private int _selectedSettingsTab;
+
+    /// <summary>Settings tab: 0 render, 1 recording, 2 diagnostics.</summary>
+    public int SelectedSettingsTab
+    {
+        get => _selectedSettingsTab;
+        set
+        {
+            if (!SetProperty(ref _selectedSettingsTab, value))
+                return;
+            OnPropertyChanged(nameof(SettingsTabIsRender));
+            OnPropertyChanged(nameof(SettingsTabIsRecording));
+            OnPropertyChanged(nameof(SettingsTabIsDiagnostics));
+        }
+    }
+
+    public bool SettingsTabIsRender => _selectedSettingsTab == 0;
+
+    public bool SettingsTabIsRecording => _selectedSettingsTab == 1;
+
+    public bool SettingsTabIsDiagnostics => _selectedSettingsTab == 2;
     private bool _renderAdapterRestartVisible;
     private string? _renderAdapterWarning;
     private bool _renderAdapterWarningVisible;
@@ -102,6 +123,9 @@ public sealed class ShellViewModel : ObservableObject
         LoadPresetCommand = new RelayCommand(LoadPresetNow);
         SettingsCommand = new RelayCommand(ToggleSettings);
         CloseSettingsCommand = new RelayCommand(() => IsSettingsOpen = false);
+        ShowRenderSettingsCommand = new RelayCommand(() => SelectedSettingsTab = 0);
+        ShowRecordingSettingsCommand = new RelayCommand(() => SelectedSettingsTab = 1);
+        ShowDiagnosticsSettingsCommand = new RelayCommand(() => SelectedSettingsTab = 2);
         BrowseFfmpegCommand = new RelayCommand(() => BrowseFfmpegRequested?.Invoke());
         RecoverRecordingCommand = new RelayCommand(() => RecoverRecordingRequested?.Invoke());
         DownloadFfmpegCommand = new RelayCommand(() => DownloadFfmpegRequested?.Invoke());
@@ -269,6 +293,12 @@ public sealed class ShellViewModel : ObservableObject
     public ICommand SettingsCommand { get; }
 
     public ICommand CloseSettingsCommand { get; }
+
+    public ICommand ShowRenderSettingsCommand { get; }
+
+    public ICommand ShowRecordingSettingsCommand { get; }
+
+    public ICommand ShowDiagnosticsSettingsCommand { get; }
 
     public ICommand BrowseFfmpegCommand { get; }
 
