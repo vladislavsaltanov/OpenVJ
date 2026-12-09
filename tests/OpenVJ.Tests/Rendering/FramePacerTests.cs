@@ -1,5 +1,5 @@
 using System.Diagnostics;
-using OpenVJ.Desktop.Rendering;
+using OpenVJ.Platform.Contract;
 using Xunit;
 
 namespace OpenVJ.Tests.Rendering;
@@ -14,7 +14,7 @@ public sealed class FramePacerTests
         long target = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 40 / 1000;
 
         Stopwatch sw = Stopwatch.StartNew();
-        SystemFramePacer.Instance.WaitUntil(stop, target, TimeProvider.System);
+        PollFramePacer.Instance.WaitUntil(stop, target, TimeProvider.System);
         sw.Stop();
 
         Assert.InRange(sw.ElapsedMilliseconds, 35, 500);
@@ -33,7 +33,7 @@ public sealed class FramePacerTests
 
         Stopwatch sw = Stopwatch.StartNew();
         setter.Start();
-        SystemFramePacer.Instance.WaitUntil(stop, target, TimeProvider.System);
+        PollFramePacer.Instance.WaitUntil(stop, target, TimeProvider.System);
         sw.Stop();
         setter.Join();
 

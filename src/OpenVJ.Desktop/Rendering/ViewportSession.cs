@@ -113,7 +113,8 @@ internal sealed class ViewportSession : IDisposable
             assetDecoder: _rig.Assets,
             captureRig: _capture,
             audioStreamHost: _audioStreams,
-            outputMixer: _outputMixer);
+            outputMixer: _outputMixer,
+            framePacer: _rig.CreateFramePacer());
 
         // Measurement harness (spec §17.1.4): OPENVJ_STRESS=1 arms the DoD chain for automated runs,
         // exactly like OPENVJ_METRICS_STDOUT does for the metrics echo. F9 stays the interactive toggle.

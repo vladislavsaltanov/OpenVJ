@@ -1,27 +1,17 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using OpenVJ.Platform.Contract;
 
-namespace OpenVJ.Desktop.Rendering;
+namespace OpenVJ.Platform.Win.Rendering;
 
 /// <summary>
-/// Frame-loop pacing seam (spec §2.3.4 / §10.3): keeps production timing on <see cref="ManualResetEventSlim"/> /
-/// <see cref="Thread.Sleep(int)"/> (avoiding Windows 15.6 ms <c>Task.Delay</c> timer jitter at 1080p60) while letting
-/// headless tests drive <see cref="RenderLoop"/> deterministically with a <c>FakeTimeProvider</c>.
+/// Windows pacer on a high-resolution waitable timer: sleeps until 0.3 ms before the deadline
+/// (immune to Win11's coarse default timer resolution), then spins the tail on the timestamp.
+/// Falls back to <see cref="PollFramePacer"/> behavior when timer creation fails.
 /// </summary>
-internal interface IFramePacer
+public sealed class HighResFramePacer : IFramePacer
 {
-    bool WaitForStop(ManualResetEventSlim stopSignal, int milliseconds);
-
-    void WaitUntil(ManualResetEventSlim stopSignal, long targetTimestamp, TimeProvider time);
-
-    void SleepMilliseconds(int milliseconds);
-}
-
-internal sealed class SystemFramePacer : IFramePacer
-{
-    public static SystemFramePacer Instance { get; } = new();
-
-    private SystemFramePacer() { }
+    public static HighResFramePacer Instance { get; } = new();
 
     public bool WaitForStop(ManualResetEventSlim stopSignal, int milliseconds)
         => stopSignal.Wait(milliseconds);
@@ -38,19 +28,16 @@ internal sealed class SystemFramePacer : IFramePacer
         IntPtr timer = TimerHandle;
         if (timer == 0)
         {
-            PollWaitUntil(stopSignal, targetTimestamp, time);
+            PollFramePacer.Instance.WaitUntil(stopSignal, targetTimestamp, time);
             return;
         }
 
-        // High-resolution waitable timer until 0.3 ms before the deadline, then a short spin:
-        // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION is unaffected by Win11's default timer resolution
-        // for ordinary waits. The spin is bounded by real time so a fake clock cannot hang it.
         double remainingMs = time.GetElapsedTime(now, targetTimestamp).TotalMilliseconds;
         double waitMs = Math.Max(0.0, remainingMs - 0.3);
         long due100ns = -(long)(waitMs * 10_000.0);
         if (!SetWaitableTimer(timer, ref due100ns, 0, IntPtr.Zero, IntPtr.Zero, false))
         {
-            PollWaitUntil(stopSignal, targetTimestamp, time);
+            PollFramePacer.Instance.WaitUntil(stopSignal, targetTimestamp, time);
             return;
         }
 
@@ -77,19 +64,10 @@ internal sealed class SystemFramePacer : IFramePacer
         }
     }
 
-    private static void PollWaitUntil(ManualResetEventSlim stopSignal, long targetTimestamp, TimeProvider time)
+    public void SleepMilliseconds(int milliseconds)
     {
-        // Fallback where waitable timers are unavailable: sleep most of the interval, spin the tail.
-        while (!stopSignal.IsSet)
-        {
-            long now = time.GetTimestamp();
-            if (now >= targetTimestamp)
-                return;
-
-            double remainingMs = time.GetElapsedTime(now, targetTimestamp).TotalMilliseconds;
-            if (remainingMs > 2.0)
-                stopSignal.Wait((int)(remainingMs - 1.0));
-        }
+        if (milliseconds > 0)
+            Thread.Sleep(milliseconds);
     }
 
     [ThreadStatic]
@@ -106,8 +84,7 @@ internal sealed class SystemFramePacer : IFramePacer
                 return 0;
             if (_timerHandle == 0)
             {
-                // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION (0x2) | TIMER_MODIFY_STATE (0x2) | SYNCHRONIZE (0x100000):
-                // the create flag and the access right share the 0x2 bit in different parameters.
+                // CREATE_WAITABLE_TIMER_HIGH_RESOLUTION (0x2) | TIMER_MODIFY_STATE (0x2) | SYNCHRONIZE (0x100000).
                 _timerHandle = CreateWaitableTimerEx(IntPtr.Zero, null, 0x00000002, 0x00100002);
                 if (_timerHandle == 0)
                     _timerBroken = true;
@@ -125,10 +102,4 @@ internal sealed class SystemFramePacer : IFramePacer
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern uint WaitForMultipleObjects(uint nCount, IntPtr lpHandles, bool bWaitAll, uint dwMilliseconds);
-
-    public void SleepMilliseconds(int milliseconds)
-    {
-        if (milliseconds > 0)
-            Thread.Sleep(milliseconds);
-    }
 }

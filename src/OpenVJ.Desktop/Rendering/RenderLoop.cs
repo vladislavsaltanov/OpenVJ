@@ -175,7 +175,7 @@ internal sealed class RenderLoop : IDisposable
         _backend = backend ?? throw new ArgumentNullException(nameof(backend));
         ArgumentNullException.ThrowIfNull(onMetrics);
         _time = timeProvider ?? TimeProvider.System;
-        _pacer = framePacer ?? SystemFramePacer.Instance;
+        _pacer = framePacer ?? PollFramePacer.Instance;
         _degrade = new OpenVJ.Control.Transport.AutoDegradeController(_time, budgetMs: 16.67);
         _source = source;
         _mask = mask;

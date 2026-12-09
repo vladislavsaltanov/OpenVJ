@@ -73,6 +73,9 @@ public interface IPlatformRig : IDisposable
     /// <summary>Creates and starts the mask bus, or null when the model or the inference runtime is unavailable.</summary>
     IMaskSource? CreateMaskSource();
 
+    /// <summary>Frame pacer for the render loop; platforms may offer a higher-resolution timer than the poll fallback.</summary>
+    IFramePacer CreateFramePacer() => PollFramePacer.Instance;
+
     /// <summary>Hardware render adapters visible to this rig (software adapters excluded); empty on fakes.</summary>
     IReadOnlyList<RenderAdapterInfo> RenderAdapters => [];
 

@@ -101,6 +101,8 @@ public sealed class WindowsPlatformRig : IPlatformRig
     public IMonitorOutput CreateMonitorOutput(nint hwnd, int width, int height)
         => new WindowsMonitorOutput(_host, _backend, hwnd, width, height);
 
+    public IFramePacer CreateFramePacer() => HighResFramePacer.Instance;
+
     public IMaskSource? CreateMaskSource()
     {
         ResolvedMaskModel? resolved = MaskModelLocator.Resolve(
