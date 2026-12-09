@@ -23,7 +23,7 @@ public sealed class GlitchStylizeCatalogTests
     private static readonly string[] ExpectedIds =
     [
         "fx.rgb_shift", "fx.chroma_bleed", "fx.scanlines", "fx.block_glitch", "fx.pixel_sort", "fx.vhs",
-        "fx.bad_tracking", "fx.crt", "fx.hiss_glitch", "fx.ascii", "fx.dither", "fx.halftone", "fx.posterize", "fx.kuwahara",
+        "fx.bad_tracking", "fx.crt", "fx.hiss_glitch", "fx.tremble_glitch", "fx.ascii", "fx.dither", "fx.halftone", "fx.posterize", "fx.kuwahara",
         "fx.edge_detect", "fx.invert_threshold", "fx.invert",
     ];
 
@@ -99,13 +99,13 @@ public sealed class GlitchStylizeCatalogTests
         IReadOnlyList<IEffect> glitch = GlitchEffects.CreateAll(StubHost);
         IReadOnlyList<IEffect> stylize = StylizeEffects.CreateAll(StubHost);
 
-        Assert.Equal(9, glitch.Count);
+        Assert.Equal(10, glitch.Count);
         Assert.Equal(8, stylize.Count);
         Assert.All(glitch, effect => Assert.Equal(EffectCategory.Glitch, effect.Category));
         Assert.All(stylize, effect => Assert.Equal(EffectCategory.Stylize, effect.Category));
 
         string[] actual = [.. CreateCatalog().Select(effect => effect.Id)];
-        Assert.Equal(17, actual.Length);
+        Assert.Equal(18, actual.Length);
         Assert.Equal(actual.Distinct(StringComparer.Ordinal).Count(), actual.Length);
         Assert.Equal(ExpectedIds.Order(StringComparer.Ordinal), actual.Order(StringComparer.Ordinal));
     }
@@ -124,6 +124,7 @@ public sealed class GlitchStylizeCatalogTests
             ["fx.bad_tracking"] = ["tearSize", "freq", "noise", "uTime", "uResolution"],
             ["fx.crt"] = ["curvature", "scanlines", "chroma", "glow", "vignette", "uTime", "uResolution"],
             ["fx.hiss_glitch"] = ["amount", "columns", "tear", "feedback", "uTime", "uResolution"],
+            ["fx.tremble_glitch"] = ["amount", "rate", "tear", "feedback", "uTime", "uResolution"],
             ["fx.ascii"] = ["cell", "charset", "colorMode", "uResolution"],
             ["fx.dither"] = ["bayerLevel", "paletteSize", "uResolution"],
             ["fx.halftone"] = ["dotSize", "angle", "frequency", "uResolution"],
@@ -157,6 +158,7 @@ public sealed class GlitchStylizeCatalogTests
     [InlineData("fx.bad_tracking")]
     [InlineData("fx.crt")]
     [InlineData("fx.hiss_glitch")]
+    [InlineData("fx.tremble_glitch")]
     public void AnimatedEffects_DeclareAutoDrivenTime(string id)
     {
         EffectParam time = Assert.Single(Effect(id).Params, parameter => parameter.Id == "uTime");
@@ -171,7 +173,7 @@ public sealed class GlitchStylizeCatalogTests
     [Fact]
     public void StaticEffects_DeclareNoTimeUniform()
     {
-        string[] animatedIds = ["fx.block_glitch", "fx.vhs", "fx.bad_tracking", "fx.scanlines", "fx.crt", "fx.hiss_glitch"];
+        string[] animatedIds = ["fx.block_glitch", "fx.vhs", "fx.bad_tracking", "fx.scanlines", "fx.crt", "fx.hiss_glitch", "fx.tremble_glitch"];
 
         foreach (IEffect effect in CreateCatalog().Where(effect => !animatedIds.Contains(effect.Id)))
             Assert.DoesNotContain(effect.Params, parameter => parameter.Id == "uTime");
@@ -237,8 +239,9 @@ public sealed class GlitchStylizeCatalogTests
             instance.Process(default, render, SourceTexture, DestinationTexture);
 
             Assert.NotEmpty(render.Passes);
-            // fx.hiss_glitch is the pack's one feedback effect: its ring records its own output for advection.
-            Assert.Equal(effect.Id == "fx.hiss_glitch" ? 1 : 0, instance.HistoryFramesRequired);
+            // fx.hiss_glitch and fx.tremble_glitch are the pack's feedback effects: their rings record
+            // their own output for advection/smear.
+            Assert.Equal(effect.Id is "fx.hiss_glitch" or "fx.tremble_glitch" ? 1 : 0, instance.HistoryFramesRequired);
             Assert.False(instance.RequiresPersonMask);
         }
     }

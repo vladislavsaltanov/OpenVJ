@@ -90,6 +90,17 @@ public static class GlitchEffects
                 new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
                 new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true))
                 .WithHistory(1),
+
+            // Trembling sibling of hiss: no smooth flow, just per-tick white-noise shake, column jitter,
+            // row tears and RGB-split jitter, with feedback smear for the resonant accumulation artifacts.
+            new SkSlEffect("fx.tremble_glitch", "Tremble Glitch", EffectCategory.Glitch, TrembleGlitchSkSl,
+                new EffectParam("amount", ParamType.Float, "Amount", 0.6f, 0f, 1f, 0.01f),
+                new EffectParam("rate", ParamType.Float, "Rate", 24f, 4f, 60f, 1f),
+                new EffectParam("tear", ParamType.Float, "Tear", 0.5f, 0f, 1f, 0.01f),
+                new EffectParam("feedback", ParamType.Float, "Feedback", 0.35f, 0f, 1f, 0.01f),
+                new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true))
+                .WithHistory(1),
         ];
     }
 
@@ -440,6 +451,67 @@ public static class GlitchEffects
                 float4(past.r, past.g, past.b, past.a),
                 clamp(feedback, 0.0, 1.0));
             return half4(half3(outColor.r, outColor.g, outColor.b), outColor.a);
+        }
+        """;
+
+    /// <summary>
+    /// The trembling counterpart of <c>fx.hiss_glitch</c>: instead of a smooth flow, every time tick redraws
+    /// white-noise offsets — a whole-frame shake, per-column vertical jitter, occasional row tears, and an
+    /// RGB split vector re-rolled per tick. Rare ticks flash-invert the result. The one-frame ring records
+    /// this node's output and <c>feedback</c> samples it along a per-tick random walk, so repeated jitter
+    /// smears and accumulates into resonant artifacts instead of staying a clean per-frame offset.
+    /// </summary>
+    private const string TrembleGlitchSkSl = """
+        uniform shader srcTex;
+        uniform shader histTex;
+        uniform float amount;
+        uniform float rate;
+        uniform float tear;
+        uniform float feedback;
+        uniform float uTime;
+        uniform float2 uResolution;
+
+        float hash11(float n) {
+            return fract(sin(n * 127.1) * 43758.5453);
+        }
+
+        half4 main(float2 p) {
+            float2 size = max(uResolution, float2(1.0));
+            float2 uv = p / size;
+            float amt = clamp(amount, 0.0, 1.0);
+            float tearAmt = clamp(tear, 0.0, 1.0);
+            float tick = floor(uTime * clamp(rate, 4.0, 60.0));
+            // Whole-frame shake, re-rolled every tick.
+            float2 shake = float2(hash11(tick * 1.37) - 0.5, hash11(tick * 2.11 + 5.0) - 0.5)
+                * amt * size * 0.03;
+            // Per-column vertical jitter (white noise across columns, no smoothness).
+            float col = floor(uv.x * 48.0);
+            float colJitter = (hash11(col * 3.17 + tick * 7.31) - 0.5) * 2.0 * amt * size.y * 0.04;
+            // Occasional row tears: whole bands jump sideways for one tick.
+            float row = floor(uv.y * 24.0);
+            float roll = hash11(row * 5.3 + tick * 9.7);
+            float active = step(1.0 - tearAmt * 0.6, roll);
+            float rowShift = active * (hash11(row + tick * 3.3) - 0.5) * 2.0 * tearAmt * size.x * 0.12;
+            float2 sp = clamp(p + shake + float2(rowShift, colJitter), float2(0.0), size);
+            // RGB split re-rolled per tick, riding the jitter.
+            float2 splitV = float2(hash11(tick * 4.7) - 0.5, hash11(tick * 6.1 + 9.0) - 0.5)
+                * amt * size * 0.02 * (0.5 + tearAmt);
+            half4 center = srcTex.eval(sp);
+            half4 plus = srcTex.eval(clamp(sp + splitV, float2(0.0), size));
+            half4 minus = srcTex.eval(clamp(sp - splitV, float2(0.0), size));
+            float4 live = float4(plus.r, center.g, minus.b, center.a);
+            // Feedback: previous output sampled along a per-tick random walk (resonant smear).
+            float2 walk = float2(hash11(tick * 8.9) - 0.5, hash11(tick * 3.7 + 2.0) - 0.5)
+                * amt * size * 0.02;
+            half4 past = histTex.eval(clamp(sp + walk, float2(0.0), size));
+            float4 outColor = mix(live,
+                float4(past.r, past.g, past.b, past.a),
+                clamp(feedback, 0.0, 1.0));
+            // Rare flash-invert ticks (the Hiss pop).
+            float flash = step(1.0 - tearAmt * 0.25, hash11(tick * 11.3)) * amt * 0.7;
+            float3 rgb = mix(float3(outColor.r, outColor.g, outColor.b),
+                1.0 - float3(outColor.r, outColor.g, outColor.b), flash);
+            return half4(half3(clamp(rgb, 0.0, 1.0)), outColor.a);
         }
         """;
 }

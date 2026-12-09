@@ -326,6 +326,30 @@ public sealed class Track2EffectsTests
     }
 
     [Fact]
+    public void TrembleGlitch_ZeroAmountIsIdentity_MaxAmountTremblesGradient()
+    {
+        using EffectGoldenTests.CpuSkiaRenderHarness harness = new(Width, Height);
+        byte[] source = harness.ReadRgba(harness.SourceTexture);
+
+        (IEffectInstance instance, ParamLayout layout, ParamValue[] values) =
+            Create("fx.tremble_glitch", harness, Width, Height);
+        using (instance)
+        {
+            layout.Resolve(null, in FixedContext, values);
+            values[layout.IndexOf("amount")] = ParamValue.Of(0f);
+            values[layout.IndexOf("tear")] = ParamValue.Of(0f);
+            values[layout.IndexOf("feedback")] = ParamValue.Of(0f);
+            byte[] identity = ExecuteOnSlot(harness, instance, harness.SourceTexture, values);
+            AssertMaxDiff(source, identity, 2);
+
+            values[layout.IndexOf("amount")] = ParamValue.Of(1f);
+            values[layout.IndexOf("tear")] = ParamValue.Of(1f);
+            byte[] trembled = ExecuteOnSlot(harness, instance, harness.SourceTexture, values);
+            Assert.NotEqual(source, trembled);
+        }
+    }
+
+    [Fact]
     public void ReplaceColor_BlackToWhiteWorksAtDefaults_PreserveLumaKeepsBlackBlack()
     {
         using EffectGoldenTests.CpuSkiaRenderHarness harness = new(Width, Height);
