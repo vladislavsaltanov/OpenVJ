@@ -27,7 +27,7 @@ public sealed class EffectCatalogTests
         "fx.rgb_shift", "fx.chroma_bleed", "fx.scanlines", "fx.block_glitch", "fx.pixel_sort", "fx.vhs",
         "fx.bad_tracking", "fx.crt", "fx.hiss_glitch", "fx.tremble_glitch", "fx.hedron", "fx.contour_glitch",
         "fx.ascii", "fx.dither", "fx.halftone", "fx.posterize", "fx.kuwahara", "fx.edge_detect", "fx.invert_threshold", "fx.invert",
-        "fx.transform", "fx.color_grade", "fx.blur",
+        "fx.transform", "fx.color_grade", "fx.blur", "fx.sharpen",
         "fx.kaleidoscope", "fx.pixelate", "fx.mirror_tile", "fx.zoom_blur", "fx.noise_displace", "fx.displace",
         "fx.polar_coords", "fx.tile_offset", "fx.twirl", "fx.spherize", "fx.radial_shear",
         "fx.gradient_map",
@@ -60,8 +60,8 @@ public sealed class EffectCatalogTests
         IReadOnlyList<IEffect> catalog = CreateCatalog();
         string[] actual = [.. catalog.Select(effect => effect.Id)];
 
-        Assert.Equal(68, actual.Length);
-        Assert.Equal(68, actual.Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(69, actual.Length);
+        Assert.Equal(69, actual.Distinct(StringComparer.Ordinal).Count());
         Assert.Equal(ExpectedIds.Order(StringComparer.Ordinal), actual.Order(StringComparer.Ordinal));
         Assert.All(catalog, effect => Assert.False(string.IsNullOrWhiteSpace(effect.Title), effect.Id));
     }
@@ -71,7 +71,7 @@ public sealed class EffectCatalogTests
     {
         IReadOnlyList<IEffect> catalog = CreateCatalog();
 
-        Assert.Equal(68, catalog.Count);
+        Assert.Equal(69, catalog.Count);
         Assert.All(catalog, effect => Assert.True(effect.IsVisible, $"{effect.Id} should be visible in Track 3."));
     }
 
@@ -81,7 +81,7 @@ public sealed class EffectCatalogTests
         IReadOnlyList<IEffect> catalog = CreateCatalog();
 
         Assert.Equal(12, catalog.Count(effect => effect.Category == EffectCategory.Glitch));
-        Assert.Equal(23, catalog.Count(effect => effect.Category == EffectCategory.Stylize));
+        Assert.Equal(24, catalog.Count(effect => effect.Category == EffectCategory.Stylize));
         Assert.Equal(13, catalog.Count(effect => effect.Category == EffectCategory.Generator));
         Assert.Equal(7, catalog.Count(effect => effect.Category == EffectCategory.Feedback));
         Assert.Equal(6, catalog.Count(effect => effect.Category == EffectCategory.MaskKey));

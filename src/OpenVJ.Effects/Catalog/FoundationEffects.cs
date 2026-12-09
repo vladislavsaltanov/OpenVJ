@@ -50,6 +50,12 @@ public static class FoundationEffects
                 ],
                 2),
 
+            new SkSlEffect("fx.sharpen", "Sharpen", EffectCategory.Stylize, SharpenSkSl,
+                new EffectParam("amount", ParamType.Float, "Amount", 1f, 0f, 3f, 0.01f),
+                new EffectParam("radius", ParamType.Float, "Radius", 1.5f, 0.5f, 6f, 0.25f),
+                new EffectParam("threshold", ParamType.Float, "Threshold", 0.05f, 0f, 0.5f, 0.005f),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+
             new SkSlEffect("fx.gradient_map", "Gradient Map", EffectCategory.Stylize, GradientMapSkSl,
                 new EffectParam("channel", ParamType.Enum, "Channel", 0, 0f, 4f, 1f, EnumLabels: ["Luma", "R", "G", "B", "Alpha"]),
                 new EffectParam("offset", ParamType.Float, "Offset", 0f, -2f, 2f, 0.005f),
@@ -267,6 +273,56 @@ public static class FoundationEffects
             float outA = clamp(mix(a, a * mapped.a, mixAmt), 0.0, 1.0);
             float3 outRgb = mix(rgb, clamp(mapped.rgb, 0.0, 1.0), mixAmt) * outA;
             return half4(half3(outRgb), half(outA));
+        }
+        """;
+
+    /// <summary>
+    /// Artifact-controlled unsharp masking: detail is the center minus a Gaussian-weighted ring blur at
+    /// <c>radius</c>, gated by local luma contrast so flat/noisy areas are left alone (<c>threshold</c>),
+    /// amplified by <c>amount</c>, then clamped per channel to the sampled neighborhood's min/max extended
+    /// by half the local range, and to the center alpha. The clamp is the anti-halo step: detail inside the
+    /// neighborhood range is enhanced freely, overshoot past the extrema (the visible halo) is bounded,
+    /// and premultiplied range is preserved.
+    /// </summary>
+    private const string SharpenSkSl = """
+        uniform shader srcTex;
+        uniform float amount;
+        uniform float radius;
+        uniform float threshold;
+        uniform float2 uResolution;
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            float2 lo = float2(0.5);
+            float2 hi = max(res - 0.5, float2(0.5));
+            float r = clamp(radius, 0.5, 6.0) * (res.y / 720.0);
+            half4 c0 = srcTex.eval(clamp(p, lo, hi));
+            float3 mn = float3(c0.r, c0.g, c0.b);
+            float3 mx = mn;
+            float lumC = dot(mn, vec3(0.299, 0.587, 0.114));
+            float lumMn = lumC;
+            float lumMx = lumC;
+            float4 blur = float4(c0) * 0.28;
+            for (int i = 0; i < 8; i++) {
+                float ang = float(i) * 0.7853981634;
+                float2 off = vec2(cos(ang), sin(ang)) * r;
+                half4 s = srcTex.eval(clamp(p + off, lo, hi));
+                float w = (i == 0 || i == 2 || i == 4 || i == 6) ? 0.12 : 0.06;
+                blur += float4(s) * w;
+                mn = min(mn, float3(s.r, s.g, s.b));
+                mx = max(mx, float3(s.r, s.g, s.b));
+                float lum = dot(float3(s.r, s.g, s.b), vec3(0.299, 0.587, 0.114));
+                lumMn = min(lumMn, lum);
+                lumMx = max(lumMx, lum);
+            }
+            float gate = smoothstep(clamp(threshold, 0.0, 0.5), clamp(threshold, 0.0, 0.5) + 0.05,
+                lumMx - lumMn);
+            float4 sharpened = float4(c0) + (float4(c0) - blur) * (clamp(amount, 0.0, 3.0) * gate);
+            float3 range = mx - mn;
+            float3 rgb = clamp(float3(sharpened.r, sharpened.g, sharpened.b),
+                mn - range * 0.5, mx + range * 0.5);
+            rgb = clamp(rgb, float3(0.0), float3(c0.a));
+            return half4(half3(rgb), c0.a);
         }
         """;
 }

@@ -171,6 +171,57 @@ public sealed class FoundationEffectsTests
         Assert.Empty(render.Passes);
     }
 
+    [Fact]
+    public void Sharpen_LeavesFlatFieldAlone_AndEnhancesGradientDetail()
+    {
+        using EffectGoldenTests.CpuSkiaRenderHarness harness = new(Width, Height);
+        FrameContext ctx = new(1, 0.1);
+        GpuTextureRef dst = harness.CreateTexture(Width, Height, TexturePixelFormat.Rgba8);
+
+        (IEffectInstance instance, ParamLayout layout, _) = Create("fx.sharpen", harness, Width, Height);
+        using (instance)
+        {
+            // Flat field: detail is zero everywhere, so even amount=3 must be identity (no noise pumping).
+            GpuTextureRef flat = harness.CreateSolidSlot(128, 128, 128, 255);
+            byte[] flatOut = RunOn(instance, layout, harness, flat, dst, in ctx, "amount", 3f);
+            Assert.Equal(128, Pixel(flatOut, Width / 2, Height / 2, 0));
+            Assert.Equal(128, Pixel(flatOut, Width / 2, Height / 2, 1));
+            Assert.Equal(128, Pixel(flatOut, Width / 2, Height / 2, 2));
+
+            // Checker detail: sharpening must deepen dark cells (detail enhancement) without
+            // overshooting past the bounded anti-halo range (here: not below the mid-gray floor).
+            GpuTextureRef checker = harness.CreateTexture(Width, Height, TexturePixelFormat.Rgba8);
+            byte[] checkerBytes = new byte[Width * Height * 4];
+            for (int y = 0; y < Height; y++)
+            {
+                for (int x = 0; x < Width; x++)
+                {
+                    byte v = ((x / 2 + y / 2) % 2 == 0) ? (byte)100 : (byte)200;
+                    int i = (y * Width + x) * 4;
+                    checkerBytes[i] = v;
+                    checkerBytes[i + 1] = v;
+                    checkerBytes[i + 2] = v;
+                    checkerBytes[i + 3] = 255;
+                }
+            }
+
+            harness.UploadRgba(checker, checkerBytes, Width, Height);
+            ParamValue[] values = layout.CreateBuffer();
+            layout.Resolve(null, in ctx, values);
+            values[layout.IndexOf("amount")] = ParamValue.Of(2f);
+            values[layout.IndexOf("radius")] = ParamValue.Of(24f);
+            values[layout.IndexOf("threshold")] = ParamValue.Of(0f);
+            harness.Clear(dst);
+            instance.SetParams(values);
+            instance.Process(in ctx, harness, checker, dst);
+            byte[] sharpened = harness.ReadRgba(dst);
+
+            byte darkCell = Pixel(sharpened, 32, 32, 0); // (32/2 + 32/2) even -> 100 cell
+            Assert.True(darkCell < 100, $"Expected dark cell deepened below 100, got {darkCell}.");
+            Assert.True(darkCell >= 50, $"Expected anti-halo bound at 50, got {darkCell}.");
+        }
+    }
+
     private static (IEffectInstance Instance, ParamLayout Layout, ParamValue[] Values) Create(
         string id, EffectGoldenTests.CpuSkiaRenderHarness harness, int width, int height)
     {
