@@ -316,6 +316,33 @@ public sealed class Track2EffectsTests
     }
 
     [Fact]
+    public void ReplaceColor_BlackToWhiteWorksAtDefaults_PreserveLumaKeepsBlackBlack()
+    {
+        using EffectGoldenTests.CpuSkiaRenderHarness harness = new(Width, Height);
+        GpuTextureRef black = harness.CreateSolidSlot(0, 0, 0, 255);
+
+        (IEffectInstance instance, ParamLayout layout, ParamValue[] values) =
+            Create("fx.replace_color", harness, Width, Height);
+        using (instance)
+        {
+            layout.Resolve(null, in FixedContext, values);
+            values[layout.IndexOf("fromColor")] = new ParamValue(0f, 0f, 0f, 1f);
+            values[layout.IndexOf("toColor")] = new ParamValue(1f, 1f, 1f, 1f);
+
+            byte[] replaced = ExecuteOnSlot(harness, instance, black, values);
+            AssertClose(255, Pixel(replaced, 32, 32, 0), 3);
+            AssertClose(255, Pixel(replaced, 32, 32, 1), 3);
+            AssertClose(255, Pixel(replaced, 32, 32, 2), 3);
+
+            values[layout.IndexOf("preserveLuma")] = ParamValue.Of(1f);
+            byte[] lumaKept = ExecuteOnSlot(harness, instance, black, values);
+            AssertClose(0, Pixel(lumaKept, 32, 32, 0), 3);
+            AssertClose(0, Pixel(lumaKept, 32, 32, 1), 3);
+            AssertClose(0, Pixel(lumaKept, 32, 32, 2), 3);
+        }
+    }
+
+    [Fact]
     public void ChromaKey_KeysTargetDespillsFringeAndDisablesSpillWhenInverted()
     {
         using EffectGoldenTests.CpuSkiaRenderHarness harness = new(Width, Height);
