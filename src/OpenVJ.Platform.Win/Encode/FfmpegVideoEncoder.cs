@@ -35,7 +35,7 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
     private readonly FfmpegVideoOptions _options;
 
     private Process? _process;
-    private BufferedStream? _stdin;
+    private Stream? _stdin;
     private long _workerConvertTicks;
     private long _workerReadbackTicks;
     private long _workerWriteTicks;
@@ -182,8 +182,9 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
 
         _process = Process.Start(startInfo)
             ?? throw new InvalidOperationException($"ffmpeg could not be started: {_options.FfmpegPath}");
-        // A fat buffer turns the 12MB/frame pipe writes into few large writes instead of syscall-per-chunk.
-        _stdin = new BufferedStream(_process.StandardInput.BaseStream, 1 << 20);
+        // No extra buffering: ffmpeg stamps wall-clock arrivals, so batching several frames into one
+        // flush would collapse their timestamps onto each other and drop most of them downstream.
+        _stdin = _process.StandardInput.BaseStream;
         AssignToKillOnCloseJob(_process);
         _stderrThread = new Thread(ReadStderr) { IsBackground = true, Name = "OpenVJ ffmpeg stderr" };
         _stderrThread.Start();
@@ -391,7 +392,6 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
         CloseAudioWav();
         try
         {
-            // Disposing the buffered wrapper flushes and closes the underlying pipe stream.
             _stdin?.Dispose();
             _stdin = null;
             if (_process is not null && !_process.WaitForExit(FinalizeTimeoutMilliseconds))

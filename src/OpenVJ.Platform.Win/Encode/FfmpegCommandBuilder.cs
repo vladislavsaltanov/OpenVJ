@@ -22,12 +22,13 @@ internal static class FfmpegCommandBuilder
             "-video_size", $"{width}x{height}",
         };
 
-        // VFR stamps by arrival wall clock (drops leave gaps, duration stays real time);
-        // CFR stamps by frame index at the record rate (the encoder dups/drops to the grid).
+        // VFR stamps by arrival wall clock (drops leave gaps, duration stays real time) on the record
+        // rate's timebase — without -framerate the rawvideo demuxer defaults tbr to 25 and ffmpeg
+        // silently drops most frames onto that grid (measured). CFR stamps by frame index instead.
         if (string.Equals(options.FrameTiming, "cfr", StringComparison.OrdinalIgnoreCase))
             args.AddRange(["-framerate", fps.ToString()]);
         else
-            args.AddRange(["-use_wallclock_as_timestamps", "1"]);
+            args.AddRange(["-framerate", fps.ToString(), "-use_wallclock_as_timestamps", "1"]);
 
         args.AddRange([
             "-i", "pipe:0",
@@ -107,6 +108,13 @@ internal static class FfmpegCommandBuilder
         {
             args.AddRange(["-pix_fmt", options.PixelFormat]);
         }
+        // Explicit output sync: left automatic, ffmpeg estimates tbr from the first arrivals and
+        // silently drops most frames to match it (measured: 595 of 3598 frames kept).
+        if (string.Equals(options.FrameTiming, "cfr", StringComparison.OrdinalIgnoreCase))
+            args.AddRange(["-vsync", "cfr", "-r", fps.ToString()]);
+        else
+            args.AddRange(["-vsync", "vfr"]);
+
         args.AddRange(SplitExtra(options.ExtraArgs));
         args.AddRange(["-f", "matroska", tempVideoPath]);
         return [.. args];
