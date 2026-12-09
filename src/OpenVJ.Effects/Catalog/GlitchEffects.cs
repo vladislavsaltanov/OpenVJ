@@ -79,6 +79,17 @@ public static class GlitchEffects
                 new EffectParam("vignette", ParamType.Float, "Vignette", 0.35f, 0f, 1f, 0.01f),
                 new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
                 new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+
+            // Hiss-style vertical distortion (Control): columns ride an animated noise flow with quantized
+            // jumps; feedback advects the node's own previous output along the same field (cheap fluid fake).
+            new SkSlEffect("fx.hiss_glitch", "Hiss Glitch", EffectCategory.Glitch, HissGlitchSkSl,
+                new EffectParam("amount", ParamType.Float, "Amount", 0.5f, 0f, 1f, 0.01f),
+                new EffectParam("columns", ParamType.Float, "Columns", 24f, 4f, 96f, 1f),
+                new EffectParam("tear", ParamType.Float, "Tear", 0.5f, 0f, 1f, 0.01f),
+                new EffectParam("feedback", ParamType.Float, "Feedback", 0.35f, 0f, 1f, 0.01f),
+                new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true))
+                .WithHistory(1),
         ];
     }
 
@@ -356,6 +367,79 @@ public static class GlitchEffects
 
             float3 finalRgb = clamp(outRgb * (scanFactor * vigFactor), 0.0, outA);
             return half4(half3(finalRgb.r, finalRgb.g, finalRgb.b), half(outA));
+        }
+        """;
+
+    /// <summary>
+    /// Vertical counterpart of bad-tracking, shaped after the Hiss corruption in Control: each column rides an
+    /// animated two-octave noise flow (smooth vertical displacement), quantized column jumps land on coarse time
+    /// ticks, and RGB splits along Y with the displacement. With <c>feedback</c> the previous output is sampled
+    /// along the same field plus a slow downward drift — one-frame semi-Lagrangian advection, the cheap stand-in
+    /// for the fluid-solver UV flow the reference look is built from. The one-frame ring records this node's
+    /// output, so feedback melts and accumulates like the slit glitches.
+    /// </summary>
+    private const string HissGlitchSkSl = """
+        uniform shader srcTex;
+        uniform shader histTex;
+        uniform float amount;
+        uniform float columns;
+        uniform float tear;
+        uniform float feedback;
+        uniform float uTime;
+        uniform float2 uResolution;
+
+        float hash11(float n) {
+            return fract(sin(n * 127.1) * 43758.5453);
+        }
+
+        float hash21(float2 p) {
+            float3 q = fract(float3(p.x, p.y, p.x) * 0.1031);
+            q += dot(q, q.yzx + 33.33);
+            return fract((q.x + q.y) * q.z);
+        }
+
+        float valueNoise(float2 p) {
+            float2 cell = floor(p);
+            float2 f = fract(p);
+            float2 w = f * f * (3.0 - 2.0 * f);
+            float a = hash21(cell);
+            float b = hash21(cell + float2(1.0, 0.0));
+            float c = hash21(cell + float2(0.0, 1.0));
+            float d = hash21(cell + float2(1.0, 1.0));
+            return mix(mix(a, b, w.x), mix(c, d, w.x), w.y);
+        }
+
+        half4 main(float2 p) {
+            float2 size = max(uResolution, float2(1.0));
+            float2 uv = p / size;
+            float amt = clamp(amount, 0.0, 1.0);
+            float cols = clamp(columns, 4.0, 96.0);
+            // Animated flow field, dominant along Y: columns slide vertically on different phases.
+            float2 q = float2(uv.x * cols * 0.15, uv.y * 2.0 + uTime * 0.23)
+                + float2(uTime * 0.11, 0.0);
+            float flow = valueNoise(q) * 0.65 + valueNoise(q * 2.03 + float2(7.3, 3.1)) * 0.35;
+            float dyNoise = (flow - 0.5) * 2.0 * amt * size.y * 0.25;
+            // Quantized column jumps on a coarse tick (the Hiss tears), scaled by tear.
+            float tearAmt = clamp(tear, 0.0, 1.0);
+            float col = floor(uv.x * cols);
+            float tick = floor(uTime * 12.0);
+            float roll = hash11(col * 3.17 + tick * 7.31);
+            float active = step(1.0 - tearAmt * 0.5, roll);
+            float jump = active * (hash11(col + tick * 5.71) - 0.5) * 2.0 * tearAmt * size.y * 0.19;
+            float2 sp = float2(p.x, clamp(p.y + dyNoise + jump, 0.0, size.y));
+            // RGB split along Y rides the displacement.
+            float split = amt * size.y * 0.02 * (0.5 + tearAmt);
+            half4 center = srcTex.eval(sp);
+            half4 above = srcTex.eval(float2(sp.x, clamp(sp.y + split, 0.0, size.y)));
+            half4 below = srcTex.eval(float2(sp.x, clamp(sp.y - split, 0.0, size.y)));
+            float4 live = float4(above.r, center.g, below.b, center.a);
+            // Advect the previous output along the field plus a slow downward drift (melt).
+            float2 pastP = float2(sp.x, clamp(sp.y + amt * size.y * 0.04, 0.0, size.y));
+            half4 past = histTex.eval(pastP);
+            float4 outColor = mix(live,
+                float4(past.r, past.g, past.b, past.a),
+                clamp(feedback, 0.0, 1.0));
+            return half4(half3(outColor.r, outColor.g, outColor.b), outColor.a);
         }
         """;
 }
