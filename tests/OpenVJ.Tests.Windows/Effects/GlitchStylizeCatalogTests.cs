@@ -24,7 +24,7 @@ public sealed class GlitchStylizeCatalogTests
     [
         "fx.rgb_shift", "fx.chroma_bleed", "fx.scanlines", "fx.block_glitch", "fx.pixel_sort", "fx.vhs",
         "fx.bad_tracking", "fx.crt", "fx.ascii", "fx.dither", "fx.halftone", "fx.posterize", "fx.kuwahara",
-        "fx.edge_detect", "fx.invert_threshold",
+        "fx.edge_detect", "fx.invert_threshold", "fx.invert",
     ];
 
     /// <summary>Every catalog id as theory data, so a broken shader names its effect instead of a line number.</summary>
@@ -100,12 +100,12 @@ public sealed class GlitchStylizeCatalogTests
         IReadOnlyList<IEffect> stylize = StylizeEffects.CreateAll(StubHost);
 
         Assert.Equal(8, glitch.Count);
-        Assert.Equal(7, stylize.Count);
+        Assert.Equal(8, stylize.Count);
         Assert.All(glitch, effect => Assert.Equal(EffectCategory.Glitch, effect.Category));
         Assert.All(stylize, effect => Assert.Equal(EffectCategory.Stylize, effect.Category));
 
         string[] actual = [.. CreateCatalog().Select(effect => effect.Id)];
-        Assert.Equal(15, actual.Length);
+        Assert.Equal(16, actual.Length);
         Assert.Equal(actual.Distinct(StringComparer.Ordinal).Count(), actual.Length);
         Assert.Equal(ExpectedIds.Order(StringComparer.Ordinal), actual.Order(StringComparer.Ordinal));
     }
@@ -130,6 +130,7 @@ public sealed class GlitchStylizeCatalogTests
             ["fx.kuwahara"] = ["radius", "uResolution"],
             ["fx.edge_detect"] = ["strength", "threshold", "edgeColor", "overlay", "uResolution"],
             ["fx.invert_threshold"] = ["invert", "threshold", "softness", "thresholdMix", "uResolution"],
+            ["fx.invert"] = ["invert", "uResolution"],
         };
 
         foreach ((string id, string[] ids) in expected)

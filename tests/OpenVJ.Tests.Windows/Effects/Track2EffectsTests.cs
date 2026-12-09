@@ -1,5 +1,6 @@
 using OpenVJ.Core.Scene;
 using OpenVJ.Effects;
+using OpenVJ.Effects.Catalog;
 using OpenVJ.Plugin.Contract;
 using Xunit;
 
@@ -184,6 +185,81 @@ public sealed class Track2EffectsTests
 
             byte[] clearOut = ExecuteOnSlot(harness, instance, clearSlot, values);
             Assert.All(clearOut, b => Assert.Equal(0, b));
+        }
+    }
+
+    [Fact]
+    public void InvertThreshold_CatalogDefaults_InvertSolidRed()
+    {
+        // Regression: a palette-dropped node carries no overrides, so declared defaults must invert on their own.
+        using EffectGoldenTests.CpuSkiaRenderHarness harness = new(Width, Height);
+        GpuTextureRef red = harness.CreateSolidSlot(255, 0, 0, 255);
+
+        (IEffectInstance instance, ParamLayout layout, ParamValue[] values) =
+            Create("fx.invert_threshold", harness, Width, Height);
+        using (instance)
+        {
+            layout.Resolve(null, in FixedContext, values);
+            byte[] inverted = ExecuteOnSlot(harness, instance, red, values);
+
+            AssertClose(0, Pixel(inverted, 32, 32, 0), 3);
+            AssertClose(255, Pixel(inverted, 32, 32, 1), 3);
+            AssertClose(255, Pixel(inverted, 32, 32, 2), 3);
+            AssertClose(255, Pixel(inverted, 32, 32, 3), 3);
+        }
+    }
+
+    [Fact]
+    public void InvertThreshold_ThroughSchedulerWithEmptyNodeParams_InvertsSolidRed()
+    {
+        // Regression: palette drop leaves EmptyParams; the scheduler must still apply declared defaults.
+        using EffectGoldenTests.CpuSkiaRenderHarness harness = new(Width, Height);
+        EffectRegistry registry = new();
+        foreach (IEffect fx in StylizeEffects.CreateAll(harness))
+            registry.Register(fx);
+        SceneCompiler compiler = new(registry, harness);
+        using GraphScheduler scheduler = new(compiler);
+
+        scheduler.Apply(SceneGraph.Create(
+            [
+                new SceneNode("s", NodeKind.Source, "src.cam", true, SceneNode.EmptyParams),
+                new SceneNode("inv", NodeKind.Effect, "fx.invert_threshold", true, SceneNode.EmptyParams),
+                new SceneNode("out", NodeKind.Output, "core.output", true, SceneNode.EmptyParams),
+            ],
+            [new SceneEdge("s", "inv", 0), new SceneEdge("inv", "out", 0)]));
+
+        SolidSourceProvider sources = new() { Texture = harness.CreateSolidSlot(255, 0, 0, 255) };
+        GpuTextureRef output = scheduler.Execute(new FrameContext(0, 0.0), harness, sources, Width, Height);
+        byte[] pixels = harness.ReadRgba(output);
+
+        AssertClose(0, Pixel(pixels, 32, 32, 0), 3);
+        AssertClose(255, Pixel(pixels, 32, 32, 1), 3);
+        AssertClose(255, Pixel(pixels, 32, 32, 2), 3);
+        AssertClose(255, Pixel(pixels, 32, 32, 3), 3);
+    }
+
+    [Fact]
+    public void Invert_FlipsEveryChannelAtDefaults_AndIsIdentityAtZero()
+    {
+        using EffectGoldenTests.CpuSkiaRenderHarness harness = new(Width, Height);
+        GpuTextureRef red = harness.CreateSolidSlot(255, 0, 0, 255);
+
+        (IEffectInstance instance, ParamLayout layout, ParamValue[] values) =
+            Create("fx.invert", harness, Width, Height);
+        using (instance)
+        {
+            layout.Resolve(null, in FixedContext, values);
+            byte[] flipped = ExecuteOnSlot(harness, instance, red, values);
+            AssertClose(0, Pixel(flipped, 32, 32, 0), 3);
+            AssertClose(255, Pixel(flipped, 32, 32, 1), 3);
+            AssertClose(255, Pixel(flipped, 32, 32, 2), 3);
+            AssertClose(255, Pixel(flipped, 32, 32, 3), 3);
+
+            values[layout.IndexOf("invert")] = ParamValue.Of(0f);
+            byte[] plain = ExecuteOnSlot(harness, instance, red, values);
+            AssertClose(255, Pixel(plain, 32, 32, 0), 3);
+            AssertClose(0, Pixel(plain, 32, 32, 1), 3);
+            AssertClose(0, Pixel(plain, 32, 32, 2), 3);
         }
     }
 
@@ -415,6 +491,17 @@ public sealed class Track2EffectsTests
             byte a = rgba[i + 3];
             Assert.True(rgba[i] <= a && rgba[i + 1] <= a && rgba[i + 2] <= a,
                 $"Premultiplied invariant violated at pixel {i / 4}: ({rgba[i]}, {rgba[i + 1]}, {rgba[i + 2]}, {a}).");
+        }
+    }
+
+    private sealed class SolidSourceProvider : ISourceFrameProvider
+    {
+        public GpuTextureRef Texture { get; init; }
+
+        public bool TryGetSource(string sourceId, out GpuTextureRef texture)
+        {
+            texture = Texture;
+            return texture.IsValid;
         }
     }
 }

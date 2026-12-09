@@ -61,6 +61,10 @@ public static class StylizeEffects
                 new EffectParam("softness", ParamType.Float, "Softness", 0.1f, 0f, 1f, 0.01f),
                 new EffectParam("thresholdMix", ParamType.Float, "Threshold Mix", 0f, 0f, 1f, 0.01f),
                 new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+
+            new SkSlEffect("fx.invert", "Invert", EffectCategory.Stylize, InvertSkSl,
+                new EffectParam("invert", ParamType.Float, "Invert", 1f, 0f, 1f, 0.01f),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
         ];
     }
 
@@ -311,6 +315,28 @@ public static class StylizeEffects
             float3 rgb = mix(straight, float3(tMask), clamp(thresholdMix, 0.0, 1.0));
             float3 outRgb = mix(rgb, 1.0 - rgb, clamp(invert, 0.0, 1.0));
             return half4(half3(clamp(outRgb, 0.0, 1.0) * a), c.a);
+        }
+        """;
+
+    /// <summary>
+    /// Standalone color flip: every channel value v becomes 1-v (0 becomes 1, 1 becomes 0). Premultiplied-safe
+    /// like <see cref="InvertThresholdSkSl"/>, but without the transparent early-out: at a≈0 the premultiplied
+    /// rgb is already 0, so flipping and re-premultiplying keeps transparent pixels transparent on its own.
+    /// </summary>
+    private const string InvertSkSl = """
+        uniform shader srcTex;
+        uniform float invert;
+        uniform float2 uResolution;
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            half4 c = srcTex.eval(clamp(p, float2(0.5), max(res - 0.5, float2(0.5))));
+            float a = float(c.a);
+            float3 straight = a > 0.0001
+                ? clamp(float3(c.r, c.g, c.b) / a, 0.0, 1.0)
+                : float3(c.r, c.g, c.b);
+            float3 flipped = mix(straight, 1.0 - straight, clamp(invert, 0.0, 1.0));
+            return half4(half3(clamp(flipped, 0.0, 1.0) * a), c.a);
         }
         """;
 }
