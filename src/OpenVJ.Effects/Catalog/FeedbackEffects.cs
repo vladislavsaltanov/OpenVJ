@@ -289,8 +289,8 @@ public static class FeedbackEffects
 
     /// <summary>
     /// <c>fx.slit_glitch</c> with two additions in the same pass: an animated two-octave value-noise warp bends
-    /// every sample point (the <c>fx.noise_displace</c> recipe at glitch scale), and the result is inverted in
-    /// premultiplied-safe form (the <c>fx.invert_threshold</c> recipe). The inverted output is the frame the
+    /// every sample point (the <c>fx.noise_displace</c> recipe at glitch scale), and the sampled values are
+    /// flipped directly (the <c>fx.invert</c> recipe). The inverted output is the frame the
     /// one-frame ring records, so bands recirculate through the inversion and strobe frame-by-frame.
     /// </summary>
     private const string SlitInvertWarpSkSl = """
@@ -349,13 +349,11 @@ public static class FeedbackEffects
                 float4(live.r, live.g, live.b, live.a),
                 float4(past.r, past.g, past.b, past.a),
                 clamp(phase * mix(0.35, 1.0, window), 0.0, 1.0));
-            // Invert in straight color so premultiplied edges stay legal; the recorded output strobes next frame.
-            float a = outColor.a;
-            if (a > 0.0001) {
-                float3 straight = clamp(outColor.rgb / a, 0.0, 1.0);
-                float3 inv = mix(straight, 1.0 - straight, clamp(invert, 0.0, 1.0));
-                outColor = float4(inv * a, a);
-            }
+            // Flip sampled values directly (like fx.invert): unpremultiplying here dims semi-transparent
+            // bands instead of flipping them. The recorded output strobes next frame either way.
+            float3 rgb = float3(outColor.r, outColor.g, outColor.b);
+            rgb = mix(rgb, 1.0 - rgb, clamp(invert, 0.0, 1.0));
+            outColor = float4(rgb, outColor.a);
             return half4(half3(outColor.r, outColor.g, outColor.b), outColor.a);
         }
         """;

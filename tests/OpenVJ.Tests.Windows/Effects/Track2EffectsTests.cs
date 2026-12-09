@@ -260,6 +260,24 @@ public sealed class Track2EffectsTests
             AssertClose(255, Pixel(plain, 32, 32, 0), 3);
             AssertClose(0, Pixel(plain, 32, 32, 1), 3);
             AssertClose(0, Pixel(plain, 32, 32, 2), 3);
+
+            // Semi-transparent straight-stored source (what a merge-opacity upstream hands over live): stored
+            // values flip directly, alpha untouched — no re-premultiply dimming.
+            values[layout.IndexOf("invert")] = ParamValue.Of(1f);
+            GpuTextureRef semiRed = harness.CreateTexture(Width, Height, TexturePixelFormat.Rgba8);
+            byte[] semiBytes = new byte[Width * Height * 4];
+            for (int i = 0; i < semiBytes.Length; i += 4)
+            {
+                semiBytes[i] = 255;
+                semiBytes[i + 3] = 128;
+            }
+
+            harness.UploadRgba(semiRed, semiBytes, Width, Height);
+            byte[] semiFlipped = ExecuteOnSlot(harness, instance, semiRed, values);
+            AssertClose(0, Pixel(semiFlipped, 32, 32, 0), 3);
+            AssertClose(255, Pixel(semiFlipped, 32, 32, 1), 3);
+            AssertClose(255, Pixel(semiFlipped, 32, 32, 2), 3);
+            AssertClose(128, Pixel(semiFlipped, 32, 32, 3), 3);
         }
     }
 
