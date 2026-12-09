@@ -321,11 +321,10 @@ public static class StylizeEffects
 
     /// <summary>
     /// Standalone color flip: every channel value v becomes 1-v (0 becomes 1, 1 becomes 0). The source alpha
-    /// is taken before any multiplication and carried to the result: with <c>keepAlpha</c> the flipped straight
-    /// color is written unmultiplied beside that alpha (no dimming on semi-transparent merge/keyer output);
-    /// without it the flipped color is re-premultiplied for strict premul consumers downstream.
-    /// shortcut: keepAlpha leaves the premultiplied range (rgb &gt; a) on semi-transparent pixels;
-    /// use fx.invert_threshold when strict premul discipline matters.
+    /// is taken before any multiplication: with <c>keepAlpha</c> the flipped straight color is written
+    /// unmultiplied and the result is opaque, so semi-transparent merge output flips at full range with no
+    /// dimming and no bright outline at alpha edges; without it the flipped color is re-premultiplied and
+    /// the source alpha carried through for strict premul consumers downstream.
     /// </summary>
     private const string InvertSkSl = """
         uniform shader srcTex;
@@ -341,8 +340,9 @@ public static class StylizeEffects
                 ? clamp(float3(c.r, c.g, c.b) / a, 0.0, 1.0)
                 : float3(c.r, c.g, c.b);
             float3 flipped = mix(straight, 1.0 - straight, clamp(invert, 0.0, 1.0));
-            float3 rgb = mix(flipped * a, flipped, step(0.5, keepAlpha));
-            return half4(rgb, a);
+            float keep = step(0.5, keepAlpha);
+            float3 rgb = mix(flipped * a, flipped, keep);
+            return half4(rgb, mix(a, 1.0, keep));
         }
         """;
 }
