@@ -505,15 +505,15 @@ public static class EffectDescriptions
             ("affectAlpha", "Применять операцию и к альфе.")),
 
         ["fx.image_remap"] = new(
-            "Переназначение значений канала: пороги, кривые и ступени.",
-            ("remapOp", "Режим: Smoothstep, Step, Remap, Invert, Power, Abs, Frac, Posterize, Sin, Cos."),
+            "Математика по Shader Graph над каналом: бинарные операции со входом B, пороги, кривые и ступени.",
+            ("remapOp", "Операция: Add, Subtract, Multiply, Divide, Power, Step, Smoothstep, Remap, Invert, Abs, Frac, Posterize, Sine, Cosine."),
             ("channel", "Какой канал обрабатывается: RGB, Luma или Alpha."),
-            ("edge0", "Нижняя граница входа (In Min)."),
-            ("edge1", "Верхняя граница входа (In Max)."),
-            ("outMin", "Нижняя граница выхода."),
-            ("outMax", "Верхняя граница выхода."),
-            ("gamma", "Степень кривой."),
-            ("steps", "Число ступеней или частота (для Posterize и Sin/Cos).")),
+            ("valueB", "Второй вход операций: делитель/множитель/сдвиг, порог Step, степень Power, фаза Sine/Cosine."),
+            ("edge0", "Нижняя граница входа (In Min) для Smoothstep/Remap."),
+            ("edge1", "Верхняя граница входа (In Max) для Smoothstep/Remap."),
+            ("outMin", "Нижняя граница выхода для Remap."),
+            ("outMax", "Верхняя граница выхода для Remap."),
+            ("steps", "Число ступеней Posterize или частота Sine/Cosine.")),
 
         ["fx.channel_extract"] = new(
             "Достаёт один канал в чёрно-белое изображение.",
