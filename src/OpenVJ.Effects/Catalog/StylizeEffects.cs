@@ -64,7 +64,7 @@ public static class StylizeEffects
 
             new SkSlEffect("fx.invert", "Invert", EffectCategory.Stylize, InvertSkSl,
                 new EffectParam("invert", ParamType.Float, "Invert", 1f, 0f, 1f, 0.01f),
-                new EffectParam("keepAlpha", ParamType.Toggle, "Keep Alpha", true, 0f, 1f, 1f),
+                new EffectParam("keepAlpha", ParamType.Toggle, "Keep Alpha", false, 0f, 1f, 1f),
                 new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
         ];
     }
