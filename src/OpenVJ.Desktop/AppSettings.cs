@@ -25,6 +25,9 @@ public sealed class FfmpegSettings
     /// <summary>Explicit ffmpeg executable path; null searches PATH.</summary>
     public string? PathOverride { get; set; }
 
+    /// <summary>Folder recordings are written into (timestamped names); empty = the user's Videos folder.</summary>
+    public string RecordDirectory { get; set; } = string.Empty;
+
     /// <summary>Final container: mp4, mkv or mov.</summary>
     public string Container { get; set; } = "mp4";
 

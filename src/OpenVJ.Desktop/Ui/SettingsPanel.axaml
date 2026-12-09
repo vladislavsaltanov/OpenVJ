@@ -68,6 +68,11 @@
                       ToolTip.Tip="Открыть страницу LGPL-сборок gyan.dev. Сборка не встраивается в приложение." />
             </Grid>
             <TextBlock Text="{Binding FfmpegStatusText}" Foreground="#9A9A9A" FontSize="10" TextWrapping="Wrap" />
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
+              <TextBox Text="{Binding RecordDirectoryText, Mode=TwoWay}" FontSize="11" Watermark="папка записи (пусто = Видео)"
+                       ToolTip.Tip="Куда пишутся записи: имя файла генерируется по времени. Пусто — папка «Видео». Не входит в пресеты записи." />
+              <Button Grid.Column="1" Content="Обзор…" Command="{Binding BrowseRecordDirectoryCommand}" FontSize="11" Padding="6,2" />
+            </Grid>
 
             <TextBlock Text="Видео" Foreground="#D8D8D8" FontSize="11" Margin="0,4,0,0" />
             <ComboBox ItemsSource="{Binding FfmpegCodecOptions}"

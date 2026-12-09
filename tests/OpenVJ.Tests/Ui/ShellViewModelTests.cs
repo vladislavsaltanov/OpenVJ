@@ -37,7 +37,7 @@ public sealed class ShellViewModelTests
         ShellViewModel shell = new();
         shell.LoadFfmpegSettings(new FfmpegSettings());
         IReadOnlyList<string> optionsBefore = shell.RecordingPresetOptions;
-        Assert.Equal(3, optionsBefore.Count);
+        Assert.Equal(4, optionsBefore.Count);
 
         // Index 1 is "High quality 4K60": applying it round-trips through LoadFfmpegSettings,
         // which must not replace the options list — a new ItemsSource instance resets the
@@ -51,6 +51,37 @@ public sealed class ShellViewModelTests
         Assert.Equal("mkv", applied.Container);
         Assert.Equal(3840, applied.RecordWidth);
         Assert.Equal(2160, applied.RecordHeight);
+    }
+
+    [Fact]
+    public void LosslessNvencPreset_AppliesAndRecordDirectorySurvivesPresetApply()
+    {
+        ShellViewModel shell = new();
+        shell.LoadFfmpegSettings(new FfmpegSettings { RecordDirectory = @"D:\rec" });
+        Assert.Equal(@"D:\rec", shell.RecordDirectoryText);
+        Assert.Contains("Lossless-ish NVENC", shell.RecordingPresetOptions);
+
+        int nvencIndex = -1;
+        for (int i = 0; i < shell.RecordingPresetOptions.Count; i++)
+        {
+            if (shell.RecordingPresetOptions[i] == "Lossless-ish NVENC")
+                nvencIndex = i;
+        }
+        Assert.True(nvencIndex >= 0);
+        shell.SelectedRecordingPresetIndex = nvencIndex;
+
+        FfmpegSettings applied = shell.CaptureFfmpegSettings();
+        Assert.Equal("h264_nvenc", applied.VideoCodec);
+        Assert.Equal("yuv444p", applied.PixelFormat);
+        Assert.Equal("flac", applied.AudioCodec);
+        Assert.Equal(@"D:\rec", applied.RecordDirectory);
+
+        shell.RecordDirectoryText = @"E:\takes";
+        Assert.Equal(@"E:\takes", shell.CaptureFfmpegSettings().RecordDirectory);
+        Assert.Equal(@"E:\takes", ViewportSession.RecordingFolderFor(shell.CaptureFfmpegSettings().RecordDirectory));
+        Assert.Equal(@"D:\rec", ViewportSession.RecordingFolderFor(@"  D:\rec  "));
+        Assert.Equal(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), ViewportSession.RecordingFolderFor(" "));
+        Assert.Equal(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), ViewportSession.RecordingFolderFor(null));
     }
 
     [Fact]

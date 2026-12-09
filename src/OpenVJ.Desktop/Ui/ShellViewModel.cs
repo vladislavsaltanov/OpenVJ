@@ -127,6 +127,7 @@ public sealed class ShellViewModel : ObservableObject
         ShowRecordingSettingsCommand = new RelayCommand(() => SelectedSettingsTab = 1);
         ShowDiagnosticsSettingsCommand = new RelayCommand(() => SelectedSettingsTab = 2);
         BrowseFfmpegCommand = new RelayCommand(() => BrowseFfmpegRequested?.Invoke());
+        BrowseRecordDirectoryCommand = new RelayCommand(() => BrowseRecordDirectoryRequested?.Invoke());
         RecoverRecordingCommand = new RelayCommand(() => RecoverRecordingRequested?.Invoke());
         DownloadFfmpegCommand = new RelayCommand(() => DownloadFfmpegRequested?.Invoke());
         SaveRecordingPresetCommand = new RelayCommand(SaveCurrentAsRecordingPreset);
@@ -301,6 +302,8 @@ public sealed class ShellViewModel : ObservableObject
     public ICommand ShowDiagnosticsSettingsCommand { get; }
 
     public ICommand BrowseFfmpegCommand { get; }
+
+    public ICommand BrowseRecordDirectoryCommand { get; }
 
     public ICommand RecoverRecordingCommand { get; }
 
@@ -704,6 +707,7 @@ public sealed class ShellViewModel : ObservableObject
     private FfmpegSettings _ffmpegSnapshot = new();
     private int _selectedFfmpegBackendIndex;
     private string _ffmpegPathText = string.Empty;
+    private string _recordDirectoryText = string.Empty;
     private string _ffmpegStatusText = "ffmpeg: не проверен";
     private IReadOnlyList<string> _ffmpegCodecOptions = [.. FfmpegCandidateCodecs];
     private int _selectedFfmpegCodecIndex;
@@ -759,6 +763,11 @@ public sealed class ShellViewModel : ObservableObject
             Backend = "ffmpeg", Container = "mkv", VideoCodec = "libx264", QualityMode = "crf", Crf = 12,
             Preset = "slow", PixelFormat = "yuv444p", AudioCodec = "flac",
         }),
+        ("Lossless-ish NVENC", new FfmpegSettings
+        {
+            Backend = "ffmpeg", Container = "mkv", VideoCodec = "h264_nvenc", QualityMode = "crf", Crf = 12,
+            Preset = "p7", PixelFormat = "yuv444p", AudioCodec = "flac",
+        }),
     ];
 
     /// <summary>Invoked after any ffmpeg setting change so the window can persist the snapshot.</summary>
@@ -772,6 +781,9 @@ public sealed class ShellViewModel : ObservableObject
 
     /// <summary>Invoked when the user asks to browse for the ffmpeg executable.</summary>
     public Action? BrowseFfmpegRequested { get; set; }
+
+    /// <summary>Invoked when the user asks to browse for the recording folder.</summary>
+    public Action? BrowseRecordDirectoryRequested { get; set; }
 
     /// <summary>Invoked when the user asks to download ffmpeg (LGPL build page).</summary>
     public Action? DownloadFfmpegRequested { get; set; }
@@ -802,6 +814,17 @@ public sealed class ShellViewModel : ObservableObject
     {
         get => _ffmpegStatusText;
         private set => SetProperty(ref _ffmpegStatusText, value);
+    }
+
+    /// <summary>Recording destination folder; empty falls back to the user's Videos folder. Not part of presets.</summary>
+    public string RecordDirectoryText
+    {
+        get => _recordDirectoryText;
+        set
+        {
+            if (SetProperty(ref _recordDirectoryText, value))
+                PersistFfmpeg();
+        }
     }
 
     public IReadOnlyList<string> FfmpegCodecOptions
@@ -1071,6 +1094,8 @@ public sealed class ShellViewModel : ObservableObject
             SelectedFfmpegBackendIndex = string.Equals(settings.Backend, "ffmpeg", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
             _ffmpegPathText = settings.PathOverride ?? string.Empty;
             OnPropertyChanged(nameof(FfmpegPathText));
+            _recordDirectoryText = settings.RecordDirectory ?? string.Empty;
+            OnPropertyChanged(nameof(RecordDirectoryText));
             EnsureCodecOption(settings.VideoCodec);
             SelectedFfmpegCodecIndex = IndexOf(FfmpegCodecOptions, settings.VideoCodec);
             SelectedFfmpegContainerIndex = IndexOf(FfmpegContainers, NormalizeContainer(settings.Container));
@@ -1123,6 +1148,7 @@ public sealed class ShellViewModel : ObservableObject
         {
             Backend = _selectedFfmpegBackendIndex == 1 ? "ffmpeg" : "builtin",
             PathOverride = string.IsNullOrWhiteSpace(_ffmpegPathText) ? null : _ffmpegPathText.Trim(),
+            RecordDirectory = _recordDirectoryText.Trim(),
             Container = FfmpegContainers[Math.Clamp(_selectedFfmpegContainerIndex, 0, FfmpegContainers.Length - 1)],
             VideoCodec = CodecAt(_selectedFfmpegCodecIndex),
             QualityMode = bitrateMode ? "bitrate" : "crf",
@@ -1189,6 +1215,7 @@ public sealed class ShellViewModel : ObservableObject
         {
             Backend = values.Backend,
             PathOverride = values.PathOverride ?? _ffmpegSnapshot.PathOverride,
+            RecordDirectory = _ffmpegSnapshot.RecordDirectory,
             Container = values.Container,
             VideoCodec = values.VideoCodec,
             QualityMode = values.QualityMode,

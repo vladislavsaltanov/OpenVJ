@@ -384,6 +384,16 @@ public sealed partial class MainWindow : Window
                 KickFfmpegProbe();
             }
         };
+        _shell.BrowseRecordDirectoryRequested = async () =>
+        {
+            IReadOnlyList<Avalonia.Platform.Storage.IStorageFolder> folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+            {
+                Title = "Папка записи",
+                AllowMultiple = false,
+            }).ConfigureAwait(true);
+            if (folders.Count > 0)
+                _shell.RecordDirectoryText = folders[0].Path.LocalPath;
+        };
         _shell.DownloadFfmpegRequested = () =>
         {
             try

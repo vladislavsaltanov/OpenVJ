@@ -257,7 +257,11 @@ internal sealed class ViewportSession : IDisposable
             });
         }
 
-        _pendingRecovery.AddRange(RecordingRecovery.Scan(RecordingFolder()));
+        string configuredFolder = RecordingFolderFor(AppSettingsStore.Load().Ffmpeg.RecordDirectory);
+        _pendingRecovery.AddRange(RecordingRecovery.Scan(configuredFolder));
+        string videosFolder = RecordingFolderFor(null);
+        if (!string.Equals(configuredFolder, videosFolder, StringComparison.OrdinalIgnoreCase))
+            _pendingRecovery.AddRange(RecordingRecovery.Scan(videosFolder));
         if (_pendingRecovery.Count > 0)
             Console.WriteLine($"[record] found {_pendingRecovery.Count} unfinished ffmpeg take(s) to recover");
     }
@@ -374,7 +378,8 @@ internal sealed class ViewportSession : IDisposable
         bool ffmpegEngaged = !offlineTimestamps
             && string.Equals(settings.Ffmpeg.Backend, "ffmpeg", StringComparison.OrdinalIgnoreCase);
         string target = path ?? DefaultRecordingPath(
-            ffmpegEngaged ? "." + NormalizeContainer(settings.Ffmpeg.Container) : ".mp4");
+            ffmpegEngaged ? "." + NormalizeContainer(settings.Ffmpeg.Container) : ".mp4",
+            settings.Ffmpeg.RecordDirectory);
         // The viewport is 1x1 until Avalonia lays it out; encoding that would either fail in MF or record a speck.
         if (_host.Width < 16 || _host.Height < 16)
             throw new InvalidOperationException("Виджет ещё не разложен: запись можно начать после первого кадра.");
@@ -643,13 +648,17 @@ internal sealed class ViewportSession : IDisposable
     /// <summary>[Command] UI thread: forwards the output window's client size to the render thread (non-blocking).</summary>
     public void ResizeOutputWindow(int width, int height) => _loop.ResizeOutputWindow(width, height);
 
-    /// <summary>[Query] Where a recording lands when the shell does not name a file: the user's Videos folder.</summary>
-    private string DefaultRecordingPath(string extension = ".mp4")
-        => Path.Combine(RecordingFolder(),
+    /// <summary>[Query] Where a recording lands when the shell does not name a file: the configured folder, else Videos.</summary>
+    private string DefaultRecordingPath(string extension = ".mp4", string? directory = null)
+        => Path.Combine(RecordingFolderFor(directory),
             "OpenVJ-" + _time.GetLocalNow().ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + extension);
 
-    private static string RecordingFolder()
+    /// <summary>[Query] The configured recording folder (trimmed), or the user's Videos folder when unset.</summary>
+    internal static string RecordingFolderFor(string? configuredDirectory)
     {
+        string configured = configuredDirectory?.Trim() ?? string.Empty;
+        if (configured.Length > 0)
+            return configured;
         string folder = Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
         return folder.Length == 0 ? Path.GetTempPath() : folder;
     }
