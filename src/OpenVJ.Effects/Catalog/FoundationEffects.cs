@@ -338,9 +338,11 @@ public static class FoundationEffects
     /// Screen metaballs over the live frame: every bright pixel becomes a field source, so nearby regions
     /// merge into liquid blobs where the Gaussian-weighted potential of the frame's own luma crosses
     /// <c>threshold</c> (lower threshold = targets glue together harder). The sample center boils under
-    /// smooth animated noise (<c>wobble</c>), a field-gradient specular shades the liquid surface, color
-    /// bleeds from the blurred premultiplied frame so goo carries into transparent areas, and outside the
-    /// field the source is dimmed so blobs read as floating liquid. One pass: center + two rings of taps.
+    /// smooth animated noise (<c>wobble</c>), a field-gradient specular shades the liquid surface, the
+    /// sharp center color carries the blob interior (blurred color only bleeds at the edge, micro-detail
+    /// is boosted back, a rim line defines the boundary) so goo stays crisp instead of smearing, and
+    /// outside the field the source is dimmed so blobs read as floating liquid. One pass: center + two
+    /// rings of taps.
     /// </summary>
     private const string MetaballsSkSl = """
         uniform shader srcTex;
@@ -399,13 +401,21 @@ public static class FoundationEffects
             }
             float field = dot(float3(blur.r, blur.g, blur.b), vec3(0.299, 0.587, 0.114));
             float thr = clamp(threshold, 0.0, 1.0);
-            float mask = smoothstep(thr - 0.06, thr + 0.06, field);
+            float mask = smoothstep(thr - 0.03, thr + 0.03, field);
             float gx = px - nx;
             float gy = py - ny;
             float spec = clamp(0.5 - (gx + gy) * 1.5, 0.0, 1.0);
-            float shade = 0.72 + 0.5 * spec;
+            float shade = 0.55 + 0.8 * spec;
+            // Crisp body: sharp center color deep inside the blob, blurred color only near the edge
+            // (bleed into transparency), micro-detail boosted back, bright rim line on the boundary.
+            float3 sharpMix = mix(float3(blur.r, blur.g, blur.b), float3(c0.r, c0.g, c0.b),
+                smoothstep(thr, thr + 0.15, field));
+            float3 detail = (float3(c0.r, c0.g, c0.b) - float3(blur.r, blur.g, blur.b)) * 0.6;
+            float rim = smoothstep(thr - 0.015, thr + 0.015, field)
+                * (1.0 - smoothstep(thr + 0.015, thr + 0.09, field));
             float gooA = clamp(max(float(c0.a), mask), 0.0, 1.0);
-            float4 liquid = float4(float3(blur.r, blur.g, blur.b) * shade, gooA);
+            float3 liquidRgb = sharpMix * shade + detail * mask + float3(1.0) * rim * 0.25;
+            float4 liquid = float4(liquidRgb, gooA);
             float4 goo = mix(float4(float3(c0.r, c0.g, c0.b) * 0.35, c0.a), liquid, mask);
             float4 outColor = mix(float4(c0), goo, clamp(amount, 0.0, 1.0));
             float3 rgb = clamp(float3(outColor.r, outColor.g, outColor.b),
