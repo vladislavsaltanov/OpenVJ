@@ -222,6 +222,27 @@ public sealed class FoundationEffectsTests
         }
     }
 
+    [Fact]
+    public void Metaballs_ZeroAmountIsIdentity_DefaultsMergeGradientIntoBlobs()
+    {
+        using EffectGoldenTests.CpuSkiaRenderHarness harness = new(Width, Height);
+        FrameContext ctx = new(1, 0.1);
+        GpuTextureRef dst = harness.CreateTexture(Width, Height, TexturePixelFormat.Rgba8);
+        byte[] source = harness.ReadRgba(harness.SourceTexture);
+
+        (IEffectInstance instance, ParamLayout layout, _) = Create("fx.metaballs", harness, Width, Height);
+        using (instance)
+        {
+            byte[] identity = RunOn(instance, layout, harness, harness.SourceTexture, dst, in ctx, "amount", 0f);
+            Assert.Equal(Pixel(source, 32, 32, 0), Pixel(identity, 32, 32, 0));
+            Assert.Equal(Pixel(source, 32, 32, 1), Pixel(identity, 32, 32, 1));
+            Assert.Equal(Pixel(source, 32, 32, 2), Pixel(identity, 32, 32, 2));
+
+            byte[] goo = RunOn(instance, layout, harness, harness.SourceTexture, dst, in ctx, "amount", 1f);
+            Assert.NotEqual(source, goo);
+        }
+    }
+
     private static (IEffectInstance Instance, ParamLayout Layout, ParamValue[] Values) Create(
         string id, EffectGoldenTests.CpuSkiaRenderHarness harness, int width, int height)
     {

@@ -56,6 +56,14 @@ public static class FoundationEffects
                 new EffectParam("threshold", ParamType.Float, "Threshold", 0.05f, 0f, 0.5f, 0.005f),
                 new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
 
+            new SkSlEffect("fx.metaballs", "Metaballs", EffectCategory.Stylize, MetaballsSkSl,
+                new EffectParam("radius", ParamType.Float, "Radius", 24f, 4f, 96f, 1f),
+                new EffectParam("threshold", ParamType.Float, "Threshold", 0.35f, 0f, 1f, 0.005f),
+                new EffectParam("wobble", ParamType.Float, "Wobble", 0.4f, 0f, 1f, 0.01f),
+                new EffectParam("amount", ParamType.Float, "Amount", 1f, 0f, 1f, 0.01f),
+                new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+
             new SkSlEffect("fx.gradient_map", "Gradient Map", EffectCategory.Stylize, GradientMapSkSl,
                 new EffectParam("channel", ParamType.Enum, "Channel", 0, 0f, 4f, 1f, EnumLabels: ["Luma", "R", "G", "B", "Alpha"]),
                 new EffectParam("offset", ParamType.Float, "Offset", 0f, -2f, 2f, 0.005f),
@@ -323,6 +331,86 @@ public static class FoundationEffects
                 mn - range * 0.5, mx + range * 0.5);
             rgb = clamp(rgb, float3(0.0), float3(c0.a));
             return half4(half3(rgb), c0.a);
+        }
+        """;
+
+    /// <summary>
+    /// Screen metaballs over the live frame: every bright pixel becomes a field source, so nearby regions
+    /// merge into liquid blobs where the Gaussian-weighted potential of the frame's own luma crosses
+    /// <c>threshold</c> (lower threshold = targets glue together harder). The sample center boils under
+    /// smooth animated noise (<c>wobble</c>), a field-gradient specular shades the liquid surface, color
+    /// bleeds from the blurred premultiplied frame so goo carries into transparent areas, and outside the
+    /// field the source is dimmed so blobs read as floating liquid. One pass: center + two rings of taps.
+    /// </summary>
+    private const string MetaballsSkSl = """
+        uniform shader srcTex;
+        uniform float radius;
+        uniform float threshold;
+        uniform float wobble;
+        uniform float amount;
+        uniform float uTime;
+        uniform float2 uResolution;
+
+        float hash21(float2 p) {
+            float3 q = fract(float3(p.x, p.y, p.x) * 0.1031);
+            q += dot(q, q.yzx + 33.33);
+            return fract((q.x + q.y) * q.z);
+        }
+
+        float valueNoise(float2 p) {
+            float2 cell = floor(p);
+            float2 f = fract(p);
+            float2 w = f * f * (3.0 - 2.0 * f);
+            float a = hash21(cell);
+            float b = hash21(cell + float2(1.0, 0.0));
+            float c = hash21(cell + float2(0.0, 1.0));
+            float d = hash21(cell + float2(1.0, 1.0));
+            return mix(mix(a, b, w.x), mix(c, d, w.x), w.y);
+        }
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            float2 lo = float2(0.5);
+            float2 hi = max(res - 0.5, float2(0.5));
+            float r = clamp(radius, 4.0, 96.0) * (res.y / 720.0);
+            // Boiling surface: smooth animated offset of the sample center.
+            float2 nq = (p / res) * float2(res.x / res.y, 1.0) * 4.0 + float2(uTime * 0.25, uTime * 0.19);
+            float2 wob = (vec2(valueNoise(nq), valueNoise(nq + float2(31.7, 17.3))) - 0.5)
+                * clamp(wobble, 0.0, 1.0) * r * 0.6;
+            float2 pc = clamp(p + wob, lo, hi);
+            half4 c0 = srcTex.eval(pc);
+            float4 blur = float4(c0) * 0.34;
+            float px = 0.0;
+            float nx = 0.0;
+            float py = 0.0;
+            float ny = 0.0;
+            for (int i = 0; i < 16; i++) {
+                int k = i < 8 ? i : i - 8;
+                float dist = i < 8 ? r * 0.5 : r;
+                float w = i < 8 ? 0.045 : 0.0375;
+                float ang = float(k) * 0.7853981634;
+                vec2 off = vec2(cos(ang), sin(ang)) * dist;
+                half4 s = srcTex.eval(clamp(pc + off, lo, hi));
+                blur += float4(s) * w;
+                if (i == 0) px = dot(float3(s.r, s.g, s.b), vec3(0.299, 0.587, 0.114));
+                if (i == 4) nx = dot(float3(s.r, s.g, s.b), vec3(0.299, 0.587, 0.114));
+                if (i == 2) py = dot(float3(s.r, s.g, s.b), vec3(0.299, 0.587, 0.114));
+                if (i == 6) ny = dot(float3(s.r, s.g, s.b), vec3(0.299, 0.587, 0.114));
+            }
+            float field = dot(float3(blur.r, blur.g, blur.b), vec3(0.299, 0.587, 0.114));
+            float thr = clamp(threshold, 0.0, 1.0);
+            float mask = smoothstep(thr - 0.06, thr + 0.06, field);
+            float gx = px - nx;
+            float gy = py - ny;
+            float spec = clamp(0.5 - (gx + gy) * 1.5, 0.0, 1.0);
+            float shade = 0.72 + 0.5 * spec;
+            float gooA = clamp(max(float(c0.a), mask), 0.0, 1.0);
+            float4 liquid = float4(float3(blur.r, blur.g, blur.b) * shade, gooA);
+            float4 goo = mix(float4(float3(c0.r, c0.g, c0.b) * 0.35, c0.a), liquid, mask);
+            float4 outColor = mix(float4(c0), goo, clamp(amount, 0.0, 1.0));
+            float3 rgb = clamp(float3(outColor.r, outColor.g, outColor.b),
+                float3(0.0), float3(outColor.a));
+            return half4(half3(rgb), half(outColor.a));
         }
         """;
 }
