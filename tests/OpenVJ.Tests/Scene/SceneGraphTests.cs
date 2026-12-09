@@ -138,7 +138,7 @@ public sealed class SceneGraphTests
             [
                 SceneFixtures.Source("s1", "src.camera.1"),
                 SceneFixtures.Source("s2", "src.camera.2"),
-                SceneFixtures.Effect("e", "fx.image_math"),
+                SceneFixtures.Effect("e", "fx.math_add"),
                 SceneFixtures.Output("out"),
             ],
             [
@@ -153,7 +153,7 @@ public sealed class SceneGraphTests
             SceneGraph.Create(
                 [
                     SceneFixtures.Source("s", "src.camera.1"),
-                    SceneFixtures.Effect("e", "fx.image_math"),
+                    SceneFixtures.Effect("e", "fx.math_add"),
                 ],
                 [SceneFixtures.Edge("s", "e", 4)]);
         });

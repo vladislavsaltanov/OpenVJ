@@ -35,7 +35,9 @@ public sealed class EffectCatalogTests
         "gen.fbm_noise", "gen.simple_noise", "gen.voronoi", "gen.sdf_shape", "gen.hedron",
         "fx.trails", "fx.datamosh_lite", "fx.frame_hold", "fx.ghost", "fx.slit_scan", "fx.slit_glitch", "fx.slit_invert_warp",
         "fx.cutout", "fx.bg_replace", "fx.luma_key", "fx.chroma_key", "fx.color_mask", "fx.replace_color",
-        "fx.image_math", "fx.image_remap", "fx.channel_extract", "fx.channel_combine", "fx.channel_swizzle",
+        "fx.math_add", "fx.math_subtract", "fx.math_multiply", "fx.math_divide", "fx.math_min", "fx.math_max",
+        "fx.math_absdiff", "fx.math_power", "fx.math_step", "fx.math_modulo", "fx.math_smoothstep",
+        "fx.image_remap", "fx.channel_extract", "fx.channel_combine", "fx.channel_swizzle",
         "core.merge", "fx.masked_blend",
     ];
 
@@ -55,13 +57,13 @@ public sealed class EffectCatalogTests
     public static TheoryData<string> MaskIdsData() => Data(MaskCompositeIds);
 
     [Fact]
-    public void Catalog_ShipsTheFortyOneEntries()
+    public void Catalog_ShipsTheExpectedEntries()
     {
         IReadOnlyList<IEffect> catalog = CreateCatalog();
         string[] actual = [.. catalog.Select(effect => effect.Id)];
 
-        Assert.Equal(70, actual.Length);
-        Assert.Equal(70, actual.Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(80, actual.Length);
+        Assert.Equal(80, actual.Distinct(StringComparer.Ordinal).Count());
         Assert.Equal(ExpectedIds.Order(StringComparer.Ordinal), actual.Order(StringComparer.Ordinal));
         Assert.All(catalog, effect => Assert.False(string.IsNullOrWhiteSpace(effect.Title), effect.Id));
     }
@@ -71,7 +73,7 @@ public sealed class EffectCatalogTests
     {
         IReadOnlyList<IEffect> catalog = CreateCatalog();
 
-        Assert.Equal(70, catalog.Count);
+        Assert.Equal(80, catalog.Count);
         Assert.All(catalog, effect => Assert.True(effect.IsVisible, $"{effect.Id} should be visible in Track 3."));
     }
 
@@ -85,7 +87,7 @@ public sealed class EffectCatalogTests
         Assert.Equal(13, catalog.Count(effect => effect.Category == EffectCategory.Generator));
         Assert.Equal(7, catalog.Count(effect => effect.Category == EffectCategory.Feedback));
         Assert.Equal(6, catalog.Count(effect => effect.Category == EffectCategory.MaskKey));
-        Assert.Equal(5, catalog.Count(effect => effect.Category == EffectCategory.Math));
+        Assert.Equal(15, catalog.Count(effect => effect.Category == EffectCategory.Math));
         Assert.Equal(2, catalog.Count(effect => effect.Category == EffectCategory.Composite));
     }
 

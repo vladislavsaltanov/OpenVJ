@@ -99,6 +99,74 @@ public static class ScenePresetMigration
         return SceneGraph.Create(nodes, graph.Edges, controlEdges);
     }
 
+    // Legacy fx.image_math operation index -> per-operation node id (index order is the old mathOp enum order).
+    private static readonly string[] LegacyImageMathIds =
+    [
+        "fx.math_add", "fx.math_subtract", "fx.math_multiply", "fx.math_divide", "fx.math_min",
+        "fx.math_max", "fx.math_absdiff", "fx.math_power", "fx.math_step", "fx.math_modulo",
+    ];
+
+    /// <summary>
+    /// [Query] Rewrites legacy <c>fx.image_math</c> effect nodes (one node with a <c>mathOp</c> mode enum) to the
+    /// per-operation <c>fx.math_*</c> nodes, dropping <c>mathOp</c> from params and exposed params; every other
+    /// parameter (<c>valueB</c>, <c>clamp01</c>, <c>affectAlpha</c>) carries over unchanged. Returns
+    /// <paramref name="nodes"/> unchanged when no legacy node is present. Applied to every schema version on load.
+    /// </summary>
+    public static SceneNode[] RewriteLegacyImageMath(SceneNode[] nodes)
+    {
+        ArgumentNullException.ThrowIfNull(nodes);
+
+        List<SceneNode>? rewritten = null;
+        for (int i = 0; i < nodes.Length; i++)
+        {
+            SceneNode node = nodes[i];
+            if (node.Kind != NodeKind.Effect || !string.Equals(node.EffectId, "fx.image_math", StringComparison.Ordinal))
+            {
+                rewritten?.Add(node);
+                continue;
+            }
+
+            if (rewritten is null)
+            {
+                rewritten = new List<SceneNode>(nodes.Length);
+                for (int j = 0; j < i; j++)
+                    rewritten.Add(nodes[j]);
+            }
+
+            int op = 0;
+            if (node.Params.TryGetValue("mathOp", out ParamValue mathOp))
+                op = Math.Clamp((int)MathF.Round(mathOp.X), 0, LegacyImageMathIds.Length - 1);
+
+            Dictionary<string, ParamValue> parameters = new(node.Params.Count, StringComparer.Ordinal);
+            foreach ((string id, ParamValue value) in node.Params)
+            {
+                if (!string.Equals(id, "mathOp", StringComparison.Ordinal))
+                    parameters[id] = value;
+            }
+
+            IReadOnlyList<string>? exposed = node.ExposedParams;
+            if (exposed is not null)
+            {
+                List<string> filtered = new(exposed.Count);
+                for (int j = 0; j < exposed.Count; j++)
+                {
+                    if (!string.Equals(exposed[j], "mathOp", StringComparison.Ordinal))
+                        filtered.Add(exposed[j]);
+                }
+                exposed = filtered;
+            }
+
+            rewritten.Add(node with
+            {
+                EffectId = LegacyImageMathIds[op],
+                Params = parameters,
+                ExposedParams = exposed,
+            });
+        }
+
+        return rewritten is null ? nodes : [.. rewritten];
+    }
+
     private static (SceneNode Node, string OutPort) ConvertSource(ModSource source, string instanceId)
     {
         Dictionary<string, ParamValue> parameters = new(StringComparer.Ordinal);

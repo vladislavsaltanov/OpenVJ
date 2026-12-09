@@ -188,6 +188,47 @@ public sealed class ScenePresetTests
         Assert.Equal(new ParamValue(1f, 0.5f, 0.25f, 0.75f), node.Params["color"]);
     }
 
+    // Legacy fx.image_math (one node, mathOp enum) was split into per-op fx.math_* nodes;
+    // loading an old preset rewrites the node and drops the mathOp parameter.
+    [Theory]
+    [InlineData(0, "fx.math_add")]
+    [InlineData(2, "fx.math_multiply")]
+    [InlineData(7, "fx.math_power")]
+    [InlineData(9, "fx.math_modulo")]
+    public void Deserialize_LegacyImageMath_RewritesToSeparateMathNode(int mathOp, string expectedId)
+    {
+        string json = """
+            {
+              "schema": "scene/3",
+              "schemaVersion": 3,
+              "id": "legacy-math",
+              "title": "legacy",
+              "nodes": [
+                { "instanceId": "cam", "kind": "source", "effectId": "src.camera.1", "enabled": true },
+                {
+                  "instanceId": "math",
+                  "kind": "effect",
+                  "effectId": "fx.image_math",
+                  "enabled": true,
+                  "params": { "mathOp": __OP__, "valueB": [0.25, 0.5, 0.75, 1], "clamp01": 1 }
+                },
+                { "instanceId": "out", "kind": "output", "effectId": "core.output", "enabled": true }
+              ],
+              "edges": [
+                { "from": "cam", "to": "math", "toPort": 0 },
+                { "from": "math", "to": "out", "toPort": 0 }
+              ]
+            }
+            """.Replace("__OP__", mathOp.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+
+        SceneNode node = ScenePresetSerializer.Deserialize(json).Graph.Nodes.Single(candidate => candidate.InstanceId == "math");
+
+        Assert.Equal(expectedId, node.EffectId);
+        Assert.False(node.Params.ContainsKey("mathOp"));
+        Assert.Equal(new ParamValue(0.25f, 0.5f, 0.75f, 1f), node.Params["valueB"]);
+        Assert.Equal(ParamValue.Of(1f), node.Params["clamp01"]);
+    }
+
     [Fact]
     public void Deserialize_RejectsUnsupportedSchemaVersion()
     {

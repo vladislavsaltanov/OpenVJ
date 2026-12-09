@@ -132,10 +132,12 @@ public sealed class EffectGoldenTests
         using CpuSkiaRenderHarness harness = new(Width, Height);
         IReadOnlyList<IEffect> all = EffectCatalog.CreateAll(harness);
 
-        Assert.Equal(70, all.Count);
+        Assert.Equal(80, all.Count);
         Assert.Contains(all, e => e.Id == "core.merge");
         Assert.Contains(all, e => e.Id == "gen.plasma");
-        Assert.Contains(all, e => e.Id == "fx.image_math");
+        Assert.Contains(all, e => e.Id == "fx.math_add");
+        Assert.Contains(all, e => e.Id == "fx.math_smoothstep");
+        Assert.DoesNotContain(all, e => e.Id == "fx.image_math");
         Assert.Contains(all, e => e.Id == "fx.masked_blend");
         Assert.Contains(all, e => e.Id == "fx.displace");
         Assert.Contains(all, e => e.Id == "fx.gradient_map");
@@ -197,31 +199,57 @@ public sealed class EffectGoldenTests
     }
 
     [Fact]
-    public void ImageMath_AddsWithUnwiredValueB_AndMultipliesWithSecondTexture()
+    public void MathAdd_AddsWithUnwiredValueB_AndMathMultiplyMultipliesWithSecondTexture()
     {
         using CpuSkiaRenderHarness harness = new(Width, Height);
-        IEffect effect = EffectCatalog.CreateAll(harness).Single(e => e.Id == "fx.image_math");
+        IReadOnlyList<IEffect> catalog = EffectCatalog.CreateAll(harness);
+        GpuTextureRef aTex = harness.CreateSolidSlot(51, 51, 51, 255); // ~0.2
+        GpuTextureRef bTex = harness.CreateSolidSlot(255, 128, 0, 255); // (1.0, ~0.5, 0.0)
+        FrameContext ctx = new(1, 0d);
+
+        // Math Add with unwired B: uses valueB (default 0.5, 0.5, 0.5, 1) -> ~0.7
+        IEffect add = catalog.Single(e => e.Id == "fx.math_add");
+        using IEffectInstance addInstance = add.Create(harness);
+        addInstance.Initialize(new FrameInfo(Width, Height, 60.0, ColorMatrix.Bt709, ColorRange.Full));
+        ParamLayout addLayout = new(add.Params);
+        ParamValue[] addValues = addLayout.CreateBuffer();
+        addLayout.Resolve(null, in ctx, addValues);
+        byte[] added = harness.ExecuteMulti(addInstance, in ctx, addValues, aTex);
+        Assert.InRange(added[0], 170, 185);
+        Assert.InRange(added[1], 170, 185);
+
+        // Math Multiply with wired B: (0.2) * (1.0, 0.5, 0.0) -> (0.2, 0.1, 0.0)
+        IEffect multiply = catalog.Single(e => e.Id == "fx.math_multiply");
+        using IEffectInstance multiplyInstance = multiply.Create(harness);
+        multiplyInstance.Initialize(new FrameInfo(Width, Height, 60.0, ColorMatrix.Bt709, ColorRange.Full));
+        ParamLayout multiplyLayout = new(multiply.Params);
+        ParamValue[] multiplyValues = multiplyLayout.CreateBuffer();
+        multiplyLayout.Resolve(null, in ctx, multiplyValues);
+        byte[] multiplied = harness.ExecuteMulti(multiplyInstance, in ctx, multiplyValues, aTex, bTex);
+        Assert.InRange(multiplied[0], 45, 56);
+        Assert.InRange(multiplied[1], 20, 32);
+        Assert.InRange(multiplied[2], 0, 5);
+    }
+
+    [Fact]
+    public void MathSmoothStep_MapsInputBetweenEdge0AndWiredB()
+    {
+        using CpuSkiaRenderHarness harness = new(Width, Height);
+        IEffect effect = EffectCatalog.CreateAll(harness).Single(e => e.Id == "fx.math_smoothstep");
         using IEffectInstance instance = effect.Create(harness);
         instance.Initialize(new FrameInfo(Width, Height, 60.0, ColorMatrix.Bt709, ColorRange.Full));
         ParamLayout layout = new(effect.Params);
         ParamValue[] values = layout.CreateBuffer();
         GpuTextureRef aTex = harness.CreateSolidSlot(51, 51, 51, 255); // ~0.2
-        GpuTextureRef bTex = harness.CreateSolidSlot(255, 128, 0, 255); // (1.0, ~0.5, 0.0)
+        GpuTextureRef bTex = harness.CreateSolidSlot(255, 255, 255, 255); // edge1 = 1.0 per channel
         FrameContext ctx = new(1, 0d);
         layout.Resolve(null, in ctx, values);
 
-        // Unwired B: uses valueB (default 0.5, 0.5, 0.5, 1) with Add -> ~0.7
-        values[layout.IndexOf("mathOp")] = ParamValue.Of(0f);
-        byte[] added = harness.ExecuteMulti(instance, in ctx, values, aTex);
-        Assert.InRange(added[0], 170, 185);
-        Assert.InRange(added[1], 170, 185);
-
-        // Wired B + Multiply: (0.2) * (1.0, 0.5, 0.0) -> (0.2, 0.1, 0.0)
-        values[layout.IndexOf("mathOp")] = ParamValue.Of(2f);
-        byte[] multiplied = harness.ExecuteMulti(instance, in ctx, values, aTex, bTex);
-        Assert.InRange(multiplied[0], 45, 56);
-        Assert.InRange(multiplied[1], 20, 32);
-        Assert.InRange(multiplied[2], 0, 5);
+        // smoothstep(edge0=0, 1, 0.2) = 0.104 -> ~27 per channel.
+        byte[] mapped = harness.ExecuteMulti(instance, in ctx, values, aTex, bTex);
+        Assert.InRange(mapped[0], 20, 35);
+        Assert.InRange(mapped[1], 20, 35);
+        Assert.InRange(mapped[2], 20, 35);
     }
 
     [Fact]

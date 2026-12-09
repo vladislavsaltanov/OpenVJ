@@ -10,9 +10,9 @@ namespace OpenVJ.Effects;
 public static class EffectCatalog
 {
     /// <summary>
-    /// [Query] Declarations only, 60 entries: glitch 8, stylize 22 (MVP 5 + foundation 4 + spatial 11 +
-    /// Track-2 edge/invert 2), generators 12 (<c>gen.plasma</c> keeps its hand-written effect), feedback 5,
-    /// mask/key 6, math 5, and composite 2 (<c>core.merge</c> + <c>fx.masked_blend</c>). Every entry carries its
+    /// [Query] Declarations only, 80 entries: glitch 12, stylize 25 (foundation 6 + spatial 11 +
+    /// stylize 8), generators 13 (<c>gen.plasma</c> keeps its hand-written effect), feedback 7,
+    /// mask/key 6, math 15 (11 per-operation <c>fx.math_*</c> nodes + remap + 3 channel ops), and composite 2 (<c>core.merge</c> + <c>fx.masked_blend</c>). Every entry carries its
     /// description: <see cref="EffectDescriptions.Apply"/> throws when a declaration or a user parameter has no
     /// text, so a missing explanation fails at startup instead of shipping as an empty tooltip.
     /// </summary>

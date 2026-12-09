@@ -208,7 +208,7 @@ public static class ScenePresetSerializer
 
     private static SceneGraph ReadValidatedGraph(JsonElement container, string owner)
     {
-        SceneNode[] nodes = ReadNodes(container, owner);
+        SceneNode[] nodes = ScenePresetMigration.RewriteLegacyImageMath(ReadNodes(container, owner));
         SceneEdge[] edges = ReadEdges(container, owner);
         Dictionary<string, SceneNode> byInstanceId = new(StringComparer.Ordinal);
         foreach (SceneNode node in nodes)

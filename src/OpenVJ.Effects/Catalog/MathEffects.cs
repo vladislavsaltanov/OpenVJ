@@ -8,9 +8,6 @@ namespace OpenVJ.Effects.Catalog;
 /// </summary>
 public static class MathEffects
 {
-    private static readonly string[] MathOpLabels =
-        ["Add", "Subtract", "Multiply", "Divide", "Min", "Max", "AbsDiff", "Power", "Step", "Modulo"];
-
     private static readonly string[] RemapOpLabels =
         ["Add", "Subtract", "Multiply", "Divide", "Power", "Step", "Smoothstep", "Remap", "Invert", "Abs", "Frac", "Posterize", "Sine", "Cosine"];
 
@@ -26,16 +23,19 @@ public static class MathEffects
 
         return
         [
-            new SkSlEffect("fx.image_math", "Image Math", EffectCategory.Math, ImageMathSkSl,
-                new EffectParam("mathOp", ParamType.Enum, "Operation", 0, 0f, 9f, 1f, EnumLabels: MathOpLabels),
-                new EffectParam("valueB", ParamType.Color, "Value B", new ParamValue(0.5f, 0.5f, 0.5f, 1f)),
-                new EffectParam("clamp01", ParamType.Toggle, "Clamp [0..1]", true, 0f, 1f, 1f),
-                new EffectParam("affectAlpha", ParamType.Toggle, "Affect Alpha", false, 0f, 1f, 1f),
-                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true),
-                new EffectParam(SkSlEffect.HasInputsId, ParamType.Color, "Has Inputs", default(ParamValue), 0f, 1f, 1f, AutoDriven: true))
-                .WithInputs(
-                    new EffectInputPort("a", "A", PortFallbackKind.Transparent),
-                    new EffectInputPort("b", "B", PortFallbackKind.Black)),
+            // One node per binary operation (Unity Shader Graph style): the legacy fx.image_math mode
+            // enum was split so each operation is discoverable and self-describing in the palette.
+            MathEffect("fx.math_add", "Math Add", "a + b"),
+            MathEffect("fx.math_subtract", "Math Subtract", "a - b"),
+            MathEffect("fx.math_multiply", "Math Multiply", "a * b"),
+            MathEffect("fx.math_divide", "Math Divide", "safeDivide(a, b)"),
+            MathEffect("fx.math_min", "Math Min", "min(a, b)"),
+            MathEffect("fx.math_max", "Math Max", "max(a, b)"),
+            MathEffect("fx.math_absdiff", "Math Abs Diff", "abs(a - b)"),
+            MathEffect("fx.math_power", "Math Power", "pow(max(a, float4(0.0)), max(b, float4(0.0)))"),
+            MathEffect("fx.math_step", "Math Step", "step(b, a)"),
+            MathEffect("fx.math_modulo", "Math Modulo", "modulo(a, b)"),
+            MathEffect("fx.math_smoothstep", "Math Smoothstep", "safeSmoothstep(float4(edge0), b, a)", smoothstep: true),
 
             new SkSlEffect("fx.image_remap", "Image Remap", EffectCategory.Math, ImageRemapSkSl,
                 new EffectParam("remapOp", ParamType.Enum, "Mode", 2, 0f, 13f, 1f, EnumLabels: RemapOpLabels),
@@ -75,10 +75,40 @@ public static class MathEffects
         ];
     }
 
-    private const string ImageMathSkSl = """
+    /// <summary>
+    /// One binary-math node: ports A (transparent fallback) and B (black fallback, or the modulatable
+    /// <c>valueB</c> color when unwired), then the single operation <paramref name="expression"/> applied
+    /// per channel in straight RGB. Smoothstep additionally takes the scalar <c>edge0</c> lower edge;
+    /// its upper edge is B (the <c>valueB</c> fallback when B is unwired).
+    /// </summary>
+    private static SkSlEffect MathEffect(string id, string title, string expression, bool smoothstep = false)
+    {
+        List<EffectParam> parameters =
+        [
+            new EffectParam("valueB", ParamType.Color, "Value B", new ParamValue(0.5f, 0.5f, 0.5f, 1f)),
+            new EffectParam("clamp01", ParamType.Toggle, "Clamp [0..1]", true, 0f, 1f, 1f),
+            new EffectParam("affectAlpha", ParamType.Toggle, "Affect Alpha", false, 0f, 1f, 1f),
+        ];
+        if (smoothstep)
+            parameters.Add(new EffectParam("edge0", ParamType.Float, "Edge 0", 0f, 0f, 1f, 0.01f));
+        parameters.Add(new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true));
+        parameters.Add(new EffectParam(SkSlEffect.HasInputsId, ParamType.Color, "Has Inputs", default(ParamValue), 0f, 1f, 1f, AutoDriven: true));
+
+        string sksl = MathTemplate
+            .Replace("__EDGE0_UNIFORM__", smoothstep ? "uniform float edge0;" : string.Empty, StringComparison.Ordinal)
+            .Replace("__EXPR__", expression, StringComparison.Ordinal);
+        return new SkSlEffect(id, title, EffectCategory.Math, sksl, [.. parameters])
+            .WithInputs(
+                new EffectInputPort("a", "A", PortFallbackKind.Transparent),
+                new EffectInputPort("b", "B", PortFallbackKind.Black));
+    }
+
+    // __EDGE0_UNIFORM__ is present only in the smoothstep node's shader (its ParamLayout has no edge0
+    // otherwise); __EXPR__ is the single per-node operation over the straight-RGB float4 pair (a, b).
+    private const string MathTemplate = """
         uniform shader srcTex0;
         uniform shader srcTex1;
-        uniform float mathOp;
+        __EDGE0_UNIFORM__
         uniform half4 valueB;
         uniform float clamp01;
         uniform float affectAlpha;
@@ -88,6 +118,16 @@ public static class MathEffects
         float4 safeDivide(float4 a, float4 b) {
             float4 s = mix(float4(-1.0), float4(1.0), step(float4(0.0), b));
             return a / (s * max(abs(b), float4(0.0001)));
+        }
+
+        float4 modulo(float4 a, float4 b) {
+            float4 d = max(abs(b), float4(0.0001));
+            return a - d * floor(a / d);
+        }
+
+        float4 safeSmoothstep(float4 lo, float4 hi, float4 x) {
+            float4 t = clamp((x - lo) / max(hi - lo, float4(0.0001)), 0.0, 1.0);
+            return t * t * (3.0 - 2.0 * t);
         }
 
         half4 main(float2 p) {
@@ -103,20 +143,7 @@ public static class MathEffects
             float3 bRgbTex = bAlphaTex > 0.0001 ? float3(bPre.rgb) / bAlphaTex : float3(0.0);
             float4 b = uHasInputs.y >= 0.5 ? float4(bRgbTex, bAlphaTex) : float4(valueB);
 
-            int op = int(floor(mathOp + 0.5));
-            float4 r = a + b;
-            if (op == 1) r = a - b;
-            else if (op == 2) r = a * b;
-            else if (op == 3) r = safeDivide(a, b);
-            else if (op == 4) r = min(a, b);
-            else if (op == 5) r = max(a, b);
-            else if (op == 6) r = abs(a - b);
-            else if (op == 7) r = pow(max(a, float4(0.0)), max(b, float4(0.0)));
-            else if (op == 8) r = step(b, a);
-            else if (op == 9) {
-                float4 d = max(abs(b), float4(0.0001));
-                r = a - d * floor(a / d);
-            }
+            float4 r = __EXPR__;
 
             if (clamp01 >= 0.5)
                 r = clamp(r, 0.0, 1.0);
