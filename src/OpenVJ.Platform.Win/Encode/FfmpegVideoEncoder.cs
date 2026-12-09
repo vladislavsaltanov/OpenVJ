@@ -458,19 +458,30 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
     /// </summary>
     /// <summary>
     /// [Query] Capture-device rate measured from chunk arrivals (samples / wall seconds) for mux
-    /// compensation; 0 when the take is too short or silent to measure.
+    /// compensation; 0 when the take is too short to trust the estimate.
     /// </summary>
     private int MeasureAudioRateHz()
+        => _audioFormat is { } format
+            ? EstimateDeviceRateHz(_audioSamplesTotal, Stopwatch.GetTimestamp() - _audioFirstStamp, format.SampleRate)
+            : 0;
+
+    /// <summary>
+    /// [Query] Device-rate estimate from accumulated chunk arrivals, clamped to ±200 ppm of nominal and
+    /// only trusted once at least 60 s of arrivals back it (short takes keep the nominal rate).
+    /// </summary>
+    internal static int EstimateDeviceRateHz(long samples, long elapsedTicks, int nominalHz)
     {
-        if (_audioFirstStamp == 0 || _audioSamplesTotal <= 0 || _audioFormat is not { } format)
+        if (samples <= 0 || elapsedTicks <= 0 || nominalHz <= 0)
             return 0;
 
-        double elapsedSeconds = (Stopwatch.GetTimestamp() - _audioFirstStamp) / (double)Stopwatch.Frequency;
-        if (elapsedSeconds < 5.0)
+        double elapsedSeconds = elapsedTicks / (double)Stopwatch.Frequency;
+        if (elapsedSeconds < 60.0)
             return 0;
 
-        int measured = (int)Math.Round(_audioSamplesTotal / elapsedSeconds);
-        return measured != format.SampleRate ? measured : 0;
+        double actual = samples / elapsedSeconds;
+        double corrected = Math.Clamp(actual, nominalHz * 0.9998, nominalHz * 1.0002);
+        int rounded = (int)Math.Round(corrected);
+        return rounded != nominalHz ? rounded : 0;
     }
 
     internal static bool TryMuxTake(

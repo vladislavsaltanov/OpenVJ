@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Reflection;
 using OpenVJ.Desktop.Rendering;
 using OpenVJ.Platform.Contract;
@@ -31,6 +32,35 @@ public sealed class FfmpegEncoderTests
     {
         if (IntPtr.Size == 8)
             Assert.Equal(144, FfmpegVideoEncoder.JobObjectExtendedLimitInformationSize);
+    }
+
+    [Fact]
+    public void EstimateDeviceRateHz_ClampsAndGatesShortTakes()
+    {
+        // 62 ppm slow device over 120 s of arrivals: estimate tracks it.
+        long elapsed120 = Stopwatch.Frequency * 120;
+        Assert.Equal(47997, FfmpegVideoEncoder.EstimateDeviceRateHz((long)(47997f * 120), elapsed120, 48_000));
+
+        // Under a minute of arrivals: no correction, whatever the skew.
+        Assert.Equal(0, FfmpegVideoEncoder.EstimateDeviceRateHz(48_000 * 45, Stopwatch.Frequency * 45, 48_000));
+
+        // Wildly off device (1000 ppm): correction clamps to the ±200 ppm bound.
+        Assert.Equal(47990, FfmpegVideoEncoder.EstimateDeviceRateHz(47_952L * 120, elapsed120, 48_000));
+
+        // Ragged synthetic arrivals (jitter + dropped chunks): the accumulated ratio stays honest.
+        long samples = 0;
+        long lastArrivalTick = 0;
+        Random rng = new(42);
+        for (int chunk = 0; chunk < 12_000; chunk++)
+        {
+            if (chunk % 97 == 0)
+                continue; // dropped chunk: samples never arrive, wall time still passes
+            samples += 480;
+            lastArrivalTick = (long)(chunk * 0.01 * (1.0 + (rng.NextDouble() - 0.5) * 0.004) * Stopwatch.Frequency);
+        }
+
+        int estimated = FfmpegVideoEncoder.EstimateDeviceRateHz(samples, lastArrivalTick, 48_000);
+        Assert.InRange(estimated, 47_990, 48_010);
     }
 
     [Fact]

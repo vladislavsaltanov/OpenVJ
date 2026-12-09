@@ -1086,8 +1086,9 @@ public sealed partial class MainWindow : Window
             line += string.Format(" | stress {0:0.00} ms", stressMs);
         if (metrics.PacerFrames > 0)
         {
-            line += string.Format(" | pacer miss {0}/{1} acq {2:0.00}ms pres {3:0.00}ms",
-                metrics.PacerMisses, metrics.PacerFrames, metrics.AcquireWaitAvgMs, metrics.PresentCallAvgMs);
+            line += string.Format(" | pacer miss {0}/{1} late p50 {2:0.00} p95 {3:0.00} p99 {4:0.00}ms acq {5:0.00}ms pres {6:0.00}ms",
+                metrics.PacerMisses, metrics.PacerFrames, metrics.PacerLateP50Ms,
+                metrics.PacerLateP95Ms, metrics.PacerLateP99Ms, metrics.AcquireWaitAvgMs, metrics.PresentCallAvgMs);
         }
         if (metrics.AudioPeak is { } audio)
             line += string.Format(" | aud {0:0.00}", audio);

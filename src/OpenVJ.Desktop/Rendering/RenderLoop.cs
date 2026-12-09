@@ -29,7 +29,10 @@ internal readonly record struct FrameMetrics(double Fps, double MsAvg, double Ms
     long PacerMisses = 0,
     long PacerFrames = 0,
     double AcquireWaitAvgMs = 0,
-    double PresentCallAvgMs = 0);
+    double PresentCallAvgMs = 0,
+    double PacerLateP50Ms = 0,
+    double PacerLateP95Ms = 0,
+    double PacerLateP99Ms = 0);
 
 /// <summary>
 /// Frame loop on its own MTA thread: BeginFrame -> scene DAG (or capture CONV) -> Present -> EndFrame.
@@ -119,6 +122,9 @@ internal sealed class RenderLoop : IDisposable
     private long _nextFrameDue;
     private long _pacerFrames;
     private long _pacerMisses;
+    private readonly double[] _pacerLatenessMs = new double[600];
+    private int _pacerLatenessIndex;
+    private int _pacerLatenessCount;
     private readonly OpenVJ.Control.Transport.AutoDegradeController _degrade;
 
     /// <summary>Decode target of the video file source; a separate slot so a camera frame is never overwritten.</summary>
@@ -1199,8 +1205,12 @@ internal sealed class RenderLoop : IDisposable
 
         // Slot accounting: a frame that starts more than a tenth of a period late already missed its slot.
         _pacerFrames++;
-        if (now - _nextFrameDue > period / 10)
+        long latenessTicks = Math.Max(0, now - _nextFrameDue);
+        if (latenessTicks > period / 10)
             _pacerMisses++;
+        _pacerLatenessMs[_pacerLatenessIndex] = latenessTicks / (double)_time.TimestampFrequency * 1000.0;
+        _pacerLatenessIndex = (_pacerLatenessIndex + 1) % _pacerLatenessMs.Length;
+        _pacerLatenessCount = Math.Min(_pacerLatenessCount + 1, _pacerLatenessMs.Length);
 
         _pacer.WaitUntil(_stopSignal, _nextFrameDue, _time);
 
@@ -1364,6 +1374,19 @@ internal sealed class RenderLoop : IDisposable
         _metrics.RecordFrame(frameStart, renderEnd, LoopElapsedSeconds(), hasFastTelemetry, _captureMetricsSnapshot);
     }
 
+    private double PacerLatenessPercentile(int percentile)
+    {
+        int count = _pacerLatenessCount;
+        if (count == 0)
+            return 0;
+
+        double[] sorted = new double[count];
+        Array.Copy(_pacerLatenessMs, sorted, count);
+        Array.Sort(sorted);
+        int index = Math.Min(count - 1, Math.Max(0, (int)Math.Ceiling(percentile / 100.0 * count) - 1));
+        return sorted[index];
+    }
+
     private FrameMetricsSnapshotInput CaptureMetricsSnapshot()
     {
         double? maskAgeMs = _hasAppliedMask && _mask is { Enabled: true }
@@ -1399,7 +1422,10 @@ internal sealed class RenderLoop : IDisposable
             _pacerMisses,
             _pacerFrames,
             _backend.SwapchainAcquireWaitAvgMs,
-            _backend.SwapchainPresentAvgMs);
+            _backend.SwapchainPresentAvgMs,
+            PacerLatenessPercentile(50),
+            PacerLatenessPercentile(95),
+            PacerLatenessPercentile(99));
     }
 
     /// <summary>[Query] Which deck is on air for the HUD: "A", "B" or "A+B" while the fader is in between.</summary>
