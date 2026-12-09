@@ -24,20 +24,20 @@ public sealed class GeneratorMaskCatalogTests
     private static readonly string[] ExpectedIds =
     [
         "gen.noise", "gen.gradient", "gen.solid", "gen.checker", "gen.grid", "gen.image", "gen.video_loop",
-        "gen.fbm_noise", "gen.simple_noise", "gen.voronoi", "gen.sdf_shape",
+        "gen.fbm_noise", "gen.simple_noise", "gen.voronoi", "gen.sdf_shape", "gen.hedron",
         "fx.cutout", "fx.bg_replace", "fx.luma_key", "fx.chroma_key", "fx.color_mask", "fx.replace_color",
         "core.merge", "fx.masked_blend",
     ];
 
     private static readonly string[] GeneratorIds =
         ["gen.noise", "gen.gradient", "gen.solid", "gen.checker", "gen.grid", "gen.image", "gen.video_loop",
-         "gen.fbm_noise", "gen.simple_noise", "gen.voronoi", "gen.sdf_shape"];
+         "gen.fbm_noise", "gen.simple_noise", "gen.voronoi", "gen.sdf_shape", "gen.hedron"];
 
     private static readonly string[] TimeDrivenGeneratorIds =
         ["gen.noise", "gen.gradient", "gen.checker", "gen.grid", "gen.image", "gen.video_loop"];
 
     private static readonly string[] ProceduralPhaseGeneratorIds =
-        ["gen.fbm_noise", "gen.simple_noise", "gen.voronoi", "gen.sdf_shape"];
+        ["gen.fbm_noise", "gen.simple_noise", "gen.voronoi", "gen.sdf_shape", "gen.hedron"];
 
     public static TheoryData<string> ProceduralGenerators() => Data(ProceduralPhaseGeneratorIds.Select(Effect));
 
@@ -191,7 +191,7 @@ public sealed class GeneratorMaskCatalogTests
         IReadOnlyList<IEffect> maskKey = MaskKeyEffects.CreateAll(StubHost);
         IReadOnlyList<IEffect> composite = CompositeEffects.CreateAll(StubHost);
 
-        Assert.Equal(11, generators.Count);
+        Assert.Equal(12, generators.Count);
         Assert.Equal(6, maskKey.Count);
         Assert.Equal(2, composite.Count);
         Assert.All(generators, effect => Assert.Equal(EffectCategory.Generator, effect.Category));
@@ -199,10 +199,10 @@ public sealed class GeneratorMaskCatalogTests
         Assert.All(composite, effect => Assert.Equal(EffectCategory.Composite, effect.Category));
 
         string[] actual = [.. CreateCatalog().Select(effect => effect.Id)];
-        Assert.Equal(19, actual.Length);
+        Assert.Equal(20, actual.Length);
         Assert.Equal(actual.Distinct(StringComparer.Ordinal).Count(), actual.Length);
         Assert.Equal(ExpectedIds.Order(StringComparer.Ordinal), actual.Order(StringComparer.Ordinal));
-        Assert.Equal(18, CreateCatalog().Count(effect => effect is SkSlEffect));
+        Assert.Equal(19, CreateCatalog().Count(effect => effect is SkSlEffect));
     }
 
     [Fact]
@@ -221,6 +221,7 @@ public sealed class GeneratorMaskCatalogTests
             ["gen.simple_noise"] = ["scale", "offsetX", "offsetY", "seed", "speed", "contrast", "uPhase", "uResolution"],
             ["gen.voronoi"] = ["scale", "offsetX", "offsetY", "seed", "speed", "mode", "angleOffset", "edgeWidth", "uPhase", "uResolution"],
             ["gen.sdf_shape"] = ["shape", "radius", "thickness", "sides", "softness", "rotation", "tile", "scale", "offsetX", "offsetY", "seed", "speed", "uPhase", "uResolution"],
+            ["gen.hedron"] = ["size", "segments", "rings", "rate", "jitter", "chroma", "scale", "offsetX", "offsetY", "seed", "speed", "uPhase", "uResolution"],
             ["fx.cutout"] = ["model", "refine", "feather", "uResolution", "uMaskSize"],
             ["fx.bg_replace"] = ["bgSource", "fit", "parallax", "uResolution", "uMaskSize"],
             ["fx.luma_key"] = ["threshold", "softness", "invert", "spill", "uResolution"],

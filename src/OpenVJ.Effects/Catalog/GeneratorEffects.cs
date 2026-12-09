@@ -124,6 +124,22 @@ public static class GeneratorEffects
                 new EffectParam("speed", ParamType.Float, "Speed", 0.5f, 0f, 4f, 0.01f),
                 new EffectParam(SkSlEffect.PhaseId, ParamType.Float, "Phase", 0f, 0f, 1e6f, 0.01f, AutoDriven: true),
                 new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+
+            // Hedron object generator: the same polar field as fx.hedron, shaded standalone on transparency.
+            new SkSlEffect("gen.hedron", "Hedron", EffectCategory.Generator, HedronGenSkSl,
+                new EffectParam("size", ParamType.Float, "Size", 0.55f, 0.15f, 0.95f, 0.005f),
+                new EffectParam("segments", ParamType.Float, "Segments", 12f, 3f, 24f, 1f),
+                new EffectParam("rings", ParamType.Float, "Rings", 6f, 1f, 16f, 1f),
+                new EffectParam("rate", ParamType.Float, "Rate", 8f, 2f, 24f, 1f),
+                new EffectParam("jitter", ParamType.Float, "Jitter", 0.4f, 0f, 1f, 0.01f),
+                new EffectParam("chroma", ParamType.Float, "Chroma", 0.5f, 0f, 1f, 0.01f),
+                new EffectParam("scale", ParamType.Float, "Scale", 1f, 0.2f, 4f, 0.01f),
+                new EffectParam("offsetX", ParamType.Float, "Offset X", 0f, -1f, 1f, 0.01f),
+                new EffectParam("offsetY", ParamType.Float, "Offset Y", 0f, -1f, 1f, 0.01f),
+                new EffectParam("seed", ParamType.Float, "Seed", 0f, 0f, 100f, 0.5f),
+                new EffectParam("speed", ParamType.Float, "Speed", 0.5f, 0f, 4f, 0.01f),
+                new EffectParam(SkSlEffect.PhaseId, ParamType.Float, "Phase", 0f, 0f, 1e6f, 0.01f, AutoDriven: true),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
         ];
     }
 
@@ -664,6 +680,69 @@ public static class GeneratorEffects
             float edge = max(softness, 0.001);
             float mask = clamp((1.0 - smoothstep(-edge, edge, d)) * srcTick, 0.0, 1.0);
             return half4(half3(mask), 1.0);
+        }
+        """;
+
+    /// <summary>
+    /// Standalone Hedron object: the shared polar field (<see cref="GlitchEffects.HedronFieldSkSl"/>) shaded
+    /// with an iridescent cosine palette, per-channel palette dispersion by radius, groove darkening and an
+    /// additive boundary glow, premultiplied over transparency. Sequencer-quantized phase (from
+    /// <c>uPhase</c>) steps the rings; sample-and-hold jitter and per-sector glitch rotations re-roll per tick.
+    /// </summary>
+    private const string HedronGenSkSl = GlitchEffects.HedronFieldSkSl + """
+        uniform shader srcTex;
+        uniform float size;
+        uniform float segments;
+        uniform float rings;
+        uniform float rate;
+        uniform float jitter;
+        uniform float chroma;
+        uniform float scale;
+        uniform float offsetX;
+        uniform float offsetY;
+        uniform float seed;
+        uniform float speed;
+        uniform float uPhase;
+        uniform float2 uResolution;
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            float2 uv = p / res;
+            float2 q0 = ((uv - 0.5) * float2(res.x / res.y, 1.0) * 2.0
+                + vec2(offsetX, offsetY)) * clamp(scale, 0.2, 4.0);
+            float tickF = (uPhase + speed * 0.0) * clamp(rate, 2.0, 24.0);
+            float tick = floor(tickF);
+            float stepPhase = tick * 0.125;
+            float seg = clamp(segments, 3.0, 24.0);
+            float ringN = clamp(rings, 1.0, 16.0);
+            vec2 jit = vec2(hash11(tick * 1.37 + seed * 0.37) - 0.5,
+                    hash11(tick * 2.11 + 5.0 + seed * 0.37) - 0.5)
+                * clamp(jitter, 0.0, 1.0) * 0.05;
+            vec2 q = q0 + jit;
+            float ang0 = atan(q.y, q.x);
+            float sector = floor((ang0 / 6.2831853 + 0.5) * seg);
+            float rot = (hash11(sector * 3.17 + tick * 7.31 + seed * 1.7) - 0.5)
+                * 0.12 * clamp(jitter, 0.0, 1.0);
+            float ca = cos(rot);
+            float sa = sin(rot);
+            vec2 qg = vec2(q.x * ca - q.y * sa, q.x * sa + q.y * ca);
+            float r = length(qg);
+            float ang = atan(qg.y, qg.x);
+            float h = hedronHeight(qg, seg, ringN, stepPhase);
+            float radius = clamp(size, 0.15, 0.95);
+            float mask = 1.0 - smoothstep(radius - 0.03, radius, r);
+            float palT = ang / 6.2831853 + r * 0.8 + uPhase * 0.03;
+            float off = clamp(chroma, 0.0, 1.0) * 0.08;
+            vec3 col = vec3(
+                hedronPalette(palT + off).r,
+                hedronPalette(palT).g,
+                hedronPalette(palT - off).b);
+            float groove = abs(fract(r * ringN + stepPhase) - 0.5);
+            col *= (0.35 + 0.65 * h) * (0.55 + 0.45 * smoothstep(0.0, 0.35, groove));
+            float glow = exp(-abs(r - radius) * 26.0);
+            float alpha = clamp(mask + glow * 0.45, 0.0, 1.0);
+            vec3 premul = col * mask + hedronPalette(palT) * glow * 0.45;
+            return half4(half3(clamp(premul, 0.0, 1.0)), half(alpha));
         }
         """;
 }

@@ -101,6 +101,18 @@ public static class GlitchEffects
                 new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
                 new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true))
                 .WithHistory(1),
+
+            // Hedron-style procedural object (Control): a polar SDF field with sequencer-stepped phases
+            // refracts the input inside its disc, iridescent cosine-palette tint and edge glow on top.
+            new SkSlEffect("fx.hedron", "Hedron", EffectCategory.Glitch, HedronSkSl,
+                new EffectParam("size", ParamType.Float, "Size", 0.55f, 0.15f, 0.95f, 0.005f),
+                new EffectParam("segments", ParamType.Float, "Segments", 12f, 3f, 24f, 1f),
+                new EffectParam("rings", ParamType.Float, "Rings", 6f, 1f, 16f, 1f),
+                new EffectParam("rate", ParamType.Float, "Rate", 8f, 2f, 24f, 1f),
+                new EffectParam("jitter", ParamType.Float, "Jitter", 0.4f, 0f, 1f, 0.01f),
+                new EffectParam("chroma", ParamType.Float, "Chroma", 0.5f, 0f, 1f, 0.01f),
+                new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
         ];
     }
 
@@ -512,6 +524,96 @@ public static class GlitchEffects
             float3 rgb = mix(float3(outColor.r, outColor.g, outColor.b),
                 1.0 - float3(outColor.r, outColor.g, outColor.b), flash);
             return half4(half3(clamp(rgb, 0.0, 1.0)), outColor.a);
+        }
+        """;
+
+    /// <summary>
+    /// Shared Hedron field chunk for <c>fx.hedron</c> and <c>gen.hedron</c>: a polar height field of radial
+    /// rings crossed by angular spokes. <c>phase</c> is sequencer-quantized by callers (floor(tick)*step), so
+    /// geometry steps instead of interpolating — the structured, procedural motion of the reference object.
+    /// </summary>
+    internal const string HedronFieldSkSl = """
+        float hash11(float n) {
+            return fract(sin(n * 127.1) * 43758.5453);
+        }
+
+        float hedronHeight(float2 q, float seg, float rings, float phase) {
+            float r = length(q);
+            float ang = atan(q.y, q.x);
+            float wave = sin((r * rings + phase) * 6.2831853);
+            float spokes = sin(ang * seg + phase * 2.0);
+            return 0.5 + 0.5 * wave * (0.65 + 0.35 * spokes);
+        }
+
+        vec3 hedronPalette(float t) {
+            return 0.5 + 0.5 * cos(6.2831853 * (t + vec3(0.0, 0.33, 0.67)));
+        }
+        """;
+
+    /// <summary>
+    /// Screen-space refraction through the Hedron field: the pseudo-normal is the finite-difference gradient
+    /// of the polar height, sample-and-hold jitter and per-sector glitch rotations re-roll on the sequencer
+    /// tick, channels disperse along the normal, and an iridescent cosine-palette tint plus boundary glow
+    /// sit on the refracted image inside the disc. Outside the disc the input passes through untouched.
+    /// </summary>
+    private const string HedronSkSl = HedronFieldSkSl + """
+        uniform shader srcTex;
+        uniform float size;
+        uniform float segments;
+        uniform float rings;
+        uniform float rate;
+        uniform float jitter;
+        uniform float chroma;
+        uniform float uTime;
+        uniform float2 uResolution;
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            float2 uv = p / res;
+            float2 q0 = (uv - 0.5) * float2(res.x / res.y, 1.0) * 2.0;
+            float tickF = uTime * clamp(rate, 2.0, 24.0);
+            float tick = floor(tickF);
+            float stepPhase = tick * 0.125;
+            float seg = clamp(segments, 3.0, 24.0);
+            float ringN = clamp(rings, 1.0, 16.0);
+            // Sample-and-hold tremble: whole-object offset re-rolled per tick.
+            vec2 jit = vec2(hash11(tick * 1.37) - 0.5, hash11(tick * 2.11 + 5.0) - 0.5)
+                * clamp(jitter, 0.0, 1.0) * 0.05;
+            vec2 q = q0 + jit;
+            // Per-sector glitch rotation (discontinuous at sector boundaries on purpose).
+            float ang0 = atan(q.y, q.x);
+            float sector = floor((ang0 / 6.2831853 + 0.5) * seg);
+            float rot = (hash11(sector * 3.17 + tick * 7.31) - 0.5) * 0.12 * clamp(jitter, 0.0, 1.0);
+            float ca = cos(rot);
+            float sa = sin(rot);
+            vec2 qg = vec2(q.x * ca - q.y * sa, q.x * sa + q.y * ca);
+            float r = length(qg);
+            float ang = atan(qg.y, qg.x);
+            // Pseudo-normal from finite differences of the polar height field.
+            float e = 0.012;
+            vec2 n = vec2(
+                hedronHeight(qg + vec2(e, 0.0), seg, ringN, stepPhase)
+                    - hedronHeight(qg - vec2(e, 0.0), seg, ringN, stepPhase),
+                hedronHeight(qg + vec2(0.0, e), seg, ringN, stepPhase)
+                    - hedronHeight(qg - vec2(0.0, e), seg, ringN, stepPhase)) * 14.0;
+            float radius = clamp(size, 0.15, 0.95);
+            float mask = 1.0 - smoothstep(radius - 0.03, radius, r);
+            float minSize = min(res.x, res.y);
+            float2 refrP = clamp(p + n * minSize * 0.06, float2(0.0), res);
+            float2 chromaV = n * clamp(chroma, 0.0, 1.0) * minSize * 0.03;
+            half4 center = srcTex.eval(refrP);
+            half4 plus = srcTex.eval(clamp(refrP + chromaV, float2(0.0), res));
+            half4 minus = srcTex.eval(clamp(refrP - chromaV, float2(0.0), res));
+            float4 refr = float4(plus.r, center.g, minus.b, center.a);
+            float palT = ang / 6.2831853 + r * 0.8 + uTime * 0.03;
+            vec3 pal = hedronPalette(palT);
+            float4 tinted = mix(refr, float4(pal, 1.0) * center.a, 0.35);
+            half4 outside = srcTex.eval(p);
+            float4 col = mix(float4(outside.r, outside.g, outside.b, outside.a), tinted, mask);
+            float glow = exp(-abs(r - radius) * 26.0);
+            col.rgb += pal * glow * 0.4;
+            col.a = clamp(col.a + glow * 0.4, 0.0, 1.0);
+            return half4(half3(clamp(col.rgb, 0.0, 1.0)), half(col.a));
         }
         """;
 }

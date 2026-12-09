@@ -350,6 +350,45 @@ public sealed class Track2EffectsTests
     }
 
     [Fact]
+    public void HedronEffect_RefractsCenter_PassesCornersThrough()
+    {
+        using EffectGoldenTests.CpuSkiaRenderHarness harness = new(Width, Height);
+        byte[] source = harness.ReadRgba(harness.SourceTexture);
+
+        (IEffectInstance instance, ParamLayout layout, ParamValue[] values) =
+            Create("fx.hedron", harness, Width, Height);
+        using (instance)
+        {
+            layout.Resolve(null, in FixedContext, values);
+            byte[] output = ExecuteOnSlot(harness, instance, harness.SourceTexture, values);
+
+            Assert.NotEqual(
+                [Pixel(source, 32, 32, 0), Pixel(source, 32, 32, 1), Pixel(source, 32, 32, 2)],
+                [Pixel(output, 32, 32, 0), Pixel(output, 32, 32, 1), Pixel(output, 32, 32, 2)]);
+            AssertClose(Pixel(source, 2, 2, 0), Pixel(output, 2, 2, 0), 2);
+            AssertClose(Pixel(source, 2, 2, 1), Pixel(output, 2, 2, 1), 2);
+            AssertClose(Pixel(source, 2, 2, 2), Pixel(output, 2, 2, 2), 2);
+        }
+    }
+
+    [Fact]
+    public void HedronGenerator_CenterOpaque_CornerTransparent()
+    {
+        using EffectGoldenTests.CpuSkiaRenderHarness harness = new(Width, Height);
+
+        (IEffectInstance instance, ParamLayout layout, ParamValue[] values) =
+            Create("gen.hedron", harness, Width, Height);
+        using (instance)
+        {
+            layout.Resolve(null, in FixedContext, values);
+            byte[] output = ExecuteOnSlot(harness, instance, harness.SourceTexture, values);
+
+            AssertClose(255, Pixel(output, 32, 32, 3), 3);
+            AssertClose(0, Pixel(output, 2, 2, 3), 3);
+        }
+    }
+
+    [Fact]
     public void ReplaceColor_BlackToWhiteWorksAtDefaults_PreserveLumaKeepsBlackBlack()
     {
         using EffectGoldenTests.CpuSkiaRenderHarness harness = new(Width, Height);
