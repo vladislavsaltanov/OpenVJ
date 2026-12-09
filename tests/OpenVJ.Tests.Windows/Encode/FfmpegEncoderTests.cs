@@ -236,8 +236,22 @@ public sealed class FfmpegEncoderTests
         try
         {
             using IDXGIFactory1 factory = DXGI.CreateDXGIFactory1<IDXGIFactory1>();
-            if (factory.EnumAdapters1(0, out IDXGIAdapter1 adapter).Failure)
-                return;
+            IDXGIAdapter1? adapter = null;
+            for (uint i = 0; ; i++)
+            {
+                if (factory.EnumAdapters1(i, out IDXGIAdapter1 candidate).Failure)
+                    break;
+                if (candidate.Description1.VendorId == 0x10DE)
+                {
+                    adapter = candidate;
+                    break;
+                }
+
+                candidate.Dispose();
+            }
+
+            if (adapter is null)
+                return; // No NVIDIA adapter (e.g. GPU-less CI runner): the bridge cannot be built.
             using IDXGIAdapter1 adapterHandle = adapter;
             using ID3D12Device device12 = Vortice.Direct3D12.D3D12.D3D12CreateDevice<ID3D12Device>(
                 adapter, FeatureLevel.Level_11_0);

@@ -80,8 +80,10 @@ public sealed class ShellViewModelTests
         Assert.Equal(@"E:\takes", shell.CaptureFfmpegSettings().RecordDirectory);
         Assert.Equal(@"E:\takes", ViewportSession.RecordingFolderFor(shell.CaptureFfmpegSettings().RecordDirectory));
         Assert.Equal(@"D:\rec", ViewportSession.RecordingFolderFor(@"  D:\rec  "));
-        Assert.Equal(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), ViewportSession.RecordingFolderFor(" "));
-        Assert.Equal(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), ViewportSession.RecordingFolderFor(null));
+        string videosFolder = Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
+        string expectedFallback = videosFolder.Length == 0 ? Path.GetTempPath() : videosFolder;
+        Assert.Equal(expectedFallback, ViewportSession.RecordingFolderFor(" "));
+        Assert.Equal(expectedFallback, ViewportSession.RecordingFolderFor(null));
     }
 
     [Fact]

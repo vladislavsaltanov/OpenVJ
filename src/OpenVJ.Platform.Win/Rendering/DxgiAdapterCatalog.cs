@@ -11,6 +11,15 @@ namespace OpenVJ.Platform.Win.Rendering;
 /// </summary>
 internal static class DxgiAdapterCatalog
 {
+    /// <summary>
+    /// [Query] True when the adapter is no hardware: DXGI software adapters, plus Microsoft's Basic
+    /// Render Driver fallback rasterizer (1414:008C), which lacks the Software flag but has no
+    /// hardware present/encode support — picking it fails later in the D3D11on12 bridge.
+    /// </summary>
+    internal static bool IsExcluded(AdapterDescription1 desc)
+        => (desc.Flags & AdapterFlags.Software) != 0
+           || (desc.VendorId == 0x1414 && desc.DeviceId == 0x008C);
+
     /// <summary>[Query] All hardware adapters (software/rasterizer adapters excluded), in DXGI order.</summary>
     public static IReadOnlyList<RenderAdapterInfo> Enumerate()
     {
@@ -27,7 +36,7 @@ internal static class DxgiAdapterCatalog
             using (candidate)
             {
                 var desc = candidate.Description1;
-                if ((desc.Flags & AdapterFlags.Software) != 0)
+                if (IsExcluded(desc))
                     continue;
 
                 var signature = (desc.VendorId, desc.DeviceId, desc.SubsystemId, desc.Revision, desc.Description);

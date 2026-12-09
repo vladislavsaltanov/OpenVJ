@@ -12,6 +12,8 @@ public sealed class AdapterCatalogTests
     public void Enumerate_ReturnsHardwareAdaptersOnlyInDxgiOrder()
     {
         IReadOnlyList<RenderAdapterInfo> adapters = DxgiAdapterCatalog.Enumerate();
+        if (adapters.Count == 0)
+            return; // GPU-less runner (only the Basic Render fallback driver): nothing to verify.
 
         Assert.NotEmpty(adapters);
         Assert.All(adapters, a =>
@@ -28,6 +30,8 @@ public sealed class AdapterCatalogTests
     public void AutoResolvesToFirstHardwareAdapter_AndItsDeviceCreates()
     {
         IReadOnlyList<RenderAdapterInfo> adapters = DxgiAdapterCatalog.Enumerate();
+        if (adapters.Count == 0)
+            return; // GPU-less runner: Auto has nothing to resolve.
         RenderAdapterInfo? picked = RenderAdapterSelection.Resolve(adapters, null, out bool fellBack);
 
         Assert.False(fellBack);

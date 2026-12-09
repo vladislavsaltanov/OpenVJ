@@ -101,7 +101,7 @@ public sealed class D3D12Swapchain : IDisposable, IRenderHost
             if (enumResult.Failure)
                 break;
 
-            if ((candidate.Description1.Flags & AdapterFlags.Software) != 0)
+            if (DxgiAdapterCatalog.IsExcluded(candidate.Description1))
             {
                 candidate.Dispose();
                 continue;
