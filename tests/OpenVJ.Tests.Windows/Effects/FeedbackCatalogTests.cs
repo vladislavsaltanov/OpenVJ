@@ -26,7 +26,7 @@ public sealed class FeedbackCatalogTests
 
     private static readonly string[] ExpectedIds =
     [
-        "fx.trails", "fx.datamosh_lite", "fx.frame_hold", "fx.ghost", "fx.slit_scan", "fx.slit_glitch",
+        "fx.trails", "fx.datamosh_lite", "fx.frame_hold", "fx.ghost", "fx.slit_scan", "fx.slit_glitch", "fx.slit_invert_warp",
     ];
 
     /// <summary>Spec §7.4 table ids, plus the engine-written <c>uTime</c>/<c>uResolution</c> slots.</summary>
@@ -38,6 +38,7 @@ public sealed class FeedbackCatalogTests
         ["fx.ghost"] = ["copies", "spread", "opacityCurve", "uResolution"],
         ["fx.slit_scan"] = ["timeWindow", "slices", "uTime", "uResolution"],
         ["fx.slit_glitch"] = ["timeWindow", "slices", "shear", "uTime", "uResolution"],
+        ["fx.slit_invert_warp"] = ["timeWindow", "slices", "shear", "invert", "warp", "uTime", "uResolution"],
     };
 
     /// <summary>Ring depth per the table: frame-hold owns a private capture; the taps take eight.</summary>
@@ -49,6 +50,7 @@ public sealed class FeedbackCatalogTests
         ["fx.ghost"] = 8,
         ["fx.slit_scan"] = 8,
         ["fx.slit_glitch"] = 1,
+        ["fx.slit_invert_warp"] = 1,
     };
 
     public static TheoryData<string> EffectIds() => Data(ExpectedIds);
@@ -248,6 +250,21 @@ public sealed class FeedbackCatalogTests
     }
 
     [Fact]
+    public void SlitInvertWarp_FullyInvertsWhiteOutput_AndZeroInvertKeepsIt()
+    {
+        // White live and white previous output: only the invert stage can change the result.
+        byte[] inverted = RenderSolidFeedback("fx.slit_invert_warp", 64, 64,
+            harness => harness.SetHistoryFrame(1, 255, 255, 255, 255),
+            ("invert", 1f), ("warp", 0f));
+        AssertPixel(inverted, 64, 32, 32, 0, 0, 0);
+
+        byte[] plain = RenderSolidFeedback("fx.slit_invert_warp", 64, 64,
+            harness => harness.SetHistoryFrame(1, 255, 255, 255, 255),
+            ("invert", 0f), ("warp", 0f));
+        AssertPixel(plain, 64, 32, 32, 255, 255, 255);
+    }
+
+    [Fact]
     public void Trails_RotationAndZoomOut_DoNotSmearClampBorderAcrossOutOfBoundsPixels()
     {
         // Pure red previous frame with black live input at blend=1, rotate=0.25, zoom=0.5:
@@ -374,11 +391,11 @@ public sealed class FeedbackCatalogTests
     }
 
     [Fact]
-    public void Catalog_ShipsSixFeedbackEffects()
+    public void Catalog_ShipsSevenFeedbackEffects()
     {
         IReadOnlyList<IEffect> feedback = FeedbackEffects.CreateAll(StubHost);
 
-        Assert.Equal(6, feedback.Count);
+        Assert.Equal(7, feedback.Count);
         Assert.All(feedback, effect => Assert.Equal(EffectCategory.Feedback, effect.Category));
         Assert.Equal(
             ExpectedIds.Order(StringComparer.Ordinal),
@@ -406,6 +423,7 @@ public sealed class FeedbackCatalogTests
     [InlineData("fx.frame_hold")]
     [InlineData("fx.slit_scan")]
     [InlineData("fx.slit_glitch")]
+    [InlineData("fx.slit_invert_warp")]
     public void AnimatedEffects_DeclareAutoDrivenTime(string id)
     {
         EffectParam time = Assert.Single(Effect(id).Params, parameter => parameter.Id == "uTime");
