@@ -64,7 +64,7 @@ public static class StylizeEffects
 
             new SkSlEffect("fx.invert", "Invert", EffectCategory.Stylize, InvertSkSl,
                 new EffectParam("invert", ParamType.Float, "Invert", 1f, 0f, 1f, 0.01f),
-                new EffectParam("keepAlpha", ParamType.Toggle, "Keep Alpha", false, 0f, 1f, 1f),
+                new EffectParam("invertAlpha", ParamType.Toggle, "Invert Alpha", true, 0f, 1f, 1f),
                 new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
         ];
     }
@@ -321,15 +321,16 @@ public static class StylizeEffects
 
     /// <summary>
     /// Standalone color flip: every channel value v becomes 1-v (0 becomes 1, 1 becomes 0). The source alpha
-    /// is taken before any multiplication: with <c>keepAlpha</c> the flipped straight color is written
-    /// unmultiplied and the result is opaque, so semi-transparent merge output flips at full range with no
+    /// is taken before any multiplication: with <c>invertAlpha</c> the flipped straight color is written
+    /// unmultiplied and the result is opaque, so transparent black (a=0, the usual generator/kaleidoscope
+    /// background) flips to opaque white and semi-transparent merge output flips at full range with no
     /// dimming and no bright outline at alpha edges; without it the flipped color is re-premultiplied and
     /// the source alpha carried through for strict premul consumers downstream.
     /// </summary>
     private const string InvertSkSl = """
         uniform shader srcTex;
         uniform float invert;
-        uniform float keepAlpha;
+        uniform float invertAlpha;
         uniform float2 uResolution;
 
         half4 main(float2 p) {
@@ -340,7 +341,7 @@ public static class StylizeEffects
                 ? clamp(float3(c.r, c.g, c.b) / a, 0.0, 1.0)
                 : float3(c.r, c.g, c.b);
             float3 flipped = mix(straight, 1.0 - straight, clamp(invert, 0.0, 1.0));
-            float keep = step(0.5, keepAlpha);
+            float keep = step(0.5, invertAlpha);
             float3 rgb = mix(flipped * a, flipped, keep);
             return half4(rgb, mix(a, 1.0, keep));
         }

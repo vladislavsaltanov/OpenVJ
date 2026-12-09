@@ -131,7 +131,7 @@ public sealed class GlitchStylizeCatalogTests
             ["fx.kuwahara"] = ["radius", "uResolution"],
             ["fx.edge_detect"] = ["strength", "threshold", "edgeColor", "overlay", "uResolution"],
             ["fx.invert_threshold"] = ["invert", "threshold", "softness", "thresholdMix", "uResolution"],
-            ["fx.invert"] = ["invert", "keepAlpha", "uResolution"],
+            ["fx.invert"] = ["invert", "invertAlpha", "uResolution"],
         };
 
         foreach ((string id, string[] ids) in expected)

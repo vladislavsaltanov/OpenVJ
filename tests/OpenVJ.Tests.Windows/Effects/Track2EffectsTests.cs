@@ -262,9 +262,10 @@ public sealed class Track2EffectsTests
             AssertClose(0, Pixel(plain, 32, 32, 2), 3);
 
             // Semi-transparent straight-stored source (what a merge-opacity upstream hands over live).
-            // Default keepAlpha off: flipped color is re-premultiplied by the same alpha (strict premul,
+            // invertAlpha off: flipped color is re-premultiplied by the same alpha (strict premul,
             // no bright edge outline when composited over black).
             values[layout.IndexOf("invert")] = ParamValue.Of(1f);
+            values[layout.IndexOf("invertAlpha")] = ParamValue.Of(0f);
             GpuTextureRef semiRed = harness.CreateTexture(Width, Height, TexturePixelFormat.Rgba8);
             byte[] semiBytes = new byte[Width * Height * 4];
             for (int i = 0; i < semiBytes.Length; i += 4)
@@ -280,14 +281,23 @@ public sealed class Track2EffectsTests
             AssertClose(128, Pixel(semiPremul, 32, 32, 2), 3);
             AssertClose(128, Pixel(semiPremul, 32, 32, 3), 3);
 
-            // keepAlpha on: flipped straight color written unmultiplied and result made opaque
+            // invertAlpha on: flipped straight color written unmultiplied and result made opaque
             // (full range on semi-transparent pixels, no premul edge outline).
-            values[layout.IndexOf("keepAlpha")] = ParamValue.Of(1f);
+            values[layout.IndexOf("invertAlpha")] = ParamValue.Of(1f);
             byte[] semiFlipped = ExecuteOnSlot(harness, instance, semiRed, values);
             AssertClose(0, Pixel(semiFlipped, 32, 32, 0), 3);
             AssertClose(255, Pixel(semiFlipped, 32, 32, 1), 3);
             AssertClose(255, Pixel(semiFlipped, 32, 32, 2), 3);
             AssertClose(255, Pixel(semiFlipped, 32, 32, 3), 3);
+
+            // Transparent black (a=0) is the usual generator background: invertAlpha makes it opaque white.
+            GpuTextureRef clearBlack = harness.CreateTexture(Width, Height, TexturePixelFormat.Rgba8);
+            harness.Clear(clearBlack);
+            byte[] clearFlipped = ExecuteOnSlot(harness, instance, clearBlack, values);
+            AssertClose(255, Pixel(clearFlipped, 32, 32, 0), 3);
+            AssertClose(255, Pixel(clearFlipped, 32, 32, 1), 3);
+            AssertClose(255, Pixel(clearFlipped, 32, 32, 2), 3);
+            AssertClose(255, Pixel(clearFlipped, 32, 32, 3), 3);
         }
     }
 
