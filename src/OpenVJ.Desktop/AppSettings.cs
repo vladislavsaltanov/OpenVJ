@@ -14,6 +14,13 @@ public sealed class AppSettings
 
     /// <summary>ffmpeg record-backend choices (used only when <see cref="FfmpegSettings.Backend"/> selects ffmpeg).</summary>
     public FfmpegSettings Ffmpeg { get; set; } = new();
+
+    /// <summary>Project autosave interval in minutes; 0 disables autosave. Default 5.</summary>
+    public int AutosaveMinutes { get; set; } = 5;
+
+    /// <summary>Autosave target: "separate" (sibling .autosave file), "project" (the project file itself) or
+    /// "appdata" (single file under %LocalAppData%/OpenVJ). Unknown values degrade to "separate".</summary>
+    public string AutosaveMode { get; set; } = "separate";
 }
 
 /// <summary>ffmpeg backend choices as edited in Settings; built-in Media Foundation recording stays the default.</summary>
@@ -132,6 +139,21 @@ public static class AppSettingsStore
                     ffmpeg.GetRawText(), JsonOptions) ?? new FfmpegSettings();
             }
 
+            if (root.TryGetProperty("autosaveMinutes", out JsonElement autosaveMinutes)
+                && autosaveMinutes.ValueKind == JsonValueKind.Number
+                && autosaveMinutes.TryGetInt32(out int minutes))
+            {
+                settings.AutosaveMinutes = Math.Clamp(minutes, 0, 60);
+            }
+
+            if (root.TryGetProperty("autosaveMode", out JsonElement autosaveMode)
+                && autosaveMode.ValueKind == JsonValueKind.String)
+            {
+                string? mode = autosaveMode.GetString();
+                if (mode is "separate" or "project" or "appdata")
+                    settings.AutosaveMode = mode;
+            }
+
             return settings;
         }
         catch (Exception exception) when (exception is IOException or JsonException or InvalidOperationException or NotSupportedException)
@@ -140,6 +162,25 @@ public static class AppSettingsStore
         }
 
         return new AppSettings();
+    }
+
+    /// <summary>[Query] Autosave target for <paramref name="mode"/>: "project" is the project file itself (null
+    /// when untitled), "separate" is a sibling .autosave file next to it (appdata when untitled), "appdata" is
+    /// the single shared file under %LocalAppData%/OpenVJ. Unknown modes degrade to "separate".</summary>
+    public static string? AutosavePath(string? mode, string? projectPath)
+    {
+        string appData = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OpenVJ", "autosave.json");
+        return mode switch
+        {
+            "project" => projectPath,
+            "appdata" => appData,
+            _ => projectPath is null
+                ? appData
+                : Path.Combine(
+                    Path.GetDirectoryName(projectPath) ?? string.Empty,
+                    Path.GetFileNameWithoutExtension(projectPath) + ".autosave.json"),
+        };
     }
 
     /// <summary>[Command] Persists <paramref name="settings"/> to <paramref name="path"/> (default location when null).</summary>
@@ -157,6 +198,8 @@ public static class AppSettingsStore
             ["renderAdapter"] = settings.RenderAdapter?.ToString(),
             ["renderTearing"] = settings.RenderTearing,
             ["ffmpeg"] = JsonSerializer.SerializeToElement(settings.Ffmpeg, JsonOptions),
+            ["autosaveMinutes"] = Math.Clamp(settings.AutosaveMinutes, 0, 60),
+            ["autosaveMode"] = settings.AutosaveMode is "project" or "appdata" ? settings.AutosaveMode : "separate",
         };
         File.WriteAllText(file, JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = true }));
     }

@@ -43,6 +43,13 @@ public sealed partial class MainWindow : Window
     private int _monitorFailedIndex;
     private int _monitorOverride;
     private int _lastDesiredMonitor;
+    private string? _projectPath;
+    private string? _savedSnapshot;
+    private string? _autosaveSnapshot;
+    private bool _exitConfirmed;
+    private int _autosaveMinutes = 5;
+    private string _autosaveMode = "separate";
+    private readonly DispatcherTimer _autosaveTimer = new();
 
     public MainWindow(IPlatformRigFactory factory)
     {
@@ -107,6 +114,7 @@ public sealed partial class MainWindow : Window
         };
 
         KeyDown += OnKeyDown;
+        _autosaveTimer.Tick += OnAutosaveTick;
         AddHandler(KeyDownEvent, OnWindowKeyDownTunnel, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         PropertyChanged += OnWindowPropertyChanged;
         Opened += OnWindowOpened;
@@ -312,6 +320,23 @@ public sealed partial class MainWindow : Window
                 System.Diagnostics.Trace.WriteLine($"[present] saving tearing choice failed: {exception.Message}");
             }
         };
+        _shell.LoadAutosaveSettings(startupSettings.AutosaveMinutes, startupSettings.AutosaveMode);
+        _shell.AutosaveSettingsChanged = () =>
+        {
+            try
+            {
+                AppSettings settings = AppSettingsStore.Load();
+                settings.AutosaveMinutes = _shell.AutosaveMinutesValue;
+                settings.AutosaveMode = _shell.AutosaveModeValue;
+                AppSettingsStore.Save(settings);
+                ApplyAutosaveSettings(settings.AutosaveMinutes, settings.AutosaveMode);
+            }
+            catch (Exception exception)
+            {
+                System.Diagnostics.Trace.WriteLine($"[autosave] saving settings failed: {exception.Message}");
+            }
+        };
+        ApplyAutosaveSettings(startupSettings.AutosaveMinutes, startupSettings.AutosaveMode);
         _shell.LoadFfmpegSettings(startupSettings.Ffmpeg);
         _shell.SetRecordingRecovery(session.PendingRecordingRecovery.Count);
         _shell.RecoverRecordingRequested = () =>
@@ -419,6 +444,7 @@ public sealed partial class MainWindow : Window
                 System.Diagnostics.Trace.WriteLine($"[adapter] saving the selection failed: {exception.Message}");
             }
         };
+        _savedSnapshot = CurrentPresetJson(out _); // the untouched default scene starts clean
         _shell.RefreshSettingsRequested = RefreshSettingsDiagnostics;
         RefreshSettingsDiagnostics();
 
@@ -500,7 +526,7 @@ public sealed partial class MainWindow : Window
         if (Environment.GetEnvironmentVariable("OPENVJ_PRESET") is { Length: > 0 } presetPath
             && File.Exists(presetPath))
         {
-            ApplyPresetFile(presetPath);
+            _ = ApplyPresetFileWithRestoreCheckAsync(presetPath);
         }
     }
 
@@ -705,10 +731,10 @@ public sealed partial class MainWindow : Window
         _shell.Status.Hint = $"MIDI-карта '{id}' ({entries.Count})";
     }
 
-    private async Task SavePresetAsync()
+    private async Task<bool> SavePresetAsync()
     {
         if (_session is null)
-            return;
+            return false;
 
         IStorageFile? file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
         {
@@ -719,14 +745,142 @@ public sealed partial class MainWindow : Window
         }).ConfigureAwait(true);
 
         if (file is null)
-            return;
+            return false;
 
         string path = file.Path.LocalPath;
         string stem = Path.GetFileNameWithoutExtension(path);
         ScenePreset preset = _session.ExportPreset(stem, stem);
         ScenePresetSerializer.Save(preset, path);
+        _projectPath = path;
+        _savedSnapshot = ScenePresetSerializer.Serialize(preset);
         _shell.Status.ProjectText = preset.Title;
         _shell.Status.Hint = $"Сохранено: {Path.GetFileName(path)}";
+        return true;
+    }
+
+    /// <summary>[Query] Current session preset serialized for dirty comparison; null without a session.</summary>
+    private string? CurrentPresetJson(out ScenePreset? preset)
+    {
+        preset = null;
+        if (_session is null)
+            return null;
+
+        string stem = _projectPath is not null ? Path.GetFileNameWithoutExtension(_projectPath) : "project";
+        preset = _session.ExportPreset(stem, stem);
+        return ScenePresetSerializer.Serialize(preset);
+    }
+
+    /// <summary>[Query] True when the live project differs from the last saved/loaded snapshot.</summary>
+    private bool IsDirty()
+        => _session is not null && CurrentPresetJson(out _) != _savedSnapshot;
+
+    /// <summary>[Command] Ctrl+S path: write to the current project file, or Save As when untitled.</summary>
+    private async Task<bool> SaveProjectAsync()
+    {
+        if (_session is null)
+            return false;
+
+        if (_projectPath is null)
+            return await SavePresetAsync().ConfigureAwait(true);
+
+        try
+        {
+            string stem = Path.GetFileNameWithoutExtension(_projectPath);
+            ScenePreset preset = _session.ExportPreset(stem, stem);
+            ScenePresetSerializer.Save(preset, _projectPath);
+            _savedSnapshot = ScenePresetSerializer.Serialize(preset);
+            _shell.Status.Hint = $"Сохранено: {Path.GetFileName(_projectPath)}";
+            return true;
+        }
+        catch (Exception exception)
+        {
+            _shell.Status.Hint = $"Не удалось сохранить: {exception.Message}";
+            return false;
+        }
+    }
+
+    private void ApplyAutosaveSettings(int minutes, string mode)
+    {
+        _autosaveMinutes = Math.Clamp(minutes, 0, 60);
+        _autosaveMode = mode is "project" or "appdata" ? mode : "separate";
+        _autosaveTimer.Interval = TimeSpan.FromMinutes(Math.Max(_autosaveMinutes, 1));
+        _autosaveTimer.IsEnabled = _autosaveMinutes > 0;
+    }
+
+    private void OnAutosaveTick(object? sender, EventArgs e)
+    {
+        if (_session is null || _autosaveMinutes <= 0)
+            return;
+
+        string? path = AppSettingsStore.AutosavePath(_autosaveMode, _projectPath);
+        if (path is null)
+            return;
+
+        string? json = CurrentPresetJson(out ScenePreset? preset);
+        if (json is null || preset is null || json == _autosaveSnapshot)
+            return;
+
+        try
+        {
+            string? directory = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(directory))
+                Directory.CreateDirectory(directory);
+            ScenePresetSerializer.Save(preset, path);
+            _autosaveSnapshot = json;
+            if (_autosaveMode == "project")
+                _savedSnapshot = json; // the project file itself is the autosave target: it is current now
+            _shell.Status.Hint = $"Автосейв: {Path.GetFileName(path)}";
+        }
+        catch (Exception exception)
+        {
+            System.Diagnostics.Trace.WriteLine($"[autosave] write failed: {exception.Message}");
+        }
+    }
+
+    private async Task ConfirmExitAsync()
+    {
+        ConfirmChoice choice = await ConfirmWindow.Show(this,
+            "В проекте есть несохранённые изменения.",
+            "Сохранить", "Не сохранять", "Отмена").ConfigureAwait(true);
+        if (choice == ConfirmChoice.Cancel)
+            return;
+        if (choice == ConfirmChoice.Primary && !await SaveProjectAsync().ConfigureAwait(true))
+            return;
+
+        _exitConfirmed = true;
+        Close();
+    }
+
+    private async Task MaybeRestoreStartupAutosaveAsync()
+    {
+        if (_session is null || _projectPath is not null || _autosaveMode == "project")
+            return;
+
+        string path = AppSettingsStore.AutosavePath("appdata", null)!;
+        if (!File.Exists(path))
+            return;
+
+        ConfirmChoice choice = await ConfirmWindow.Show(this,
+            "Найден автосейв от прошлого запуска. Восстановить его?",
+            "Восстановить", "Отбросить").ConfigureAwait(true);
+        if (choice == ConfirmChoice.Primary)
+        {
+            ApplyPresetFile(path);
+            _projectPath = null; // restored autosave is not the saved project yet
+            _savedSnapshot = null;
+        }
+        else if (choice == ConfirmChoice.Secondary)
+        {
+            try
+            {
+                File.Delete(path);
+                _autosaveSnapshot = null;
+            }
+            catch (IOException)
+            {
+                // A locked autosave left behind is retried on the next start; never block startup on it.
+            }
+        }
     }
 
     private async Task LoadPresetAsync()
@@ -744,36 +898,65 @@ public sealed partial class MainWindow : Window
         if (files.Count == 0)
             return;
 
-        ApplyPresetFile(files[0].Path.LocalPath);
+        await ApplyPresetFileWithRestoreCheckAsync(files[0].Path.LocalPath).ConfigureAwait(true);
     }
 
-    private void ApplyPresetFile(string path)
+    private ScenePreset ApplyPresetFile(string path)
     {
-        if (_session is null)
-            return;
-
         ScenePreset preset = ScenePresetSerializer.Load(path);
-        _session.LoadPreset(preset);
-
-        if (preset.Banks.Count > 0)
+        if (_session is not null)
         {
-            SceneBank[] updated = _session.Banks.ToArray();
-            int count = Math.Min(preset.Banks.Count, updated.Length);
-            for (int i = 0; i < count; i++)
+            _session.LoadPreset(preset);
+
+            if (preset.Banks.Count > 0)
             {
-                PresetBank bank = preset.Banks[i];
-                updated[i] = new SceneBank(bank.Id, bank.Title, bank.Graph, bank.Sources, bank.Routes);
+                SceneBank[] updated = _session.Banks.ToArray();
+                int count = Math.Min(preset.Banks.Count, updated.Length);
+                for (int i = 0; i < count; i++)
+                {
+                    PresetBank bank = preset.Banks[i];
+                    updated[i] = new SceneBank(bank.Id, bank.Title, bank.Graph, bank.Sources, bank.Routes);
+                }
+                _shell.LoadBanks(updated, _session.EditDeck);
+                _shell.LoadScene(updated[0].Graph, recordInHistory: true);
             }
-            _shell.LoadBanks(updated, _session.EditDeck);
-            _shell.LoadScene(updated[0].Graph, recordInHistory: true);
-        }
-        else
-        {
-            _shell.LoadScene(preset.Graph, recordInHistory: true);
+            else
+            {
+                _shell.LoadScene(preset.Graph, recordInHistory: true);
+            }
         }
 
+        _projectPath = path;
+        _savedSnapshot = CurrentPresetJson(out _);
         _shell.Status.ProjectText = string.IsNullOrWhiteSpace(preset.Title) ? Path.GetFileNameWithoutExtension(path) : preset.Title;
         _shell.Status.Hint = $"Загружено: {Path.GetFileName(path)}";
+        return preset;
+    }
+
+    /// <summary>
+    /// Loads a project file, then (separate-autosave mode) offers a newer sibling .autosave file instead.
+    /// Restoring keeps the project path, so the restored state stays dirty against the project snapshot.
+    /// </summary>
+    private async Task ApplyPresetFileWithRestoreCheckAsync(string path)
+    {
+        ScenePreset preset = ApplyPresetFile(path);
+        if (_session is null || _autosaveMode != "separate")
+            return;
+
+        string? sibling = AppSettingsStore.AutosavePath("separate", path);
+        if (sibling is null || !File.Exists(sibling)
+            || File.GetLastWriteTimeUtc(sibling) <= File.GetLastWriteTimeUtc(path))
+            return;
+
+        ConfirmChoice choice = await ConfirmWindow.Show(this,
+            "Найден более новый автосейв этого проекта. Восстановить его?",
+            "Восстановить автосейв", "Загрузить проект").ConfigureAwait(true);
+        if (choice != ConfirmChoice.Primary)
+            return;
+
+        ApplyPresetFile(sibling);
+        _projectPath = path;
+        _savedSnapshot = ScenePresetSerializer.Serialize(preset);
     }
 
     private void OnViewportResized(int width, int height) => _session?.RequestResize(width, height);
@@ -825,6 +1008,14 @@ public sealed partial class MainWindow : Window
         {
             _session?.ToggleStress();
             e.Handled = true;
+            return;
+        }
+
+        if (e.Key == Key.S && e.KeyModifiers.HasFlag(KeyModifiers.Control)
+            && !e.KeyModifiers.HasFlag(KeyModifiers.Alt | KeyModifiers.Shift))
+        {
+            e.Handled = true;
+            _ = SaveProjectAsync();
             return;
         }
 
@@ -1391,6 +1582,13 @@ public sealed partial class MainWindow : Window
     // release backend and primary swapchain, then destroy monitor/output HWNDs on the UI thread.
     private void OnClosing(object? sender, WindowClosingEventArgs e)
     {
+        if (!_exitConfirmed && _session is not null && IsDirty())
+        {
+            e.Cancel = true;
+            _ = ConfirmExitAsync();
+            return;
+        }
+
         _closing = true;
         DetachNodePreviews();
         _inspector?.AllowClose(); // the owned tool window must not cancel the app's shutdown
@@ -1431,6 +1629,7 @@ public sealed partial class MainWindow : Window
         if (hwnd != 0)
             _displayMonitor?.Attach(hwnd);
         UpdateDisplaySuspended();
+        _ = MaybeRestoreStartupAutosaveAsync();
     }
 
     private void OnWindowPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)

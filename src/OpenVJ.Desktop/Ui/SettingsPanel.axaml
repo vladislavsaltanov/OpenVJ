@@ -38,6 +38,17 @@
                       IsChecked="{Binding RenderTearingEnabled, Mode=TwoWay}"
                       Foreground="#E6E6E6" FontSize="11"
                       ToolTip.Tip="Present без ожидания vblank: ниже задержка, возможен видимый разрыв кадра (tearing). Темп держит FPS-пейсер из Output-ноды. Применяется после перезапуска." />
+            <StackPanel Spacing="4">
+              <TextBlock Text="Автосохранение проекта" Foreground="#D8D8D8" FontSize="11" />
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
+                <ComboBox ItemsSource="{Binding AutosaveModeOptions}"
+                          SelectedIndex="{Binding SelectedAutosaveModeIndex, Mode=TwoWay}"
+                          HorizontalAlignment="Stretch" FontSize="11"
+                          ToolTip.Tip="Куда писать автосейв: отдельный .autosave файл рядом с проектом, прямо в файл проекта или один файл в LocalAppData." />
+                <TextBox Grid.Column="1" Width="72" Text="{Binding AutosaveMinutesText, Mode=TwoWay}" FontSize="11" Watermark="мин"
+                         ToolTip.Tip="Интервал автосохранения в минутах; 0 — выключено." />
+              </Grid>
+            </StackPanel>
           </StackPanel>
 
           <!-- Запись -->
