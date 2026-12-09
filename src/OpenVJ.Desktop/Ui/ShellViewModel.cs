@@ -1220,7 +1220,21 @@ public sealed class ShellViewModel : ObservableObject
             options.Add(name);
         foreach (RecordingPreset preset in presets)
             options.Add(preset.Name);
-        RecordingPresetOptions = options;
+
+        // Replacing the ItemsSource instance resets the ComboBox selection (it shows the first entry
+        // while the applied preset is another one), so keep the same list when nothing changed and
+        // restore the selection by name when it did.
+        string? selectedName = (uint)_selectedRecordingPresetIndex < (uint)_recordingPresetOptions.Count
+            ? _recordingPresetOptions[_selectedRecordingPresetIndex]
+            : null;
+        if (!options.SequenceEqual(_recordingPresetOptions))
+            RecordingPresetOptions = options;
+        if (selectedName is not null)
+        {
+            int index = options.IndexOf(selectedName);
+            if (index >= 0 && index != _selectedRecordingPresetIndex)
+                SelectedRecordingPresetIndex = index;
+        }
     }
 
     private void EnsureCodecOption(string codec)

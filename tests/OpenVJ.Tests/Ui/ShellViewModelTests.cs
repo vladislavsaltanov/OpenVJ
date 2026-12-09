@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Time.Testing;
 using OpenVJ.Control.Banks;
+using OpenVJ.Desktop;
 using OpenVJ.Core.Scene;
 using OpenVJ.Desktop.Rendering;
 using OpenVJ.Desktop.Ui;
@@ -28,6 +29,28 @@ public sealed class ShellViewModelTests
         shell.TogglePaletteCommand.Execute(null);
         Assert.False(shell.IsPaletteCollapsed);
         Assert.StartsWith("▾", shell.PaletteToggleLabel, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SelectingRecordingPreset_KeepsSelectionAndOptionsInstance()
+    {
+        ShellViewModel shell = new();
+        shell.LoadFfmpegSettings(new FfmpegSettings());
+        IReadOnlyList<string> optionsBefore = shell.RecordingPresetOptions;
+        Assert.Equal(3, optionsBefore.Count);
+
+        // Index 1 is "High quality 4K60": applying it round-trips through LoadFfmpegSettings,
+        // which must not replace the options list — a new ItemsSource instance resets the
+        // ComboBox selection to the first entry while the fields show the chosen preset.
+        shell.SelectedRecordingPresetIndex = 1;
+
+        Assert.Equal(1, shell.SelectedRecordingPresetIndex);
+        Assert.Same(optionsBefore, shell.RecordingPresetOptions);
+        FfmpegSettings applied = shell.CaptureFfmpegSettings();
+        Assert.Equal("hevc_nvenc", applied.VideoCodec);
+        Assert.Equal("mkv", applied.Container);
+        Assert.Equal(3840, applied.RecordWidth);
+        Assert.Equal(2160, applied.RecordHeight);
     }
 
     [Fact]
