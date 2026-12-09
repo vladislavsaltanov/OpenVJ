@@ -9,6 +9,9 @@ public sealed class AppSettings
     /// <summary>Saved render-adapter preference, or null for Auto (first hardware adapter).</summary>
     public RenderAdapterIdentity? RenderAdapter { get; set; }
 
+    /// <summary>Present without vsync (tearing) when the platform supports it; the FPS pacer owns the rate.</summary>
+    public bool RenderTearing { get; set; }
+
     /// <summary>ffmpeg record-backend choices (used only when <see cref="FfmpegSettings.Backend"/> selects ffmpeg).</summary>
     public FfmpegSettings Ffmpeg { get; set; } = new();
 }
@@ -113,6 +116,12 @@ public static class AppSettingsStore
                 settings.RenderAdapter = identity;
             }
 
+            if (root.TryGetProperty("renderTearing", out JsonElement tearing)
+                && tearing.ValueKind is JsonValueKind.True or JsonValueKind.False)
+            {
+                settings.RenderTearing = tearing.GetBoolean();
+            }
+
             if (root.TryGetProperty("ffmpeg", out JsonElement ffmpeg)
                 && ffmpeg.ValueKind == JsonValueKind.Object)
             {
@@ -143,6 +152,7 @@ public static class AppSettingsStore
         {
             ["version"] = 1,
             ["renderAdapter"] = settings.RenderAdapter?.ToString(),
+            ["renderTearing"] = settings.RenderTearing,
             ["ffmpeg"] = JsonSerializer.SerializeToElement(settings.Ffmpeg, JsonOptions),
         };
         File.WriteAllText(file, JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = true }));

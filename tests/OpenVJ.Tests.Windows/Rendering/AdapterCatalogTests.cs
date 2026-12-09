@@ -36,6 +36,13 @@ public sealed class AdapterCatalogTests
     }
 
     [Fact]
+    public void SupportsAllowTearing_AnswersWithoutThrowing()
+    {
+        // Result is hardware-dependent; the query itself must never throw.
+        _ = D3D12Swapchain.SupportsAllowTearing();
+    }
+
+    [Fact]
     public void Enumerate_MarksTheDisplayAdapter()
     {
         IReadOnlyList<RenderAdapterInfo> adapters = DxgiAdapterCatalog.Enumerate();

@@ -640,6 +640,25 @@ public sealed class ShellViewModel : ObservableObject
                 : null);
     }
 
+    private bool _renderTearingEnabled;
+
+    /// <summary>Invoked when the tearing choice changes (persisted; applies on restart).</summary>
+    public Action<bool>? RenderTearingChanged { get; set; }
+
+    /// <summary>Present without vsync (tearing) when supported; the FPS pacer owns the rate. Applies on restart.</summary>
+    public bool RenderTearingEnabled
+    {
+        get => _renderTearingEnabled;
+        set
+        {
+            if (!SetProperty(ref _renderTearingEnabled, value))
+                return;
+            if (RenderTearingChanged is not null)
+                RenderAdapterRestartVisible = true;
+            RenderTearingChanged?.Invoke(value);
+        }
+    }
+
     /// <summary>[Query] Identity behind a picker index (null for Auto), or null when the index is out of range.</summary>
     public RenderAdapterIdentity? RenderAdapterIdentityAt(int pickerIndex)
         => pickerIndex >= 1 && pickerIndex <= _renderAdapters.Count

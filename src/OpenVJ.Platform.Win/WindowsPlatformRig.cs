@@ -27,7 +27,8 @@ public sealed class WindowsPlatformRig : IPlatformRig
     private readonly string? _adapterFallbackWarning;
     private bool _disposed;
 
-    public WindowsPlatformRig(nint childHandle, int width, int height, RenderAdapterIdentity? preferredAdapter = null)
+    public WindowsPlatformRig(nint childHandle, int width, int height, RenderAdapterIdentity? preferredAdapter = null,
+        bool allowTearing = false)
     {
         // One GPU universe: every device below derives from this swapchain's adapter (bridge via its
         // D3D12 device, recorder via the adapter pointer), so choosing here chooses for the whole pipeline.
@@ -49,7 +50,7 @@ public sealed class WindowsPlatformRig : IPlatformRig
         if (warning is not null)
             Trace.WriteLine($"[adapter] {warning}");
 
-        _host = new D3D12Swapchain(childHandle, width, height, selected?.DxgiIndex ?? -1);
+        _host = new D3D12Swapchain(childHandle, width, height, selected?.DxgiIndex ?? -1, allowTearing);
         _backend = new SkiaRenderBackend(_host);
 
         // One device universe (spec §1): Media Foundation writes the NV12 pool through the 11On12 bridge over the
@@ -189,6 +190,9 @@ public sealed class WindowsPlatformRigFactory : IPlatformRigFactory
 
     public IPlatformRig Create(nint childHandle, int width, int height, RenderAdapterIdentity? preferred)
         => new WindowsPlatformRig(childHandle, width, height, preferred);
+
+    public IPlatformRig Create(nint childHandle, int width, int height, RenderAdapterIdentity? preferred, bool allowTearing)
+        => new WindowsPlatformRig(childHandle, width, height, preferred, allowTearing);
 
     public IReadOnlyList<RenderAdapterInfo> EnumerateRenderAdapters()
         => DxgiAdapterCatalog.Enumerate();

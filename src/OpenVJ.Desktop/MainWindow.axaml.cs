@@ -200,7 +200,9 @@ public sealed partial class MainWindow : Window
             session = await Task.Run(() =>
             {
                 RenderAdapterIdentity? preferred = ResolveStartupAdapter(startupSettings);
-                IPlatformRig rig = _factory.Create(childHwnd, width, height, preferred);
+                bool tearing = Environment.GetEnvironmentVariable("OPENVJ_TEARING") == "1"
+                    || startupSettings.RenderTearing;
+                IPlatformRig rig = _factory.Create(childHwnd, width, height, preferred, tearing);
                 try
                 {
                     return new ViewportSession(rig, OnMetrics);
@@ -296,6 +298,20 @@ public sealed partial class MainWindow : Window
         };
         _shell.SetRenderAdapterContext(
             session.RenderAdapters, startupSettings.RenderAdapter, session.AdapterFallbackWarning);
+        _shell.RenderTearingEnabled = startupSettings.RenderTearing;
+        _shell.RenderTearingChanged = enabled =>
+        {
+            try
+            {
+                AppSettings settings = AppSettingsStore.Load();
+                settings.RenderTearing = enabled;
+                AppSettingsStore.Save(settings);
+            }
+            catch (Exception exception)
+            {
+                System.Diagnostics.Trace.WriteLine($"[present] saving tearing choice failed: {exception.Message}");
+            }
+        };
         _shell.LoadFfmpegSettings(startupSettings.Ffmpeg);
         _shell.SetRecordingRecovery(session.PendingRecordingRecovery.Count);
         _shell.RecoverRecordingRequested = () =>
@@ -1068,6 +1084,11 @@ public sealed partial class MainWindow : Window
             line += string.Format(" | e2p {0:0.0} ms", e2p);
         if (metrics.StressMs is { } stressMs)
             line += string.Format(" | stress {0:0.00} ms", stressMs);
+        if (metrics.PacerFrames > 0)
+        {
+            line += string.Format(" | pacer miss {0}/{1} acq {2:0.00}ms pres {3:0.00}ms",
+                metrics.PacerMisses, metrics.PacerFrames, metrics.AcquireWaitAvgMs, metrics.PresentCallAvgMs);
+        }
         if (metrics.AudioPeak is { } audio)
             line += string.Format(" | aud {0:0.00}", audio);
         if (metrics.DegradeLabel is { Length: > 0 } degrade)

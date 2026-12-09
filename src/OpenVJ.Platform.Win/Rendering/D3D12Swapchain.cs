@@ -46,6 +46,8 @@ public sealed class D3D12Swapchain : IDisposable, IRenderHost
     private readonly ID3D12CommandQueue _queue;
     private readonly bool _ownsGpu;
     private readonly uint _syncInterval;
+    private readonly bool _allowTearing;
+    private SwapChainFlags _swapChainFlags = SwapChainFlags.None;
     private IDXGISwapChain3 _swapChain = null!;
     private ID3D12Fence _fence = null!;
     private readonly ID3D12Resource?[] _backBuffers = new ID3D12Resource?[BufferCount];
@@ -59,8 +61,21 @@ public sealed class D3D12Swapchain : IDisposable, IRenderHost
     private volatile bool _occluded;
     private bool _disposed;
 
+    /// <summary>[Query] True when this DXGI factory reports PRESENT_ALLOW_TEARING feature support.</summary>
+    internal static bool SupportsAllowTearing()
+    {
+        using IDXGIFactory2 factory = DXGI.CreateDXGIFactory2<IDXGIFactory2>(debug: false)
+            ?? throw new InvalidOperationException("CreateDXGIFactory2 returned null.");
+        using IDXGIFactory5 factory5 = factory.QueryInterface<IDXGIFactory5>();
+        return factory5.CheckFeatureSupport<bool>(Vortice.DXGI.Feature.PresentAllowTearing, false);
+    }
+
+    /// <summary>True when this swapchain presents with ALLOW_TEARING (no vsync; the pacer owns the rate).</summary>
+    public bool TearingEnabled => _allowTearing;
+
     /// <param name="preferredAdapterIndex">Raw DXGI enumeration index of the chosen render adapter, or -1 for Auto (first hardware adapter).</param>
-    public D3D12Swapchain(nint hwnd, int width, int height, int preferredAdapterIndex = -1)
+    /// <param name="allowTearing">Request vsync-free presenting (only when the platform reports support; otherwise ignored).</param>
+    public D3D12Swapchain(nint hwnd, int width, int height, int preferredAdapterIndex = -1, bool allowTearing = false)
     {
         ValidateArguments(hwnd, width, height);
 
@@ -68,6 +83,9 @@ public sealed class D3D12Swapchain : IDisposable, IRenderHost
         _height = height;
         _ownsGpu = true;
         _syncInterval = 1;
+        _allowTearing = allowTearing && SupportsAllowTearing();
+        if (_allowTearing)
+            _swapChainFlags = SwapChainFlags.AllowTearing;
 
         using IDXGIFactory2 factory = DXGI.CreateDXGIFactory2<IDXGIFactory2>(debug: false)
             ?? throw new InvalidOperationException("CreateDXGIFactory2 returned null.");
@@ -217,7 +235,9 @@ public sealed class D3D12Swapchain : IDisposable, IRenderHost
         _queue.Signal(_fence, _fenceValue);
         _bufferFenceValues[_currentBufferIndex] = _fenceValue;
         long presentStarted = Stopwatch.GetTimestamp();
-        Result result = _swapChain.Present(_syncInterval, PresentFlags.None);
+        Result result = _allowTearing
+            ? _swapChain.Present(0, PresentFlags.AllowTearing)
+            : _swapChain.Present(_syncInterval, PresentFlags.None);
         _presentTicks += Stopwatch.GetTimestamp() - presentStarted;
         _presentCount++;
         if (result.Code == DxgiStatusOccluded)
@@ -284,10 +304,11 @@ public sealed class D3D12Swapchain : IDisposable, IRenderHost
         if (_fenceEvent == 0)
             throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateEvent failed for the frame fence.");
 
-        // FlipDiscard + 3 buffers + no AllowTearing: Present uses the caller's sync interval, so the Win10 path stays valid.
+        // FlipDiscard + 3 buffers. AllowTearing only when explicitly requested and supported (see ctor):
+        // without it Present uses the caller's sync interval, so the Win10 path stays valid.
         SwapChainDescription1 description = new((uint)width, (uint)height, Format.R8G8B8A8_UNorm, stereo: false,
             Usage.RenderTargetOutput, BufferCount, Scaling.Stretch, SwapEffect.FlipDiscard, AlphaMode.Unspecified,
-            SwapChainFlags.None);
+            _swapChainFlags);
 
         using IDXGISwapChain1 swapChain = factory.CreateSwapChainForHwnd(_queue, hwnd, description, null, null);
         // Disable DXGI Alt+Enter / window-state subclassing so secondary monitor popups and child HWNDs stay untouched.

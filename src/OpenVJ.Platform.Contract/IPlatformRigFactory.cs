@@ -17,7 +17,11 @@ public interface IPlatformRigFactory
     /// The default implementation ignores the preference (fakes and platforms without adapter choice).
     /// </summary>
     IPlatformRig Create(nint childHandle, int width, int height, RenderAdapterIdentity? preferred)
-        => Create(childHandle, width, height);
+        => Create(childHandle, width, height, preferred, allowTearing: false);
+
+    /// <summary>As <see cref="Create(nint,int,int,RenderAdapterIdentity?)"/> with optional vsync-free presenting.</summary>
+    IPlatformRig Create(nint childHandle, int width, int height, RenderAdapterIdentity? preferred, bool allowTearing)
+        => Create(childHandle, width, height, preferred);
 
     /// <summary>Enumerates hardware render adapters without creating a device; empty on fakes.</summary>
     IReadOnlyList<RenderAdapterInfo> EnumerateRenderAdapters() => [];

@@ -12,6 +12,9 @@
 
       <StackPanel Spacing="4">
         <TextBlock Text="Render adapter" Foreground="#D8D8D8" FontSize="11" />
+        <CheckBox Content="Презентация без vsync (tearing, только с FPS-пейсером)"
+                  IsChecked="{Binding RenderTearingEnabled, Mode=TwoWay}"
+                  Foreground="#E6E6E6" FontSize="11" />
         <ComboBox ItemsSource="{Binding RenderAdapterOptions}"
                   SelectedIndex="{Binding SelectedRenderAdapterIndex, Mode=TwoWay}"
                   HorizontalAlignment="Stretch" FontSize="11" />
