@@ -389,6 +389,31 @@ public sealed class Track2EffectsTests
     }
 
     [Fact]
+    public void ContourGlitch_BinarizesGradientIntoBlackAndWhite()
+    {
+        using EffectGoldenTests.CpuSkiaRenderHarness harness = new(Width, Height);
+
+        (IEffectInstance instance, ParamLayout layout, ParamValue[] values) =
+            Create("fx.contour_glitch", harness, Width, Height);
+        using (instance)
+        {
+            layout.Resolve(null, in FixedContext, values);
+            byte[] output = ExecuteOnSlot(harness, instance, harness.SourceTexture, values);
+
+            byte min = 255;
+            byte max = 0;
+            for (int i = 0; i < output.Length; i += 4)
+            {
+                min = Math.Min(min, output[i]);
+                max = Math.Max(max, output[i]);
+            }
+
+            Assert.True(min < 40, $"Expected near-black contour gaps, min byte was {min}.");
+            Assert.True(max > 200, $"Expected bright contour lines, max byte was {max}.");
+        }
+    }
+
+    [Fact]
     public void ReplaceColor_BlackToWhiteWorksAtDefaults_PreserveLumaKeepsBlackBlack()
     {
         using EffectGoldenTests.CpuSkiaRenderHarness harness = new(Width, Height);

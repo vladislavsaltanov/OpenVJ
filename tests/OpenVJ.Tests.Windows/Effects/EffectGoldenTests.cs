@@ -132,7 +132,7 @@ public sealed class EffectGoldenTests
         using CpuSkiaRenderHarness harness = new(Width, Height);
         IReadOnlyList<IEffect> all = EffectCatalog.CreateAll(harness);
 
-        Assert.Equal(67, all.Count);
+        Assert.Equal(68, all.Count);
         Assert.Contains(all, e => e.Id == "core.merge");
         Assert.Contains(all, e => e.Id == "gen.plasma");
         Assert.Contains(all, e => e.Id == "fx.image_math");

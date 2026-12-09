@@ -95,7 +95,7 @@ public static class GlitchEffects
             // row tears and RGB-split jitter, with feedback smear for the resonant accumulation artifacts.
             new SkSlEffect("fx.tremble_glitch", "Tremble Glitch", EffectCategory.Glitch, TrembleGlitchSkSl,
                 new EffectParam("amount", ParamType.Float, "Amount", 0.6f, 0f, 1f, 0.01f),
-                new EffectParam("rate", ParamType.Float, "Rate", 24f, 4f, 60f, 1f),
+                new EffectParam("rate", ParamType.Float, "Rate", 24f, 4f, 30f, 1f),
                 new EffectParam("tear", ParamType.Float, "Tear", 0.5f, 0f, 1f, 0.01f),
                 new EffectParam("feedback", ParamType.Float, "Feedback", 0.35f, 0f, 1f, 0.01f),
                 new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
@@ -113,6 +113,19 @@ public static class GlitchEffects
                 new EffectParam("chroma", ParamType.Float, "Chroma", 0.5f, 0f, 1f, 0.01f),
                 new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
                 new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+
+            // Contour-binarize glitch (frames 3-4 pipeline): quantized time drives band/block tears and the
+            // UV grid staircase, feedback echoes contours, honest Sobel + hard threshold extracts the lines.
+            new SkSlEffect("fx.contour_glitch", "Contour Glitch", EffectCategory.Glitch, ContourGlitchSkSl,
+                new EffectParam("grid", ParamType.Float, "Grid", 160f, 32f, 320f, 1f),
+                new EffectParam("rate", ParamType.Float, "Rate", 10f, 2f, 24f, 1f),
+                new EffectParam("tear", ParamType.Float, "Tear", 0.6f, 0f, 1f, 0.01f),
+                new EffectParam("feedback", ParamType.Float, "Feedback", 0.6f, 0f, 1f, 0.01f),
+                new EffectParam("threshold", ParamType.Float, "Threshold", 0.5f, 0f, 1f, 0.005f),
+                new EffectParam("color", ParamType.Color, "Color", new ParamValue(1f, 1f, 1f, 1f)),
+                new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true))
+                .WithHistory(1),
         ];
     }
 
@@ -467,9 +480,10 @@ public static class GlitchEffects
         """;
 
     /// <summary>
-    /// The trembling counterpart of <c>fx.hiss_glitch</c>: instead of a smooth flow, every time tick redraws
-    /// white-noise offsets — a whole-frame shake, per-column vertical jitter, occasional row tears, and an
-    /// RGB split vector re-rolled per tick. Rare ticks flash-invert the result. The one-frame ring records
+    /// The trembling counterpart of <c>fx.hiss_glitch</c>: instead of a smooth flow, the whole frame shakes
+    /// on smooth value noise (organic tremble with a pulsing trauma-like envelope) while per-tick hash noise
+    /// drives per-column vertical jitter, occasional row tears, and an RGB split vector re-rolled per tick.
+    /// Rare ticks flash-invert the result. The one-frame ring records
     /// this node's output and <c>feedback</c> samples it along a per-tick random walk, so repeated jitter
     /// smears and accumulates into resonant artifacts instead of staying a clean per-frame offset.
     /// </summary>
@@ -487,15 +501,26 @@ public static class GlitchEffects
             return fract(sin(n * 127.1) * 43758.5453);
         }
 
+        float vnoise1(float x) {
+            float i = floor(x);
+            float f = fract(x);
+            f = f * f * (3.0 - 2.0 * f);
+            return mix(hash11(i), hash11(i + 1.0), f) * 2.0 - 1.0;
+        }
+
         half4 main(float2 p) {
             float2 size = max(uResolution, float2(1.0));
             float2 uv = p / size;
             float amt = clamp(amount, 0.0, 1.0);
             float tearAmt = clamp(tear, 0.0, 1.0);
-            float tick = floor(uTime * clamp(rate, 4.0, 60.0));
-            // Whole-frame shake, re-rolled every tick.
-            float2 shake = float2(hash11(tick * 1.37) - 0.5, hash11(tick * 2.11 + 5.0) - 0.5)
-                * amt * size * 0.03;
+            float tick = floor(uTime * clamp(rate, 4.0, 30.0));
+            // Whole-frame tremble: smooth value noise over time (organic shake, not digital jitter),
+            // amplitude pulsed by a slow trauma-like envelope so the tremble flares and settles.
+            float envPulse = pow(smoothstep(0.55, 0.95, vnoise1(uTime * 0.35 + 50.0) * 0.5 + 0.5), 2.0);
+            float env = envPulse * 0.7 + 0.3;
+            float tf = uTime * clamp(rate, 4.0, 30.0) * 0.7;
+            float2 shake = vec2(vnoise1(tf), vnoise1(tf + 100.0))
+                * amt * size * 0.03 * env;
             // Per-column vertical jitter (white noise across columns, no smoothness).
             float col = floor(uv.x * 48.0);
             float colJitter = (hash11(col * 3.17 + tick * 7.31) - 0.5) * 2.0 * amt * size.y * 0.04;
@@ -614,6 +639,91 @@ public static class GlitchEffects
             col.rgb += pal * glow * 0.4;
             col.a = clamp(col.a + glow * 0.4, 0.0, 1.0);
             return half4(half3(clamp(col.rgb, 0.0, 1.0)), half(col.a));
+        }
+        """;
+
+    /// <summary>
+    /// The frames 3-4 contour pipeline in one feedback pass: time is quantized to ticks driving horizontal
+    /// band tears and block offsets (hash of id+t tick), UV is snapped to a coarse grid (staircase edges,
+    /// dashed thin lines from threshold aliasing), the previous output is mixed in with a slight zoom
+    /// (echo contours), an honest 8-tap Sobel over the quantized luma field is hard-thresholded with
+    /// per-cell threshold noise, and per-pixel impulse noise confetti flips result bits. Output is the
+    /// contour mask tinted by <c>color</c>, opaque.
+    /// </summary>
+    private const string ContourGlitchSkSl = """
+        uniform shader srcTex;
+        uniform shader histTex;
+        uniform float grid;
+        uniform float rate;
+        uniform float tear;
+        uniform float feedback;
+        uniform float threshold;
+        uniform half4 color;
+        uniform float uTime;
+        uniform float2 uResolution;
+
+        float h21(vec2 p) {
+            return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+        }
+
+        float lumWeights(float3 c) {
+            return dot(c, vec3(0.299, 0.587, 0.114));
+        }
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            float2 uv = p / res;
+            float tq = floor(uTime * clamp(rate, 2.0, 24.0));
+            float tearAmt = clamp(tear, 0.0, 1.0);
+            float band = floor(uv.y * 40.0);
+            uv.x += step(1.0 - tearAmt * 0.5, h21(vec2(band, tq)))
+                * (h21(vec2(band, tq + 1.0)) - 0.5) * 0.15 * tearAmt;
+            float2 blk = floor(uv * vec2(24.0, 14.0));
+            uv += step(1.0 - tearAmt * 0.4, h21(blk + tq))
+                * (vec2(h21(blk + tq + 3.0), h21(blk + tq + 7.0)) - 0.5) * 0.08 * (0.5 + tearAmt);
+            float2 gridV = vec2(clamp(grid, 32.0, 320.0), clamp(grid, 32.0, 320.0) * res.y / res.x);
+            float2 uvQ = (floor(uv * gridV) + 0.5) / gridV;
+            // Luma field: quantized current mixed with zoomed previous output (echo contours).
+            float2 tx = vec2(1.0 / res.x, 0.0);
+            float2 ty = vec2(0.0, 1.0 / res.y);
+            float fb = clamp(feedback, 0.0, 1.0);
+            float lumN = lumWeights(srcTex.eval(uvQ * res).rgb);
+            float lumO = lumWeights(histTex.eval(((uvQ - 0.5) * 0.985 + 0.5) * res).rgb);
+            float lumC = mix(lumN, lumO, fb);
+            // Sobel over the same mixed field at pixel taps (quantization re-applied per tap).
+            float2 qTL = (floor((uvQ - tx - ty) * gridV) + 0.5) / gridV;
+            float2 qTM = (floor((uvQ - ty) * gridV) + 0.5) / gridV;
+            float2 qTR = (floor((uvQ + tx - ty) * gridV) + 0.5) / gridV;
+            float2 qML = (floor((uvQ - tx) * gridV) + 0.5) / gridV;
+            float2 qMR = (floor((uvQ + tx) * gridV) + 0.5) / gridV;
+            float2 qBL = (floor((uvQ - tx + ty) * gridV) + 0.5) / gridV;
+            float2 qBM = (floor((uvQ + ty) * gridV) + 0.5) / gridV;
+            float2 qBR = (floor((uvQ + tx + ty) * gridV) + 0.5) / gridV;
+            float tl = mix(lumWeights(srcTex.eval(qTL * res).rgb),
+                lumWeights(histTex.eval(((qTL - 0.5) * 0.985 + 0.5) * res).rgb), fb);
+            float tm = mix(lumWeights(srcTex.eval(qTM * res).rgb),
+                lumWeights(histTex.eval(((qTM - 0.5) * 0.985 + 0.5) * res).rgb), fb);
+            float tr = mix(lumWeights(srcTex.eval(qTR * res).rgb),
+                lumWeights(histTex.eval(((qTR - 0.5) * 0.985 + 0.5) * res).rgb), fb);
+            float ml = mix(lumWeights(srcTex.eval(qML * res).rgb),
+                lumWeights(histTex.eval(((qML - 0.5) * 0.985 + 0.5) * res).rgb), fb);
+            float mr = mix(lumWeights(srcTex.eval(qMR * res).rgb),
+                lumWeights(histTex.eval(((qMR - 0.5) * 0.985 + 0.5) * res).rgb), fb);
+            float bl = mix(lumWeights(srcTex.eval(qBL * res).rgb),
+                lumWeights(histTex.eval(((qBL - 0.5) * 0.985 + 0.5) * res).rgb), fb);
+            float bm = mix(lumWeights(srcTex.eval(qBM * res).rgb),
+                lumWeights(histTex.eval(((qBM - 0.5) * 0.985 + 0.5) * res).rgb), fb);
+            float br = mix(lumWeights(srcTex.eval(qBR * res).rgb),
+                lumWeights(histTex.eval(((qBR - 0.5) * 0.985 + 0.5) * res).rgb), fb);
+            float gx = -tl - 2.0 * ml - bl + tr + 2.0 * mr + br;
+            float gy = -tl - 2.0 * tm - tr + bl + 2.0 * bm + br;
+            float e = clamp(sqrt(gx * gx + gy * gy) * 0.25, 0.0, 1.0);
+            float thr = clamp(threshold, 0.0, 1.0)
+                + (h21(floor(p / 2.0) + tq) - 0.5) * 0.1;
+            float v = smoothstep(thr - 0.02, thr + 0.02, e);
+            float s = step(0.997, h21(floor(p) + tq));
+            float outB = abs(v - s);
+            return half4(half3(color.rgb * outB), 1.0);
         }
         """;
 }
