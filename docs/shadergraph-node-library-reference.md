@@ -63,17 +63,17 @@ Never: не заводить вторую ноду коррекции там, г
 
 | Unity | OpenVJ | Статус |
 |---|---|---|
-| Add / Subtract / Multiply / Divide / Power | `fx.image_remap` (B) + отдельные ноды `fx.math_add` / `fx.math_subtract` / `fx.math_multiply` / `fx.math_divide` / `fx.math_power` (две текстуры + valueB) | есть |
+| Add / Subtract / Multiply / Divide / Power | `fx.image_remap` (B) + отдельные ноды `fx.math_add` / `fx.math_subtract` / `fx.math_multiply` / `fx.math_divide` / `fx.math_power` (две текстуры; неподключённый B — скалярный Float `valueB`, identity-дефолт ноды) | есть |
 | Square Root | `Power` с B=0.5 | есть (неявно) |
 | Absolute / Negate / One Minus | `Abs` / `Subtract` из нуля / `Invert` в remap | есть |
 | Exponential / Log / Reciprocal | — | **пробел P2** (по одной строке в remap) |
 | Length / Normalize / Dot / Cross / Distance | — (dot только фиксированные веса luma_key) | пробел P3 |
-| Lerp / Inverse Lerp / Smoothstep | `fx.masked_blend`/`core.merge` opacity; `Remap` с out 0..1 = inverse+прямой lerp; `Smoothstep` в remap + двухтекстурная `fx.math_smoothstep` (edge0-параметр, B — верхняя граница) | частично |
+| Lerp / Inverse Lerp / Smoothstep | `fx.masked_blend`/`core.merge` opacity; `Remap` с out 0..1 = inverse+прямой lerp; `Smoothstep` в remap + `fx.math_smoothstep` (In + Edge1/Edge2, как в Unity) | частично |
 | Clamp / Saturate / Fraction / Min / Max | remap клампит выход; `fx.math_min` / `fx.math_max` / `fx.math_absdiff` / `fx.math_modulo` | есть |
 | Remap | `fx.image_remap` op Remap (edge0/edge1/outMin/outMax) | есть |
 | Random Range | `ctrl.random` (control-домен) | есть |
 | Ceiling / Floor / Round / Truncate / Sign | — (`Frac` есть, целый набор округлений нет) | **пробел P2** |
-| Step | `fx.image_remap` op Step + двухтекстурная `fx.math_step` | есть |
+| Step | `fx.math_step` (порты In/Edge, как в Unity) + скалярный Step в `fx.image_remap` | есть |
 | Sine / Cosine | remap Sine/Cosine (частота `steps`, фаза B) | есть |
 | Tangent / ArcSin / ArcCos / ArcTan | — | пробел P3 |
 | Sawtooth / Square / Triangle Wave | — (в control-домене `ctrl.sine`; в пиксель-домене нет) | **пробел P2** |
@@ -120,7 +120,7 @@ Never: не заводить вторую ноду коррекции там, г
 
 ## Принятые конвенции (решения этой ветки, не пересматривать без причины)
 
-1. **Бинарные операции**: A — значение картинки, B — параметр `valueB`. `Step` = `step(B, A)`.
+1. **Бинарные операции**: A — значение картинки, B — скалярный параметр `valueB` (broadcast по каналам) или вторая текстура. `Step` = `step(Edge, In)` с портами In/Edge, как в Unity.
    Дефолт Image Remap — `Multiply ×1` (честное тождество до движения слайдера).
 2. **Дрожь ≠ строб.** Дрожание — гладкий value-noise по времени (органично, ~14–20 Гц,
    с пульсирующей огибающей); скачки/вспышки/разрывы — хэш от квантованного времени

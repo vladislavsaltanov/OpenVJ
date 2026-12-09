@@ -225,8 +225,42 @@ public sealed class ScenePresetTests
 
         Assert.Equal(expectedId, node.EffectId);
         Assert.False(node.Params.ContainsKey("mathOp"));
-        Assert.Equal(new ParamValue(0.25f, 0.5f, 0.75f, 1f), node.Params["valueB"]);
+        // valueB is a scalar in the per-operation nodes: the old color's red channel becomes the scalar.
+        Assert.Equal(ParamValue.Of(0.25f), node.Params["valueB"]);
         Assert.Equal(ParamValue.Of(1f), node.Params["clamp01"]);
+    }
+
+    [Fact]
+    public void Deserialize_MathNodeColorValueB_ConvertsToScalar()
+    {
+        const string json = """
+            {
+              "schema": "scene/3",
+              "schemaVersion": 3,
+              "id": "math-color-b",
+              "title": "math",
+              "nodes": [
+                { "instanceId": "cam", "kind": "source", "effectId": "src.camera.1", "enabled": true },
+                {
+                  "instanceId": "step",
+                  "kind": "effect",
+                  "effectId": "fx.math_step",
+                  "enabled": true,
+                  "params": { "valueB": [0.64, 0.64, 0.64, 1] }
+                },
+                { "instanceId": "out", "kind": "output", "effectId": "core.output", "enabled": true }
+              ],
+              "edges": [
+                { "from": "cam", "to": "step", "toPort": 0 },
+                { "from": "step", "to": "out", "toPort": 0 }
+              ]
+            }
+            """;
+
+        SceneNode node = ScenePresetSerializer.Deserialize(json).Graph.Nodes.Single(candidate => candidate.InstanceId == "step");
+
+        Assert.Equal("fx.math_step", node.EffectId);
+        Assert.Equal(ParamValue.Of(0.64f), node.Params["valueB"]);
     }
 
     [Fact]

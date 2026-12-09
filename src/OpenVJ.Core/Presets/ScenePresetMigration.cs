@@ -107,20 +107,26 @@ public static class ScenePresetMigration
     ];
 
     /// <summary>
-    /// [Query] Rewrites legacy <c>fx.image_math</c> effect nodes (one node with a <c>mathOp</c> mode enum) to the
-    /// per-operation <c>fx.math_*</c> nodes, dropping <c>mathOp</c> from params and exposed params; every other
-    /// parameter (<c>valueB</c>, <c>clamp01</c>, <c>affectAlpha</c>) carries over unchanged. Returns
-    /// <paramref name="nodes"/> unchanged when no legacy node is present. Applied to every schema version on load.
+    /// [Query] Rewrites pre-split math nodes on load. Legacy <c>fx.image_math</c> (one node with a <c>mathOp</c>
+    /// mode enum) becomes the per-operation <c>fx.math_*</c> node for that enum. The former color
+    /// <c>valueB</c> (a float4 in presets) becomes the scalar the per-operation nodes take now — its red
+    /// channel, which for the grays users actually picked is the value they saw. Legacy
+    /// <c>fx.math_smoothstep</c> (<c>edge0</c> lower edge + color <c>valueB</c> upper edge + a B texture port)
+    /// becomes the Unity form: <c>edge1</c>/<c>edge2</c> scalar fields and no B port, so edges wired into
+    /// port 1+ of a smoothstep node are dropped. Applied to every schema version on load.
     /// </summary>
-    public static SceneNode[] RewriteLegacyImageMath(SceneNode[] nodes)
+    public static (SceneNode[] Nodes, SceneEdge[] Edges) RewriteLegacyMathNodes(SceneNode[] nodes, SceneEdge[] edges)
     {
         ArgumentNullException.ThrowIfNull(nodes);
+        ArgumentNullException.ThrowIfNull(edges);
 
         List<SceneNode>? rewritten = null;
+        HashSet<string>? singlePortSmoothsteps = null;
         for (int i = 0; i < nodes.Length; i++)
         {
             SceneNode node = nodes[i];
-            if (node.Kind != NodeKind.Effect || !string.Equals(node.EffectId, "fx.image_math", StringComparison.Ordinal))
+            SceneNode? migrated = node.Kind == NodeKind.Effect ? MigrateMathNode(node, ref singlePortSmoothsteps) : null;
+            if (migrated is null)
             {
                 rewritten?.Add(node);
                 continue;
@@ -132,39 +138,126 @@ public static class ScenePresetMigration
                 for (int j = 0; j < i; j++)
                     rewritten.Add(nodes[j]);
             }
+            rewritten.Add(migrated);
+        }
 
+        SceneNode[] resultNodes = rewritten is null ? nodes : [.. rewritten];
+        if (singlePortSmoothsteps is null)
+            return (resultNodes, edges);
+
+        List<SceneEdge>? kept = null;
+        for (int i = 0; i < edges.Length; i++)
+        {
+            SceneEdge edge = edges[i];
+            if (edge.ToPort >= 1 && singlePortSmoothsteps.Contains(edge.ToInstanceId))
+            {
+                kept ??= new List<SceneEdge>(edges.Length);
+                for (int j = 0; j < i; j++)
+                    kept.Add(edges[j]);
+                continue; // dropped: smoothstep no longer has a B/Edge2 texture port
+            }
+            kept?.Add(edge);
+        }
+        return (resultNodes, kept is null ? edges : [.. kept]);
+    }
+
+    private static SceneNode? MigrateMathNode(SceneNode node, ref HashSet<string>? singlePortSmoothsteps)
+    {
+        if (string.Equals(node.EffectId, "fx.image_math", StringComparison.Ordinal))
+        {
             int op = 0;
             if (node.Params.TryGetValue("mathOp", out ParamValue mathOp))
                 op = Math.Clamp((int)MathF.Round(mathOp.X), 0, LegacyImageMathIds.Length - 1);
 
-            Dictionary<string, ParamValue> parameters = new(node.Params.Count, StringComparer.Ordinal);
-            foreach ((string id, ParamValue value) in node.Params)
-            {
-                if (!string.Equals(id, "mathOp", StringComparison.Ordinal))
-                    parameters[id] = value;
-            }
-
-            IReadOnlyList<string>? exposed = node.ExposedParams;
-            if (exposed is not null)
-            {
-                List<string> filtered = new(exposed.Count);
-                for (int j = 0; j < exposed.Count; j++)
-                {
-                    if (!string.Equals(exposed[j], "mathOp", StringComparison.Ordinal))
-                        filtered.Add(exposed[j]);
-                }
-                exposed = filtered;
-            }
-
-            rewritten.Add(node with
+            Dictionary<string, ParamValue> parameters = CopyParamsWithoutMathOp(node, scalarValueB: true);
+            return node with
             {
                 EffectId = LegacyImageMathIds[op],
                 Params = parameters,
-                ExposedParams = exposed,
-            });
+                ExposedParams = FilterExposed(node.ExposedParams, static id => string.Equals(id, "mathOp", StringComparison.Ordinal) ? null : id),
+            };
         }
 
-        return rewritten is null ? nodes : [.. rewritten];
+        if (string.Equals(node.EffectId, "fx.math_smoothstep", StringComparison.Ordinal))
+        {
+            // Pre-Unity form only: params still carry edge0/valueB (or a B-port edge exists, handled by caller
+            // via the singlePortSmoothsteps set). Already-migrated nodes have edge1/edge2 and no edge0/valueB.
+            bool legacyShape = node.Params.ContainsKey("edge0") || node.Params.ContainsKey("valueB");
+            (singlePortSmoothsteps ??= new HashSet<string>(StringComparer.Ordinal)).Add(node.InstanceId);
+            if (!legacyShape)
+                return null;
+
+            Dictionary<string, ParamValue> parameters = new(node.Params.Count, StringComparer.Ordinal);
+            foreach ((string id, ParamValue value) in node.Params)
+            {
+                if (string.Equals(id, "edge0", StringComparison.Ordinal))
+                    parameters["edge1"] = value;
+                else if (string.Equals(id, "valueB", StringComparison.Ordinal))
+                    parameters["edge2"] = ParamValue.Of(value.X);
+                else
+                    parameters[id] = value;
+            }
+
+            return node with
+            {
+                Params = parameters,
+                ExposedParams = FilterExposed(node.ExposedParams, static id => string.Equals(id, "edge0", StringComparison.Ordinal) ? "edge1"
+                    : string.Equals(id, "valueB", StringComparison.Ordinal) ? "edge2" : id),
+            };
+        }
+
+        if (IsBinaryMathNode(node.EffectId))
+        {
+            if (!node.Params.TryGetValue("valueB", out ParamValue valueB) || !IsColorShaped(valueB))
+                return null;
+            Dictionary<string, ParamValue> parameters = new(node.Params);
+            parameters["valueB"] = ParamValue.Of(valueB.X);
+            return node with { Params = parameters };
+        }
+
+        return null;
+    }
+
+    private static bool IsBinaryMathNode(string effectId)
+    {
+        for (int i = 0; i < LegacyImageMathIds.Length; i++)
+        {
+            if (string.Equals(effectId, LegacyImageMathIds[i], StringComparison.Ordinal))
+                return true;
+        }
+        return false;
+    }
+
+    // A color value serializes as a 4-array (r,g,b,a) and reads back with non-zero Y/Z/W;
+    // a scalar float serializes as a bare number (x,0,0,0). Black-with-alpha (0,0,0,1) still converts via W.
+    private static bool IsColorShaped(ParamValue value) => value.Y != 0f || value.Z != 0f || value.W != 0f;
+
+    private static Dictionary<string, ParamValue> CopyParamsWithoutMathOp(SceneNode node, bool scalarValueB)
+    {
+        Dictionary<string, ParamValue> parameters = new(node.Params.Count, StringComparer.Ordinal);
+        foreach ((string id, ParamValue value) in node.Params)
+        {
+            if (string.Equals(id, "mathOp", StringComparison.Ordinal))
+                continue;
+            parameters[id] = scalarValueB && string.Equals(id, "valueB", StringComparison.Ordinal) && IsColorShaped(value)
+                ? ParamValue.Of(value.X)
+                : value;
+        }
+        return parameters;
+    }
+
+    private static IReadOnlyList<string>? FilterExposed(IReadOnlyList<string>? exposed, Func<string, string?> map)
+    {
+        if (exposed is null)
+            return null;
+        List<string> filtered = new(exposed.Count);
+        for (int i = 0; i < exposed.Count; i++)
+        {
+            string? mapped = map(exposed[i]);
+            if (mapped is not null && !filtered.Contains(mapped))
+                filtered.Add(mapped);
+        }
+        return filtered;
     }
 
     private static (SceneNode Node, string OutPort) ConvertSource(ModSource source, string instanceId)

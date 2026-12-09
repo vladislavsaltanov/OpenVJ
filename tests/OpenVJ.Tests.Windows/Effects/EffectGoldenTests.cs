@@ -207,13 +207,14 @@ public sealed class EffectGoldenTests
         GpuTextureRef bTex = harness.CreateSolidSlot(255, 128, 0, 255); // (1.0, ~0.5, 0.0)
         FrameContext ctx = new(1, 0d);
 
-        // Math Add with unwired B: uses valueB (default 0.5, 0.5, 0.5, 1) -> ~0.7
+        // Math Add with unwired B: scalar valueB broadcasts to all channels -> 0.2 + 0.5 = ~0.7
         IEffect add = catalog.Single(e => e.Id == "fx.math_add");
         using IEffectInstance addInstance = add.Create(harness);
         addInstance.Initialize(new FrameInfo(Width, Height, 60.0, ColorMatrix.Bt709, ColorRange.Full));
         ParamLayout addLayout = new(add.Params);
         ParamValue[] addValues = addLayout.CreateBuffer();
         addLayout.Resolve(null, in ctx, addValues);
+        addValues[addLayout.IndexOf("valueB")] = ParamValue.Of(0.5f);
         byte[] added = harness.ExecuteMulti(addInstance, in ctx, addValues, aTex);
         Assert.InRange(added[0], 170, 185);
         Assert.InRange(added[1], 170, 185);
@@ -232,7 +233,7 @@ public sealed class EffectGoldenTests
     }
 
     [Fact]
-    public void MathSmoothStep_MapsInputBetweenEdge0AndWiredB()
+    public void MathSmoothStep_MapsInputBetweenDefaultEdges()
     {
         using CpuSkiaRenderHarness harness = new(Width, Height);
         IEffect effect = EffectCatalog.CreateAll(harness).Single(e => e.Id == "fx.math_smoothstep");
@@ -241,12 +242,11 @@ public sealed class EffectGoldenTests
         ParamLayout layout = new(effect.Params);
         ParamValue[] values = layout.CreateBuffer();
         GpuTextureRef aTex = harness.CreateSolidSlot(51, 51, 51, 255); // ~0.2
-        GpuTextureRef bTex = harness.CreateSolidSlot(255, 255, 255, 255); // edge1 = 1.0 per channel
         FrameContext ctx = new(1, 0d);
         layout.Resolve(null, in ctx, values);
 
-        // smoothstep(edge0=0, 1, 0.2) = 0.104 -> ~27 per channel.
-        byte[] mapped = harness.ExecuteMulti(instance, in ctx, values, aTex, bTex);
+        // Unity defaults Edge1=0, Edge2=1: smoothstep(0, 1, 0.2) = 0.104 -> ~27 per channel.
+        byte[] mapped = harness.ExecuteMulti(instance, in ctx, values, aTex);
         Assert.InRange(mapped[0], 20, 35);
         Assert.InRange(mapped[1], 20, 35);
         Assert.InRange(mapped[2], 20, 35);

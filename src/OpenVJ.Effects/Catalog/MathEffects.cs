@@ -23,19 +23,21 @@ public static class MathEffects
 
         return
         [
-            // One node per binary operation (Unity Shader Graph style): the legacy fx.image_math mode
-            // enum was split so each operation is discoverable and self-describing in the palette.
-            MathEffect("fx.math_add", "Math Add", "a + b"),
-            MathEffect("fx.math_subtract", "Math Subtract", "a - b"),
-            MathEffect("fx.math_multiply", "Math Multiply", "a * b"),
-            MathEffect("fx.math_divide", "Math Divide", "safeDivide(a, b)"),
-            MathEffect("fx.math_min", "Math Min", "min(a, b)"),
-            MathEffect("fx.math_max", "Math Max", "max(a, b)"),
-            MathEffect("fx.math_absdiff", "Math Abs Diff", "abs(a - b)"),
-            MathEffect("fx.math_power", "Math Power", "pow(max(a, float4(0.0)), max(b, float4(0.0)))"),
-            MathEffect("fx.math_step", "Math Step", "step(b, a)"),
-            MathEffect("fx.math_modulo", "Math Modulo", "modulo(a, b)"),
-            MathEffect("fx.math_smoothstep", "Math Smoothstep", "safeSmoothstep(float4(edge0), b, a)", smoothstep: true),
+            // One node per binary operation, Unity Shader Graph semantics: ports A/B (Step: In/Edge),
+            // an unwired B falls back to the scalar valueB field broadcast over all channels. Defaults are
+            // the identity per operation (Unity's own B defaults of 2 for Multiply/Divide/Power are a quirk
+            // we deliberately do not copy into an LDR pipeline).
+            MathEffect("fx.math_add", "Math Add", "a + b", defaultB: 0f),
+            MathEffect("fx.math_subtract", "Math Subtract", "a - b", defaultB: 0f),
+            MathEffect("fx.math_multiply", "Math Multiply", "a * b", defaultB: 1f),
+            MathEffect("fx.math_divide", "Math Divide", "safeDivide(a, b)", defaultB: 1f),
+            MathEffect("fx.math_min", "Math Min", "min(a, b)", defaultB: 1f),
+            MathEffect("fx.math_max", "Math Max", "max(a, b)", defaultB: 0f),
+            MathEffect("fx.math_absdiff", "Math Abs Diff", "abs(a - b)", defaultB: 0f),
+            MathEffect("fx.math_power", "Math Power", "pow(max(a, float4(0.0)), max(b, float4(0.0)))", defaultB: 1f),
+            MathEffect("fx.math_step", "Math Step", "step(b, a)", defaultB: 0.5f, valueTitle: "Edge", valueMin: 0f, valueMax: 1f, stepPorts: true),
+            MathEffect("fx.math_modulo", "Math Modulo", "modulo(a, b)", defaultB: 1f),
+            SmoothstepEffect(),
 
             new SkSlEffect("fx.image_remap", "Image Remap", EffectCategory.Math, ImageRemapSkSl,
                 new EffectParam("remapOp", ParamType.Enum, "Mode", 2, 0f, 13f, 1f, EnumLabels: RemapOpLabels),
@@ -76,40 +78,55 @@ public static class MathEffects
     }
 
     /// <summary>
-    /// One binary-math node: ports A (transparent fallback) and B (black fallback, or the modulatable
-    /// <c>valueB</c> color when unwired), then the single operation <paramref name="expression"/> applied
-    /// per channel in straight RGB. Smoothstep additionally takes the scalar <c>edge0</c> lower edge;
-    /// its upper edge is B (the <c>valueB</c> fallback when B is unwired).
+    /// One binary-math node: texture ports (A/In with transparent fallback, B/Edge with black fallback) or,
+    /// when B is unwired, the scalar modulatable <c>valueB</c> broadcast to every channel — the Unity
+    /// Shader Graph model where an unconnected dynamic input is a value field. The single operation
+    /// <paramref name="expression"/> runs per channel in straight RGB; <paramref name="defaultB"/> is the
+    /// identity value for the operation.
     /// </summary>
-    private static SkSlEffect MathEffect(string id, string title, string expression, bool smoothstep = false)
+    private static SkSlEffect MathEffect(
+        string id, string title, string expression, float defaultB,
+        string valueTitle = "Value B", float valueMin = -4f, float valueMax = 4f, bool stepPorts = false)
     {
-        List<EffectParam> parameters =
+        EffectParam[] parameters =
         [
-            new EffectParam("valueB", ParamType.Color, "Value B", new ParamValue(0.5f, 0.5f, 0.5f, 1f)),
+            new EffectParam("valueB", ParamType.Float, valueTitle, defaultB, valueMin, valueMax, 0.01f),
             new EffectParam("clamp01", ParamType.Toggle, "Clamp [0..1]", true, 0f, 1f, 1f),
             new EffectParam("affectAlpha", ParamType.Toggle, "Affect Alpha", false, 0f, 1f, 1f),
+            new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true),
+            new EffectParam(SkSlEffect.HasInputsId, ParamType.Color, "Has Inputs", default(ParamValue), 0f, 1f, 1f, AutoDriven: true),
         ];
-        if (smoothstep)
-            parameters.Add(new EffectParam("edge0", ParamType.Float, "Edge 0", 0f, 0f, 1f, 0.01f));
-        parameters.Add(new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true));
-        parameters.Add(new EffectParam(SkSlEffect.HasInputsId, ParamType.Color, "Has Inputs", default(ParamValue), 0f, 1f, 1f, AutoDriven: true));
 
-        string sksl = MathTemplate
-            .Replace("__EDGE0_UNIFORM__", smoothstep ? "uniform float edge0;" : string.Empty, StringComparison.Ordinal)
-            .Replace("__EXPR__", expression, StringComparison.Ordinal);
-        return new SkSlEffect(id, title, EffectCategory.Math, sksl, [.. parameters])
+        string sksl = MathTemplate.Replace("__EXPR__", expression, StringComparison.Ordinal);
+        return new SkSlEffect(id, title, EffectCategory.Math, sksl, parameters)
             .WithInputs(
-                new EffectInputPort("a", "A", PortFallbackKind.Transparent),
-                new EffectInputPort("b", "B", PortFallbackKind.Black));
+                new EffectInputPort("a", stepPorts ? "In" : "A", PortFallbackKind.Transparent),
+                new EffectInputPort("b", stepPorts ? "Edge" : "B", PortFallbackKind.Black));
     }
 
-    // __EDGE0_UNIFORM__ is present only in the smoothstep node's shader (its ParamLayout has no edge0
-    // otherwise); __EXPR__ is the single per-node operation over the straight-RGB float4 pair (a, b).
+    /// <summary>
+    /// Unity Smoothstep: single texture port In plus Edge1/Edge2 scalar fields (defaults 0 and 1).
+    /// Edges are fields, not textures — wiring edge textures is deferred with multi-texture inputs.
+    /// </summary>
+    private static SkSlEffect SmoothstepEffect()
+    {
+        EffectParam[] parameters =
+        [
+            new EffectParam("edge1", ParamType.Float, "Edge 1", 0f, 0f, 1f, 0.01f),
+            new EffectParam("edge2", ParamType.Float, "Edge 2", 1f, 0f, 1f, 0.01f),
+            new EffectParam("clamp01", ParamType.Toggle, "Clamp [0..1]", true, 0f, 1f, 1f),
+            new EffectParam("affectAlpha", ParamType.Toggle, "Affect Alpha", false, 0f, 1f, 1f),
+            new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true),
+        ];
+        return new SkSlEffect("fx.math_smoothstep", "Math Smoothstep", EffectCategory.Math, SmoothstepTemplate, parameters)
+            .WithInputs(new EffectInputPort("in", "In", PortFallbackKind.Transparent));
+    }
+
+    // __EXPR__ is the single per-node operation over the straight-RGB float4 pair (a, b).
     private const string MathTemplate = """
         uniform shader srcTex0;
         uniform shader srcTex1;
-        __EDGE0_UNIFORM__
-        uniform half4 valueB;
+        uniform float valueB;
         uniform float clamp01;
         uniform float affectAlpha;
         uniform float2 uResolution;
@@ -120,14 +137,13 @@ public static class MathEffects
             return a / (s * max(abs(b), float4(0.0001)));
         }
 
+        // Unity Modulo is fmod(A, B): truncating remainder, sign follows A. B near zero returns A.
+        // (SkSL has no trunc(float4); sign*floor(abs) is truncating toward zero per component.)
         float4 modulo(float4 a, float4 b) {
-            float4 d = max(abs(b), float4(0.0001));
-            return a - d * floor(a / d);
-        }
-
-        float4 safeSmoothstep(float4 lo, float4 hi, float4 x) {
-            float4 t = clamp((x - lo) / max(hi - lo, float4(0.0001)), 0.0, 1.0);
-            return t * t * (3.0 - 2.0 * t);
+            float4 safeB = mix(float4(1.0), b, step(float4(0.0001), abs(b)));
+            float4 q = a / safeB;
+            float4 r = a - b * (sign(q) * floor(abs(q)));
+            return mix(a, r, step(float4(0.0001), abs(b)));
         }
 
         half4 main(float2 p) {
@@ -144,6 +160,36 @@ public static class MathEffects
             float4 b = uHasInputs.y >= 0.5 ? float4(bRgbTex, bAlphaTex) : float4(valueB);
 
             float4 r = __EXPR__;
+
+            if (clamp01 >= 0.5)
+                r = clamp(r, 0.0, 1.0);
+
+            float outA = clamp(mix(aAlpha, r.a, step(0.5, affectAlpha)), 0.0, 1.0);
+            float3 outRgb = max(r.rgb, float3(0.0)) * outA;
+            return half4(half3(outRgb), half(outA));
+        }
+        """;
+
+    // Unity Smoothstep over the straight-RGB float4 of the single In texture; edges are scalar fields.
+    // safeSmoothstep guards edge1 >= edge2 (degenerate range acts as a hard step at edge1).
+    private const string SmoothstepTemplate = """
+        uniform shader srcTex;
+        uniform float edge1;
+        uniform float edge2;
+        uniform float clamp01;
+        uniform float affectAlpha;
+        uniform float2 uResolution;
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            float2 q = clamp(p, float2(0.5), max(res - 0.5, float2(0.5)));
+            half4 aPre = srcTex.eval(q);
+            float aAlpha = float(aPre.a);
+            float3 aRgb = aAlpha > 0.0001 ? float3(aPre.rgb) / aAlpha : float3(0.0);
+            float4 a = float4(aRgb, aAlpha);
+
+            float4 t = clamp((a - float4(edge1)) / max(float4(edge2) - float4(edge1), float4(0.0001)), 0.0, 1.0);
+            float4 r = t * t * (3.0 - 2.0 * t);
 
             if (clamp01 >= 0.5)
                 r = clamp(r, 0.0, 1.0);
