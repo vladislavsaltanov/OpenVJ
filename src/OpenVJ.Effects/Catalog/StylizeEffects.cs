@@ -64,6 +64,7 @@ public static class StylizeEffects
 
             new SkSlEffect("fx.invert", "Invert", EffectCategory.Stylize, InvertSkSl,
                 new EffectParam("invert", ParamType.Float, "Invert", 1f, 0f, 1f, 0.01f),
+                new EffectParam("keepAlpha", ParamType.Toggle, "Keep Alpha", true, 0f, 1f, 1f),
                 new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
         ];
     }
@@ -319,23 +320,29 @@ public static class StylizeEffects
         """;
 
     /// <summary>
-    /// Standalone color flip: every sampled channel value v becomes 1-v (0 becomes 1, 1 becomes 0), alpha
-    /// untouched. Deliberately operates on the sampled values directly instead of unpremultiplying: upstream
-    /// stages (merge opacity, keyers) can hand over semi-transparent frames whose straight values would
-    /// otherwise be dimmed by the re-premultiply instead of flipped. shortcut: semi-transparent pixels can
-    /// leave the premultiplied range (rgb > a); use fx.invert_threshold when strict premul discipline matters.
+    /// Standalone color flip: every channel value v becomes 1-v (0 becomes 1, 1 becomes 0). The source alpha
+    /// is taken before any multiplication and carried to the result: with <c>keepAlpha</c> the flipped straight
+    /// color is written unmultiplied beside that alpha (no dimming on semi-transparent merge/keyer output);
+    /// without it the flipped color is re-premultiplied for strict premul consumers downstream.
+    /// shortcut: keepAlpha leaves the premultiplied range (rgb &gt; a) on semi-transparent pixels;
+    /// use fx.invert_threshold when strict premul discipline matters.
     /// </summary>
     private const string InvertSkSl = """
         uniform shader srcTex;
         uniform float invert;
+        uniform float keepAlpha;
         uniform float2 uResolution;
 
         half4 main(float2 p) {
             float2 res = max(uResolution, float2(1.0));
             half4 c = srcTex.eval(clamp(p, float2(0.5), max(res - 0.5, float2(0.5))));
-            float3 rgb = float3(c.r, c.g, c.b);
-            rgb = mix(rgb, 1.0 - rgb, clamp(invert, 0.0, 1.0));
-            return half4(rgb, c.a);
+            float a = float(c.a);
+            float3 straight = a > 0.0001
+                ? clamp(float3(c.r, c.g, c.b) / a, 0.0, 1.0)
+                : float3(c.r, c.g, c.b);
+            float3 flipped = mix(straight, 1.0 - straight, clamp(invert, 0.0, 1.0));
+            float3 rgb = mix(flipped * a, flipped, step(0.5, keepAlpha));
+            return half4(rgb, a);
         }
         """;
 }

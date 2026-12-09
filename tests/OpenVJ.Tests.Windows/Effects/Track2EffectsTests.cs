@@ -278,6 +278,14 @@ public sealed class Track2EffectsTests
             AssertClose(255, Pixel(semiFlipped, 32, 32, 1), 3);
             AssertClose(255, Pixel(semiFlipped, 32, 32, 2), 3);
             AssertClose(128, Pixel(semiFlipped, 32, 32, 3), 3);
+
+            // keepAlpha off: flipped color is re-premultiplied by the same alpha (strict premul output).
+            values[layout.IndexOf("keepAlpha")] = ParamValue.Of(0f);
+            byte[] semiPremul = ExecuteOnSlot(harness, instance, semiRed, values);
+            AssertClose(0, Pixel(semiPremul, 32, 32, 0), 3);
+            AssertClose(128, Pixel(semiPremul, 32, 32, 1), 3);
+            AssertClose(128, Pixel(semiPremul, 32, 32, 2), 3);
+            AssertClose(128, Pixel(semiPremul, 32, 32, 3), 3);
         }
     }
 
