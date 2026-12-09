@@ -36,7 +36,7 @@ public sealed class FfmpegEncoderTests
     [Fact]
     public void BuildVideoArgs_NvencCrfMapsQualityAndPreset()
     {
-        FfmpegVideoOptions options = new() { FfmpegPath = "ffmpeg", VideoCodec = "h264_nvenc", Crf = 20, Preset = "p3" };
+        FfmpegVideoOptions options = new() { FfmpegPath = "ffmpeg", VideoCodec = "h264_nvenc", Crf = 20, Preset = "p3", FrameTiming = "vfr" };
 
         string[] args = FfmpegCommandBuilder.BuildVideoArgs(options, Width, Height, Fps, "take.video.mkv");
 
@@ -47,6 +47,19 @@ public sealed class FfmpegEncoderTests
         Assert.Equal("nv12", args[Array.IndexOf(args, "-pixel_format") + 1]);
         Assert.Equal("pipe:0", args[Array.IndexOf(args, "-i") + 1]);
         Assert.Equal("take.video.mkv", args[^1]);
+    }
+
+    [Fact]
+    public void BuildVideoArgs_CfrUsesConstantRateInputAndSync()
+    {
+        FfmpegVideoOptions options = new() { FfmpegPath = "ffmpeg", VideoCodec = "h264_nvenc", FrameTiming = "cfr" };
+
+        string[] args = FfmpegCommandBuilder.BuildVideoArgs(options, Width, Height, 60, "take.video.mkv");
+
+        Assert.DoesNotContain("-use_wallclock_as_timestamps", args);
+        Assert.Equal("60", args[Array.IndexOf(args, "-framerate") + 1]);
+        Assert.Equal("cfr", args[Array.IndexOf(args, "-vsync") + 1]);
+        Assert.Equal("60", args[Array.IndexOf(args, "-r") + 1]);
     }
 
     [Fact]
