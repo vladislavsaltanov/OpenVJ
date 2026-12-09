@@ -1,5 +1,6 @@
 using OpenVJ.Core.Scene;
 using OpenVJ.Effects;
+using OpenVJ.Effects.Catalog;
 using OpenVJ.Plugin.Contract;
 using Xunit;
 
@@ -184,6 +185,258 @@ public sealed class Track2EffectsTests
 
             byte[] clearOut = ExecuteOnSlot(harness, instance, clearSlot, values);
             Assert.All(clearOut, b => Assert.Equal(0, b));
+        }
+    }
+
+    [Fact]
+    public void InvertThreshold_CatalogDefaults_InvertSolidRed()
+    {
+        // Regression: a palette-dropped node carries no overrides, so declared defaults must invert on their own.
+        using EffectGoldenTests.CpuSkiaRenderHarness harness = new(Width, Height);
+        GpuTextureRef red = harness.CreateSolidSlot(255, 0, 0, 255);
+
+        (IEffectInstance instance, ParamLayout layout, ParamValue[] values) =
+            Create("fx.invert_threshold", harness, Width, Height);
+        using (instance)
+        {
+            layout.Resolve(null, in FixedContext, values);
+            byte[] inverted = ExecuteOnSlot(harness, instance, red, values);
+
+            AssertClose(0, Pixel(inverted, 32, 32, 0), 3);
+            AssertClose(255, Pixel(inverted, 32, 32, 1), 3);
+            AssertClose(255, Pixel(inverted, 32, 32, 2), 3);
+            AssertClose(255, Pixel(inverted, 32, 32, 3), 3);
+        }
+    }
+
+    [Fact]
+    public void InvertThreshold_ThroughSchedulerWithEmptyNodeParams_InvertsSolidRed()
+    {
+        // Regression: palette drop leaves EmptyParams; the scheduler must still apply declared defaults.
+        using EffectGoldenTests.CpuSkiaRenderHarness harness = new(Width, Height);
+        EffectRegistry registry = new();
+        foreach (IEffect fx in StylizeEffects.CreateAll(harness))
+            registry.Register(fx);
+        SceneCompiler compiler = new(registry, harness);
+        using GraphScheduler scheduler = new(compiler);
+
+        scheduler.Apply(SceneGraph.Create(
+            [
+                new SceneNode("s", NodeKind.Source, "src.cam", true, SceneNode.EmptyParams),
+                new SceneNode("inv", NodeKind.Effect, "fx.invert_threshold", true, SceneNode.EmptyParams),
+                new SceneNode("out", NodeKind.Output, "core.output", true, SceneNode.EmptyParams),
+            ],
+            [new SceneEdge("s", "inv", 0), new SceneEdge("inv", "out", 0)]));
+
+        SolidSourceProvider sources = new() { Texture = harness.CreateSolidSlot(255, 0, 0, 255) };
+        GpuTextureRef output = scheduler.Execute(new FrameContext(0, 0.0), harness, sources, Width, Height);
+        byte[] pixels = harness.ReadRgba(output);
+
+        AssertClose(0, Pixel(pixels, 32, 32, 0), 3);
+        AssertClose(255, Pixel(pixels, 32, 32, 1), 3);
+        AssertClose(255, Pixel(pixels, 32, 32, 2), 3);
+        AssertClose(255, Pixel(pixels, 32, 32, 3), 3);
+    }
+
+    [Fact]
+    public void Invert_FlipsEveryChannelAtDefaults_AndIsIdentityAtZero()
+    {
+        using EffectGoldenTests.CpuSkiaRenderHarness harness = new(Width, Height);
+        GpuTextureRef red = harness.CreateSolidSlot(255, 0, 0, 255);
+
+        (IEffectInstance instance, ParamLayout layout, ParamValue[] values) =
+            Create("fx.invert", harness, Width, Height);
+        using (instance)
+        {
+            layout.Resolve(null, in FixedContext, values);
+            byte[] flipped = ExecuteOnSlot(harness, instance, red, values);
+            AssertClose(0, Pixel(flipped, 32, 32, 0), 3);
+            AssertClose(255, Pixel(flipped, 32, 32, 1), 3);
+            AssertClose(255, Pixel(flipped, 32, 32, 2), 3);
+            AssertClose(255, Pixel(flipped, 32, 32, 3), 3);
+
+            values[layout.IndexOf("invert")] = ParamValue.Of(0f);
+            byte[] plain = ExecuteOnSlot(harness, instance, red, values);
+            AssertClose(255, Pixel(plain, 32, 32, 0), 3);
+            AssertClose(0, Pixel(plain, 32, 32, 1), 3);
+            AssertClose(0, Pixel(plain, 32, 32, 2), 3);
+
+            // Semi-transparent straight-stored source (what a merge-opacity upstream hands over live).
+            // invertAlpha off: flipped color is re-premultiplied by the same alpha (strict premul,
+            // no bright edge outline when composited over black).
+            values[layout.IndexOf("invert")] = ParamValue.Of(1f);
+            values[layout.IndexOf("invertAlpha")] = ParamValue.Of(0f);
+            GpuTextureRef semiRed = harness.CreateTexture(Width, Height, TexturePixelFormat.Rgba8);
+            byte[] semiBytes = new byte[Width * Height * 4];
+            for (int i = 0; i < semiBytes.Length; i += 4)
+            {
+                semiBytes[i] = 255;
+                semiBytes[i + 3] = 128;
+            }
+
+            harness.UploadRgba(semiRed, semiBytes, Width, Height);
+            byte[] semiPremul = ExecuteOnSlot(harness, instance, semiRed, values);
+            AssertClose(0, Pixel(semiPremul, 32, 32, 0), 3);
+            AssertClose(128, Pixel(semiPremul, 32, 32, 1), 3);
+            AssertClose(128, Pixel(semiPremul, 32, 32, 2), 3);
+            AssertClose(128, Pixel(semiPremul, 32, 32, 3), 3);
+
+            // invertAlpha on: flipped straight color written unmultiplied and result made opaque
+            // (full range on semi-transparent pixels, no premul edge outline).
+            values[layout.IndexOf("invertAlpha")] = ParamValue.Of(1f);
+            byte[] semiFlipped = ExecuteOnSlot(harness, instance, semiRed, values);
+            AssertClose(0, Pixel(semiFlipped, 32, 32, 0), 3);
+            AssertClose(255, Pixel(semiFlipped, 32, 32, 1), 3);
+            AssertClose(255, Pixel(semiFlipped, 32, 32, 2), 3);
+            AssertClose(255, Pixel(semiFlipped, 32, 32, 3), 3);
+
+            // Transparent black (a=0) is the usual generator background: invertAlpha makes it opaque white.
+            GpuTextureRef clearBlack = harness.CreateTexture(Width, Height, TexturePixelFormat.Rgba8);
+            harness.Clear(clearBlack);
+            byte[] clearFlipped = ExecuteOnSlot(harness, instance, clearBlack, values);
+            AssertClose(255, Pixel(clearFlipped, 32, 32, 0), 3);
+            AssertClose(255, Pixel(clearFlipped, 32, 32, 1), 3);
+            AssertClose(255, Pixel(clearFlipped, 32, 32, 2), 3);
+            AssertClose(255, Pixel(clearFlipped, 32, 32, 3), 3);
+        }
+    }
+
+    [Fact]
+    public void HissGlitch_ZeroAmountIsIdentity_MaxAmountDistortsGradient()
+    {
+        using EffectGoldenTests.CpuSkiaRenderHarness harness = new(Width, Height);
+        byte[] source = harness.ReadRgba(harness.SourceTexture);
+
+        (IEffectInstance instance, ParamLayout layout, ParamValue[] values) =
+            Create("fx.hiss_glitch", harness, Width, Height);
+        using (instance)
+        {
+            layout.Resolve(null, in FixedContext, values);
+            values[layout.IndexOf("amount")] = ParamValue.Of(0f);
+            values[layout.IndexOf("tear")] = ParamValue.Of(0f);
+            values[layout.IndexOf("feedback")] = ParamValue.Of(0f);
+            byte[] identity = ExecuteOnSlot(harness, instance, harness.SourceTexture, values);
+            AssertMaxDiff(source, identity, 2);
+
+            values[layout.IndexOf("amount")] = ParamValue.Of(1f);
+            values[layout.IndexOf("tear")] = ParamValue.Of(1f);
+            byte[] distorted = ExecuteOnSlot(harness, instance, harness.SourceTexture, values);
+            Assert.NotEqual(source, distorted);
+        }
+    }
+
+    [Fact]
+    public void TrembleGlitch_ZeroAmountIsIdentity_MaxAmountTremblesGradient()
+    {
+        using EffectGoldenTests.CpuSkiaRenderHarness harness = new(Width, Height);
+        byte[] source = harness.ReadRgba(harness.SourceTexture);
+
+        (IEffectInstance instance, ParamLayout layout, ParamValue[] values) =
+            Create("fx.tremble_glitch", harness, Width, Height);
+        using (instance)
+        {
+            layout.Resolve(null, in FixedContext, values);
+            values[layout.IndexOf("amount")] = ParamValue.Of(0f);
+            values[layout.IndexOf("tear")] = ParamValue.Of(0f);
+            values[layout.IndexOf("feedback")] = ParamValue.Of(0f);
+            byte[] identity = ExecuteOnSlot(harness, instance, harness.SourceTexture, values);
+            AssertMaxDiff(source, identity, 2);
+
+            values[layout.IndexOf("amount")] = ParamValue.Of(1f);
+            values[layout.IndexOf("tear")] = ParamValue.Of(1f);
+            byte[] trembled = ExecuteOnSlot(harness, instance, harness.SourceTexture, values);
+            Assert.NotEqual(source, trembled);
+        }
+    }
+
+    [Fact]
+    public void HedronEffect_RefractsCenter_PassesCornersThrough()
+    {
+        using EffectGoldenTests.CpuSkiaRenderHarness harness = new(Width, Height);
+        byte[] source = harness.ReadRgba(harness.SourceTexture);
+
+        (IEffectInstance instance, ParamLayout layout, ParamValue[] values) =
+            Create("fx.hedron", harness, Width, Height);
+        using (instance)
+        {
+            layout.Resolve(null, in FixedContext, values);
+            byte[] output = ExecuteOnSlot(harness, instance, harness.SourceTexture, values);
+
+            Assert.NotEqual(
+                [Pixel(source, 32, 32, 0), Pixel(source, 32, 32, 1), Pixel(source, 32, 32, 2)],
+                [Pixel(output, 32, 32, 0), Pixel(output, 32, 32, 1), Pixel(output, 32, 32, 2)]);
+            AssertClose(Pixel(source, 2, 2, 0), Pixel(output, 2, 2, 0), 2);
+            AssertClose(Pixel(source, 2, 2, 1), Pixel(output, 2, 2, 1), 2);
+            AssertClose(Pixel(source, 2, 2, 2), Pixel(output, 2, 2, 2), 2);
+        }
+    }
+
+    [Fact]
+    public void HedronGenerator_CenterOpaque_CornerTransparent()
+    {
+        using EffectGoldenTests.CpuSkiaRenderHarness harness = new(Width, Height);
+
+        (IEffectInstance instance, ParamLayout layout, ParamValue[] values) =
+            Create("gen.hedron", harness, Width, Height);
+        using (instance)
+        {
+            layout.Resolve(null, in FixedContext, values);
+            byte[] output = ExecuteOnSlot(harness, instance, harness.SourceTexture, values);
+
+            AssertClose(255, Pixel(output, 32, 32, 3), 3);
+            AssertClose(0, Pixel(output, 2, 2, 3), 3);
+        }
+    }
+
+    [Fact]
+    public void ContourGlitch_BinarizesGradientIntoBlackAndWhite()
+    {
+        using EffectGoldenTests.CpuSkiaRenderHarness harness = new(Width, Height);
+
+        (IEffectInstance instance, ParamLayout layout, ParamValue[] values) =
+            Create("fx.contour_glitch", harness, Width, Height);
+        using (instance)
+        {
+            layout.Resolve(null, in FixedContext, values);
+            byte[] output = ExecuteOnSlot(harness, instance, harness.SourceTexture, values);
+
+            byte min = 255;
+            byte max = 0;
+            for (int i = 0; i < output.Length; i += 4)
+            {
+                min = Math.Min(min, output[i]);
+                max = Math.Max(max, output[i]);
+            }
+
+            Assert.True(min < 40, $"Expected near-black contour gaps, min byte was {min}.");
+            Assert.True(max > 200, $"Expected bright contour lines, max byte was {max}.");
+        }
+    }
+
+    [Fact]
+    public void ReplaceColor_BlackToWhiteWorksAtDefaults_PreserveLumaKeepsBlackBlack()
+    {
+        using EffectGoldenTests.CpuSkiaRenderHarness harness = new(Width, Height);
+        GpuTextureRef black = harness.CreateSolidSlot(0, 0, 0, 255);
+
+        (IEffectInstance instance, ParamLayout layout, ParamValue[] values) =
+            Create("fx.replace_color", harness, Width, Height);
+        using (instance)
+        {
+            layout.Resolve(null, in FixedContext, values);
+            values[layout.IndexOf("fromColor")] = new ParamValue(0f, 0f, 0f, 1f);
+            values[layout.IndexOf("toColor")] = new ParamValue(1f, 1f, 1f, 1f);
+
+            byte[] replaced = ExecuteOnSlot(harness, instance, black, values);
+            AssertClose(255, Pixel(replaced, 32, 32, 0), 3);
+            AssertClose(255, Pixel(replaced, 32, 32, 1), 3);
+            AssertClose(255, Pixel(replaced, 32, 32, 2), 3);
+
+            values[layout.IndexOf("preserveLuma")] = ParamValue.Of(1f);
+            byte[] lumaKept = ExecuteOnSlot(harness, instance, black, values);
+            AssertClose(0, Pixel(lumaKept, 32, 32, 0), 3);
+            AssertClose(0, Pixel(lumaKept, 32, 32, 1), 3);
+            AssertClose(0, Pixel(lumaKept, 32, 32, 2), 3);
         }
     }
 
@@ -415,6 +668,17 @@ public sealed class Track2EffectsTests
             byte a = rgba[i + 3];
             Assert.True(rgba[i] <= a && rgba[i + 1] <= a && rgba[i + 2] <= a,
                 $"Premultiplied invariant violated at pixel {i / 4}: ({rgba[i]}, {rgba[i + 1]}, {rgba[i + 2]}, {a}).");
+        }
+    }
+
+    private sealed class SolidSourceProvider : ISourceFrameProvider
+    {
+        public GpuTextureRef Texture { get; init; }
+
+        public bool TryGetSource(string sourceId, out GpuTextureRef texture)
+        {
+            texture = Texture;
+            return texture.IsValid;
         }
     }
 }

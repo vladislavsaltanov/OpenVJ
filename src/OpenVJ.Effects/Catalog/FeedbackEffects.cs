@@ -54,6 +54,28 @@ public static class FeedbackEffects
                 new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
                 new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true))
                 .WithHistory(8),
+
+            // Resonant sibling of slit-scan: a one-frame ring records this node's own output (see GraphScheduler),
+            // so each band tears the previous output instead of sampling clean input history. Deliberately unstable.
+            new SkSlEffect("fx.slit_glitch", "Slit Glitch", EffectCategory.Feedback, SlitGlitchSkSl,
+                new EffectParam("timeWindow", ParamType.Float, "Time Window", 0.5f),
+                new EffectParam("slices", ParamType.Float, "Slices", 8f, 2f, 24f, 1f),
+                new EffectParam("shear", ParamType.Float, "Shear", 0.35f, 0f, 1f, 0.01f),
+                new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true))
+                .WithHistory(1),
+
+            // Slit glitch plus in-loop invert and animated noise warp: the inverted output is what the one-frame
+            // ring records, so recirculating bands strobe between normal and inverted every frame.
+            new SkSlEffect("fx.slit_invert_warp", "Slit Invert Warp", EffectCategory.Feedback, SlitInvertWarpSkSl,
+                new EffectParam("timeWindow", ParamType.Float, "Time Window", 0.5f),
+                new EffectParam("slices", ParamType.Float, "Slices", 8f, 2f, 24f, 1f),
+                new EffectParam("shear", ParamType.Float, "Shear", 0.35f, 0f, 1f, 0.01f),
+                new EffectParam("invert", ParamType.Float, "Invert", 0.8f, 0f, 1f, 0.01f),
+                new EffectParam("warp", ParamType.Float, "Warp", 0.35f, 0f, 1f, 0.01f),
+                new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true))
+                .WithHistory(1),
         ];
     }
 
@@ -222,6 +244,116 @@ public static class FeedbackEffects
                 float4(live.r, live.g, live.b, live.a),
                 float4(past.r, past.g, past.b, past.a),
                 smoothstep(0.0, 0.125, window));
+            return half4(half3(outColor.r, outColor.g, outColor.b), outColor.a);
+        }
+        """;
+
+    /// <summary>
+    /// The pre-isolation slit-scan look, kept as its own node: bands sample the previous <em>output</em> frame
+    /// displaced vertically by band phase, plus a per-band horizontal tear redrawn on a coarse time tick. Because
+    /// the one-frame ring records this node's output, tears feed themselves and the pattern keeps evolving on a
+    /// static input — resonance by design, unlike <c>fx.slit_scan</c> which reads clean committed input frames.
+    /// </summary>
+    private const string SlitGlitchSkSl = """
+        uniform shader srcTex;
+        uniform shader histTex;
+        uniform float timeWindow;
+        uniform float slices;
+        uniform float shear;
+        uniform float uTime;
+        uniform float2 uResolution;
+
+        float hash11(float n) {
+            return fract(sin(n * 127.1) * 43758.5453);
+        }
+
+        half4 main(float2 p) {
+            float2 size = max(uResolution, float2(1.0));
+            float count = clamp(floor(slices), 2.0, 24.0);
+            float band = floor(clamp(p.y / size.y, 0.0, 0.999) * count);
+            float phase = fract(band / count + uTime * 0.05);
+            float window = clamp(timeWindow, 0.0, 1.0);
+            float amt = clamp(shear, 0.0, 1.0) * window;
+            float tick = floor(uTime * 24.0);
+            float tear = (hash11(band * 17.0 + tick * 131.0) - 0.5) * amt * size.x * 0.25;
+            float2 q = clamp(p + float2(tear, phase * amt * size.y), float2(0.0), size);
+            half4 past = histTex.eval(q);
+            half4 live = srcTex.eval(p);
+            float4 outColor = mix(
+                float4(live.r, live.g, live.b, live.a),
+                float4(past.r, past.g, past.b, past.a),
+                clamp(phase * mix(0.35, 1.0, window), 0.0, 1.0));
+            return half4(half3(outColor.r, outColor.g, outColor.b), outColor.a);
+        }
+        """;
+
+    /// <summary>
+    /// <c>fx.slit_glitch</c> with two additions in the same pass: an animated two-octave value-noise warp bends
+    /// every sample point (the <c>fx.noise_displace</c> recipe at glitch scale), and the sampled values are
+    /// flipped directly (the <c>fx.invert</c> recipe). The inverted output is the frame the
+    /// one-frame ring records, so bands recirculate through the inversion and strobe frame-by-frame.
+    /// </summary>
+    private const string SlitInvertWarpSkSl = """
+        uniform shader srcTex;
+        uniform shader histTex;
+        uniform float timeWindow;
+        uniform float slices;
+        uniform float shear;
+        uniform float invert;
+        uniform float warp;
+        uniform float uTime;
+        uniform float2 uResolution;
+
+        float hash11(float n) {
+            return fract(sin(n * 127.1) * 43758.5453);
+        }
+
+        float hash21(float2 p) {
+            float3 q = fract(float3(p.x, p.y, p.x) * 0.1031);
+            q += dot(q, q.yzx + 33.33);
+            return fract((q.x + q.y) * q.z);
+        }
+
+        float valueNoise(float2 p) {
+            float2 cell = floor(p);
+            float2 f = fract(p);
+            float2 w = f * f * (3.0 - 2.0 * f);
+            float a = hash21(cell);
+            float b = hash21(cell + float2(1.0, 0.0));
+            float c = hash21(cell + float2(0.0, 1.0));
+            float d = hash21(cell + float2(1.0, 1.0));
+            return mix(mix(a, b, w.x), mix(c, d, w.x), w.y);
+        }
+
+        half4 main(float2 p) {
+            float2 size = max(uResolution, float2(1.0));
+            // Animated noise warp: bend the sample point before banding so live and past tear together.
+            float2 warpQ = (p / size) * float2(size.x / size.y, 1.0) * 3.0
+                + float2(uTime * 0.35, uTime * 0.23);
+            float2 warpOff = float2(17.3, 9.7);
+            float nx = valueNoise(warpQ) * 0.67 + valueNoise(warpQ * 2.03) * 0.33;
+            float ny = valueNoise(warpQ + warpOff) * 0.67 + valueNoise((warpQ + warpOff) * 2.03) * 0.33;
+            float2 delta = (float2(nx, ny) - 0.5) * 2.0 * (clamp(warp, 0.0, 1.0) * size.y * 0.12);
+            float2 w = p + delta;
+            float count = clamp(floor(slices), 2.0, 24.0);
+            float band = floor(clamp(w.y / size.y, 0.0, 0.999) * count);
+            float phase = fract(band / count + uTime * 0.05);
+            float window = clamp(timeWindow, 0.0, 1.0);
+            float amt = clamp(shear, 0.0, 1.0) * window;
+            float tick = floor(uTime * 24.0);
+            float tear = (hash11(band * 17.0 + tick * 131.0) - 0.5) * amt * size.x * 0.25;
+            float2 q = clamp(w + float2(tear, phase * amt * size.y), float2(0.0), size);
+            half4 past = histTex.eval(q);
+            half4 live = srcTex.eval(clamp(w, float2(0.0), size));
+            float4 outColor = mix(
+                float4(live.r, live.g, live.b, live.a),
+                float4(past.r, past.g, past.b, past.a),
+                clamp(phase * mix(0.35, 1.0, window), 0.0, 1.0));
+            // Flip sampled values directly (like fx.invert): unpremultiplying here dims semi-transparent
+            // bands instead of flipping them. The recorded output strobes next frame either way.
+            float3 rgb = float3(outColor.r, outColor.g, outColor.b);
+            rgb = mix(rgb, 1.0 - rgb, clamp(invert, 0.0, 1.0));
+            outColor = float4(rgb, outColor.a);
             return half4(half3(outColor.r, outColor.g, outColor.b), outColor.a);
         }
         """;

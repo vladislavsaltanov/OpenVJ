@@ -98,4 +98,84 @@ public sealed class RenderAdapterSettingsTests
         shell.SelectedRenderAdapterIndex = 0;
         Assert.False(shell.RenderAdapterRestartVisible);
     }
+
+    [Fact]
+    public void SettingsStore_RoundTripsAutosaveSettings()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"openvj-settings-{Guid.NewGuid():N}.json");
+        try
+        {
+            AppSettingsStore.Save(new AppSettings { AutosaveMinutes = 3, AutosaveMode = "appdata" }, path);
+
+            AppSettings loaded = AppSettingsStore.Load(path);
+
+            Assert.Equal(3, loaded.AutosaveMinutes);
+            Assert.Equal("appdata", loaded.AutosaveMode);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void SettingsStore_AutosaveDefaultsAndInvalidValuesDegrade()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"openvj-settings-{Guid.NewGuid():N}.json");
+        Assert.Equal(5, AppSettingsStore.Load(path).AutosaveMinutes);
+        Assert.Equal("separate", AppSettingsStore.Load(path).AutosaveMode);
+
+        File.WriteAllText(path, """{"autosaveMinutes": 999, "autosaveMode": "bogus"}""");
+        try
+        {
+            AppSettings loaded = AppSettingsStore.Load(path);
+            Assert.Equal(60, loaded.AutosaveMinutes);
+            Assert.Equal("separate", loaded.AutosaveMode);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void AutosavePath_ModesResolveToExpectedTargets()
+    {
+        string project = Path.Combine(Path.GetTempPath(), "show.openvj.json");
+
+        Assert.Null(AppSettingsStore.AutosavePath("project", null));
+        Assert.Equal(project, AppSettingsStore.AutosavePath("project", project));
+        Assert.Equal(
+            Path.Combine(Path.GetTempPath(), "show.openvj.autosave.json"),
+            AppSettingsStore.AutosavePath("separate", project));
+        Assert.Equal(
+            AppSettingsStore.AutosavePath("appdata", null),
+            AppSettingsStore.AutosavePath("separate", null));
+        Assert.EndsWith("autosave.json", AppSettingsStore.AutosavePath("appdata", project));
+        Assert.Equal(
+            AppSettingsStore.AutosavePath("separate", project),
+            AppSettingsStore.AutosavePath("bogus", project));
+    }
+
+    [Fact]
+    public void ShellAutosave_LoadSeedsWithoutCallback_AndEditsFireIt()
+    {
+        ShellViewModel shell = new();
+        int fired = 0;
+        shell.AutosaveSettingsChanged = () => fired++;
+
+        shell.LoadAutosaveSettings(7, "project");
+
+        Assert.Equal("7", shell.AutosaveMinutesText);
+        Assert.Equal(1, shell.SelectedAutosaveModeIndex);
+        Assert.Equal(0, fired);
+
+        shell.AutosaveMinutesText = "0";
+        Assert.Equal(0, shell.AutosaveMinutesValue);
+        Assert.Equal(1, fired);
+
+        shell.SelectedAutosaveModeIndex = 2;
+        Assert.Equal("appdata", shell.AutosaveModeValue);
+        Assert.Equal(2, fired);
+    }
 }

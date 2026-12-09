@@ -721,6 +721,8 @@ public sealed class ShellViewModel : ObservableObject
     private int _selectedRecordResolutionIndex;
     private string _recordCustomSizeText = "1920x1080";
     private string _recordFpsText = "0";
+    private string _autosaveMinutesText = "5";
+    private int _selectedAutosaveModeIndex;
     private int _selectedAudioCodecIndex;
     private string _audioBitrateText = "192";
     private string _audioSampleRateText = "0";
@@ -1197,6 +1199,52 @@ public sealed class ShellViewModel : ObservableObject
             return;
         _ffmpegSnapshot = CaptureFfmpegSettings();
         SaveFfmpegRequested?.Invoke();
+    }
+
+    // ---- project autosave settings (persisted through AutosaveSettingsChanged) ----
+
+    private static readonly string[] AutosaveModes = ["separate", "project", "appdata"];
+
+    /// <summary>[Command] Raised when autosave interval/mode changes; the owner persists and re-arms the timer.</summary>
+    public Action? AutosaveSettingsChanged { get; set; }
+
+    public IReadOnlyList<string> AutosaveModeOptions =>
+        ["Отдельный .autosave файл", "Прямо в файл проекта", "Один файл в LocalAppData"];
+
+    public string AutosaveMinutesText
+    {
+        get => _autosaveMinutesText;
+        set
+        {
+            if (SetProperty(ref _autosaveMinutesText, value))
+                AutosaveSettingsChanged?.Invoke();
+        }
+    }
+
+    public int SelectedAutosaveModeIndex
+    {
+        get => _selectedAutosaveModeIndex;
+        set
+        {
+            if (SetProperty(ref _selectedAutosaveModeIndex, Math.Clamp(value, 0, AutosaveModes.Length - 1)))
+                AutosaveSettingsChanged?.Invoke();
+        }
+    }
+
+    /// <summary>[Query] Effective autosave interval in minutes (0 = off), clamped to the settings range.</summary>
+    public int AutosaveMinutesValue => Math.Clamp(ParseInt(_autosaveMinutesText, 5), 0, 60);
+
+    /// <summary>[Query] Effective autosave mode id ("separate" / "project" / "appdata").</summary>
+    public string AutosaveModeValue => AutosaveModes[Math.Clamp(_selectedAutosaveModeIndex, 0, AutosaveModes.Length - 1)];
+
+    /// <summary>[Command] Seeds the autosave controls from persisted settings without raising the change callback.</summary>
+    public void LoadAutosaveSettings(int minutes, string? mode)
+    {
+        _autosaveMinutesText = Math.Clamp(minutes, 0, 60).ToString();
+        int modeIndex = Array.IndexOf(AutosaveModes, mode);
+        _selectedAutosaveModeIndex = modeIndex >= 0 ? modeIndex : 0;
+        OnPropertyChanged(nameof(AutosaveMinutesText));
+        OnPropertyChanged(nameof(SelectedAutosaveModeIndex));
     }
 
     private void ApplyRecordingPreset(int optionIndex)

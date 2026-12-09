@@ -62,7 +62,7 @@ public static class MaskKeyEffects
                 new EffectParam("toColor", ParamType.Color, "To Color", new ParamValue(0.2f, 0.5f, 1f, 1f)),
                 new EffectParam("range", ParamType.Float, "Range", 0.25f, 0f, 1.5f, 0.005f),
                 new EffectParam("fuzziness", ParamType.Float, "Fuzziness", 0.15f, 0f, 1f, 0.005f),
-                new EffectParam("preserveLuma", ParamType.Toggle, "Preserve Luma", true, 0f, 1f, 1f),
+                new EffectParam("preserveLuma", ParamType.Toggle, "Preserve Luma", false, 0f, 1f, 1f),
                 new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
         ];
     }

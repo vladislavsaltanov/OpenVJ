@@ -1,0 +1,148 @@
+# Unity Shader Graph Node Library — ориентация для OpenVJ
+
+**Reason for existence:** Unity Shader Graph (200+ нод, 8 категорий) — главный внешний
+референс семантики шейдерных операций для OpenVJ. Этот документ фиксирует перевод
+категорий Unity на наши эффекты, честные пробелы и принятые конвенции, чтобы новые
+ноды не изобретались заново и не расходились с устоявшимися именами/семантикой.
+
+Источники: [Node Library](https://docs.unity3d.com/Packages/com.unity.shadergraph@17.4/manual/Node-Library.html) ·
+[Artistic](https://docs.unity3d.com/Packages/com.unity.shadergraph@17.7/manual/Artistic-Nodes.html) ·
+[Math](https://docs.unity3d.com/Packages/com.unity.shadergraph@17.7/manual/Math-Nodes.html) ·
+[Procedural](https://docs.unity3d.com/Packages/com.unity.shadergraph@17.4/manual/Procedural-Nodes.html) ·
+[Input](https://docs.unity3d.com/Packages/com.unity.shadergraph@17.4/manual/Input-Nodes.html) ·
+[Channel](https://docs.unity3d.com/Packages/com.unity.shadergraph@17.7/manual/Channel-Nodes.html) ·
+[Custom Render Texture](https://docs.unity3d.com/Packages/com.unity.shadergraph@17.7/manual/Custom-Render-Texture.html)
+
+Статусы: **есть** = нода OpenVJ с той же семантикой · **частично** = рядом, но семантика уже ·
+**пробел** = нет, кандидат в бэклог · **N/A** = не применимо к 2D VJ-пайплайну (нет 3D-сцены/UI-шейдеров).
+
+## 1. Artistic — коррекция, смешивание, маски
+
+| Unity | OpenVJ | Статус |
+|---|---|---|
+| Contrast, Saturation, Hue, White Balance | `fx.color_grade` (brightness/contrast/saturation/hue/temperature/gamma/lift/gain) | есть |
+| Invert Colors | `fx.invert` (`Invert Alpha` по умолчанию: прозрачный чёрный → белый), `fx.invert_threshold` | есть |
+| Replace Color | `fx.replace_color` (range/fuzziness, `Preserve Luma` по умолчанию выкл) | есть |
+| Channel Mixer (взвешенная 3×3 матрица) | — (`fx.channel_swizzle` только перестановка + invert) | **пробел P1** |
+| Blend (Multiply/Screen/Overlay/…) | `core.merge` (режимы бленда + opacity), `fx.masked_blend` | есть |
+| Dither | `fx.dither` (Bayer) | есть |
+| Channel Mask | `fx.channel_extract` + `fx.channel_swizzle` (выход канала `0`) | частично |
+| Color Mask | `fx.color_mask` | есть |
+| Normal Blend / From Height / Strength / Unpack / Reconstruct Z | нормалей в пайплайне нет | N/A (From Height = возможен fake-relief из luma, P3) |
+| Colorspace Conversion (RGB↔Linear/HSV) | `fx.color_grade` hue частично | **пробел P1** |
+
+Never: не заводить вторую ноду коррекции там, где параметр уже живёт в `fx.color_grade`.
+
+## 2. Channel — векторы и каналы
+
+| Unity | OpenVJ | Статус |
+|---|---|---|
+| Split | `fx.channel_extract` | есть |
+| Combine | `fx.channel_combine` | есть |
+| Swizzle (RGBA→BGRA и т.п.) | `fx.channel_swizzle` (источники R/G/B/A/0/1 + invert по каналам) | есть |
+| Flip (знак канала −x) | invert-тогглы swizzle делают `1−x`, не `−x` | частично (для сигнала −x есть `ctrl.math`) |
+| Append | — (скалярный конкатенатор не нужен; векторы собираются параметрами) | N/A |
+
+## 3. Input — константы, время, текстуры
+
+| Unity | OpenVJ | Статус |
+|---|---|---|
+| Float/Int/Bool/Color/Vector константы | параметры эффектов + `ctrl.value` | есть |
+| Time | `uTime` (auto), `uPhase` у генераторов, `ctrl.beat`/`ctrl.sine` в control-графе | есть |
+| Gradient / Sample Gradient | `fx.gradient_map`, `gen.gradient` | есть |
+| Blackbody (Кельвины → цвет) | — | **пробел P2** (тривиальная аппроксимация) |
+| Texture 2D / Sample / LOD | `gen.image`, `gen.video_loop`, источники камеры/файла | есть |
+| Texel Size | `1/uResolution` в шейдере | есть (неявно) |
+| Geometry / Lighting / Scene / Camera / Object / Stereo | 3D-сцены нет | N/A |
+| Scene Color / Scene Depth (рефракция фона за объектом) | `fx.hedron` делает это процедурно по своему полю | частично |
+
+## 4. Math — операции (ядро для `fx.image_remap` / `fx.image_math`)
+
+Семантика принята по Shader Graph: **A = значение канала картинки, B = `valueB`**;
+`Step(edge=B, in=A)`, `Power(A, B)`, `Remap` клампит вход в диапазон, `Posterize` делит на `steps−1`.
+
+| Unity | OpenVJ | Статус |
+|---|---|---|
+| Add / Subtract / Multiply / Divide / Power | `fx.image_remap` (B) + `fx.image_math` (две текстуры + valueB) | есть |
+| Square Root | `Power` с B=0.5 | есть (неявно) |
+| Absolute / Negate / One Minus | `Abs` / `Subtract` из нуля / `Invert` в remap | есть |
+| Exponential / Log / Reciprocal | — | **пробел P2** (по одной строке в remap) |
+| Length / Normalize / Dot / Cross / Distance | — (dot только фиксированные веса luma_key) | пробел P3 |
+| Lerp / Inverse Lerp / Smoothstep | `fx.masked_blend`/`core.merge` opacity; `Remap` с out 0..1 = inverse+прямой lerp; `Smoothstep` в remap | частично |
+| Clamp / Saturate / Fraction / Min / Max | remap клампит выход; `fx.image_math` Min/Max/… | есть |
+| Remap | `fx.image_remap` op Remap (edge0/edge1/outMin/outMax) | есть |
+| Random Range | `ctrl.random` (control-домен) | есть |
+| Ceiling / Floor / Round / Truncate / Sign | — (`Frac` есть, целый набор округлений нет) | **пробел P2** |
+| Step | `fx.image_remap` op Step | есть |
+| Sine / Cosine | remap Sine/Cosine (частота `steps`, фаза B) | есть |
+| Tangent / ArcSin / ArcCos / ArcTan | — | пробел P3 |
+| Sawtooth / Square / Triangle Wave | — (в control-домене `ctrl.sine`; в пиксель-домене нет) | **пробел P2** |
+| Fresnel / Reflection / Refraction / Rotate About Axis / Sphere Mask / Projection | 3D нет; screen-space рефракция — `fx.hedron` | N/A / частично |
+| DDX / DDY / DDXY | производные в SkSL не гарантированы (CPU/GPU) | N/A — считаем градиенты тепами (Sobel) |
+| Matrix Construction/Determinant/Split/Transpose | — | N/A |
+
+## 5. Procedural — шумы и фигуры без текстур
+
+| Unity | OpenVJ | Статус |
+|---|---|---|
+| Gradient Noise (Perlin) | `gen.noise`/`gen.simple_noise` — value noise, не градиентный | частично (**пробел P2**: настоящий Perlin) |
+| Simple Noise | `gen.simple_noise`, `gen.fbm_noise` | есть |
+| Voronoi | `gen.voronoi` | есть |
+| Checkerboard | `gen.checker` | есть |
+| Ellipse / Polygon / Rectangle / Rounded Polygon / Rounded Rectangle | `gen.sdf_shape` (Circle/Ring/Rounded Rect/Polygon/Star) | есть / частично |
+
+## 6. UV — искажения координат
+
+| Unity | OpenVJ | Статус |
+|---|---|---|
+| Tiling And Offset | `fx.tile_offset`, `fx.transform` | есть |
+| Rotate | `fx.transform` (rotate вокруг якоря) | есть |
+| Polar Coordinates | `fx.polar_coords` | есть |
+| Radial Shear / Spherize / Twirl | `fx.radial_shear` / `fx.spherize` / `fx.twirl` | есть |
+| Triplanar | — | N/A (3D) |
+| Parallax / POM | fake-relief из luma возможен | пробел P3 |
+| Flipbook (атлас кадров) | `gen.video_loop` покрывает видео; атласный flipbook нет | **пробел P2** |
+
+## 7. UI-ноды (17.x) — Default Texture/SDF Text/Render Type/…
+
+**N/A полностью.** Интерфейс OpenVJ — Avalonia, шейдерных UI-элементов нет.
+Не тащить в бэклог.
+
+## 8. Custom Render Texture и логика
+
+| Unity | OpenVJ | Статус |
+|---|---|---|
+| CRT Self (предыдущий кадр симуляции) | history ring: `WithHistory` у feedback-эффектов (`fx.trails`, `fx.hiss_glitch`, `fx.contour_glitch`, `fx.slit_*`) | есть |
+| CRT Size / Position | `uResolution`, `uPhase` | есть |
+| Logic: And/Or/Not/Branch/Comparison/IsNaN… | `ctrl.gate` (порог+гистерезис), `ctrl.switch`, `ctrl.math` (без Compare) | частично (**пробел P2**: Compare/And/Or для control-графа) |
+| Custom Function / Sub-graph / Keyword / Interpolator / Redirect | архитектура не та (ноды = эффекты каталога) | N/A |
+| Preview | node mini-previews (Track 4) | есть (концептуально) |
+
+## Принятые конвенции (решения этой ветки, не пересматривать без причины)
+
+1. **Бинарные операции**: A — значение картинки, B — параметр `valueB`. `Step` = `step(B, A)`.
+   Дефолт Image Remap — `Multiply ×1` (честное тождество до движения слайдера).
+2. **Дрожь ≠ строб.** Дрожание — гладкий value-noise по времени (органично, ~14–20 Гц,
+   с пульсирующей огибающей); скачки/вспышки/разрывы — хэш от квантованного времени
+   `floor(t·rate)` (sample-and-hold, без сглаживания).
+3. **Время — в секундах** (`uTime`/`uPhase`), никогда не номер кадра: частота не зависит от Гц монитора.
+4. **Контур и края** считаются честными тепами (Sobel 8 тепов), не производными (`fwidth` в SkSL не гарантирован).
+5. **Premultiplied-дисциплина по умолчанию**; отступления от неё — только явные тогглы
+   (`fx.invert Invert Alpha`, `fx.replace_color Preserve Luma`), с документированием цены в описании ноды.
+6. **Анти-артефакт вместо красоты любой ценой**: пороги по локальному контрасту (sharpen),
+   кламп овершута к локальным экстремумам, жёсткая бинаризация контуров — сознательно.
+
+## Приоритетный бэклог (пробелы выше)
+
+- **P1**: Channel Mixer (3×3 weighted), Colorspace Conversion (HSV↔RGB). Оба — один проход, без истории.
+- **P2**: Blackbody; Floor/Ceiling/Round/Sign в `fx.image_remap`; Sawtooth/Square/Triangle в remap;
+  Log/Exp/Reciprocal в remap; Flipbook-генератор; настоящий Perlin Gradient Noise; Compare/And/Or в control.
+- **P3**: Vector-алгебра на цвете (Dot/Cross/Length), fake Parallax из luma, Normal From Height.
+
+## Verify
+
+```powershell
+# каждая нода из таблиц существует в каталоге и описана
+Select-String -Path docs/shadergraph-node-library-reference.md -Pattern 'fx\.[a-z_]+' -AllMatches
+dotnet test tests/OpenVJ.Tests.Windows --filter "FullyQualifiedName~EffectDescriptionTests"
+```

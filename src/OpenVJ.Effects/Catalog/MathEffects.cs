@@ -12,7 +12,7 @@ public static class MathEffects
         ["Add", "Subtract", "Multiply", "Divide", "Min", "Max", "AbsDiff", "Power", "Step", "Modulo"];
 
     private static readonly string[] RemapOpLabels =
-        ["Smoothstep", "Step", "Remap", "Invert", "Power", "Abs", "Frac", "Posterize", "Sin", "Cos"];
+        ["Add", "Subtract", "Multiply", "Divide", "Power", "Step", "Smoothstep", "Remap", "Invert", "Abs", "Frac", "Posterize", "Sine", "Cosine"];
 
     private static readonly string[] RemapChannelLabels = ["RGB", "Luma", "Alpha"];
     private static readonly string[] ExtractChannelLabels = ["R", "G", "B", "A", "Luma"];
@@ -38,13 +38,13 @@ public static class MathEffects
                     new EffectInputPort("b", "B", PortFallbackKind.Black)),
 
             new SkSlEffect("fx.image_remap", "Image Remap", EffectCategory.Math, ImageRemapSkSl,
-                new EffectParam("remapOp", ParamType.Enum, "Mode", 0, 0f, 9f, 1f, EnumLabels: RemapOpLabels),
+                new EffectParam("remapOp", ParamType.Enum, "Mode", 2, 0f, 13f, 1f, EnumLabels: RemapOpLabels),
                 new EffectParam("channel", ParamType.Enum, "Channel", 0, 0f, 2f, 1f, EnumLabels: RemapChannelLabels),
+                new EffectParam("valueB", ParamType.Float, "Value B", 1f, -2f, 4f, 0.01f),
                 new EffectParam("edge0", ParamType.Float, "Edge 0 / In Min", 0f, -2f, 2f, 0.01f),
                 new EffectParam("edge1", ParamType.Float, "Edge 1 / In Max", 1f, -2f, 2f, 0.01f),
                 new EffectParam("outMin", ParamType.Float, "Out Min", 0f, -2f, 2f, 0.01f),
                 new EffectParam("outMax", ParamType.Float, "Out Max", 1f, -2f, 2f, 0.01f),
-                new EffectParam("gamma", ParamType.Float, "Gamma", 1f, 0.05f, 8f, 0.01f),
                 new EffectParam("steps", ParamType.Float, "Steps / Freq", 4f, 1f, 32f, 0.5f),
                 new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
 
@@ -131,37 +131,46 @@ public static class MathEffects
         uniform shader srcTex;
         uniform float remapOp;
         uniform float channel;
+        uniform float valueB;
         uniform float edge0;
         uniform float edge1;
         uniform float outMin;
         uniform float outMax;
-        uniform float gamma;
         uniform float steps;
         uniform float2 uResolution;
 
+        // Shader-Graph-style math per channel: A is the image value, B is valueB.
+        // Binary: Add(0) Subtract(1) Multiply(2) Divide(3) Power(4) Step(5, edge=B)
+        // Range:  Smoothstep(6, edge0..edge1) Remap(7, in->out range) Invert(8) Abs(9, unary)
+        // Curve:  Frac(10, unary) Posterize(11, steps) Sine(12) Cosine(13, steps freq, B phase)
         float evalRemap(float x) {
             int op = int(floor(remapOp + 0.5));
-            if (op == 0) {
+            float b = valueB;
+            if (op == 0) return x + b;
+            if (op == 1) return x - b;
+            if (op == 2) return x * b;
+            if (op == 3) return abs(b) < 0.0001 ? 0.0 : x / b;
+            if (op == 4) return pow(max(x, 0.0), b);
+            if (op == 5) return step(b, x);
+            if (op == 6) {
                 float lo = min(edge0, edge1);
                 float hi = max(edge0, edge1);
                 if (hi - lo < 0.0001) hi = lo + 0.0001;
                 return smoothstep(lo, hi, x);
             }
-            if (op == 1) return step(edge0, x);
-            if (op == 2) {
+            if (op == 7) {
                 float denom = abs(edge1 - edge0) > 0.0001 ? (edge1 - edge0) : 0.0001;
                 return mix(outMin, outMax, clamp((x - edge0) / denom, 0.0, 1.0));
             }
-            if (op == 3) return 1.0 - x;
-            if (op == 4) return pow(max(x, 0.0), max(gamma, 0.01));
-            if (op == 5) return abs(x - edge0);
-            if (op == 6) return fract(x * max(steps, 0.1));
-            if (op == 7) {
+            if (op == 8) return 1.0 - x;
+            if (op == 9) return abs(x);
+            if (op == 10) return fract(x);
+            if (op == 11) {
                 float n = max(floor(steps + 0.5), 2.0);
                 return floor(clamp(x, 0.0, 1.0) * n) / max(n - 1.0, 1.0);
             }
-            float phase = x * max(steps, 0.1) * 6.2831853 + edge0 * 6.2831853;
-            if (op == 8) return 0.5 + 0.5 * sin(phase);
+            float phase = x * max(steps, 0.1) * 6.2831853 + b * 6.2831853;
+            if (op == 12) return 0.5 + 0.5 * sin(phase);
             return 0.5 + 0.5 * cos(phase);
         }
 

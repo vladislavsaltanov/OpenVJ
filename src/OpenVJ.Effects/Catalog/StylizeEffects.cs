@@ -61,6 +61,11 @@ public static class StylizeEffects
                 new EffectParam("softness", ParamType.Float, "Softness", 0.1f, 0f, 1f, 0.01f),
                 new EffectParam("thresholdMix", ParamType.Float, "Threshold Mix", 0f, 0f, 1f, 0.01f),
                 new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+
+            new SkSlEffect("fx.invert", "Invert", EffectCategory.Stylize, InvertSkSl,
+                new EffectParam("invert", ParamType.Float, "Invert", 1f, 0f, 1f, 0.01f),
+                new EffectParam("invertAlpha", ParamType.Toggle, "Invert Alpha", true, 0f, 1f, 1f),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
         ];
     }
 
@@ -311,6 +316,38 @@ public static class StylizeEffects
             float3 rgb = mix(straight, float3(tMask), clamp(thresholdMix, 0.0, 1.0));
             float3 outRgb = mix(rgb, 1.0 - rgb, clamp(invert, 0.0, 1.0));
             return half4(half3(clamp(outRgb, 0.0, 1.0) * a), c.a);
+        }
+        """;
+
+    /// <summary>
+    /// Standalone color flip: every channel value v becomes 1-v (0 becomes 1, 1 becomes 0). The source alpha
+    /// is taken before any multiplication: with <c>invertAlpha</c> the premultiplied values flip directly
+    /// (1-rgb) and alpha rises to opaque with the invert amount, so transparent black (a=0, the usual
+    /// generator/kaleidoscope background) flips to opaque white and semi-transparent merge output flips at
+    /// full range with no dimming; flipping premultiplied values (instead of unpremultiplying) keeps alpha
+    /// edges smooth — dividing by tiny alpha would amplify 8-bit noise into a speckled outline. Without
+    /// <c>invertAlpha</c> the flipped straight color is re-premultiplied and the source alpha carried
+    /// through for strict premul consumers downstream.
+    /// </summary>
+    private const string InvertSkSl = """
+        uniform shader srcTex;
+        uniform float invert;
+        uniform float invertAlpha;
+        uniform float2 uResolution;
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            half4 c = srcTex.eval(clamp(p, float2(0.5), max(res - 0.5, float2(0.5))));
+            float a = float(c.a);
+            float3 straight = a > 0.0001
+                ? clamp(float3(c.r, c.g, c.b) / a, 0.0, 1.0)
+                : float3(c.r, c.g, c.b);
+            float amt = clamp(invert, 0.0, 1.0);
+            float3 flipped = mix(straight, 1.0 - straight, amt);
+            float3 direct = mix(float3(c.r, c.g, c.b), 1.0 - float3(c.r, c.g, c.b), amt);
+            float keep = step(0.5, invertAlpha);
+            float3 rgb = mix(flipped * a, direct, keep);
+            return half4(rgb, mix(a, 1.0, keep * amt));
         }
         """;
 }

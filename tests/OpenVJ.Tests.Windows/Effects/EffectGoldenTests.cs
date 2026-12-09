@@ -132,7 +132,7 @@ public sealed class EffectGoldenTests
         using CpuSkiaRenderHarness harness = new(Width, Height);
         IReadOnlyList<IEffect> all = EffectCatalog.CreateAll(harness);
 
-        Assert.Equal(60, all.Count);
+        Assert.Equal(70, all.Count);
         Assert.Contains(all, e => e.Id == "core.merge");
         Assert.Contains(all, e => e.Id == "gen.plasma");
         Assert.Contains(all, e => e.Id == "fx.image_math");
@@ -236,13 +236,41 @@ public sealed class EffectGoldenTests
         GpuTextureRef src = harness.CreateSolidSlot(50, 200, 10, 255);
         FrameContext ctx = new(1, 0d);
         layout.Resolve(null, in ctx, values);
-        values[layout.IndexOf("remapOp")] = ParamValue.Of(3f); // Invert (1 - x)
+        values[layout.IndexOf("remapOp")] = ParamValue.Of(8f); // Invert (1 - x)
         values[layout.IndexOf("channel")] = ParamValue.Of(0f); // RGB
 
         byte[] outPx = harness.ExecuteMulti(instance, in ctx, values, src);
         Assert.InRange(outPx[0], 200, 210);
         Assert.InRange(outPx[1], 50, 60);
         Assert.InRange(outPx[2], 240, 250);
+    }
+
+    [Fact]
+    public void ImageRemap_ShaderGraphMultiplyAndStepUseValueB()
+    {
+        using CpuSkiaRenderHarness harness = new(Width, Height);
+        IEffect effect = EffectCatalog.CreateAll(harness).Single(e => e.Id == "fx.image_remap");
+        using IEffectInstance instance = effect.Create(harness);
+        instance.Initialize(new FrameInfo(Width, Height, 60.0, ColorMatrix.Bt709, ColorRange.Full));
+        ParamLayout layout = new(effect.Params);
+        ParamValue[] values = layout.CreateBuffer();
+        GpuTextureRef src = harness.CreateSolidSlot(100, 200, 50, 255);
+        FrameContext ctx = new(1, 0d);
+        layout.Resolve(null, in ctx, values);
+        values[layout.IndexOf("channel")] = ParamValue.Of(0f); // RGB
+
+        values[layout.IndexOf("remapOp")] = ParamValue.Of(2f); // Multiply
+        values[layout.IndexOf("valueB")] = ParamValue.Of(0.5f);
+        byte[] multiplied = harness.ExecuteMulti(instance, in ctx, values, src);
+        Assert.InRange(multiplied[0], 45, 55);
+        Assert.InRange(multiplied[1], 95, 105);
+        Assert.InRange(multiplied[2], 20, 30);
+
+        values[layout.IndexOf("remapOp")] = ParamValue.Of(5f); // Step(edge=B, in=value)
+        byte[] stepped = harness.ExecuteMulti(instance, in ctx, values, src);
+        Assert.Equal((byte)0, stepped[0]); // 100/255 < 0.5
+        Assert.Equal((byte)255, stepped[1]); // 200/255 >= 0.5
+        Assert.Equal((byte)0, stepped[2]); // 50/255 < 0.5
     }
 
     [Fact]
