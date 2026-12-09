@@ -11,6 +11,7 @@ public enum NodePaletteKind
     PickVideo,
     Merge,
     Output,
+    Reroute,
     Effect,
     Control,
 }
@@ -112,6 +113,7 @@ public sealed class NodeQuickSearchViewModel : ObservableObject
             new("src.file", "Видеофайл...", "Медиа", NodePaletteKind.PickVideo, Keywords: "video file mp4 mov import"),
             new("core.merge", "Объединение (Merge)", "Композитинг", NodePaletteKind.Merge, Keywords: "merge blend composite"),
             new("core.output", "Выход (Output)", "Выход", NodePaletteKind.Output, Keywords: "output out resolution fps"),
+            new(SceneGraph.RerouteEffectId, "Точка перегиба (Reroute)", "Коммутация", NodePaletteKind.Reroute, Keywords: "reroute waypoint dot точка перегиб перелом"),
         ];
 
         // Put the universal combiner first among signals so it is easy to discover and quick-pick.
@@ -159,7 +161,7 @@ public sealed class NodeQuickSearchViewModel : ObservableObject
         for (int i = 0; i < effects.Count; i++)
         {
             IEffect effect = effects[i];
-            if (!effect.IsVisible || effect.Category == EffectCategory.Composite)
+            if (!effect.IsVisible || string.Equals(effect.Id, "core.merge", StringComparison.Ordinal))
                 continue;
 
             entries.Add(new NodePaletteEntry(
@@ -193,6 +195,25 @@ public sealed class NodeQuickSearchViewModel : ObservableObject
             "gen.plasma" => " plasma плазма",
             "gen.image" => " image картинка фото png jpg",
             "gen.video_loop" => " video loop видео луп mp4",
+            "fx.image_math" => " math add subtract multiply divide min max diff power modulo математика",
+            "fx.image_remap" => " remap smoothstep step invert gamma posterize sin cos кривая",
+            "fx.masked_blend" => " masked blend lerp маска смешивание микс",
+            "fx.displace" => " displace warp uv displacement смещение искажение",
+            "fx.channel_extract" => " channel extract r g b a luma канал чб",
+            "fx.channel_combine" => " channel combine rgba merge каналы сборка",
+            "fx.channel_swizzle" => " channel swizzle swap invert каналы перестановка",
+            "fx.color_mask" => " color mask range chroma цветовой ключ маска",
+            "fx.replace_color" => " replace color swap hue замена цвета",
+            "fx.gradient_map" => " gradient map colorize palette lut градиент покраска палитра",
+            "fx.polar_coords" => " polar coordinates tunnel rays полярные координаты туннель",
+            "fx.tile_offset" => " tile offset repeat mirror grid тайл повтор сдвиг",
+            "fx.twirl" => " twirl swirl vortex twist вихрь закрутка",
+            "fx.spherize" => " spherize bulge pinch lens сфера линза",
+            "fx.radial_shear" => " radial shear warp skew сдвиг деформация",
+            "gen.fbm_noise" => " fbm perlin noise fractal шум перлин фрактал",
+            "gen.simple_noise" => " simple value noise шум",
+            "gen.voronoi" => " voronoi cells crystal edges вороной ячейки",
+            "gen.sdf_shape" => " sdf shape circle ring rect polygon star фигура круг звезда",
             _ => string.Empty,
         };
         return string.Concat(categoryTokens, baseTokens, alias);
@@ -206,6 +227,7 @@ public sealed class NodeQuickSearchViewModel : ObservableObject
         EffectCategory.Feedback => "Feedback",
         EffectCategory.Stylize => "Стилизация",
         EffectCategory.MaskKey => "Маска",
+        EffectCategory.Math => "Математика",
         EffectCategory.Composite => "Сборка",
         _ => category.ToString(),
     };
@@ -275,6 +297,9 @@ public sealed class NodeQuickSearchViewModel : ObservableObject
         Dictionary<string, IEffect> effectsById,
         PortKind inputKind)
     {
+        if (entry.Kind == NodePaletteKind.Reroute)
+            return true;
+
         if (inputKind == PortKind.Video)
         {
             return entry.Kind switch

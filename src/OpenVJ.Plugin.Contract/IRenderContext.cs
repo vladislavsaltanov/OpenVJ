@@ -33,6 +33,14 @@ public interface IRenderContext
     void DrawPassHistory(ICompiledShader shader, GpuTextureRef source, ReadOnlySpan<GpuTextureRef> history,
         GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock);
 
+    /// <summary>
+    /// Multi-input fullscreen pass: binds each entry of <paramref name="sources"/> (or its declared 1x1
+    /// <paramref name="fallbacks"/> texture when invalid) to shader children <c>srcTex0</c>.. <c>srcTex3</c>.
+    /// </summary>
+    void DrawPassMulti(ICompiledShader shader, ReadOnlySpan<GpuTextureRef> sources,
+        ReadOnlySpan<PortFallbackKind> fallbacks, GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock)
+        => DrawPass(shader, sources.Length > 0 ? sources[0] : default, destination, uniformBlock);
+
     void Blit(GpuTextureRef source, GpuTextureRef target, BlendMode blend = BlendMode.Normal);
 
     /// <summary>

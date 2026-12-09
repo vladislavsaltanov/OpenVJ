@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Windows.Input;
+using OpenVJ.Desktop.Rendering;
 using OpenVJ.Plugin.Contract;
 
 namespace OpenVJ.Desktop.Ui;
@@ -16,6 +17,7 @@ public sealed class EffectBrowserViewModel : ObservableObject
     private string _searchText = string.Empty;
     private bool _favouritesOnly;
     private EffectCategory? _category;
+    private EffectItemViewModel? _hoveredItem;
 
     public EffectBrowserViewModel()
     {
@@ -75,6 +77,49 @@ public sealed class EffectBrowserViewModel : ObservableObject
     /// <summary>Raised by a row's "+"; the shell turns it into a node on the canvas.</summary>
     public event Action<IEffect>? AddRequested;
 
+    /// <summary>[Query] Row currently under the pointer; its live effect thumbnail is the only one captured.</summary>
+    public EffectItemViewModel? HoveredItem => _hoveredItem;
+
+    /// <summary>
+    /// [Query] Effect ids the preview store must keep a slot for: only the hovered row's effect, or empty.
+    /// The window forwards it to the session on every <see cref="PaletteRequestsChanged"/>.
+    /// </summary>
+    public IReadOnlyList<string> PreviewRequests
+        => _hoveredItem is { } hovered ? [hovered.Id] : [];
+
+    /// <summary>Raised when the hovered row changes so the window can republish <see cref="PreviewRequests"/>.</summary>
+    public event Action? PaletteRequestsChanged;
+
+    /// <summary>[Command] Updates the hovered palette row (drives its live thumbnail and the single-id request).</summary>
+    public void SetHoveredItem(EffectItemViewModel? item)
+    {
+        if (ReferenceEquals(_hoveredItem, item))
+            return;
+
+        EffectItemViewModel? previous = _hoveredItem;
+        _hoveredItem = item;
+        if (previous is not null)
+            previous.IsHovered = false;
+        if (item is not null)
+            item.IsHovered = true;
+        PaletteRequestsChanged?.Invoke();
+    }
+
+    /// <summary>[Command] UI tick: copies newer palette thumbnails into the rows. Returns how many changed.</summary>
+    internal int RefreshPreviews(NodePreviewStore store)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+
+        int updated = 0;
+        for (int i = 0; i < _all.Count; i++)
+        {
+            if (_all[i].UpdatePreview(store))
+                updated++;
+        }
+
+        return updated;
+    }
+
     /// <summary>[Command] Replaces the catalog (once, when the session has built its registry).</summary>
     public void Load(IReadOnlyList<IEffect> effects)
     {
@@ -105,6 +150,7 @@ public sealed class EffectBrowserViewModel : ObservableObject
             ("Feedback", EffectCategory.Feedback),
             ("Стилизация", EffectCategory.Stylize),
             ("Маска", EffectCategory.MaskKey),
+            ("Математика", EffectCategory.Math),
             ("Сборка", EffectCategory.Composite),
         ];
 

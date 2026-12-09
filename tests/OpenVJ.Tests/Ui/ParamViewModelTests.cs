@@ -372,6 +372,146 @@ public sealed class ParamViewModelTests
         Assert.Equal(1, ParamSlider.HitBandEdge(x: 91, loX: 50, hiX: 90, valueX: 20));
     }
 
+    [Fact]
+    public void ControlEdgeRouteViewModel_ExposesInvertAndRangeReadouts()
+    {
+        List<ControlEdge> edits = new();
+        ControlEdge edge = ControlEdge.ForParam("c1", "value", "n_eff", "amount");
+        ControlEdgeRouteViewModel route = new(edge, "LFO · value", edits.Add, _ => { });
+
+        Assert.False(route.Invert);
+        Assert.Equal("0.00", route.RangeMinText);
+        Assert.Equal("1.00", route.RangeMaxText);
+
+        route.RangeMin = 0.25;
+        route.RangeMax = 0.85;
+        route.Invert = true;
+
+        Assert.Equal("0.25", route.RangeMinText);
+        Assert.Equal("0.85", route.RangeMaxText);
+        Assert.True(edits[^1].Invert);
+        Assert.Equal(0.25f, edits[^1].RangeMin, 3);
+        Assert.Equal(0.85f, edits[^1].RangeMax, 3);
+    }
+
+    [Fact]
+    public void EnumOptions_PrefersDeclaredEnumLabelsWhenProvided()
+    {
+        EffectParam param = new("mathOp", ParamType.Enum, "Operation", 0, 0f, 2f, 1f,
+            EnumLabels: ["Add", "Subtract", "Multiply"]);
+
+        IReadOnlyList<string> options = ParamViewModel.EnumOptions(param);
+
+        Assert.Equal(["Add", "Subtract", "Multiply"], options);
+    }
+
+    [Fact]
+    public void GradientParam_ShowsGradientEditorAndForwardsUpdates()
+    {
+        EffectParam param = new("gradient", ParamType.Gradient, "Gradient", GradientPresets.Duotone);
+        List<(string Id, GradientValue Grad)> changes = [];
+        ParamViewModel vm = ParamViewModel.Create(
+            0, 0, param, new Dictionary<string, ParamValue>(), _ => { },
+            currentGradient: GradientPresets.CyberNeon,
+            onGradientChanged: (id, g) => changes.Add((id, g)));
+
+        Assert.True(vm.ShowGradient);
+        Assert.False(vm.ShowColor);
+        Assert.False(vm.ShowSlider);
+        Assert.Equal(GradientPresets.CyberNeon, vm.Gradient);
+
+        vm.Gradient = GradientPresets.Rainbow;
+        Assert.Single(changes);
+        Assert.Equal(("gradient", GradientPresets.Rainbow), changes[0]);
+
+        vm.ResetToDefaultCommand.Execute(null);
+        Assert.Equal(GradientPresets.Duotone, vm.Gradient);
+    }
+
+    [Fact]
+    public void ResetToDefaultCommand_RestoresScalarEnumToggleColorAndVector()
+    {
+        List<FrameCommand> commands = [];
+        List<(string Id, ParamValue Value)> edits = [];
+
+        EffectParam scalarParam = new("scale", ParamType.Float, "Scale", 1f, 0.1f, 8f, 0.01f);
+        ParamViewModel scalar = ParamViewModel.Create(
+            1, 0, scalarParam, new Dictionary<string, ParamValue> { ["scale"] = new(3.5f) },
+            commands.Add, onParamChanged: (id, v) => edits.Add((id, v)));
+        Assert.Equal(3.5, scalar.Value, 4);
+        scalar.ResetToDefaultCommand.Execute(null);
+        Assert.Equal(1.0, scalar.Value, 4);
+        Assert.Equal(1f, commands[^1].Value, 4);
+
+        EffectParam enumParam = new("wrap", ParamType.Enum, "Wrap", 1f, 0f, 2f, 1f, EnumLabels: ["Clamp", "Repeat", "PingPong"]);
+        ParamViewModel enumVm = ParamViewModel.Create(
+            1, 1, enumParam, new Dictionary<string, ParamValue> { ["wrap"] = new(2f) },
+            commands.Add, onParamChanged: (id, v) => edits.Add((id, v)));
+        Assert.Equal(2, enumVm.SelectedIndex);
+        enumVm.ResetToDefaultCommand.Execute(null);
+        Assert.Equal(1, enumVm.SelectedIndex);
+
+        EffectParam toggleParam = new("invert", ParamType.Toggle, "Invert", 0f, 0f, 1f, 1f);
+        ParamViewModel toggle = ParamViewModel.Create(
+            1, 2, toggleParam, new Dictionary<string, ParamValue> { ["invert"] = new(1f) },
+            commands.Add, onParamChanged: (id, v) => edits.Add((id, v)));
+        Assert.True(toggle.IsChecked);
+        toggle.ResetToDefaultCommand.Execute(null);
+        Assert.False(toggle.IsChecked);
+
+        EffectParam colorParam = new("tint", ParamType.Color, "Tint", new ParamValue(0.2f, 0.4f, 0.6f, 1f));
+        ParamViewModel color = ParamViewModel.Create(
+            1, 3, colorParam, new Dictionary<string, ParamValue> { ["tint"] = new(1f, 0f, 0f, 0.5f) },
+            commands.Add, onParamChanged: (id, v) => edits.Add((id, v)));
+        color.ResetToDefaultCommand.Execute(null);
+        Assert.Equal(0.2f, color.ColorR, 4);
+        Assert.Equal(0.4f, color.ColorG, 4);
+        Assert.Equal(0.6f, color.ColorB, 4);
+        Assert.Equal(1.0f, color.ColorA, 4);
+
+        EffectParam vecParam = new("center", ParamType.Vec2, "Center", new ParamValue(0.5f, 0.25f), 0f, 1f, 0.01f);
+        ParamViewModel vec = ParamViewModel.Create(
+            1, 7, vecParam, new Dictionary<string, ParamValue> { ["center"] = new(0.9f, 0.1f) },
+            commands.Add, onParamChanged: (id, v) => edits.Add((id, v)));
+        vec.ResetToDefaultCommand.Execute(null);
+        Assert.Equal("0.50", vec.Components[0].Text);
+        Assert.Equal("0.25", vec.Components[1].Text);
+        Assert.Contains(edits, e => e.Id == "center" && MathF.Abs(e.Value.X - 0.5f) < 1e-4f && MathF.Abs(e.Value.Y - 0.25f) < 1e-4f);
+    }
+
+    [Fact]
+    public void TrySetValueFromText_AcceptsDotCommaClampsRangeAndRejectsInvalid()
+    {
+        List<FrameCommand> commands = [];
+        EffectParam param = new("offset", ParamType.Float, "Offset", 0f, -2f, 2f, 0.005f);
+        ParamViewModel vm = ParamViewModel.Create(0, 0, param, SceneNode.EmptyParams, commands.Add);
+
+        Assert.True(vm.TrySetValueFromText(" 0,75 "));
+        Assert.Equal(0.75, vm.Value, 4);
+        Assert.Equal("0.750", vm.ValueText);
+
+        Assert.True(vm.TrySetValueFromText("-0.125"));
+        Assert.Equal(-0.125, vm.Value, 4);
+        Assert.Equal("-0.125", vm.FormatEditableValue());
+
+        // Finer precision than display step is preserved for subsequent inline edits.
+        Assert.True(vm.TrySetValueFromText("0.1234"));
+        Assert.Equal("0.1234", vm.FormatEditableValue());
+
+        Assert.True(vm.TrySetValueFromText("99"));
+        Assert.Equal(2.0, vm.Value, 4);
+
+        Assert.True(vm.TrySetValueFromText("-99"));
+        Assert.Equal(-2.0, vm.Value, 4);
+
+        int countBeforeInvalid = commands.Count;
+        Assert.False(vm.TrySetValueFromText("not-a-number"));
+        Assert.False(vm.TrySetValueFromText("NaN"));
+        Assert.False(vm.TrySetValueFromText("   "));
+        Assert.Equal(-2.0, vm.Value, 4);
+        Assert.Equal(countBeforeInvalid, commands.Count);
+    }
+
     private sealed class InlineEffect : IEffect
     {
         private readonly EffectParam[] _parameters;

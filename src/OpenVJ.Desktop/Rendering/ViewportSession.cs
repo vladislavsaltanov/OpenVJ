@@ -56,6 +56,7 @@ internal sealed class ViewportSession : IDisposable
     private readonly RenderLoop _loop;
     private string _target = string.Empty;
     private string _lastRecordingSummary = string.Empty;
+    private string? _lastRecordingNote;
     private bool _disposed;
 
     public ViewportSession(IPlatformRig rig, Action<FrameMetrics> onMetrics, TimeProvider? timeProvider = null)
@@ -112,7 +113,8 @@ internal sealed class ViewportSession : IDisposable
             assetDecoder: _rig.Assets,
             captureRig: _capture,
             audioStreamHost: _audioStreams,
-            outputMixer: _outputMixer);
+            outputMixer: _outputMixer,
+            framePacer: _rig.CreateFramePacer());
 
         // Measurement harness (spec §17.1.4): OPENVJ_STRESS=1 arms the DoD chain for automated runs,
         // exactly like OPENVJ_METRICS_STDOUT does for the metrics echo. F9 stays the interactive toggle.
@@ -134,6 +136,10 @@ internal sealed class ViewportSession : IDisposable
                     // Avalonia measures it, and a recording of a 1x1 surface is not a test of anything.
                     for (int attempt = 0; attempt < 60 && _host.Width < 16; attempt++)
                         await Task.Delay(50).ConfigureAwait(false);
+
+                    // When a preset harness is also armed it must land first, or the take records the default scene.
+                    if (Environment.GetEnvironmentVariable("OPENVJ_PRESET") is { Length: > 0 })
+                        await Task.Delay(2_000).ConfigureAwait(false);
 
                     string path = StartRecording();
                     (int recordWidth, int recordHeight) = _loop.OutputSize;
@@ -227,6 +233,37 @@ internal sealed class ViewportSession : IDisposable
                 }
             });
         }
+
+        // Harness: OPENVJ_PRESET=<path> loads a scene/3 preset at startup, so automated GPU profiling
+        // (PIX timing captures) can drive a chosen scene without UI clicks.
+        if (Environment.GetEnvironmentVariable("OPENVJ_PRESET") is { Length: > 0 } presetPath)
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    for (int attempt = 0; attempt < 60 && _host.Width < 16; attempt++)
+                        await Task.Delay(50).ConfigureAwait(false);
+
+                    string json = await File.ReadAllTextAsync(presetPath).ConfigureAwait(false);
+                    var preset = OpenVJ.Core.Presets.ScenePresetSerializer.Deserialize(json);
+                    _loop.RequestPreset(preset);
+                    Console.WriteLine($"[preset] loaded {presetPath} id={preset.Id} nodes={preset.Graph.Nodes.Count}");
+                }
+                catch (Exception exception)
+                {
+                    Console.WriteLine($"[preset] load failed: {exception.GetType().Name}: {exception.Message}");
+                }
+            });
+        }
+
+        string configuredFolder = RecordingFolderFor(AppSettingsStore.Load().Ffmpeg.RecordDirectory);
+        _pendingRecovery.AddRange(RecordingRecovery.Scan(configuredFolder));
+        string videosFolder = RecordingFolderFor(null);
+        if (!string.Equals(configuredFolder, videosFolder, StringComparison.OrdinalIgnoreCase))
+            _pendingRecovery.AddRange(RecordingRecovery.Scan(videosFolder));
+        if (_pendingRecovery.Count > 0)
+            Console.WriteLine($"[record] found {_pendingRecovery.Count} unfinished ffmpeg take(s) to recover");
     }
 
     public void RequestResize(int width, int height) => _loop.RequestResize(width, height);
@@ -239,6 +276,16 @@ internal sealed class ViewportSession : IDisposable
 
     /// <summary>[Query] Render-thread asset session for <c>gen.image</c> and <c>gen.video_loop</c> status tracking.</summary>
     public AssetSession Assets => _loop.Assets;
+
+    /// <summary>
+    /// [Query] Node mini-preview hand-off (Track 4): the canvas publishes the ids it wants, the render thread
+    /// fills the slots, and the UI timer copies the bytes into the card bitmaps.
+    /// </summary>
+    public NodePreviewStore NodePreviews => _loop.Previews;
+
+    /// <summary>[Query] Palette hover-preview hand-off: the browser publishes the hovered effect id, the render
+    /// thread fills the slot by running that effect over the current input frame.</summary>
+    public NodePreviewStore PalettePreviews => _loop.PalettePreviews;
 
     /// <summary>[Query] Declarations the session registered; the palette lists exactly what the engine can run.</summary>
     public IReadOnlyList<IEffect> Effects => _registry.All;
@@ -287,6 +334,15 @@ internal sealed class ViewportSession : IDisposable
         set => _loop.AutoDegradeEnabled = value;
     }
 
+    /// <summary>[Query] Hardware render adapters the rig enumerated for the Settings picker.</summary>
+    public IReadOnlyList<RenderAdapterInfo> RenderAdapters => _rig.RenderAdapters;
+
+    /// <summary>[Query] The adapter the live device was created on (after any startup fallback).</summary>
+    public RenderAdapterInfo? SelectedRenderAdapter => _rig.SelectedRenderAdapter;
+
+    /// <summary>[Query] Startup fallback explanation for a saved adapter preference, when it was not honored.</summary>
+    public string? AdapterFallbackWarning => _rig.AdapterFallbackWarning;
+
     /// <summary>[Query] Non-blocking snapshot of subsystem status for the Settings panel.</summary>
     public SessionDiagnostics GetDiagnostics()
     {
@@ -318,7 +374,12 @@ internal sealed class ViewportSession : IDisposable
         if (_encoder is { IsRecording: true })
             return _target;
 
-        string target = path ?? DefaultRecordingPath();
+        AppSettings settings = AppSettingsStore.Load();
+        bool ffmpegEngaged = !offlineTimestamps
+            && string.Equals(settings.Ffmpeg.Backend, "ffmpeg", StringComparison.OrdinalIgnoreCase);
+        string target = path ?? DefaultRecordingPath(
+            ffmpegEngaged ? "." + NormalizeContainer(settings.Ffmpeg.Container) : ".mp4",
+            settings.Ffmpeg.RecordDirectory);
         // The viewport is 1x1 until Avalonia lays it out; encoding that would either fail in MF or record a speck.
         if (_host.Width < 16 || _host.Height < 16)
             throw new InvalidOperationException("Виджет ещё не разложен: запись можно начать после первого кадра.");
@@ -342,19 +403,79 @@ internal sealed class ViewportSession : IDisposable
         // Either may be absent, and a null track degrades the take to video only (invariant 8).
         AudioTrackOptions? audio = offlineTimestamps ? _fileAudio?.Format : (_audio.IsRunning ? _audio.Format : null);
 
-        IVideoEncoder encoder = _rig.CreateVideoEncoder(preferHardware: !offlineTimestamps);
-        try
+        IVideoEncoder CreateBuiltin()
         {
-            encoder.Start(target, width, height, nominalFps, audio);
+            IVideoEncoder builtin = _rig.CreateVideoEncoder(preferHardware: !offlineTimestamps);
+            try
+            {
+                builtin.Start(target, width, height, nominalFps, audio);
+                return builtin;
+            }
+            catch
+            {
+                builtin.Dispose();
+                throw;
+            }
         }
-        catch
+
+        IVideoEncoder encoder;
+        string? fallbackNote = null;
+        string? ffmpegPath = ffmpegEngaged ? FfmpegLocator.ResolvePath(settings.Ffmpeg.PathOverride) : null;
+        if (ffmpegEngaged && ffmpegPath is not null)
         {
-            encoder.Dispose();
-            throw;
+            string? version = FfmpegLocator.GetVersion(ffmpegPath);
+            int major = FfmpegLocator.ParseMajorVersion(version);
+            Trace.WriteLine($"[record] ffmpeg {version ?? "?"} ({ffmpegPath})");
+            if (major >= 0 && major < FfmpegLocator.MinMajorVersion)
+            {
+                fallbackNote = $"ffmpeg версии {major} ниже минимальной ({FfmpegLocator.MinMajorVersion}), Built-in (Media Foundation)";
+                ffmpegPath = null;
+            }
+        }
+
+        if (ffmpegEngaged && ffmpegPath is null)
+        {
+            fallbackNote ??= "ffmpeg не найден, Built-in (Media Foundation)";
+            encoder = CreateBuiltin();
+        }
+        else if (ffmpegEngaged && ffmpegPath is not null)
+        {
+            FfmpegSettings ffmpeg = settings.Ffmpeg;
+            int recordWidth = ffmpeg.RecordWidth > 0 ? ffmpeg.RecordWidth & ~1 : width;
+            int recordHeight = ffmpeg.RecordHeight > 0 ? ffmpeg.RecordHeight & ~1 : height;
+            int recordFps = ffmpeg.RecordFps > 0 ? ffmpeg.RecordFps : nominalFps;
+            FfmpegVideoOptions options = ToFfmpegOptions(ffmpeg, ffmpegPath);
+
+            IVideoEncoder? ffmpegEncoder = null;
+            try
+            {
+                ffmpegEncoder = _rig.CreateFfmpegVideoEncoder(options);
+                if (ffmpegEncoder is null)
+                {
+                    fallbackNote = "ffmpeg-бэкенд недоступен на этом риге, Built-in (Media Foundation)";
+                    encoder = CreateBuiltin();
+                }
+                else
+                {
+                    ffmpegEncoder.Start(target, recordWidth, recordHeight, recordFps, audio);
+                    encoder = ffmpegEncoder;
+                }
+            }
+            catch (Exception failure) when (ffmpegEncoder is not null)
+            {
+                fallbackNote = $"ffmpeg недоступен ({failure.Message}), Built-in (Media Foundation)";
+                ffmpegEncoder.Dispose();
+                encoder = CreateBuiltin();
+            }
+        }
+        else
+        {
+            encoder = CreateBuiltin();
         }
 
         _encoder = encoder;
         _target = target;
+        _lastRecordingNote = fallbackNote ?? encoder.EncoderName;
         // A live take starts at the current wall clock: loopback buffered before Start belongs to the previous one.
         if (audio is not null && !offlineTimestamps)
             _audio.ResetPcm();
@@ -427,6 +548,12 @@ internal sealed class ViewportSession : IDisposable
     /// <summary>[Query] Summary of the most recent finalized recording for the UI status bar.</summary>
     public string LastRecordingSummary => _lastRecordingSummary;
 
+    /// <summary>[Query] Encoder actually engaged for the current/last take (codec and rate after any fallback ladder).</summary>
+    public string? LastRecordingNote => _lastRecordingNote;
+
+    /// <summary>[Query] Frames the live encoder dropped so far (slow producer path drops, never stalls render).</summary>
+    public long RecordingDroppedFrames => _encoder?.FramesDropped ?? 0;
+
     /// <summary>
     /// [Command] Three-step non-blocking stop: (1) disarm RenderLoop and await frame-boundary quiescence,
     /// (2) drain worker/MFT and finalize MP4 off the UI thread, (3) release Skia/D3D12/11on12 GPU surfaces on the
@@ -454,6 +581,7 @@ internal sealed class ViewportSession : IDisposable
 
             string? failure = encoder.FinalizeFailure ?? encoder.FirstFailure;
             long written = encoder.FramesWritten;
+            long dropped = encoder.FramesDropped;
 
             Action? renderCleanup = encoder.TakeRenderCleanup();
             if (renderCleanup is not null)
@@ -466,7 +594,7 @@ internal sealed class ViewportSession : IDisposable
                 ? $"Ошибка записи: {failure}"
                 : (written == 0 || size == 0
                     ? "Запись пуста (0 кадров)"
-                    : $"Сохранено ({written} к., {size / 1024} КБ): {path}");
+                    : $"Сохранено ({written} к., {size / 1024} КБ{(dropped > 0 ? $", дропов {dropped}" : string.Empty)}): {path}");
         }
         finally
         {
@@ -520,16 +648,105 @@ internal sealed class ViewportSession : IDisposable
     /// <summary>[Command] UI thread: forwards the output window's client size to the render thread (non-blocking).</summary>
     public void ResizeOutputWindow(int width, int height) => _loop.ResizeOutputWindow(width, height);
 
-    /// <summary>[Query] Where a recording lands when the shell does not name a file: the user's Videos folder.</summary>
-    private string DefaultRecordingPath()
-    {
-        string folder = Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
-        if (folder.Length == 0)
-            folder = Path.GetTempPath();
+    /// <summary>[Query] Where a recording lands when the shell does not name a file: the configured folder, else Videos.</summary>
+    private string DefaultRecordingPath(string extension = ".mp4", string? directory = null)
+        => Path.Combine(RecordingFolderFor(directory),
+            "OpenVJ-" + _time.GetLocalNow().ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + extension);
 
-        return Path.Combine(folder,
-            "OpenVJ-" + _time.GetLocalNow().ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + ".mp4");
+    /// <summary>[Query] The configured recording folder (trimmed), or the user's Videos folder when unset.</summary>
+    internal static string RecordingFolderFor(string? configuredDirectory)
+    {
+        string configured = configuredDirectory?.Trim() ?? string.Empty;
+        if (configured.Length > 0)
+            return configured;
+        string folder = Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
+        return folder.Length == 0 ? Path.GetTempPath() : folder;
     }
+
+    private readonly List<RecordingRecoveryCandidate> _pendingRecovery = [];
+
+    /// <summary>[Query] Crashed ffmpeg takes found at startup, offered for mux in the status bar.</summary>
+    public IReadOnlyList<RecordingRecoveryCandidate> PendingRecordingRecovery => _pendingRecovery;
+
+    /// <summary>
+    /// [Command] Muxes every pending crashed take into its final file (pool thread: ffmpeg can take
+    /// seconds) and deletes the intermediates on success. Returns a user-facing summary.
+    /// </summary>
+    public string RecoverPendingRecordings()
+    {
+        if (_pendingRecovery.Count == 0)
+            return "Нет незавершённых записей для восстановления.";
+
+        AppSettings settings = AppSettingsStore.Load();
+        string? ffmpegPath = FfmpegLocator.ResolvePath(settings.Ffmpeg.PathOverride);
+        if (ffmpegPath is null)
+            return "Восстановление невозможно: ffmpeg не найден.";
+
+        FfmpegVideoOptions options = ToFfmpegOptions(settings.Ffmpeg, ffmpegPath);
+        int recovered = 0;
+        string? lastError = null;
+        foreach (RecordingRecoveryCandidate candidate in _pendingRecovery.ToArray())
+        {
+            if (_rig.MuxRecoveredRecording(options, candidate.TempVideoPath, candidate.TempAudioPath, candidate.FinalPath, out string? error))
+            {
+                TryDeleteFile(candidate.TempVideoPath);
+                if (candidate.TempAudioPath is not null)
+                    TryDeleteFile(candidate.TempAudioPath);
+                _pendingRecovery.Remove(candidate);
+                recovered++;
+            }
+            else
+            {
+                lastError = error;
+            }
+        }
+
+        return recovered > 0
+            ? $"Восстановлено записей: {recovered}."
+            : $"Восстановление не удалось: {lastError}";
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+                File.Delete(path);
+        }
+        catch
+        {
+            // Best-effort temp cleanup.
+        }
+    }
+
+    internal static FfmpegVideoOptions ToFfmpegOptions(FfmpegSettings ffmpeg, string ffmpegPath)
+        => new()
+        {
+            FfmpegPath = ffmpegPath,
+            Container = NormalizeContainer(ffmpeg.Container),
+            VideoCodec = ffmpeg.VideoCodec,
+            QualityMode = ffmpeg.QualityMode,
+            Crf = ffmpeg.Crf,
+            BitrateKbps = ffmpeg.BitrateKbps,
+            RateControl = ffmpeg.RateControl,
+            Preset = ffmpeg.Preset,
+            Profile = ffmpeg.Profile,
+            PixelFormat = ffmpeg.PixelFormat,
+            AudioCodec = ffmpeg.AudioCodec,
+            AudioBitrateKbps = ffmpeg.AudioBitrateKbps,
+            AudioSampleRate = ffmpeg.AudioSampleRate,
+            AudioChannels = ffmpeg.AudioChannels,
+            ExtraArgs = ffmpeg.ExtraArgs,
+            FrameTiming = ffmpeg.FrameTiming,
+        };
+
+    private static string NormalizeContainer(string? container)
+        => container?.Trim().TrimStart('.').ToLowerInvariant() switch
+        {
+            "mkv" => "mkv",
+            "mov" => "mov",
+            _ => "mp4",
+        };
 
     /// <summary>
     /// [Command] Opens a video file asynchronously as the live source (spec §9.1), cancelling any earlier open in

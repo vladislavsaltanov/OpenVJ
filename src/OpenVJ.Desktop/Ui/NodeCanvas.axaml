@@ -9,6 +9,8 @@
     <Style Selector="ItemsControl.cards ContentPresenter" x:DataType="ui:NodeViewModel">
       <Setter Property="Canvas.Left" Value="{Binding X}" />
       <Setter Property="Canvas.Top" Value="{Binding Y}" />
+      <!-- The hovered card (and its floating thumbnail) renders above every sibling card. -->
+      <Setter Property="ZIndex" Value="{Binding PreviewZIndex}" />
     </Style>
     <Style Selector="ItemsControl.labels ContentPresenter" x:DataType="ui:EdgeViewModel">
       <Setter Property="Canvas.Left" Value="{Binding LabelX}" />

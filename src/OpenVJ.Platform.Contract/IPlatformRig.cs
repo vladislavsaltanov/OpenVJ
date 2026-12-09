@@ -26,6 +26,23 @@ public interface IPlatformRig : IDisposable
     /// </summary>
     IVideoEncoder CreateVideoEncoder(bool preferHardware = true);
 
+    /// <summary>
+    /// Creates the ffmpeg-backed record path for <paramref name="options"/>, or null when this rig has no
+    /// ffmpeg support (the shell then records through <see cref="CreateVideoEncoder"/>).
+    /// </summary>
+    IVideoEncoder? CreateFfmpegVideoEncoder(FfmpegVideoOptions options) => null;
+
+    /// <summary>
+    /// Muxes a crashed take's intermediate video (+ sidecar WAV audio) into its final file.
+    /// False with <paramref name="error"/> set when ffmpeg is unavailable or the mux fails;
+    /// the caller keeps the intermediates on failure and deletes them on success.
+    /// </summary>
+    bool MuxRecoveredRecording(FfmpegVideoOptions options, string tempVideo, string? tempAudioWav, string finalPath, out string? error)
+    {
+        error = "ffmpeg recovery is not supported on this rig.";
+        return false;
+    }
+
     /// <summary>Creates the loopback capture that feeds <paramref name="analyzer"/>; start it separately.</summary>
     IAudioCapture CreateAudioCapture(SpectrumAnalyzer analyzer);
 
@@ -55,4 +72,16 @@ public interface IPlatformRig : IDisposable
 
     /// <summary>Creates and starts the mask bus, or null when the model or the inference runtime is unavailable.</summary>
     IMaskSource? CreateMaskSource();
+
+    /// <summary>Frame pacer for the render loop; platforms may offer a higher-resolution timer than the poll fallback.</summary>
+    IFramePacer CreateFramePacer() => PollFramePacer.Instance;
+
+    /// <summary>Hardware render adapters visible to this rig (software adapters excluded); empty on fakes.</summary>
+    IReadOnlyList<RenderAdapterInfo> RenderAdapters => [];
+
+    /// <summary>The adapter the live device was created on; null on fakes without a GPU.</summary>
+    RenderAdapterInfo? SelectedRenderAdapter => null;
+
+    /// <summary>Why a saved adapter preference was not honored at startup (missing adapter, device failure); null when honored or Auto.</summary>
+    string? AdapterFallbackWarning => null;
 }

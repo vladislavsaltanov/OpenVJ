@@ -35,9 +35,10 @@ public sealed class DeckPairTests
 
         Assert.Equal(1, effectA.Instances[^1].ProcessCount);
         Assert.Equal(0, effectB.Instances[^1].ProcessCount); // a sleeping deck is never executed
-        Assert.Single(render.Rented);                        // and it rents nothing
+        Assert.Empty(render.Rented);                          // terminal slot aliases the target: no rent, no blit
         Assert.Empty(render.Merges);
-        Assert.Single(render.Blits);                          // the awake deck writes the target directly
+        Assert.Empty(render.Blits);
+        Assert.Equal(Target().SlotId, effectA.Instances[^1].LastTarget.SlotId);
         Assert.True(pair.IsSleeping(Deck.B));
         Assert.False(pair.IsSleeping(Deck.A));
         Assert.Equal(1f, pair.LevelFor(Deck.A));
@@ -50,7 +51,8 @@ public sealed class DeckPairTests
 
         Assert.Equal(1, effectB.Instances[^1].ProcessCount);
         Assert.Equal(processedByA, effectA.Instances[^1].ProcessCount);
-        Assert.Single(awakeB.Rented);
+        Assert.Empty(awakeB.Rented);
+        Assert.Empty(awakeB.Blits);
     }
 
     [Fact]
@@ -121,6 +123,62 @@ public sealed class DeckPairTests
         Assert.True(pair.Render(in Frame, new FakeRenderContext(), Camera(), Target()));
         Assert.Equal(0.25f, levelA.Instances[^1].LastParams[0].X);
         Assert.Empty(levelB.Instances[^1].LastParams);
+    }
+
+    [Fact]
+    public void ApplyCommands_CoalescesToLastValuePerParameterAndLastBypass()
+    {
+        FakeEffect level = new("fx.a", parameters:
+        [
+            Gain(),
+            new EffectParam("level", ParamType.Float, "Level", 0f, 0f, 1f),
+        ]);
+        using DeckPair pair = NewPair(level);
+        pair.Load(Deck.A, Bank("a", level));
+        pair.SetEditDeck(Deck.A);
+
+        FrameCommand[] batch =
+        [
+            new(CommandKind.SetParam, 1, 0, 0.1f, float.NaN),
+            new(CommandKind.SetParam, 1, 1, 0.3f, float.NaN),
+            new(CommandKind.SetParam, 1, 0, 0.9f, float.NaN), // supersedes the first gain edit
+            new(CommandKind.SetBypass, 1, 0, 0f, float.NaN),
+            new(CommandKind.SetBypass, 1, 0, 1f, float.NaN), // last bypass wins: enabled
+        ];
+        Assert.True(pair.ApplyCommands(batch));
+        pair.FlushEdits();
+
+        SceneNode edited = pair.GraphOf(Deck.A).Nodes[1];
+        Assert.Equal(0.9f, edited.Params["gain"].X);
+        Assert.Equal(0.3f, edited.Params["level"].X);
+        Assert.True(edited.Enabled);
+
+        Assert.True(pair.Render(in Frame, new FakeRenderContext(), Camera(), Target()));
+        Assert.Equal(0.9f, level.Instances[^1].LastParams[0].X);
+        Assert.Equal(0.3f, level.Instances[^1].LastParams[1].X);
+    }
+
+    [Fact]
+    public void ApplyCommands_DeckSwitchBreaksTheSegment_SoEditsLandOnTheirOwnDeck()
+    {
+        FakeEffect levelA = new("fx.a", parameters: [Gain()]);
+        FakeEffect levelB = new("fx.b", parameters: [Gain()]);
+        using DeckPair pair = NewPair(levelA, levelB);
+        pair.Load(Deck.A, Bank("a", levelA));
+        pair.Load(Deck.B, Bank("b", levelB));
+        pair.SetEditDeck(Deck.A);
+
+        FrameCommand[] batch =
+        [
+            new(CommandKind.SetParam, 1, 0, 0.25f, float.NaN),
+            new(CommandKind.SelectDeck, 1, 0, 0f, float.NaN),
+            new(CommandKind.SetParam, 1, 0, 0.75f, float.NaN),
+        ];
+        Assert.True(pair.ApplyCommands(batch));
+        pair.FlushEdits();
+
+        Assert.Equal(0.25f, pair.GraphOf(Deck.A).Nodes[1].Params["gain"].X);
+        Assert.Equal(0.75f, pair.GraphOf(Deck.B).Nodes[1].Params["gain"].X);
     }
 
     [Fact]
@@ -260,10 +318,47 @@ public sealed class DeckPairTests
     }
 
     [Fact]
+    public void HotFeedbackSwap_CommitsStartWithTheFeedbackBankAndStopWhenBypassed()
+    {
+        FakeEffect plain = new("fx.plain");
+        FakeEffect trail = new("fx.trail", historyFrames: 1);
+        using DeckPair pair = NewPair(plain, trail);
+        pair.Load(Deck.A, Bank("a", plain));
+        pair.SetCrossfader(0f);
+
+        DeckHistoryRecordingContext noHistory = new();
+        Assert.True(pair.Render(in Frame, noHistory, Camera(), Target()));
+        Assert.Empty(noHistory.CommittedDecks);
+
+        // Hot-swap to a feedback bank on the running deck: the plan now requires one history frame,
+        // so commits start (the backend reallocates its ring to the new depth on the next commit).
+        pair.Load(Deck.A, Bank("b", trail));
+        DeckHistoryRecordingContext withHistory = new();
+        Assert.True(pair.Render(in Frame, withHistory, Camera(), Target()));
+        Assert.Equal([Deck.A], withHistory.CommittedDecks);
+        Assert.Equal([1], withHistory.CommittedRequired);
+
+        // Bypassing the feedback node removes it from the plan requirement: commits stop again.
+        Assert.True(pair.ApplyCommand(new FrameCommand(CommandKind.SetBypass, 1, 0, 0f, float.NaN)));
+        pair.FlushEdits();
+        DeckHistoryRecordingContext bypassed = new();
+        Assert.True(pair.Render(in Frame, bypassed, Camera(), Target()));
+        Assert.Empty(bypassed.CommittedDecks);
+        Assert.Contains(Deck.A, bypassed.Released);
+
+        // Un-bypassing resumes commits without a bank reload.
+        Assert.True(pair.ApplyCommand(new FrameCommand(CommandKind.SetBypass, 1, 0, 1f, float.NaN)));
+        pair.FlushEdits();
+        DeckHistoryRecordingContext resumed = new();
+        Assert.True(pair.Render(in Frame, resumed, Camera(), Target()));
+        Assert.Equal([Deck.A], resumed.CommittedDecks);
+    }
+
+    [Fact]
     public void Render_ScopesHistoryPerDeckAndCommitsEachDecksOwnOutput()
     {
-        FakeEffect effectA = new("fx.a");
-        FakeEffect effectB = new("fx.b");
+        FakeEffect effectA = new("fx.a", historyFrames: 2);
+        FakeEffect effectB = new("fx.b", historyFrames: 1);
         using DeckPair pair = NewPair(effectA, effectB);
         pair.Load(Deck.A, Bank("a", effectA));
         pair.Load(Deck.B, Bank("b", effectB));
@@ -278,14 +373,30 @@ public sealed class DeckPairTests
         Assert.NotEqual(render.Committed[0].Frame.SlotId, render.Committed[1].Frame.SlotId);
         Assert.Equal(41, effectA.Instances[^1].LastHistory.SlotId);
         Assert.Equal(42, effectB.Instances[^1].LastHistory.SlotId);
+        Assert.Equal([2, 1], render.CommittedRequired); // each commit carries its deck's plan depth
         Assert.Empty(render.Released);
+    }
+
+    [Fact]
+    public void Render_WithoutHistoryEffect_DoesNotCommitAndReleasesStaleRing()
+    {
+        FakeEffect effect = new("fx.a"); // historyFrames: 0 — the plan reads no history
+        using DeckPair pair = NewPair(effect);
+        pair.Load(Deck.A, Bank("a", effect));
+        pair.SetCrossfader(0f);
+        DeckHistoryRecordingContext render = new();
+
+        Assert.True(pair.Render(in Frame, render, Camera(), Target()));
+
+        Assert.Empty(render.CommittedDecks); // no full-frame history copy for a history-free scene
+        Assert.Equal([Deck.A, Deck.B], render.Released); // A: no history reads; B: sleeping. Stale rings are freed.
     }
 
     [Fact]
     public void Render_ReleasesTheSleepingDecksHistory()
     {
-        FakeEffect effectA = new("fx.a");
-        FakeEffect effectB = new("fx.b");
+        FakeEffect effectA = new("fx.a", historyFrames: 1);
+        FakeEffect effectB = new("fx.b", historyFrames: 1);
         using DeckPair pair = NewPair(effectA, effectB);
         pair.Load(Deck.A, Bank("a", effectA));
         pair.Load(Deck.B, Bank("b", effectB));
@@ -406,6 +517,125 @@ public sealed class DeckPairTests
         Assert.InRange(effect.Instances[^1].LastParams[0].X, 0.83f, 1.0f);
     }
 
+    [Fact]
+    public void TryUpdatePositions_PropagatesGradientEditsToLiveEffectWithoutRebuild()
+    {
+        FakeEffect effect = new("fx.grad", parameters:
+        [
+            Gain(),
+            new EffectParam("gradient", ParamType.Gradient, "Gradient", GradientPresets.Thermal),
+        ]);
+        using DeckPair pair = NewPair(effect);
+        SceneBank bank = Bank("g", effect);
+        pair.Load(Deck.A, bank);
+        pair.SetEditDeck(Deck.A);
+        int instancesBefore = effect.Instances.Count;
+
+        // Live scalar edit must stay intact when UI pushes a Gradient-only graph update.
+        Assert.True(pair.ApplyCommand(new FrameCommand(CommandKind.SetParam, 1, 0, 0.65f, float.NaN)));
+        pair.FlushEdits();
+
+        GradientValue twoStop = GradientValue.Create(
+            [new(0f, 0.05f, 0.03f, 0.16f), new(1f, 1f, 0.98f, 0.72f)],
+            stepInterpolation: true);
+        SceneNode[] editedNodes = bank.Graph.Nodes.ToArray();
+        editedNodes[1] = editedNodes[1] with
+        {
+            Gradients = new Dictionary<string, GradientValue> { ["gradient"] = twoStop },
+        };
+        SceneGraph gradientUpdated = SceneGraph.Create(editedNodes, bank.Graph.Edges);
+
+        Assert.True(pair.TryUpdatePositions(Deck.A, gradientUpdated));
+        Assert.Equal(instancesBefore, effect.Instances.Count);
+
+        SceneNode live = pair.GraphOf(Deck.A).Nodes[1];
+        Assert.Equal(0.65f, live.Params["gain"].X, 4);
+        Assert.NotNull(live.Gradients);
+        Assert.Equal(twoStop, live.Gradients["gradient"]);
+
+        FakeEffectInstance liveInstance = Assert.Single(effect.Instances);
+        Assert.NotNull(liveInstance.LastGradients);
+        Assert.Equal(twoStop, liveInstance.LastGradients["gradient"]);
+    }
+
+    [Fact]
+    public void TryUpdateControlEdges_PreservesGradientEditsSynchronizedWithScheduler()
+    {
+        FakeEffect effect = new("fx.grad", parameters:
+        [
+            Gain(),
+            new EffectParam("gradient", ParamType.Gradient, "Gradient", GradientPresets.Thermal),
+        ]);
+        using DeckPair pair = NewPair(effect);
+        SceneNode lfo = new("c_sin", NodeKind.ControlSource, ControlNodeCatalog.SineId, true, SceneNode.EmptyParams);
+        SceneNode gradNode = SceneFixtures.Effect("e", effect.Id);
+        SceneGraph initial = SceneGraph.Create(
+            [SceneFixtures.Source("s", CameraSource), gradNode, SceneFixtures.Output("out"), lfo],
+            [SceneFixtures.Edge("s", "e"), SceneFixtures.Edge("e", "out")]);
+
+        pair.Load(Deck.A, new SceneBank("edge-grad", "EdgeGrad", initial));
+        pair.SetEditDeck(Deck.A);
+
+        GradientValue neon = GradientPresets.CyberNeon;
+        ControlEdge cable = new("c_sin", "value", "e", "gain", Amount: 0.5f, Bipolar: false);
+        SceneNode[] updatedNodes = initial.Nodes.ToArray();
+        updatedNodes[1] = updatedNodes[1] with
+        {
+            Gradients = new Dictionary<string, GradientValue> { ["gradient"] = neon },
+        };
+        SceneGraph controlUpdate = SceneGraph.Create(updatedNodes, initial.Edges, [cable]);
+
+        Assert.True(pair.TryUpdateControlEdges(Deck.A, controlUpdate));
+
+        SceneNode live = pair.GraphOf(Deck.A).Nodes[1];
+        Assert.NotNull(live.Gradients);
+        Assert.Equal(neon, live.Gradients["gradient"]);
+        FakeEffectInstance liveEdgeInstance = effect.Instances[^1];
+        Assert.NotNull(liveEdgeInstance.LastGradients);
+        Assert.Equal(neon, liveEdgeInstance.LastGradients["gradient"]);
+    }
+
+    [Fact]
+    public void ApplyTopologyEdit_PreservesSurvivingEffectsWhenAnotherNodeIsDeleted()
+    {
+        FakeEffect fbm = new("gen.fbm_noise");
+        FakeEffect extra = new("fx.extra");
+        using DeckPair pair = NewPair(fbm, extra);
+
+        SceneGraph initial = SceneGraph.Create(
+            [
+                SceneFixtures.Source("s", CameraSource),
+                SceneFixtures.Effect("e_fbm", fbm.Id),
+                SceneFixtures.Effect("e_extra", extra.Id),
+                SceneFixtures.Output("out"),
+            ],
+            [
+                SceneFixtures.Edge("s", "e_fbm"),
+                SceneFixtures.Edge("e_fbm", "e_extra"),
+                SceneFixtures.Edge("e_extra", "out"),
+            ]);
+        pair.Load(Deck.A, new SceneBank("live", "Live", initial));
+        pair.SetEditDeck(Deck.A);
+
+        SceneGraph afterDelete = SceneGraph.Create(
+            [
+                SceneFixtures.Source("s", CameraSource),
+                SceneFixtures.Effect("e_fbm", fbm.Id),
+                SceneFixtures.Output("out"),
+            ],
+            [
+                SceneFixtures.Edge("s", "e_fbm"),
+                SceneFixtures.Edge("e_fbm", "out"),
+            ]);
+
+        pair.ApplyTopologyEdit(Deck.A, new SceneBank("live", "Live", afterDelete));
+
+        FakeEffectInstance surviving = Assert.Single(fbm.Instances);
+        Assert.Equal(0, surviving.DisposeCount);
+        FakeEffectInstance removed = Assert.Single(extra.Instances);
+        Assert.Equal(1, removed.DisposeCount);
+    }
+
     private const string CameraSource = "src.camera.1";
 
     private static DeckPair NewPair(params FakeEffect[] effects)
@@ -457,10 +687,13 @@ public sealed class DeckPairTests
             Begun.Add(deck);
         }
 
-        public void CommitDeckHistory(Deck deck, GpuTextureRef frame)
+        public List<int> CommittedRequired { get; } = [];
+
+        public void CommitDeckHistory(Deck deck, GpuTextureRef frame, int requiredFrames)
         {
             Committed.Add((deck, frame));
             CommittedDecks.Add(deck);
+            CommittedRequired.Add(requiredFrames);
         }
 
         public void ReleaseDeckHistory(Deck deck) => Released.Add(deck);

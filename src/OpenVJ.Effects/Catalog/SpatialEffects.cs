@@ -51,6 +51,57 @@ public static class SpatialEffects
                 new EffectParam("octaves", ParamType.Float, "Octaves", 3f, 1f, 5f, 1f),
                 new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
                 new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+
+            new SkSlEffect("fx.displace", "Displace", EffectCategory.Stylize, DisplaceSkSl,
+                new EffectParam("strengthX", ParamType.Float, "Strength X", 0.15f, -1f, 1f, 0.005f),
+                new EffectParam("strengthY", ParamType.Float, "Strength Y", 0.15f, -1f, 1f, 0.005f),
+                new EffectParam("center", ParamType.Float, "Center", 0.5f, 0f, 1f, 0.01f),
+                new EffectParam("edgeMode", ParamType.Enum, "Edge Mode", 0, 0f, 2f, 1f, EnumLabels: ["Clamp", "Repeat", "Mirror"]),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true),
+                new EffectParam(SkSlEffect.HasInputsId, ParamType.Color, "Has Inputs", default(ParamValue), 0f, 1f, 1f, AutoDriven: true))
+                .WithInputs(
+                    new EffectInputPort("source", "Source", PortFallbackKind.Transparent),
+                    new EffectInputPort("map", "Map", PortFallbackKind.Gray05)),
+
+            new SkSlEffect("fx.polar_coords", "Polar Coordinates", EffectCategory.Stylize, PolarCoordsSkSl,
+                new EffectParam("mode", ParamType.Enum, "Mode", 0, 0f, 1f, 1f, EnumLabels: ["Rect -> Polar", "Polar -> Rect"]),
+                new EffectParam("centerX", ParamType.Float, "Center X", 0.5f, 0f, 1f, 0.01f),
+                new EffectParam("centerY", ParamType.Float, "Center Y", 0.5f, 0f, 1f, 0.01f),
+                new EffectParam("zoom", ParamType.Float, "Zoom", 1f, 0.2f, 4f, 0.01f),
+                new EffectParam("angleOffset", ParamType.Float, "Angle Offset", 0f, -1f, 1f, 0.005f),
+                new EffectParam("repeat", ParamType.Float, "Repeat", 1f, 1f, 8f, 1f),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+
+            new SkSlEffect("fx.tile_offset", "Tile & Offset", EffectCategory.Stylize, TileOffsetSkSl,
+                new EffectParam("tileX", ParamType.Float, "Tile X", 2f, 0.25f, 16f, 0.05f),
+                new EffectParam("tileY", ParamType.Float, "Tile Y", 2f, 0.25f, 16f, 0.05f),
+                new EffectParam("offsetX", ParamType.Float, "Offset X", 0f, -2f, 2f, 0.01f),
+                new EffectParam("offsetY", ParamType.Float, "Offset Y", 0f, -2f, 2f, 0.01f),
+                new EffectParam("edgeMode", ParamType.Enum, "Edge Mode", 0, 0f, 2f, 1f, EnumLabels: ["Repeat", "Mirror", "Clamp"]),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+
+            new SkSlEffect("fx.twirl", "Twirl", EffectCategory.Stylize, TwirlSkSl,
+                new EffectParam("strength", ParamType.Float, "Strength", 2.5f, -10f, 10f, 0.05f),
+                new EffectParam("radius", ParamType.Float, "Radius", 0.5f, 0.05f, 1.5f, 0.01f),
+                new EffectParam("centerX", ParamType.Float, "Center X", 0.5f, 0f, 1f, 0.01f),
+                new EffectParam("centerY", ParamType.Float, "Center Y", 0.5f, 0f, 1f, 0.01f),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+
+            new SkSlEffect("fx.spherize", "Spherize", EffectCategory.Stylize, SpherizeSkSl,
+                new EffectParam("strength", ParamType.Float, "Strength", 0.6f, -1f, 1f, 0.01f),
+                new EffectParam("radius", ParamType.Float, "Radius", 0.5f, 0.05f, 1.5f, 0.01f),
+                new EffectParam("centerX", ParamType.Float, "Center X", 0.5f, 0f, 1f, 0.01f),
+                new EffectParam("centerY", ParamType.Float, "Center Y", 0.5f, 0f, 1f, 0.01f),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+
+            new SkSlEffect("fx.radial_shear", "Radial Shear", EffectCategory.Stylize, RadialShearSkSl,
+                new EffectParam("strengthX", ParamType.Float, "Strength X", 0.5f, -2f, 2f, 0.01f),
+                new EffectParam("strengthY", ParamType.Float, "Strength Y", 0.5f, -2f, 2f, 0.01f),
+                new EffectParam("centerX", ParamType.Float, "Center X", 0.5f, 0f, 1f, 0.01f),
+                new EffectParam("centerY", ParamType.Float, "Center Y", 0.5f, 0f, 1f, 0.01f),
+                new EffectParam("offsetX", ParamType.Float, "Offset X", 0f, -1f, 1f, 0.01f),
+                new EffectParam("offsetY", ParamType.Float, "Offset Y", 0f, -1f, 1f, 0.01f),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
         ];
     }
 
@@ -178,9 +229,9 @@ public static class SpatialEffects
             float4 acc = float4(0.0);
             float total = 0.0;
             for (int i = 0; i < 16; i++) {
-                float active = step(float(i) + 0.5, count);
+                if (float(i) >= count) break;
                 float t = float(i) / max(count - 1.0, 1.0);
-                float w = (1.0 - t * 0.5) * active;
+                float w = 1.0 - t * 0.5;
                 float2 sampleUv = clamp(uv + dir * (t * str), float2(0.0), float2(1.0));
                 half4 s = srcTex.eval(sampleUv * res);
                 acc += float4(s.r, s.g, s.b, s.a) * w;
@@ -235,7 +286,8 @@ public static class SpatialEffects
             float amp = 0.5;
             float norm = 0.0;
             for (int i = 0; i < 5; i++) {
-                float w = step(float(i) + 0.5, oct) * amp;
+                if (float(i) >= oct) break;
+                float w = amp;
                 nx += valueNoise(q) * w;
                 ny += valueNoise(q + float2(17.3, 9.7)) * w;
                 norm += w;
@@ -245,6 +297,187 @@ public static class SpatialEffects
             float denom = max(norm, 0.0001);
             float2 delta = (float2(nx / denom, ny / denom) - 0.5) * 2.0 * (ampAmount * res.y);
             return srcTex.eval(clamp(p + delta, minCoord, maxCoord));
+        }
+        """;
+
+    private const string DisplaceSkSl = """
+        uniform shader srcTex0;
+        uniform shader srcTex1;
+        uniform float strengthX;
+        uniform float strengthY;
+        uniform float center;
+        uniform float edgeMode;
+        uniform float2 uResolution;
+        uniform half4 uHasInputs;
+
+        float2 wrapUv(float2 uv, int mode) {
+            if (mode == 1) return fract(uv);
+            if (mode == 2) {
+                float2 m = uv - 2.0 * floor(uv * 0.5);
+                return min(m, 2.0 - m);
+            }
+            return clamp(uv, 0.0, 1.0);
+        }
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            float2 minCoord = float2(0.5);
+            float2 maxCoord = max(res - 0.5, minCoord);
+            if (uHasInputs.y < 0.5)
+                return srcTex0.eval(clamp(p, minCoord, maxCoord));
+
+            half4 mapSample = srcTex1.eval(clamp(p, minCoord, maxCoord));
+            float mapA = float(mapSample.a);
+            float2 mapRg = mapA > 0.0001 ? float2(mapSample.r, mapSample.g) / mapA : float2(center);
+            float2 uv = (p / res) + (mapRg - center) * float2(strengthX, strengthY);
+            float2 wrapped = wrapUv(uv, int(floor(edgeMode + 0.5)));
+            return srcTex0.eval(clamp(wrapped * res, minCoord, maxCoord));
+        }
+        """;
+
+    private const string PolarCoordsSkSl = """
+        uniform shader srcTex;
+        uniform float mode;
+        uniform float centerX;
+        uniform float centerY;
+        uniform float zoom;
+        uniform float angleOffset;
+        uniform float repeat;
+        uniform float2 uResolution;
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            float2 minCoord = float2(0.5);
+            float2 maxCoord = max(res - 0.5, minCoord);
+            float2 uv = p / res;
+            float2 center = float2(centerX, centerY);
+            float2 aspect = float2(res.x / res.y, 1.0);
+            float z = max(zoom, 0.05);
+            float rep = max(floor(repeat + 0.5), 1.0);
+            float2 sampleUv;
+
+            if (mode < 0.5) {
+                float2 d = (uv - center) * aspect;
+                float r = clamp(length(d) * 2.0 * z, 0.0, 1.0);
+                float theta = (r > 0.00001 ? atan(d.y, d.x) : 0.0) / 6.2831853 + 0.5;
+                sampleUv = float2(fract(theta * rep + angleOffset), r);
+            } else {
+                float a = (uv.x * rep + angleOffset) * 6.2831853;
+                float rad = uv.y / (2.0 * z);
+                sampleUv = fract(center + (float2(cos(a), sin(a)) * rad) / aspect);
+            }
+            return srcTex.eval(clamp(sampleUv * res, minCoord, maxCoord));
+        }
+        """;
+
+    private const string TileOffsetSkSl = """
+        uniform shader srcTex;
+        uniform float tileX;
+        uniform float tileY;
+        uniform float offsetX;
+        uniform float offsetY;
+        uniform float edgeMode;
+        uniform float2 uResolution;
+
+        float2 wrapTile(float2 uv, int mode) {
+            if (mode == 1) {
+                float2 m = uv - 2.0 * floor(uv * 0.5);
+                return min(m, 2.0 - m);
+            }
+            if (mode == 2) return clamp(uv, 0.0, 1.0);
+            return fract(uv);
+        }
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            float2 minCoord = float2(0.5);
+            float2 maxCoord = max(res - 0.5, minCoord);
+            float2 uv = (p / res) * float2(tileX, tileY) + float2(offsetX, offsetY);
+            float2 wrapped = wrapTile(uv, int(floor(edgeMode + 0.5)));
+            return srcTex.eval(clamp(wrapped * res, minCoord, maxCoord));
+        }
+        """;
+
+    private const string TwirlSkSl = """
+        uniform shader srcTex;
+        uniform float strength;
+        uniform float radius;
+        uniform float centerX;
+        uniform float centerY;
+        uniform float2 uResolution;
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            float2 minCoord = float2(0.5);
+            float2 maxCoord = max(res - 0.5, minCoord);
+            float2 uv = p / res;
+            float2 center = float2(centerX, centerY);
+            float2 aspect = float2(res.x / res.y, 1.0);
+            float2 d = (uv - center) * aspect;
+            float dist = length(d);
+            float r = max(radius, 0.01);
+            float t = clamp(1.0 - dist / r, 0.0, 1.0);
+            float angle = strength * t * t;
+            float cs = cos(angle);
+            float sn = sin(angle);
+            float2 twisted = float2(cs * d.x - sn * d.y, sn * d.x + cs * d.y);
+            float2 outUv = clamp(center + twisted / aspect, 0.0, 1.0);
+            return srcTex.eval(clamp(outUv * res, minCoord, maxCoord));
+        }
+        """;
+
+    private const string SpherizeSkSl = """
+        uniform shader srcTex;
+        uniform float strength;
+        uniform float radius;
+        uniform float centerX;
+        uniform float centerY;
+        uniform float2 uResolution;
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            float2 minCoord = float2(0.5);
+            float2 maxCoord = max(res - 0.5, minCoord);
+            float2 uv = p / res;
+            float2 center = float2(centerX, centerY);
+            float2 aspect = float2(res.x / res.y, 1.0);
+            float2 d = (uv - center) * aspect;
+            float r = max(radius, 0.01);
+            float dist = length(d);
+            if (dist < r && dist > 0.00001) {
+                float norm = dist / r;
+                float factor = mix(pow(norm, 1.0 + clamp(-strength, 0.0, 1.0) * 1.5),
+                                   pow(norm, 1.0 / (1.0 + clamp(strength, 0.0, 1.0) * 1.5)),
+                                   step(0.0, strength));
+                d = d * (factor / norm);
+            }
+            float2 outUv = clamp(center + d / aspect, 0.0, 1.0);
+            return srcTex.eval(clamp(outUv * res, minCoord, maxCoord));
+        }
+        """;
+
+    private const string RadialShearSkSl = """
+        uniform shader srcTex;
+        uniform float strengthX;
+        uniform float strengthY;
+        uniform float centerX;
+        uniform float centerY;
+        uniform float offsetX;
+        uniform float offsetY;
+        uniform float2 uResolution;
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            float2 minCoord = float2(0.5);
+            float2 maxCoord = max(res - 0.5, minCoord);
+            float2 uv = p / res;
+            float2 center = float2(centerX, centerY);
+            float2 aspect = float2(res.x / res.y, 1.0);
+            float2 d = (uv - center) * aspect;
+            float delta2 = dot(d, d);
+            float2 shear = float2(-d.y, d.x) * (delta2 * float2(strengthX, strengthY));
+            float2 outUv = fract(uv + shear / aspect + float2(offsetX, offsetY));
+            return srcTex.eval(clamp(outUv * res, minCoord, maxCoord));
         }
         """;
 }

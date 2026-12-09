@@ -12,8 +12,8 @@ public interface IDeckHistoryPort
     /// <summary>[Command] Points <see cref="IRenderContext.GetHistoryFrame"/> at this deck's ring for the next execute.</summary>
     void BeginDeckHistory(Deck deck);
 
-    /// <summary>[Command] Copies the deck's own output into its ring.</summary>
-    void CommitDeckHistory(Deck deck, GpuTextureRef frame);
+    /// <summary>[Command] Copies the deck's own output into its ring, sized to <paramref name="requiredFrames"/>.</summary>
+    void CommitDeckHistory(Deck deck, GpuTextureRef frame, int requiredFrames);
 
     /// <summary>[Command] Frees the ring of a deck that just went to sleep.</summary>
     void ReleaseDeckHistory(Deck deck);

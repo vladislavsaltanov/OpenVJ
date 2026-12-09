@@ -300,6 +300,34 @@ internal sealed class WasapiPcmPump
 
     internal PcmTap? Tap => _tap;
 
+    // Optional drift diagnostics (OPENVJ_AUDIO_DRIFT_LOG=<csv>): per-packet device position vs QPC
+    // position vs wall-clock drain time, to measure device-clock skew over long takes.
+    private static readonly string? DriftLogPath = Environment.GetEnvironmentVariable("OPENVJ_AUDIO_DRIFT_LOG");
+    private static StreamWriter? _driftWriter;
+    private static readonly object _driftGate = new();
+    private static int _driftLines;
+
+    private void LogDriftPacket(ulong deviceQpcPosition, ulong devicePosition, uint frames, uint flags, int sampleRate)
+    {
+        if (DriftLogPath is null)
+            return;
+
+        lock (_driftGate)
+        {
+            _driftWriter ??= new StreamWriter(
+                new FileStream(DriftLogPath, FileMode.Create, FileAccess.Write, FileShare.Read, 64 * 1024))
+            {
+                AutoFlush = false,
+            };
+            if (_driftLines == 0)
+                _driftWriter.WriteLine("wallQpc,devicePos,qpcPos,frames,flags,sampleRate");
+            _driftWriter.WriteLine(
+                $"{_time.GetTimestamp()},{devicePosition},{deviceQpcPosition},{frames},{flags},{sampleRate}");
+            if (++_driftLines % 256 == 0)
+                _driftWriter.Flush();
+        }
+    }
+
     internal void Prepare(int sampleRate, bool enableTap)
     {
         _mono = new float[Math.Max(sampleRate / 5, 1024)];
@@ -374,6 +402,7 @@ internal sealed class WasapiPcmPump
             ulong devicePosition;
             ulong qcpPosition;
             capture.GetBuffer(&data, out frames, out flags, &devicePosition, &qcpPosition);
+            LogDriftPacket(qcpPosition, devicePosition, frames, flags, format.SampleRate);
             try
             {
                 pushed += Publish(data, frames, flags, format);

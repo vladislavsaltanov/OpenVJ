@@ -48,6 +48,7 @@ public static class NodeLabels
             NodeKind.Source => SourceLabels.TryGetValue(node.EffectId, out string? source) ? source : node.EffectId,
             NodeKind.Merge => "Объединение",
             NodeKind.Output => "Выход",
+            NodeKind.Reroute => "Reroute",
             _ => effectTitle(node.EffectId) ?? node.EffectId,
         };
     }

@@ -28,7 +28,8 @@ public sealed class ControlNodeDescriptor
         ControlPortDescriptor[] inputs,
         ControlPortDescriptor[] outputs,
         EffectParam[] parameters,
-        IReadOnlyDictionary<string, string[]> enumLabels)
+        IReadOnlyDictionary<string, string[]> enumLabels,
+        string description = "")
     {
         Id = id;
         Title = title;
@@ -37,11 +38,15 @@ public sealed class ControlNodeDescriptor
         Outputs = outputs;
         Params = parameters;
         EnumLabels = enumLabels;
+        Description = description;
     }
 
     public string Id { get; }
 
     public string Title { get; }
+
+    /// <summary>One-line explanation the palette and the node card tooltip show; empty means "not declared".</summary>
+    public string Description { get; }
 
     public NodeKind Kind { get; }
 
@@ -233,14 +238,18 @@ public static class ControlNodeCatalog
                 ],
                 parameters:
                 [
-                    new EffectParam("sourceMode", ParamType.Enum, "Источник", 0, 0f, 2f, 1f),
-                    new EffectParam("gain", ParamType.Float, "Усиление", 1f, 0f, 4f, 0.05f),
-                    new EffectParam("smooth", ParamType.Float, "Сглаживание", 0.25f, 0f, 0.95f, 0.01f),
+                    new EffectParam("sourceMode", ParamType.Enum, "Источник", 0, 0f, 2f, 1f,
+                        Description: "Откуда брать звук: Loopback (ОС), Процесс, Микрофон / вход."),
+                    new EffectParam("gain", ParamType.Float, "Усиление", 1f, 0f, 4f, 0.05f,
+                        Description: "Усиление входного сигнала."),
+                    new EffectParam("smooth", ParamType.Float, "Сглаживание", 0.25f, 0f, 0.95f, 0.01f,
+                        Description: "Сглаживание уровня: 0 — мгновенный отклик."),
                 ],
                 enumLabels: new Dictionary<string, string[]>(StringComparer.Ordinal)
                 {
                     ["sourceMode"] = ["Loopback (ОС)", "Процесс", "Микрофон / вход"],
-                }),
+                },
+                description: "Захватывает звук системы или устройства и отдаёт спектр и уровень."),
 
             new ControlNodeDescriptor(
                 AudioExtractId,
@@ -257,14 +266,18 @@ public static class ControlNodeCatalog
                 ],
                 parameters:
                 [
-                    new EffectParam("sourceMode", ParamType.Enum, "Источник", 0, 0f, 3f, 1f),
-                    new EffectParam("gain", ParamType.Float, "Усиление", 1f, 0f, 4f, 0.05f),
-                    new EffectParam("smooth", ParamType.Float, "Сглаживание", 0.25f, 0f, 0.95f, 0.01f),
+                    new EffectParam("sourceMode", ParamType.Enum, "Источник", 0, 0f, 3f, 1f,
+                        Description: "Источник звука: из ноды, Loopback (ОС), Процесс, Микрофон / камера."),
+                    new EffectParam("gain", ParamType.Float, "Усиление", 1f, 0f, 4f, 0.05f,
+                        Description: "Усиление входного сигнала."),
+                    new EffectParam("smooth", ParamType.Float, "Сглаживание", 0.25f, 0f, 0.95f, 0.01f,
+                        Description: "Сглаживание уровня: 0 — мгновенный отклик."),
                 ],
                 enumLabels: new Dictionary<string, string[]>(StringComparer.Ordinal)
                 {
                     ["sourceMode"] = ["Из ноды", "Loopback (ОС)", "Процесс", "Микрофон / камера"],
-                }),
+                },
+                description: "Берёт звук из подключённой ноды или напрямую из системы."),
 
             new ControlNodeDescriptor(
                 AudioReactId,
@@ -281,15 +294,20 @@ public static class ControlNodeCatalog
                 ],
                 parameters:
                 [
-                    new EffectParam("band", ParamType.Enum, "Полоса", 2, 0f, 4f, 1f),
-                    new EffectParam("threshold", ParamType.Float, "Порог", 0.15f, 0f, 0.95f, 0.01f),
-                    new EffectParam("attackMs", ParamType.Float, "Атака (мс)", 10f, 1f, 100f, 1f),
-                    new EffectParam("releaseMs", ParamType.Float, "Спад (мс)", 180f, 20f, 1000f, 5f),
+                    new EffectParam("band", ParamType.Enum, "Полоса", 2, 0f, 4f, 1f,
+                        Description: "Полоса спектра: All, Sub, Bass, Mid, High."),
+                    new EffectParam("threshold", ParamType.Float, "Порог", 0.15f, 0f, 0.95f, 0.01f,
+                        Description: "Порог срабатывания."),
+                    new EffectParam("attackMs", ParamType.Float, "Атака (мс)", 10f, 1f, 100f, 1f,
+                        Description: "Как быстро растёт огибающая (мс)."),
+                    new EffectParam("releaseMs", ParamType.Float, "Спад (мс)", 180f, 20f, 1000f, 5f,
+                        Description: "Как быстро спадает огибающая (мс)."),
                 ],
                 enumLabels: new Dictionary<string, string[]>(StringComparer.Ordinal)
                 {
                     ["band"] = ["All", "Sub", "Bass", "Mid", "High"],
-                }),
+                },
+                description: "Превращает спектр в огибающую и триггер бита."),
 
             new ControlNodeDescriptor(
                 SineId,
@@ -306,16 +324,22 @@ public static class ControlNodeCatalog
                 ],
                 parameters:
                 [
-                    new EffectParam("shape", ParamType.Enum, "Форма", 0, 0f, 4f, 1f),
-                    new EffectParam("rateHz", ParamType.Float, "Частота", 0.5f, 0.05f, 16f, 0.05f),
-                    new EffectParam("tempoSynced", ParamType.Toggle, "Sync BPM", true),
-                    new EffectParam("phase", ParamType.Float, "Фаза", 0f, 0f, 1f, 0.01f),
-                    new EffectParam("bipolar", ParamType.Toggle, "Bipolar (-1..1)", false),
+                    new EffectParam("shape", ParamType.Enum, "Форма", 0, 0f, 4f, 1f,
+                        Description: "Форма волны."),
+                    new EffectParam("rateHz", ParamType.Float, "Частота", 0.5f, 0.05f, 16f, 0.05f,
+                        Description: "Частота в герцах, когда Sync BPM выключен."),
+                    new EffectParam("tempoSynced", ParamType.Toggle, "Sync BPM", true,
+                        Description: "Синхронизировать частоту с BPM транспорта."),
+                    new EffectParam("phase", ParamType.Float, "Фаза", 0f, 0f, 1f, 0.01f,
+                        Description: "Сдвиг фазы."),
+                    new EffectParam("bipolar", ParamType.Toggle, "Bipolar (-1..1)", false,
+                        Description: "Выкл — значения 0..1; вкл — −1..1."),
                 ],
                 enumLabels: new Dictionary<string, string[]>(StringComparer.Ordinal)
                 {
                     ["shape"] = ["Sine", "Triangle", "Saw", "Square", "Noise"],
-                }),
+                },
+                description: "Генератор периодического сигнала: LFO для модуляции параметров."),
 
             new ControlNodeDescriptor(
                 RandomId,
@@ -331,15 +355,20 @@ public static class ControlNodeCatalog
                 ],
                 parameters:
                 [
-                    new EffectParam("mode", ParamType.Enum, "Режим", 0, 0f, 2f, 1f),
-                    new EffectParam("rateHz", ParamType.Float, "Частота", 1f, 0.05f, 16f, 0.05f),
-                    new EffectParam("tempoSynced", ParamType.Toggle, "Sync BPM", false),
-                    new EffectParam("seed", ParamType.Float, "Seed", 1f, 0f, 999f, 1f),
+                    new EffectParam("mode", ParamType.Enum, "Режим", 0, 0f, 2f, 1f,
+                        Description: "Hold — новое значение по клоку; Smooth — плавный переход; Trigger — импульс."),
+                    new EffectParam("rateHz", ParamType.Float, "Частота", 1f, 0.05f, 16f, 0.05f,
+                        Description: "Частота обновления."),
+                    new EffectParam("tempoSynced", ParamType.Toggle, "Sync BPM", false,
+                        Description: "Синхронизировать частоту с BPM транспорта."),
+                    new EffectParam("seed", ParamType.Float, "Seed", 1f, 0f, 999f, 1f,
+                        Description: "Зерно: другое число — другая последовательность."),
                 ],
                 enumLabels: new Dictionary<string, string[]>(StringComparer.Ordinal)
                 {
                     ["mode"] = ["Hold", "Smooth", "Trigger"],
-                }),
+                },
+                description: "Случайные значения: ступеньки, плавный шум или импульсы."),
 
             new ControlNodeDescriptor(
                 MidiInId,
@@ -353,15 +382,20 @@ public static class ControlNodeCatalog
                 ],
                 parameters:
                 [
-                    new EffectParam("channel", ParamType.Float, "Канал (0=Все)", 0f, 0f, 15f, 1f),
-                    new EffectParam("controller", ParamType.Float, "CC / Нота", 74f, 0f, 127f, 1f),
-                    new EffectParam("mode", ParamType.Enum, "Режим", 0, 0f, 4f, 1f),
-                    new EffectParam("softTakeover", ParamType.Toggle, "Soft-Takeover", true),
+                    new EffectParam("channel", ParamType.Float, "Канал (0=Все)", 0f, 0f, 15f, 1f,
+                        Description: "Канал MIDI: 0 — слушать все каналы."),
+                    new EffectParam("controller", ParamType.Float, "CC / Нота", 74f, 0f, 127f, 1f,
+                        Description: "Номер CC или ноты."),
+                    new EffectParam("mode", ParamType.Enum, "Режим", 0, 0f, 4f, 1f,
+                        Description: "Continuous, NoteGate, NoteVelocity, Toggle, Trigger."),
+                    new EffectParam("softTakeover", ParamType.Toggle, "Soft-Takeover", true,
+                        Description: "Плавный перехват: значение догоняет контроллер без скачка."),
                 ],
                 enumLabels: new Dictionary<string, string[]>(StringComparer.Ordinal)
                 {
                     ["mode"] = ["Continuous", "NoteGate", "NoteVelocity", "Toggle", "Trigger"],
-                }),
+                },
+                description: "Принимает MIDI-сообщения и отдаёт значение и gate."),
 
             new ControlNodeDescriptor(
                 ValueId,
@@ -374,9 +408,11 @@ public static class ControlNodeCatalog
                 ],
                 parameters:
                 [
-                    new EffectParam("value", ParamType.Float, "Значение", 0.5f, -4f, 4f, 0.01f),
+                    new EffectParam("value", ParamType.Float, "Значение", 0.5f, -4f, 4f, 0.01f,
+                        Description: "Значение на выходе."),
                 ],
-                enumLabels: new Dictionary<string, string[]>(0)),
+                enumLabels: new Dictionary<string, string[]>(0),
+                description: "Постоянное значение: ручной ползунок, который можно модулировать."),
 
             new ControlNodeDescriptor(
                 BeatId,
@@ -391,13 +427,16 @@ public static class ControlNodeCatalog
                 ],
                 parameters:
                 [
-                    new EffectParam("divider", ParamType.Enum, "Делитель", 2, 0f, 6f, 1f),
-                    new EffectParam("offset", ParamType.Float, "Сдвиг", 0f, -1f, 1f, 0.05f),
+                    new EffectParam("divider", ParamType.Enum, "Делитель", 2, 0f, 6f, 1f,
+                        Description: "Делитель темпа: 1/4, 1/2, 1, 2, 4, 8, 16."),
+                    new EffectParam("offset", ParamType.Float, "Сдвиг", 0f, -1f, 1f, 0.05f,
+                        Description: "Сдвиг фазы относительно транспорта."),
                 ],
                 enumLabels: new Dictionary<string, string[]>(StringComparer.Ordinal)
                 {
                     ["divider"] = ["1/4", "1/2", "1", "2", "4", "8", "16"],
-                }),
+                },
+                description: "Тактовый генератор транспорта: бит, фаза бита и фаза такта."),
 
             new ControlNodeDescriptor(
                 MathAddId,
@@ -414,9 +453,11 @@ public static class ControlNodeCatalog
                 ],
                 parameters:
                 [
-                    new EffectParam("constB", ParamType.Float, "B (фикс.)", 0f, -4f, 4f, 0.05f),
+                    new EffectParam("constB", ParamType.Float, "B (фикс.)", 0f, -4f, 4f, 0.05f,
+                        Description: "Значение B, когда вход B не подключён."),
                 ],
-                enumLabels: new Dictionary<string, string[]>(0)),
+                enumLabels: new Dictionary<string, string[]>(0),
+                description: "Складывает сигналы A и B."),
 
             new ControlNodeDescriptor(
                 MathSubId,
@@ -433,9 +474,11 @@ public static class ControlNodeCatalog
                 ],
                 parameters:
                 [
-                    new EffectParam("constB", ParamType.Float, "B (фикс.)", 0f, -4f, 4f, 0.05f),
+                    new EffectParam("constB", ParamType.Float, "B (фикс.)", 0f, -4f, 4f, 0.05f,
+                        Description: "Значение B, когда вход B не подключён."),
                 ],
-                enumLabels: new Dictionary<string, string[]>(0)),
+                enumLabels: new Dictionary<string, string[]>(0),
+                description: "Вычитает B из A."),
 
             new ControlNodeDescriptor(
                 MathMulId,
@@ -452,9 +495,11 @@ public static class ControlNodeCatalog
                 ],
                 parameters:
                 [
-                    new EffectParam("constB", ParamType.Float, "B (фикс.)", 1f, -4f, 4f, 0.05f),
+                    new EffectParam("constB", ParamType.Float, "B (фикс.)", 1f, -4f, 4f, 0.05f,
+                        Description: "Значение B, когда вход B не подключён."),
                 ],
-                enumLabels: new Dictionary<string, string[]>(0)),
+                enumLabels: new Dictionary<string, string[]>(0),
+                description: "Умножает A на B."),
 
             new ControlNodeDescriptor(
                 MathDivId,
@@ -471,9 +516,11 @@ public static class ControlNodeCatalog
                 ],
                 parameters:
                 [
-                    new EffectParam("constB", ParamType.Float, "B (фикс.)", 1f, -4f, 4f, 0.05f),
+                    new EffectParam("constB", ParamType.Float, "B (фикс.)", 1f, -4f, 4f, 0.05f,
+                        Description: "Значение B, когда вход B не подключён."),
                 ],
-                enumLabels: new Dictionary<string, string[]>(0)),
+                enumLabels: new Dictionary<string, string[]>(0),
+                description: "Делит A на B; деление на ноль даёт 0."),
 
             new ControlNodeDescriptor(
                 MathId,
@@ -490,17 +537,24 @@ public static class ControlNodeCatalog
                 ],
                 parameters:
                 [
-                    new EffectParam("op", ParamType.Enum, "Операция", 0, 0f, 7f, 1f),
-                    new EffectParam("inMin", ParamType.Float, "In Min", 0f, -4f, 4f, 0.05f),
-                    new EffectParam("inMax", ParamType.Float, "In Max", 1f, -4f, 4f, 0.05f),
-                    new EffectParam("outMin", ParamType.Float, "Out Min", 0f, -4f, 4f, 0.05f),
-                    new EffectParam("outMax", ParamType.Float, "Out Max", 1f, -4f, 4f, 0.05f),
-                    new EffectParam("constB", ParamType.Float, "B (фикс.)", 1f, -4f, 4f, 0.05f),
+                    new EffectParam("op", ParamType.Enum, "Операция", 0, 0f, 7f, 1f,
+                        Description: "Операция: Multiply, Add, Subtract, Min, Max, Remap, Invert, Clamp."),
+                    new EffectParam("inMin", ParamType.Float, "In Min", 0f, -4f, 4f, 0.05f,
+                        Description: "Нижняя граница входа для Remap."),
+                    new EffectParam("inMax", ParamType.Float, "In Max", 1f, -4f, 4f, 0.05f,
+                        Description: "Верхняя граница входа для Remap."),
+                    new EffectParam("outMin", ParamType.Float, "Out Min", 0f, -4f, 4f, 0.05f,
+                        Description: "Значение на выходе при In Min."),
+                    new EffectParam("outMax", ParamType.Float, "Out Max", 1f, -4f, 4f, 0.05f,
+                        Description: "Значение на выходе при In Max."),
+                    new EffectParam("constB", ParamType.Float, "B (фикс.)", 1f, -4f, 4f, 0.05f,
+                        Description: "Значение B, когда вход B не подключён."),
                 ],
                 enumLabels: new Dictionary<string, string[]>(StringComparer.Ordinal)
                 {
                     ["op"] = ["Multiply", "Add", "Subtract", "Min", "Max", "Remap", "Invert", "Clamp"],
-                }),
+                },
+                description: "Универсальная математика над сигналами A и B: арифметика, min/max, remap, инверсия, clamp."),
 
             new ControlNodeDescriptor(
                 MixId,
@@ -519,16 +573,22 @@ public static class ControlNodeCatalog
                 ],
                 parameters:
                 [
-                    new EffectParam("mode", ParamType.Enum, "Режим", 0, 0f, 3f, 1f),
-                    new EffectParam("weight0", ParamType.Float, "Вес 1", 1f, -2f, 2f, 0.05f),
-                    new EffectParam("weight1", ParamType.Float, "Вес 2", 1f, -2f, 2f, 0.05f),
-                    new EffectParam("weight2", ParamType.Float, "Вес 3", 1f, -2f, 2f, 0.05f),
-                    new EffectParam("weight3", ParamType.Float, "Вес 4", 1f, -2f, 2f, 0.05f),
+                    new EffectParam("mode", ParamType.Enum, "Режим", 0, 0f, 3f, 1f,
+                        Description: "Sum, Average, Multiply или Select (выход = вход с наибольшим по модулю весом)."),
+                    new EffectParam("weight0", ParamType.Float, "Вес 1", 1f, -2f, 2f, 0.05f,
+                        Description: "Вес первого входа."),
+                    new EffectParam("weight1", ParamType.Float, "Вес 2", 1f, -2f, 2f, 0.05f,
+                        Description: "Вес второго входа."),
+                    new EffectParam("weight2", ParamType.Float, "Вес 3", 1f, -2f, 2f, 0.05f,
+                        Description: "Вес третьего входа."),
+                    new EffectParam("weight3", ParamType.Float, "Вес 4", 1f, -2f, 2f, 0.05f,
+                        Description: "Вес четвёртого входа."),
                 ],
                 enumLabels: new Dictionary<string, string[]>(StringComparer.Ordinal)
                 {
                     ["mode"] = ["Sum", "Average", "Multiply", "Select"],
-                }),
+                },
+                description: "Смешивает до четырёх сигналов с весами."),
 
             new ControlNodeDescriptor(
                 SmoothId,
@@ -544,10 +604,13 @@ public static class ControlNodeCatalog
                 ],
                 parameters:
                 [
-                    new EffectParam("attackMs", ParamType.Float, "Атака (мс)", 40f, 0f, 2000f, 5f),
-                    new EffectParam("releaseMs", ParamType.Float, "Спад (мс)", 180f, 0f, 2000f, 5f),
+                    new EffectParam("attackMs", ParamType.Float, "Атака (мс)", 40f, 0f, 2000f, 5f,
+                        Description: "Как быстро выход догоняет растущий вход (мс)."),
+                    new EffectParam("releaseMs", ParamType.Float, "Спад (мс)", 180f, 0f, 2000f, 5f,
+                        Description: "Как быстро выход догоняет падающий вход (мс)."),
                 ],
-                enumLabels: new Dictionary<string, string[]>(0)),
+                enumLabels: new Dictionary<string, string[]>(0),
+                description: "Сглаживает сигнал: отдельные времена атаки и спада."),
 
             new ControlNodeDescriptor(
                 GateId,
@@ -564,11 +627,15 @@ public static class ControlNodeCatalog
                 ],
                 parameters:
                 [
-                    new EffectParam("threshold", ParamType.Float, "Порог", 0.5f, 0f, 1f, 0.01f),
-                    new EffectParam("hysteresis", ParamType.Float, "Гистерезис", 0.05f, 0f, 0.4f, 0.01f),
-                    new EffectParam("invert", ParamType.Toggle, "Инверсия", false),
+                    new EffectParam("threshold", ParamType.Float, "Порог", 0.5f, 0f, 1f, 0.01f,
+                        Description: "Уровень, выше которого вход считается открытым."),
+                    new EffectParam("hysteresis", ParamType.Float, "Гистерезис", 0.05f, 0f, 0.4f, 0.01f,
+                        Description: "Запас вокруг порога, чтобы сигнал на границе не дрожал."),
+                    new EffectParam("invert", ParamType.Toggle, "Инверсия", false,
+                        Description: "Инвертировать: Gate открыт, пока вход ниже порога."),
                 ],
-                enumLabels: new Dictionary<string, string[]>(0)),
+                enumLabels: new Dictionary<string, string[]>(0),
+                description: "Сравнивает сигнал с порогом: Gate (0/1) и триггер на фронте."),
 
             new ControlNodeDescriptor(
                 SwitchId,
@@ -586,13 +653,16 @@ public static class ControlNodeCatalog
                 ],
                 parameters:
                 [
-                    new EffectParam("mode", ParamType.Enum, "Режим", 0, 0f, 1f, 1f),
-                    new EffectParam("state", ParamType.Toggle, "Выбрать B", false),
+                    new EffectParam("mode", ParamType.Enum, "Режим", 0, 0f, 1f, 1f,
+                        Description: "Gate — B, пока «Выбор» ≥ 0.5; Toggle — переключение по каждому фронту."),
+                    new EffectParam("state", ParamType.Toggle, "Выбрать B", false,
+                        Description: "Ручной выбор B, когда вход «Выбор» не подключён."),
                 ],
                 enumLabels: new Dictionary<string, string[]>(StringComparer.Ordinal)
                 {
                     ["mode"] = ["Gate (>=0.5 -> B)", "Toggle (триггер)"],
-                }),
+                },
+                description: "Пропускает на выход вход A или B по сигналу «Выбор»."),
 
             new ControlNodeDescriptor(
                 CombineId,
@@ -612,19 +682,28 @@ public static class ControlNodeCatalog
                 ],
                 parameters:
                 [
-                    new EffectParam("op", ParamType.Enum, "Режим входов", 0, 0f, 5f, 1f),
-                    new EffectParam("stepCount", ParamType.Float, "Шаги", 0f, 0f, 6f, 1f),
-                    new EffectParam("step0", ParamType.Color, "Шаг 1", new ParamValue(0f, 1f, 1f, 1f), -10f, 2000f, 0.01f),
-                    new EffectParam("step1", ParamType.Color, "Шаг 2", new ParamValue(0f, 1f, 1f, 1f), -10f, 2000f, 0.01f),
-                    new EffectParam("step2", ParamType.Color, "Шаг 3", new ParamValue(0f, 1f, 1f, 1f), -10f, 2000f, 0.01f),
-                    new EffectParam("step3", ParamType.Color, "Шаг 4", new ParamValue(0f, 1f, 1f, 1f), -10f, 2000f, 0.01f),
-                    new EffectParam("step4", ParamType.Color, "Шаг 5", new ParamValue(0f, 1f, 1f, 1f), -10f, 2000f, 0.01f),
-                    new EffectParam("step5", ParamType.Color, "Шаг 6", new ParamValue(0f, 1f, 1f, 1f), -10f, 2000f, 0.01f),
+                    new EffectParam("op", ParamType.Enum, "Режим входов", 0, 0f, 5f, 1f,
+                        Description: "Как смешать входы: Sum, Average, Multiply, Min, Max, Subtract (1−2)."),
+                    new EffectParam("stepCount", ParamType.Float, "Шаги", 0f, 0f, 6f, 1f,
+                        Description: "Сколько шагов обработки применяется после смешивания (0 — ни одного)."),
+                    new EffectParam("step0", ParamType.Color, "Шаг 1", new ParamValue(0f, 1f, 1f, 1f), -10f, 2000f, 0.01f,
+                        Description: "Шаг обработки: операция, значение и (для Clamp) вторая граница; альфа — включён."),
+                    new EffectParam("step1", ParamType.Color, "Шаг 2", new ParamValue(0f, 1f, 1f, 1f), -10f, 2000f, 0.01f,
+                        Description: "Шаг обработки: операция, значение и (для Clamp) вторая граница; альфа — включён."),
+                    new EffectParam("step2", ParamType.Color, "Шаг 3", new ParamValue(0f, 1f, 1f, 1f), -10f, 2000f, 0.01f,
+                        Description: "Шаг обработки: операция, значение и (для Clamp) вторая граница; альфа — включён."),
+                    new EffectParam("step3", ParamType.Color, "Шаг 4", new ParamValue(0f, 1f, 1f, 1f), -10f, 2000f, 0.01f,
+                        Description: "Шаг обработки: операция, значение и (для Clamp) вторая граница; альфа — включён."),
+                    new EffectParam("step4", ParamType.Color, "Шаг 5", new ParamValue(0f, 1f, 1f, 1f), -10f, 2000f, 0.01f,
+                        Description: "Шаг обработки: операция, значение и (для Clamp) вторая граница; альфа — включён."),
+                    new EffectParam("step5", ParamType.Color, "Шаг 6", new ParamValue(0f, 1f, 1f, 1f), -10f, 2000f, 0.01f,
+                        Description: "Шаг обработки: операция, значение и (для Clamp) вторая граница; альфа — включён."),
                 ],
                 enumLabels: new Dictionary<string, string[]>(StringComparer.Ordinal)
                 {
                     ["op"] = ["Sum", "Average", "Multiply", "Min", "Max", "Subtract (1-2)"],
-                }),
+                },
+                description: "Смешивает до четырёх сигналов и прогоняет результат через цепочку шагов."),
         ];
     }
 }

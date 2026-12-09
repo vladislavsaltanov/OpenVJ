@@ -18,6 +18,7 @@ public sealed class OrtMaskSource : IMaskSource
     private readonly int _inputSize;
     private readonly float _downsampleRatio;
     private readonly string? _forcedProvider;
+    private readonly int _dmlDeviceId;
     private readonly TimeProvider _time;
     private readonly SingleSlotChannel<PersonMask> _masks = new();
     private readonly SemaphoreSlim _submitted = new(0, 1);
@@ -54,8 +55,10 @@ public sealed class OrtMaskSource : IMaskSource
         string? forcedProvider = null,
         TimeProvider? time = null,
         string? modelId = null,
-        float downsampleRatio = 1.0f)
+        float downsampleRatio = 1.0f,
+        int dmlDeviceId = -1)
     {
+        _dmlDeviceId = dmlDeviceId;
         if (string.IsNullOrWhiteSpace(modelPath))
             throw new ArgumentException("The segmentation model path is required.", nameof(modelPath));
         if (inputSize <= 0)
@@ -239,7 +242,7 @@ public sealed class OrtMaskSource : IMaskSource
         }
 
         MaskBackendInfo raced = await EpBenchmark.SelectAsync(
-            _modelPath, _inputSize, _modelId, _downsampleRatio, _time, cancellationToken).ConfigureAwait(false);
+            _modelPath, _inputSize, _modelId, _downsampleRatio, _time, cancellationToken, _dmlDeviceId).ConfigureAwait(false);
         new MachineProfile(raced.Provider, raced.MillisecondsPerFrame, _modelId).TrySave(MachineProfile.DefaultPath);
         return (raced.Provider, raced);
     }
@@ -251,7 +254,7 @@ public sealed class OrtMaskSource : IMaskSource
         SessionOptions? options = null;
         try
         {
-            options = MaskExecutionProviderFactory.CreateSessionOptions(provider);
+            options = MaskExecutionProviderFactory.CreateSessionOptions(provider, dmlDeviceId: _dmlDeviceId);
             session = new InferenceSession(_modelPath, options);
             runner = new MaskSessionRunner(session, _inputSize, _downsampleRatio);
             return true;

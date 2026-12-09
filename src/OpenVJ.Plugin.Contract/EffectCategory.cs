@@ -9,4 +9,5 @@ public enum EffectCategory
     Stylize,
     MaskKey,
     Composite,
+    Math,
 }

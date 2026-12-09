@@ -12,8 +12,8 @@ namespace OpenVJ.Platform.Win.Rendering;
 /// </summary>
 public sealed class CompiledSkShader : ICompiledShader, IDisposable
 {
-    /// <summary>Child slots the pass seam declares today (srcTex); the table grows without a realloc.</summary>
-    private const int ChildCapacity = 2;
+    /// <summary>Initial child capacity (srcTex0..srcTex3); grows dynamically if extra children are bound.</summary>
+    private const int ChildCapacity = 4;
 
     private readonly SKRuntimeEffect _effect;
     private readonly SKRuntimeEffectUniforms _uniforms;
@@ -175,8 +175,13 @@ public sealed class CompiledSkShader : ICompiledShader, IDisposable
                         MemoryMarshal.Read<float>(source[(3 * sizeof(float))..]));
                     break;
                 default:
+                    if (field.ByteSize > 4 * sizeof(float) && field.ByteSize % sizeof(float) == 0)
+                    {
+                        _uniforms[field.Name] = MemoryMarshal.Cast<byte, float>(source);
+                        break;
+                    }
                     throw new NotSupportedException(
-                        $"Field '{field.Name}' has {field.ByteSize} bytes; only Float, Vec2, Vec3 and Color uniforms are supported.");
+                        $"Field '{field.Name}' has {field.ByteSize} bytes; only float/vector/array uniforms aligned to 4 bytes are supported.");
             }
 
             _dirty[i] = false;

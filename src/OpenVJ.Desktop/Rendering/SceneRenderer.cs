@@ -124,6 +124,48 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
     /// <summary>[Query] The graph running on <paramref name="deck"/> right now.</summary>
     public SceneGraph GraphOf(Deck deck) => _decks.GraphOf(deck);
 
+    /// <summary>
+    /// [Command] Forwards the node-preview hook to both decks' schedulers; it fires mid-<see cref="Render"/>
+    /// right after a step wrote its output slot, so the pump still sees that node's own pixels before a later
+    /// step reuses the slot. The caller gates on the deck being <see cref="EditDeck"/>.
+    /// </summary>
+    public void SetPreviewHook(Action<Deck, string, GpuTextureRef>? hook) => _decks.SetPreviewHook(hook);
+
+    /// <summary>Source id the palette preview scheduler reads its input frame from (see RenderLoop).</summary>
+    public const string PalettePreviewSourceId = "src.palette";
+
+    /// <summary>
+    /// [Command] Builds a throwaway one-effect scheduler for the palette hover preview: the current input
+    /// texture → <paramref name="effectId"/> at its catalog defaults → output. Render thread only; the caller
+    /// owns the scheduler and disposes it when the hover moves on. Null for an unknown effect id.
+    /// </summary>
+    public GraphScheduler? TryCreateEffectPreviewScheduler(string effectId)
+    {
+        if (_disposed || string.IsNullOrEmpty(effectId) || !_registry.TryGet(effectId, out _))
+            return null;
+
+        GraphScheduler scheduler = new(new SceneCompiler(_registry, _host), "palette");
+        try
+        {
+            scheduler.Apply(SceneGraph.Create(
+                [
+                    new SceneNode(PalettePreviewSourceId, NodeKind.Source, PalettePreviewSourceId, Enabled: true, SceneNode.EmptyParams),
+                    new SceneNode("n_preview_fx", NodeKind.Effect, effectId, Enabled: true, SceneNode.EmptyParams),
+                    new SceneNode("n_preview_out", NodeKind.Output, "core.output", Enabled: true, SceneNode.EmptyParams),
+                ],
+                [
+                    new SceneEdge(PalettePreviewSourceId, "n_preview_fx", 0),
+                    new SceneEdge("n_preview_fx", "n_preview_out", 0),
+                ]));
+            return scheduler;
+        }
+        catch (SceneValidationException)
+        {
+            scheduler.Dispose();
+            return null;
+        }
+    }
+
     /// <summary>True when an awake deck asks for the person mask (fx.cutout, fx.bg_replace).</summary>
     public bool RequiresPersonMask => _decks.RequiresPersonMask;
 
@@ -192,7 +234,7 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
 
         SceneBank bank = CurrentBank() with { Graph = graph };
         Volatile.Write(ref _banks[IndexOf(bank)], bank);
-        _decks.Load(_decks.EditDeck, bank);
+        _decks.ApplyTopologyEdit(_decks.EditDeck, bank);
         _host.Log($"scene applied: {_decks.GraphOf(_decks.EditDeck).Nodes.Count} nodes on deck {_decks.EditDeck}");
     }
 
@@ -303,6 +345,46 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
                 _bankEditsPendingB = true;
             else
                 _bankEditsPendingA = true;
+        }
+
+        return changed;
+    }
+
+    /// <summary>
+    /// [Command] Batch form of <see cref="ApplyCommand"/>: parameter/bypass runs are coalesced by the deck pair
+    /// (last value per node+parameter, one validation per node), while bank/deck switches still flush pending
+    /// edits first. The loop flushes once per frame after the whole batch.
+    /// </summary>
+    public bool ApplyCommands(ReadOnlySpan<FrameCommand> commands)
+    {
+        if (_disposed)
+            return false;
+
+        bool changed = false;
+        int i = 0;
+        while (i < commands.Length)
+        {
+            FrameCommand command = commands[i];
+            if (command.Kind is CommandKind.SetParam or CommandKind.SetBypass)
+            {
+                int segmentStart = i;
+                while (i < commands.Length && commands[i].Kind is CommandKind.SetParam or CommandKind.SetBypass)
+                    i++;
+
+                if (_decks.ApplyParamEdits(commands[segmentStart..i]))
+                {
+                    changed = true;
+                    if (_decks.EditDeck == Deck.B)
+                        _bankEditsPendingB = true;
+                    else
+                        _bankEditsPendingA = true;
+                }
+
+                continue;
+            }
+
+            changed |= ApplyCommand(command);
+            i++;
         }
 
         return changed;

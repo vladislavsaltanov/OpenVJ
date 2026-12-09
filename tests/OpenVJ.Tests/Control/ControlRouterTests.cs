@@ -1,9 +1,14 @@
+using System.Runtime.InteropServices;
+using Microsoft.Extensions.Time.Testing;
+using OpenVJ.Control.Banks;
 using OpenVJ.Control.Commands;
 using OpenVJ.Control.Midi;
+using OpenVJ.Control.Transport;
 using OpenVJ.Core.Midi;
 using OpenVJ.Core.Scene;
 using OpenVJ.Effects;
 using OpenVJ.Plugin.Contract;
+using OpenVJ.Tests.Scene;
 using Xunit;
 
 namespace OpenVJ.Tests.Control;
@@ -116,6 +121,91 @@ public sealed class ControlRouterTests
         Assert.Equal(CommandKind.SetCrossfader, commands[1].Kind);
         Assert.Equal(0.375f, commands[1].Value, 3);
         Assert.Equal([ControlTargetKind.ToggleRecord], shellActions);
+    }
+
+    [Fact]
+    public void RelativeBinding_AccumulatesAcrossBatchesWhenTheGraphRefreshesBetweenThem()
+    {
+        // Mirrors RenderLoop.DrainMidi iterations: each drained batch is applied (coalesced) and flushed
+        // before the next batch routes, so a relative CC accumulates from the refreshed graph value.
+        FakeEffect gainFx = new("fx.gain", parameters: [new EffectParam("gain", ParamType.Float, "Gain", 0.5f, 0f, 1f)]);
+        using DeckPair pair = new(SceneFixtures.Compiler(gainFx), new TransportClock(new FakeTimeProvider()));
+        SceneGraph graph = SceneGraph.Create(
+            [
+                SceneFixtures.Source("s", "src.camera.1"),
+                SceneFixtures.Effect("e", "fx.gain", parameters: new Dictionary<string, ParamValue>
+                {
+                    ["gain"] = ParamValue.Of(0.5f),
+                }),
+                SceneFixtures.Output("out"),
+            ],
+            [SceneFixtures.Edge("s", "e"), SceneFixtures.Edge("e", "out")]);
+        pair.Load(Deck.A, new SceneBank("rel", "Rel", graph));
+        pair.SetEditDeck(Deck.A);
+
+        ControlRouter router = new();
+        router.Bind(new ControlTarget(ControlTargetKind.NodeParam, "e", "gain"),
+            new ControlBinding("", MidiKind.ControlChange, 0, 74, BindMode.Relative));
+        IEffect[] catalog = [gainFx];
+        List<FrameCommand> commands = new();
+
+        // Batch 1: +8 steps of 1/64 from 0.5 -> 0.625.
+        router.ApplyMidiBatch([new MidiMessage(1, MidiKind.ControlChange, 1, 74, 8)],
+            pair.GraphOf(Deck.A), catalog, 0f, commands.Add);
+        Assert.Single(commands);
+        Assert.True(pair.ApplyCommands(CollectionsMarshal.AsSpan(commands)));
+        pair.FlushEdits();
+        Assert.Equal(0.625f, pair.GraphOf(Deck.A).Nodes[1].Params["gain"].X, 4);
+
+        // Batch 2 routes against the refreshed graph: another +0.125 -> 0.75 (not stuck at 0.625).
+        commands.Clear();
+        router.ApplyMidiBatch([new MidiMessage(2, MidiKind.ControlChange, 1, 74, 8)],
+            pair.GraphOf(Deck.A), catalog, 0f, commands.Add);
+        Assert.Single(commands);
+        Assert.True(pair.ApplyCommands(CollectionsMarshal.AsSpan(commands)));
+        pair.FlushEdits();
+        Assert.Equal(0.75f, pair.GraphOf(Deck.A).Nodes[1].Params["gain"].X, 4);
+    }
+
+    [Fact]
+    public void MomentaryBinding_SameBatchOnOffEndsAtMinAfterCoalescing()
+    {
+        // A gate pulse inside one drained batch: the router emits Max then Min; applying the batch
+        // coalesced (or sequentially with one flush, as before) ends at Min — the pulse never renders.
+        FakeEffect gainFx = new("fx.gain", parameters: [new EffectParam("gain", ParamType.Float, "Gain", 0.5f, 0f, 1f)]);
+        using DeckPair pair = new(SceneFixtures.Compiler(gainFx), new TransportClock(new FakeTimeProvider()));
+        SceneGraph graph = SceneGraph.Create(
+            [
+                SceneFixtures.Source("s", "src.camera.1"),
+                SceneFixtures.Effect("e", "fx.gain", parameters: new Dictionary<string, ParamValue>
+                {
+                    ["gain"] = ParamValue.Of(0.5f),
+                }),
+                SceneFixtures.Output("out"),
+            ],
+            [SceneFixtures.Edge("s", "e"), SceneFixtures.Edge("e", "out")]);
+        pair.Load(Deck.A, new SceneBank("mom", "Mom", graph));
+        pair.SetEditDeck(Deck.A);
+
+        ControlRouter router = new();
+        router.Bind(new ControlTarget(ControlTargetKind.NodeParam, "e", "gain"),
+            new ControlBinding("", MidiKind.NoteOn, 0, 36, BindMode.Momentary));
+        IEffect[] catalog = [gainFx];
+        List<FrameCommand> commands = new();
+
+        router.ApplyMidiBatch(
+            [
+                new MidiMessage(1, MidiKind.NoteOn, 1, 36, 127),
+                new MidiMessage(2, MidiKind.NoteOff, 1, 36, 0),
+            ],
+            pair.GraphOf(Deck.A), catalog, 0f, commands.Add);
+
+        Assert.Equal(2, commands.Count);
+        Assert.Equal(1f, commands[0].Value);
+        Assert.Equal(0f, commands[1].Value);
+        Assert.True(pair.ApplyCommands(CollectionsMarshal.AsSpan(commands)));
+        pair.FlushEdits();
+        Assert.Equal(0f, pair.GraphOf(Deck.A).Nodes[1].Params["gain"].X);
     }
 
     [Fact]

@@ -49,6 +49,15 @@ public static class FoundationEffects
                     new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true),
                 ],
                 2),
+
+            new SkSlEffect("fx.gradient_map", "Gradient Map", EffectCategory.Stylize, GradientMapSkSl,
+                new EffectParam("channel", ParamType.Enum, "Channel", 0, 0f, 4f, 1f, EnumLabels: ["Luma", "R", "G", "B", "Alpha"]),
+                new EffectParam("offset", ParamType.Float, "Offset", 0f, -2f, 2f, 0.005f),
+                new EffectParam("scale", ParamType.Float, "Scale", 1f, 0.1f, 8f, 0.01f),
+                new EffectParam("wrap", ParamType.Enum, "Wrap", 1, 0f, 2f, 1f, EnumLabels: ["Clamp", "Repeat", "PingPong"]),
+                new EffectParam("amount", ParamType.Float, "Mix", 1f, 0f, 1f, 0.01f),
+                new EffectParam("gradient", ParamType.Gradient, "Gradient", GradientPresets.Thermal),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
         ];
     }
 
@@ -200,6 +209,64 @@ public static class FoundationEffects
                 total += w;
             }
             return half4(acc / max(total, 0.0001));
+        }
+        """;
+
+    private const string GradientMapSkSl = """
+        uniform shader srcTex;
+        uniform float channel;
+        uniform float offset;
+        uniform float scale;
+        uniform float wrap;
+        uniform float amount;
+        uniform float4 uGradColors[8];
+        uniform float uGradPos[8];
+        uniform float uGradCount;
+        uniform float uGradStep;
+        uniform float2 uResolution;
+
+        float wrapT(float x, int mode) {
+            if (mode == 1) return fract(x);
+            if (mode == 2) {
+                float p = fract(x * 0.5) * 2.0;
+                return p > 1.0 ? 2.0 - p : p;
+            }
+            return clamp(x, 0.0, 1.0);
+        }
+
+        float4 evalGradient(float t) {
+            float4 col = uGradColors[0];
+            for (int i = 1; i < 8; i++) {
+                if (float(i) < uGradCount) {
+                    float p0 = uGradPos[i - 1];
+                    float p1 = uGradPos[i];
+                    float span = p1 - p0;
+                    float w = span > 0.0001 ? clamp((t - p0) / span, 0.0, 1.0) : step(p1, t);
+                    col = mix(col, uGradColors[i], mix(w, step(p1, t), uGradStep));
+                }
+            }
+            return col;
+        }
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            half4 c = srcTex.eval(clamp(p, float2(0.5), max(res - 0.5, float2(0.5))));
+            float a = float(c.a);
+            float3 rgb = a > 0.0001 ? clamp(float3(c.rgb) / a, 0.0, 1.0) : float3(0.0);
+
+            int ch = int(floor(channel + 0.5));
+            float srcScalar = dot(rgb, float3(0.299, 0.587, 0.114));
+            if (ch == 1) srcScalar = rgb.r;
+            else if (ch == 2) srcScalar = rgb.g;
+            else if (ch == 3) srcScalar = rgb.b;
+            else if (ch == 4) srcScalar = a;
+
+            float t = wrapT(srcScalar * max(scale, 0.001) + offset, int(floor(wrap + 0.5)));
+            float4 mapped = evalGradient(t);
+            float mixAmt = clamp(amount, 0.0, 1.0);
+            float outA = clamp(mix(a, a * mapped.a, mixAmt), 0.0, 1.0);
+            float3 outRgb = mix(rgb, clamp(mapped.rgb, 0.0, 1.0), mixAmt) * outA;
+            return half4(half3(outRgb), half(outA));
         }
         """;
 }

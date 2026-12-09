@@ -10,8 +10,20 @@ namespace OpenVJ.Core.Scene;
 /// </summary>
 public sealed class SceneGraph
 {
+    /// <summary>Maximum number of video input ports on <c>core.merge</c> and multi-input effects.</summary>
+    internal const int MaxVideoInputPorts = 4;
+
     /// <summary><c>core.merge</c> accepts four input ports (spec §7.1: "2..4 входных потока").</summary>
-    internal const int MergePortCount = 4;
+    internal const int MergePortCount = MaxVideoInputPorts;
+
+    /// <summary>Canonical effect id for domain-adaptive <see cref="NodeKind.Reroute"/> nodes.</summary>
+    public const string RerouteEffectId = "core.reroute";
+
+    /// <summary>Canonical input port id for control-domain <see cref="NodeKind.Reroute"/> nodes.</summary>
+    public const string RerouteInputPortId = "in";
+
+    /// <summary>Canonical output port id for control-domain <see cref="NodeKind.Reroute"/> nodes.</summary>
+    public const string RerouteOutputPortId = "out";
 
     private SceneGraph(
         ImmutableArray<SceneNode> nodes,
@@ -36,8 +48,12 @@ public sealed class SceneGraph
     /// <summary>Control-domain cables routing signals/spectrum into control inputs or node parameters.</summary>
     public IReadOnlyList<ControlEdge> ControlEdges { get; }
 
-    /// <summary>[Query] Number of input ports a node kind accepts; graph port indices are <c>0 .. count - 1</c>.</summary>
-    internal static int PortCountOf(NodeKind kind) => kind == NodeKind.Merge ? MergePortCount : 1;
+    /// <summary>
+    /// [Query] Upper-bound video input port count per node kind; <see cref="SceneCompiler"/> narrows
+    /// <see cref="NodeKind.Effect"/> against each effect's declared <see cref="IEffect.InputPorts"/>.
+    /// </summary>
+    internal static int PortCountOf(NodeKind kind)
+        => kind is NodeKind.Merge or NodeKind.Effect ? MaxVideoInputPorts : 1;
 
     /// <summary>
     /// [Query] Builds a graph with video edges only; control edges default to empty.
@@ -130,6 +146,7 @@ public sealed class SceneGraph
         }
 
         // Endpoint-kind check runs after cycle detection so cycles closed through Output/Source nodes still report CyclePath.
+        bool[] hasIncomingVideo = new bool[nodeArray.Length];
         for (int e = 0; e < edgeArray.Length; e++)
         {
             int from = indexById[edgeArray[e].FromInstanceId];
@@ -138,9 +155,17 @@ public sealed class SceneGraph
                 throw new SceneValidationException($"node '{edgeArray[e].FromInstanceId}' cannot produce video edges");
             if (nodeArray[to].Kind == NodeKind.Source || nodeArray[to].Kind.IsControl())
                 throw new SceneValidationException($"node '{edgeArray[e].ToInstanceId}' cannot accept video edges");
+            hasIncomingVideo[to] = true;
         }
 
-        ValidateControlEdges(nodeArray, indexById, controlArray);
+        for (int e = 0; e < edgeArray.Length; e++)
+        {
+            int from = indexById[edgeArray[e].FromInstanceId];
+            if (nodeArray[from].Kind == NodeKind.Reroute && !hasIncomingVideo[from])
+                throw new SceneValidationException($"reroute node '{edgeArray[e].FromInstanceId}' has no incoming video edge");
+        }
+
+        ValidateControlEdges(nodeArray, indexById, controlArray, hasIncomingVideo);
 
         return new SceneGraph(
             ImmutableCollectionsMarshal.AsImmutableArray(nodeArray),
@@ -151,7 +176,8 @@ public sealed class SceneGraph
     private static void ValidateControlEdges(
         SceneNode[] nodeArray,
         Dictionary<string, int> indexById,
-        ControlEdge[] controlArray)
+        ControlEdge[] controlArray,
+        bool[] hasIncomingVideo)
     {
         if (controlArray.Length == 0)
             return;
@@ -161,7 +187,10 @@ public sealed class SceneGraph
         for (int i = 0; i < outgoing.Length; i++)
             outgoing[i] = new List<int>();
 
+        int[] incomingRerouteEdge = new int[nodeArray.Length];
+        Array.Fill(incomingRerouteEdge, -1);
         HashSet<(int Node, string Port)> wiredSignalPorts = new(controlArray.Length);
+
         for (int e = 0; e < controlArray.Length; e++)
         {
             ControlEdge edge = controlArray[e];
@@ -183,51 +212,48 @@ public sealed class SceneGraph
 
             SceneNode fromNode = nodeArray[from];
             SceneNode toNode = nodeArray[to];
-            if (!fromNode.Kind.IsControl() && !ControlNodeCatalog.IsVideoAudioProducer(fromNode))
+            if (!fromNode.Kind.IsControl() && !ControlNodeCatalog.IsVideoAudioProducer(fromNode) && fromNode.Kind != NodeKind.Reroute)
                 throw new SceneValidationException($"video node '{edge.FromInstanceId}' cannot produce control edges");
             if (toNode.Kind == NodeKind.Source)
                 throw new SceneValidationException($"node '{edge.ToInstanceId}' cannot accept control edges");
 
-            PortKind fromPortKind = PortKind.Scalar;
-            if (ControlNodeCatalog.TryGetForNode(fromNode, out ControlNodeDescriptor? fromDesc))
+            if (fromNode.Kind == NodeKind.Reroute)
             {
-                ControlPortDescriptor? outPort = fromDesc.FindOutput(edge.FromPortId);
-                if (outPort is null)
+                if (hasIncomingVideo[from])
+                    throw new SceneValidationException($"reroute node '{edge.FromInstanceId}' cannot mix video and control domains");
+                if (!string.Equals(edge.FromPortId, RerouteOutputPortId, StringComparison.Ordinal))
                 {
                     throw new SceneValidationException(
-                        $"node '{edge.FromInstanceId}' ({fromNode.EffectId}) has no output port '{edge.FromPortId}'");
+                        $"reroute node '{edge.FromInstanceId}' has no output port '{edge.FromPortId}'");
                 }
-                fromPortKind = outPort.Kind;
             }
 
-            bool targetedSignalPort = false;
-            if ((toNode.Kind.IsControl() || toNode.Kind == NodeKind.Output)
-                && ControlNodeCatalog.TryGetForNode(toNode, out ControlNodeDescriptor? toDesc))
+            if (toNode.Kind == NodeKind.Reroute)
             {
-                if (toDesc.FindInput(edge.ToTargetId) is { } inPort)
+                if (hasIncomingVideo[to])
+                    throw new SceneValidationException($"reroute node '{edge.ToInstanceId}' cannot mix video and control domains");
+                if (!string.Equals(edge.ToTargetId, RerouteInputPortId, StringComparison.Ordinal))
                 {
-                    targetedSignalPort = true;
-                    if (!ControlNodeCatalog.ArePortsCompatible(fromPortKind, inPort.Kind))
-                    {
-                        throw new SceneValidationException(
-                            $"incompatible port domains: '{edge.FromInstanceId}.{edge.FromPortId}' ({fromPortKind}) -> '{edge.ToInstanceId}.{edge.ToTargetId}' ({inPort.Kind})");
-                    }
-                    // Multiple audio/video streams can mix into an Output node's audio pin; single-slot control ports stay 1:1.
-                    if (toNode.Kind != NodeKind.Output && !wiredSignalPorts.Add((to, edge.ToTargetId)))
-                    {
-                        throw new SceneValidationException(
-                            $"control input '{edge.ToTargetId}' of node '{edge.ToInstanceId}' is already wired");
-                    }
+                    throw new SceneValidationException(
+                        $"reroute node '{edge.ToInstanceId}' only accepts control input '{RerouteInputPortId}'");
                 }
+                if (incomingRerouteEdge[to] >= 0)
+                {
+                    throw new SceneValidationException(
+                        $"control input '{edge.ToTargetId}' of node '{edge.ToInstanceId}' is already wired");
+                }
+                incomingRerouteEdge[to] = e;
             }
-
-            if (toNode.Kind == NodeKind.Output && !targetedSignalPort)
-                throw new SceneValidationException($"output node '{edge.ToInstanceId}' only accepts audio port edges");
-
-            if (!targetedSignalPort && fromPortKind == PortKind.Spectrum)
+            else if ((toNode.Kind.IsControl() || toNode.Kind == NodeKind.Output)
+                && ControlNodeCatalog.TryGetForNode(toNode, out ControlNodeDescriptor? toDesc)
+                && toDesc.FindInput(edge.ToTargetId) is not null)
             {
-                throw new SceneValidationException(
-                    $"spectrum output '{edge.FromInstanceId}.{edge.FromPortId}' cannot modulate parameter '{edge.ToInstanceId}.{edge.ToTargetId}'");
+                // Multiple audio/video streams can mix into an Output node's audio pin; single-slot control ports stay 1:1.
+                if (toNode.Kind != NodeKind.Output && !wiredSignalPorts.Add((to, edge.ToTargetId)))
+                {
+                    throw new SceneValidationException(
+                        $"control input '{edge.ToTargetId}' of node '{edge.ToInstanceId}' is already wired");
+                }
             }
 
             outgoing[from].Add(to);
@@ -260,6 +286,81 @@ public sealed class SceneGraph
             string path = cycle.Count > 0 ? string.Join(" -> ", cycle) + " -> " + cycle[0] : "unresolved";
             throw new SceneValidationException($"the control graph has a cycle: {path}", cycle);
         }
+
+        // Domain compatibility runs after cycle detection so walking upstream across Reroute chains always terminates.
+        for (int e = 0; e < controlArray.Length; e++)
+        {
+            ControlEdge edge = controlArray[e];
+            int from = indexById[edge.FromInstanceId];
+            int to = indexById[edge.ToInstanceId];
+            SceneNode toNode = nodeArray[to];
+
+            PortKind fromPortKind = ResolveControlOutputPortKind(
+                from, edge.FromPortId, nodeArray, indexById, controlArray, incomingRerouteEdge);
+
+            if (toNode.Kind == NodeKind.Reroute)
+                continue;
+
+            bool targetedSignalPort = false;
+            if ((toNode.Kind.IsControl() || toNode.Kind == NodeKind.Output)
+                && ControlNodeCatalog.TryGetForNode(toNode, out ControlNodeDescriptor? toDesc)
+                && toDesc.FindInput(edge.ToTargetId) is { } inPort)
+            {
+                targetedSignalPort = true;
+                if (!ControlNodeCatalog.ArePortsCompatible(fromPortKind, inPort.Kind))
+                {
+                    throw new SceneValidationException(
+                        $"incompatible port domains: '{edge.FromInstanceId}.{edge.FromPortId}' ({fromPortKind}) -> '{edge.ToInstanceId}.{edge.ToTargetId}' ({inPort.Kind})");
+                }
+            }
+
+            if (toNode.Kind == NodeKind.Output && !targetedSignalPort)
+                throw new SceneValidationException($"output node '{edge.ToInstanceId}' only accepts audio port edges");
+
+            if (!targetedSignalPort && fromPortKind == PortKind.Spectrum)
+            {
+                throw new SceneValidationException(
+                    $"spectrum output '{edge.FromInstanceId}.{edge.FromPortId}' cannot modulate parameter '{edge.ToInstanceId}.{edge.ToTargetId}'");
+            }
+        }
+    }
+
+    private static PortKind ResolveControlOutputPortKind(
+        int nodeIndex,
+        string portId,
+        SceneNode[] nodeArray,
+        Dictionary<string, int> indexById,
+        ControlEdge[] controlArray,
+        int[] incomingRerouteEdge)
+    {
+        int current = nodeIndex;
+        string currentPort = portId;
+        while (nodeArray[current].Kind == NodeKind.Reroute)
+        {
+            int incomingIdx = incomingRerouteEdge[current];
+            if (incomingIdx < 0)
+            {
+                throw new SceneValidationException(
+                    $"reroute node '{nodeArray[current].InstanceId}' has no incoming control edge");
+            }
+
+            ControlEdge incoming = controlArray[incomingIdx];
+            current = indexById[incoming.FromInstanceId];
+            currentPort = incoming.FromPortId;
+        }
+
+        SceneNode sourceNode = nodeArray[current];
+        if (!ControlNodeCatalog.TryGetForNode(sourceNode, out ControlNodeDescriptor? fromDesc))
+            return PortKind.Scalar;
+
+        ControlPortDescriptor? outPort = fromDesc.FindOutput(currentPort);
+        if (outPort is null)
+        {
+            throw new SceneValidationException(
+                $"node '{sourceNode.InstanceId}' ({sourceNode.EffectId}) has no output port '{currentPort}'");
+        }
+
+        return outPort.Kind;
     }
 
     /// <summary>

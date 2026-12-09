@@ -432,6 +432,131 @@ public sealed class SkSlEffectTests
                 new EffectParam("amount", ParamType.Float, "Amount", 0f)));
     }
 
+    [Fact]
+    public void WithInputs_ValidatesShaderChildrenAndPassesHasInputsAndFallbacks()
+    {
+        const string multiSksl = """
+            uniform shader srcTex0;
+            uniform shader srcTex1;
+            uniform half4 uHasInputs;
+            half4 main(float2 p) {
+                half4 a = srcTex0.eval(p);
+                half4 b = srcTex1.eval(p);
+                return mix(a, a + b, uHasInputs.y);
+            }
+            """;
+
+        SkSlEffect bad = new("test.multi.bad", "Bad", EffectCategory.Math,
+            "uniform shader srcTex0; half4 main(float2 p) { return srcTex0.eval(p); }");
+        Assert.Throws<ArgumentException>(() => bad.WithInputs(
+            new EffectInputPort("a", "A"),
+            new EffectInputPort("b", "B", PortFallbackKind.Black)));
+
+        SkSlEffect good = new SkSlEffect("test.multi.good", "Good", EffectCategory.Math, multiSksl,
+            new EffectParam(SkSlEffect.HasInputsId, ParamType.Color, "Has Inputs", default(ParamValue), 0f, 1f, 1f, AutoDriven: true))
+            .WithInputs(
+                new EffectInputPort("a", "A", PortFallbackKind.Transparent),
+                new EffectInputPort("b", "B", PortFallbackKind.Black));
+
+        CompilingEffectHost host = new();
+        using IEffectInstance instance = good.Create(host);
+        RecordingRenderContext render = new();
+        GpuTextureRef srcA = new(1, 64, 64, TexturePixelFormat.Rgba8);
+        GpuTextureRef dst = new(2, 64, 64, TexturePixelFormat.Rgba8);
+        FrameContext ctx = new(0, 0d);
+
+        instance.ProcessMulti(in ctx, render, [srcA, default], dst);
+
+        Assert.Single(render.MultiPasses);
+        MultiDrawCall call = render.MultiPasses[0];
+        Assert.Equal(2, call.Sources.Length);
+        Assert.True(call.Sources[0].IsValid);
+        Assert.False(call.Sources[1].IsValid);
+        Assert.Equal([PortFallbackKind.Transparent, PortFallbackKind.Black], call.Fallbacks);
+        Assert.Equal(1f, Read(call.Block, 0));
+        Assert.Equal(0f, Read(call.Block, 4));
+    }
+
+    [Fact]
+    public void GradientParam_CompilesUniformArraysAndSetGradientsUpdatesWithoutAllocation()
+    {
+        const string gradSksl = """
+            uniform shader srcTex;
+            uniform float4 uGradColors[8];
+            uniform float uGradPos[8];
+            uniform float uGradCount;
+            uniform float uGradStep;
+            half4 main(float2 p) {
+                half4 c = srcTex.eval(p);
+                float t = clamp(float(c.r), 0.0, 1.0);
+                float4 col = uGradColors[0];
+                for (int i = 1; i < 8; i++) {
+                    if (float(i) < uGradCount) {
+                        float w = clamp((t - uGradPos[i - 1]) / max(uGradPos[i] - uGradPos[i - 1], 0.0001), 0.0, 1.0);
+                        col = mix(col, uGradColors[i], mix(w, step(uGradPos[i], t), uGradStep));
+                    }
+                }
+                return half4(half3(col.rgb), c.a);
+            }
+            """;
+
+        SkSlEffect effect = new("test.grad", "Gradient Test", EffectCategory.Stylize, gradSksl,
+            new EffectParam("gradient", ParamType.Gradient, "Gradient", GradientPresets.Duotone));
+
+        CompilingEffectHost host = new();
+        using IEffectInstance instance = effect.Create(host);
+        RecordingRenderContext render = new();
+        FrameContext ctx = new(0, 0d);
+
+        GradientValue custom = GradientValue.Create([
+            new(0f, 0.2f, 0.4f, 0.6f, 1f),
+            new(1f, 0.9f, 0.1f, 0.5f, 1f),
+        ], stepInterpolation: true);
+        instance.SetGradients(new Dictionary<string, GradientValue> { ["gradient"] = custom });
+        instance.Process(in ctx, render, SourceTexture, DestinationTexture);
+
+        UniformField colorsField = effect.Layout.ToArray().Single(f => f.Name == SkSlEffect.GradColorsId);
+        UniformField countField = effect.Layout.ToArray().Single(f => f.Name == SkSlEffect.GradCountId);
+        UniformField stepField = effect.Layout.ToArray().Single(f => f.Name == SkSlEffect.GradStepId);
+        byte[] block = render.Passes[0].Block;
+        Assert.Equal(0.2f, Read(block, colorsField.ByteOffset), 4);
+        Assert.Equal(0.9f, Read(block, colorsField.ByteOffset + 16), 4);
+        Assert.Equal(2f, Read(block, countField.ByteOffset));
+        Assert.Equal(1f, Read(block, stepField.ByteOffset));
+    }
+
+    [Fact]
+    public void PhaseAccumulator_AdvancesMonotonicallyWhenSpeedIsModulatedAndRepeatsOnSameTimestamp()
+    {
+        const string phaseSksl = """
+            uniform shader srcTex;
+            uniform float speed;
+            uniform float uPhase;
+            half4 main(float2 p) { return srcTex.eval(p) * half(0.0 + uPhase * 0.0 + speed * 0.0 + 1.0); }
+            """;
+
+        SkSlEffect effect = new("test.phase", "Phase Test", EffectCategory.Generator, phaseSksl,
+            new EffectParam("speed", ParamType.Float, "Speed", 1f, 0f, 4f),
+            new EffectParam(SkSlEffect.PhaseId, ParamType.Float, "Phase", 0f, 0f, 1e6f, 0.01f, AutoDriven: true));
+
+        CompilingEffectHost host = new();
+        using IEffectInstance instance = effect.Create(host);
+        RecordingRenderContext render = new();
+        UniformField phaseField = effect.Layout.ToArray().Single(f => f.Name == SkSlEffect.PhaseId);
+
+        instance.SetParams([ParamValue.Of(2f)]);
+        instance.Process(new FrameContext(0, 1.0), render, SourceTexture, DestinationTexture);
+        instance.Process(new FrameContext(0, 1.0), render, SourceTexture, DestinationTexture); // same timestamp -> dt=0
+        instance.Process(new FrameContext(1, 1.5), render, SourceTexture, DestinationTexture); // +0.5 * 2 = 1.0
+        instance.SetParams([ParamValue.Of(0.5f)]);
+        instance.Process(new FrameContext(2, 2.5), render, SourceTexture, DestinationTexture); // 1.0 + 1.0 * 0.5 = 1.5
+
+        Assert.Equal(0f, Read(render.Passes[0].Block, phaseField.ByteOffset), 4);
+        Assert.Equal(0f, Read(render.Passes[1].Block, phaseField.ByteOffset), 4);
+        Assert.Equal(1f, Read(render.Passes[2].Block, phaseField.ByteOffset), 4);
+        Assert.Equal(1.5f, Read(render.Passes[3].Block, phaseField.ByteOffset), 4);
+    }
+
     private static SkSlEffect CreateVec2Effect() => new(
         "test.vec2", "Test Vec2", EffectCategory.Stylize, Vec2SkSl,
         new EffectParam("bias", ParamType.Vec2, "Bias", new ParamValue(0.25f, -0.5f)),
@@ -446,6 +571,9 @@ internal readonly record struct DrawPassCall(
 
 internal readonly record struct HistoryDrawCall(
     ICompiledShader Shader, GpuTextureRef Source, GpuTextureRef[] History, GpuTextureRef Destination, byte[] Block);
+
+internal readonly record struct MultiDrawCall(
+    ICompiledShader Shader, GpuTextureRef[] Sources, PortFallbackKind[] Fallbacks, GpuTextureRef Destination, byte[] Block);
 
 /// <summary>Host stub that really compiles through Skia and proves every pass declares the srcTex child.</summary>
 internal sealed class CompilingEffectHost : IEffectHost
@@ -473,7 +601,8 @@ internal sealed class CompilingEffectHost : IEffectHost
 
         IReadOnlyList<string> children = effect.Children ?? [];
         if (!string.Equals(source, GenPlasmaEffect.SkSl, StringComparison.Ordinal))
-            Assert.Contains("srcTex", children);
+            Assert.True(children.Contains("srcTex") || children.Contains("srcTex0"),
+                $"Shader must declare 'srcTex' or 'srcTex0':\n{source}");
 
         // The declared layout must be exactly the shader's uniform interface: the packed block is sliced by it.
         string[] expected = layout.ToArray().Select(field => field.Name).Order(StringComparer.Ordinal).ToArray();
@@ -503,6 +632,8 @@ internal sealed class RecordingRenderContext : IRenderContext
     public List<DrawPassCall> Passes { get; } = [];
 
     public List<HistoryDrawCall> HistoryPasses { get; } = [];
+
+    public List<MultiDrawCall> MultiPasses { get; } = [];
 
     public List<int> RequestedHistoryFrames { get; } = [];
 
@@ -551,6 +682,11 @@ internal sealed class RecordingRenderContext : IRenderContext
     public void DrawPassHistory(ICompiledShader shader, GpuTextureRef source,
         ReadOnlySpan<GpuTextureRef> history, GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock)
         => HistoryPasses.Add(new HistoryDrawCall(shader, source, history.ToArray(), destination,
+            uniformBlock.ToArray()));
+
+    public void DrawPassMulti(ICompiledShader shader, ReadOnlySpan<GpuTextureRef> sources,
+        ReadOnlySpan<PortFallbackKind> fallbacks, GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock)
+        => MultiPasses.Add(new MultiDrawCall(shader, sources.ToArray(), fallbacks.ToArray(), destination,
             uniformBlock.ToArray()));
 
     public void Clear(GpuTextureRef target)

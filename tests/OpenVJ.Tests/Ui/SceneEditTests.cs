@@ -254,4 +254,48 @@ public sealed class SceneEditTests
         Assert.Throws<SceneValidationException>(
             () => SceneEdit.AppendNode(graph, Node("n_eff", NodeKind.Effect)));
     }
+
+    [Fact]
+    public void InsertAndRemoveReroute_OnControlAndVideoEdges_PreservesModulationAndConnectivity()
+    {
+        SceneNode cam = Node("n_src", NodeKind.Source);
+        SceneNode fx = new("n_eff", NodeKind.Effect, "fx.rgb_shift", true, SceneNode.EmptyParams);
+        SceneNode outNode = Node("n_out", NodeKind.Output);
+        SceneNode lfo = new("n_lfo", NodeKind.ControlSource, ControlNodeCatalog.SineId, true, SceneNode.EmptyParams);
+        ControlEdge originalCtrl = ControlEdge.ForParam("n_lfo", "value", "n_eff", "amount") with
+        {
+            Amount = 0.75f,
+            RangeMin = 0.2f,
+            RangeMax = 0.8f,
+            Invert = true,
+        };
+        SceneGraph graph = SceneGraph.Create(
+            [cam, fx, outNode, lfo],
+            [new SceneEdge("n_src", "n_eff", 0), new SceneEdge("n_eff", "n_out", 0)],
+            [originalCtrl]);
+
+        SceneNode rCtrl = new("r_ctrl", NodeKind.Reroute, SceneGraph.RerouteEffectId, true, SceneNode.EmptyParams);
+        SceneGraph withCtrlReroute = SceneEdit.InsertRerouteOnControlEdge(graph, originalCtrl, rCtrl);
+        Assert.Equal(2, withCtrlReroute.ControlEdges.Count);
+        Assert.Contains(withCtrlReroute.ControlEdges, e =>
+            e.FromInstanceId == "n_lfo" && e.ToInstanceId == "r_ctrl" && e.Amount == 1f && !e.Invert);
+        Assert.Contains(withCtrlReroute.ControlEdges, e =>
+            e.FromInstanceId == "r_ctrl" && e.ToInstanceId == "n_eff"
+            && e.Amount == 0.75f && e.RangeMin == 0.2f && e.RangeMax == 0.8f && e.Invert);
+
+        SceneGraph reconnectedCtrl = SceneEdit.RemoveRerouteReconnecting(withCtrlReroute, "r_ctrl");
+        Assert.DoesNotContain(reconnectedCtrl.Nodes, n => n.InstanceId == "r_ctrl");
+        ControlEdge restored = Assert.Single(reconnectedCtrl.ControlEdges);
+        Assert.Equal("n_lfo", restored.FromInstanceId);
+        Assert.Equal("n_eff", restored.ToInstanceId);
+        Assert.True(restored.Invert);
+
+        SceneNode rVideo = new("r_vid", NodeKind.Reroute, SceneGraph.RerouteEffectId, true, SceneNode.EmptyParams);
+        SceneGraph withVideoReroute = SceneEdit.InsertOnEdge(reconnectedCtrl, "n_src", "n_eff", 0, rVideo);
+        Assert.Contains(withVideoReroute.Edges, e => e.FromInstanceId == "n_src" && e.ToInstanceId == "r_vid");
+        Assert.Contains(withVideoReroute.Edges, e => e.FromInstanceId == "r_vid" && e.ToInstanceId == "n_eff");
+
+        SceneGraph reconnectedVideo = SceneEdit.RemoveRerouteReconnecting(withVideoReroute, "r_vid");
+        Assert.Contains(reconnectedVideo.Edges, e => e.FromInstanceId == "n_src" && e.ToInstanceId == "n_eff");
+    }
 }

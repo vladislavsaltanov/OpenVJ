@@ -1,4 +1,5 @@
 using OpenVJ.Core.Scene;
+using OpenVJ.Plugin.Contract;
 using Xunit;
 
 namespace OpenVJ.Tests.Scene;
@@ -240,5 +241,88 @@ public sealed class SceneCompilerTests
         Assert.Equal(-1, plan.Steps.Single(s => s.InstanceId == "c_lfo").OutputSlot);
         Assert.Equal(-1, plan.Steps.Single(s => s.InstanceId == "c_math").OutputSlot);
         Assert.Equal(2, plan.SlotCount);
+    }
+
+    [Fact]
+    public void VideoReroutes_AreCollapsedWithZeroRuntimeStepsOrSlots()
+    {
+        SceneCompiler compiler = SceneFixtures.Compiler(new FakeEffect("fx.glitch"));
+        SceneGraph graph = SceneGraph.Create(
+            [
+                SceneFixtures.Source("s", "src.camera.1"),
+                new SceneNode("r1", NodeKind.Reroute, SceneGraph.RerouteEffectId, true, SceneNode.EmptyParams),
+                new SceneNode("r2", NodeKind.Reroute, SceneGraph.RerouteEffectId, true, SceneNode.EmptyParams),
+                SceneFixtures.Effect("e", "fx.glitch"),
+                SceneFixtures.Output("out"),
+            ],
+            [
+                SceneFixtures.Edge("s", "r1"),
+                SceneFixtures.Edge("r1", "r2"),
+                SceneFixtures.Edge("r2", "e"),
+                SceneFixtures.Edge("e", "out"),
+            ]);
+
+        ExecutionPlan plan = compiler.Compile(graph);
+
+        Assert.Equal(3, plan.Steps.Count);
+        Assert.DoesNotContain(plan.Steps, s => s.Kind == NodeKind.Reroute);
+        int sourceStep = Enumerable.Range(0, plan.Steps.Count).Single(i => plan.Steps[i].InstanceId == "s");
+        int fxStep = Enumerable.Range(0, plan.Steps.Count).Single(i => plan.Steps[i].InstanceId == "e");
+        int outStep = Enumerable.Range(0, plan.Steps.Count).Single(i => plan.Steps[i].InstanceId == "out");
+        Assert.Equal(sourceStep, plan.Steps[fxStep].InputSteps[0]);
+        Assert.Equal(fxStep, plan.Steps[outStep].InputSteps[0]);
+        Assert.Equal(plan.Steps[fxStep].OutputSlot, plan.TerminalSlot);
+        Assert.Equal(2, plan.SlotCount);
+    }
+
+    [Fact]
+    public void MultiInputEffect_ValidatesPortBoundsAndCollapsesReroutesAcrossPorts()
+    {
+        EffectInputPort[] threePorts =
+        [
+            new("a", "A", PortFallbackKind.Transparent),
+            new("b", "B", PortFallbackKind.Black),
+            new("mask", "Mask", PortFallbackKind.Black),
+        ];
+        FakeEffect multi = new("fx.masked_blend") { InputPortsOverride = threePorts };
+        FakeEffect single = new("fx.single");
+        SceneCompiler compiler = SceneFixtures.Compiler(multi, single);
+
+        SceneGraph valid = SceneGraph.Create(
+            [
+                SceneFixtures.Source("s1", "src.camera.1"),
+                SceneFixtures.Source("s2", "src.camera.2"),
+                new SceneNode("r", NodeKind.Reroute, SceneGraph.RerouteEffectId, true, SceneNode.EmptyParams),
+                SceneFixtures.Effect("mb", "fx.masked_blend"),
+                SceneFixtures.Output("out"),
+            ],
+            [
+                SceneFixtures.Edge("s1", "mb", toPort: 0),
+                SceneFixtures.Edge("s2", "r", toPort: 0),
+                SceneFixtures.Edge("r", "mb", toPort: 2),
+                SceneFixtures.Edge("mb", "out"),
+            ]);
+
+        ExecutionPlan plan = compiler.Compile(valid);
+        int mbStep = Enumerable.Range(0, plan.Steps.Count).Single(i => plan.Steps[i].InstanceId == "mb");
+        int s1Step = Enumerable.Range(0, plan.Steps.Count).Single(i => plan.Steps[i].InstanceId == "s1");
+        int s2Step = Enumerable.Range(0, plan.Steps.Count).Single(i => plan.Steps[i].InstanceId == "s2");
+        Assert.Equal(3, plan.Steps[mbStep].InputSteps.Length);
+        Assert.Equal(s1Step, plan.Steps[mbStep].InputSteps[0]);
+        Assert.Equal(-1, plan.Steps[mbStep].InputSteps[1]);
+        Assert.Equal(s2Step, plan.Steps[mbStep].InputSteps[2]);
+
+        SceneGraph outOfBounds = SceneGraph.Create(
+            [
+                SceneFixtures.Source("s1", "src.camera.1"),
+                SceneFixtures.Effect("e", "fx.single"),
+                SceneFixtures.Output("out"),
+            ],
+            [
+                SceneFixtures.Edge("s1", "e", toPort: 1),
+                SceneFixtures.Edge("e", "out"),
+            ]);
+
+        Assert.Throws<SceneValidationException>(() => compiler.Compile(outOfBounds));
     }
 }

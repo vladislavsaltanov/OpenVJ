@@ -35,6 +35,7 @@ public sealed partial class MainWindow : Window
     private bool _displaySuspended;
     private IMonitorWindow? _monitorWindow;
     private OutputWindow? _outputWindow;
+    private DispatcherTimer? _previewTimer;
     private bool _attachedOutput;
     private bool _monitorTransitioning;
     private bool _closing;
@@ -123,14 +124,74 @@ public sealed partial class MainWindow : Window
         return viewport;
     }
 
-    private async void OnViewportReady(nint childHwnd, int width, int height)
+    /// <summary>
+    /// [Command] Wires the live hover previews (nodes and palette): hover publishes which ids it wants, the
+    /// render thread fills the stores at ~30 Hz, and one ~30 Hz UI timer copies the bytes into the card/row
+    /// bitmaps. The UI thread never sees a GPU texture — it only moves ready bytes (invariant 4).
+    /// </summary>
+    private void AttachNodePreviews(ViewportSession session)
     {
-        if (_session is not null)
+        _shell.Nodes.PreviewRequestsChanged += () => session.NodePreviews.SetRequests(_shell.Nodes.PreviewRequests);
+        session.NodePreviews.SetRequests(_shell.Nodes.PreviewRequests);
+        _shell.Effects.PaletteRequestsChanged += () => session.PalettePreviews.SetRequests(_shell.Effects.PreviewRequests);
+        session.PalettePreviews.SetRequests(_shell.Effects.PreviewRequests);
+
+        _previewTimer = new DispatcherTimer
+        {
+            Interval = TimeSpan.FromMilliseconds(33),
+        };
+        _previewTimer.Tick += (_, _) =>
+        {
+            if (_session is null || _isMinimized || Volatile.Read(ref _displaySuspended))
+                return;
+
+            _shell.Nodes.RefreshPreviews(session.NodePreviews);
+            _shell.Effects.RefreshPreviews(session.PalettePreviews);
+        };
+        _previewTimer.Start();
+    }
+
+    /// <summary>[Command] Stops the preview timer; safe to call when the session never started.</summary>
+    private void DetachNodePreviews()
+    {
+        _previewTimer?.Stop();
+        _previewTimer = null;
+    }
+
+    /// <summary>
+    /// Startup adapter preference: OPENVJ_ADAPTER_INDEX=&lt;dxgi index&gt; (or "auto") for automated
+    /// profiling runs, otherwise the saved setting. Runs off the UI thread (DXGI enumeration).
+    /// </summary>
+    private RenderAdapterIdentity? ResolveStartupAdapter(AppSettings settings)
+    {
+        string? overrideIndex = Environment.GetEnvironmentVariable("OPENVJ_ADAPTER_INDEX");
+        if (string.IsNullOrWhiteSpace(overrideIndex))
+            return settings.RenderAdapter;
+
+        if (string.Equals(overrideIndex.Trim(), "auto", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        if (int.TryParse(overrideIndex, out int dxgiIndex))
+        {
+            foreach (RenderAdapterInfo adapter in _factory.EnumerateRenderAdapters())
+            {
+                if (adapter.DxgiIndex == dxgiIndex)
+                    return adapter.Identity;
+            }
+        }
+
+        System.Diagnostics.Trace.WriteLine($"[adapter] OPENVJ_ADAPTER_INDEX='{overrideIndex}' did not match a hardware adapter; using the saved setting.");
+        return settings.RenderAdapter;
+    }
+
+    private async void OnViewportReady(nint childHwnd, int width, int height)
+    {        if (_session is not null)
             return; // the child window is created once per attach: never replace a live GPU rig
 
         _shell.Status.Hint = "Инициализация GPU, камеры и инференса…";
 
         ViewportSession session;
+        AppSettings startupSettings = AppSettingsStore.Load();
         try
         {
             // Camera/MF startup, ONNX session creation and the MIDI/WASAPI opens can take seconds. The rig is
@@ -138,7 +199,10 @@ public sealed partial class MainWindow : Window
             // every platform piece it reads is ready.
             session = await Task.Run(() =>
             {
-                IPlatformRig rig = _factory.Create(childHwnd, width, height);
+                RenderAdapterIdentity? preferred = ResolveStartupAdapter(startupSettings);
+                bool tearing = Environment.GetEnvironmentVariable("OPENVJ_TEARING") == "1"
+                    || startupSettings.RenderTearing;
+                IPlatformRig rig = _factory.Create(childHwnd, width, height, preferred, tearing);
                 try
                 {
                     return new ViewportSession(rig, OnMetrics);
@@ -180,6 +244,8 @@ public sealed partial class MainWindow : Window
         // The palette lists what the engine actually registered: titles, params and categories come from there.
         _shell.LoadCatalog(_session.Effects);
 
+        AttachNodePreviews(session);
+
         // The drawer mirrors the session's clock and bank grid.
         _shell.AttachTransport(_session.Transport);
         _shell.LoadBanks(_session.Banks, _session.EditDeck);
@@ -196,6 +262,7 @@ public sealed partial class MainWindow : Window
             return _session.StartRecording();
         };
         _shell.RecordStopSummary = () => _session?.LastRecordingSummary;
+        _shell.RecordStartSummary = () => _session?.LastRecordingNote;
 
         // Offline render: the session drives the headless pass and reports frames; the shell shows them in the status row.
         _shell.RenderRequested = async onProgress =>
@@ -228,6 +295,129 @@ public sealed partial class MainWindow : Window
         {
             if (_session is not null)
                 _session.AutoDegradeEnabled = enabled;
+        };
+        _shell.SetRenderAdapterContext(
+            session.RenderAdapters, startupSettings.RenderAdapter, session.AdapterFallbackWarning);
+        _shell.RenderTearingEnabled = startupSettings.RenderTearing;
+        _shell.RenderTearingChanged = enabled =>
+        {
+            try
+            {
+                AppSettings settings = AppSettingsStore.Load();
+                settings.RenderTearing = enabled;
+                AppSettingsStore.Save(settings);
+            }
+            catch (Exception exception)
+            {
+                System.Diagnostics.Trace.WriteLine($"[present] saving tearing choice failed: {exception.Message}");
+            }
+        };
+        _shell.LoadFfmpegSettings(startupSettings.Ffmpeg);
+        _shell.SetRecordingRecovery(session.PendingRecordingRecovery.Count);
+        _shell.RecoverRecordingRequested = () =>
+        {
+            _ = Task.Run(() =>
+            {
+                string summary = session.RecoverPendingRecordings();
+                Dispatcher.UIThread.Post(() =>
+                {
+                    _shell.ClearRecordingRecovery();
+                    _shell.Status.Hint = summary;
+                });
+            });
+        };
+        _shell.SaveFfmpegRequested = () =>
+        {
+            try
+            {
+                AppSettings settings = AppSettingsStore.Load();
+                settings.Ffmpeg = _shell.CaptureFfmpegSettings();
+                AppSettingsStore.Save(settings);
+            }
+            catch (Exception exception)
+            {
+                System.Diagnostics.Trace.WriteLine($"[ffmpeg] saving settings failed: {exception.Message}");
+            }
+        };
+        _shell.SaveRecordingPresetRequested = name =>
+        {
+            try
+            {
+                AppSettings settings = AppSettingsStore.Load();
+                settings.Ffmpeg = _shell.CaptureFfmpegSettings();
+                settings.Ffmpeg.UserPresets.RemoveAll(p => string.Equals(p.Name, name, StringComparison.Ordinal));
+                settings.Ffmpeg.UserPresets.Add(new RecordingPreset { Name = name, Values = _shell.CaptureFfmpegSettings() });
+                AppSettingsStore.Save(settings);
+                _shell.LoadFfmpegSettings(settings.Ffmpeg);
+            }
+            catch (Exception exception)
+            {
+                System.Diagnostics.Trace.WriteLine($"[ffmpeg] saving preset failed: {exception.Message}");
+            }
+        };
+        _shell.DeleteRecordingPresetRequested = name =>
+        {
+            try
+            {
+                AppSettings settings = AppSettingsStore.Load();
+                settings.Ffmpeg.UserPresets.RemoveAll(p => string.Equals(p.Name, name, StringComparison.Ordinal));
+                AppSettingsStore.Save(settings);
+                _shell.LoadFfmpegSettings(settings.Ffmpeg);
+            }
+            catch (Exception exception)
+            {
+                System.Diagnostics.Trace.WriteLine($"[ffmpeg] deleting preset failed: {exception.Message}");
+            }
+        };
+        _shell.BrowseFfmpegRequested = async () =>
+        {
+            IReadOnlyList<IStorageFile> files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = "Выбрать ffmpeg.exe",
+                AllowMultiple = false,
+                FileTypeFilter = [FfmpegFileType],
+            }).ConfigureAwait(true);
+            if (files.Count > 0)
+            {
+                _shell.FfmpegPathText = files[0].Path.LocalPath;
+                _ffmpegProbedPath = null;
+                KickFfmpegProbe();
+            }
+        };
+        _shell.BrowseRecordDirectoryRequested = async () =>
+        {
+            IReadOnlyList<Avalonia.Platform.Storage.IStorageFolder> folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+            {
+                Title = "Папка записи",
+                AllowMultiple = false,
+            }).ConfigureAwait(true);
+            if (folders.Count > 0)
+                _shell.RecordDirectoryText = folders[0].Path.LocalPath;
+        };
+        _shell.DownloadFfmpegRequested = () =>
+        {
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+                    "https://www.gyan.dev/ffmpeg/builds/#release-builds") { UseShellExecute = true });
+            }
+            catch (Exception exception)
+            {
+                System.Diagnostics.Trace.WriteLine($"[ffmpeg] opening the download page failed: {exception.Message}");
+            }
+        };
+        _shell.RenderAdapterChanged = index =>
+        {
+            try
+            {
+                AppSettings settings = AppSettingsStore.Load();
+                settings.RenderAdapter = _shell.RenderAdapterIdentityAt(index);
+                AppSettingsStore.Save(settings);
+            }
+            catch (Exception exception)
+            {
+                System.Diagnostics.Trace.WriteLine($"[adapter] saving the selection failed: {exception.Message}");
+            }
         };
         _shell.RefreshSettingsRequested = RefreshSettingsDiagnostics;
         RefreshSettingsDiagnostics();
@@ -334,14 +524,58 @@ public sealed partial class MainWindow : Window
         Patterns = ["*.map.json", "*.json"],
     };
 
+    private bool _ffmpegProbing;
+    private string? _ffmpegProbedPath;
+
+    private void KickFfmpegProbe()
+    {
+        string? path = FfmpegLocator.ResolvePath(_shell.FfmpegPathText);
+        if (_ffmpegProbedPath == path || _ffmpegProbing)
+            return;
+
+        _ffmpegProbing = true;
+        _ffmpegProbedPath = path;
+        if (path is null)
+        {
+            _ffmpegProbing = false;
+            _shell.SetFfmpegProbeResult(null, null);
+            return;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                FfmpegProbeResult result = await FfmpegLocator.ProbeAsync(path).ConfigureAwait(false);
+                await Dispatcher.UIThread.InvokeAsync(
+                    () => _shell.SetFfmpegProbeResult(result.Version, result.WorkingCodecs));
+            }
+            catch (Exception exception)
+            {
+                await Dispatcher.UIThread.InvokeAsync(
+                    () => _shell.SetFfmpegProbeResult($"ffmpeg: проба не удалась ({exception.Message})", null));
+            }
+            finally
+            {
+                _ffmpegProbing = false;
+            }
+        });
+    }
+
     private void RefreshSettingsDiagnostics()
     {
+        KickFfmpegProbe();
         if (_session is null)
             return;
 
         SessionDiagnostics diag = _session.GetDiagnostics();
         _shell.UpdateDiagnostics(diag.Capture, diag.Mask, diag.Audio, diag.Midi, diag.Quality, diag.OpenFile);
     }
+
+    private static readonly FilePickerFileType FfmpegFileType = new("ffmpeg executable")
+    {
+        Patterns = ["ffmpeg.exe"],
+    };
 
     private async Task<string?> PickVideoSourceAsync()
     {
@@ -416,7 +650,7 @@ public sealed partial class MainWindow : Window
 
             SceneGraph fileScene = SceneRenderer.CreateFileScene(path);
             _session.SetScene(fileScene);
-            _shell.LoadScene(fileScene);
+            _shell.LoadScene(fileScene, recordInHistory: true);
             _shell.Status.Hint = $"Видео: {Path.GetFileName(path)}";
         }
         catch (OperationCanceledException)
@@ -531,11 +765,11 @@ public sealed partial class MainWindow : Window
                 updated[i] = new SceneBank(bank.Id, bank.Title, bank.Graph, bank.Sources, bank.Routes);
             }
             _shell.LoadBanks(updated, _session.EditDeck);
-            _shell.LoadScene(updated[0].Graph);
+            _shell.LoadScene(updated[0].Graph, recordInHistory: true);
         }
         else
         {
-            _shell.LoadScene(preset.Graph);
+            _shell.LoadScene(preset.Graph, recordInHistory: true);
         }
 
         _shell.Status.ProjectText = string.IsNullOrWhiteSpace(preset.Title) ? Path.GetFileNameWithoutExtension(path) : preset.Title;
@@ -561,6 +795,9 @@ public sealed partial class MainWindow : Window
             e.Handled = true;
             return;
         }
+
+        if (TryHandleUndoRedoHotkey(e, this))
+            return;
 
         if (e.Key != Key.Escape || _session?.ControlRouter.PendingLearn is null)
             return;
@@ -684,9 +921,9 @@ public sealed partial class MainWindow : Window
     /// [Query] True while the keyboard focus sits in a text or numeric field, or in a descendant of one (the
     /// TextBox inside a NumericUpDown), which is the one case where VJ keys must stay out of the way.
     /// </summary>
-    private bool IsEditingText()
+    private static bool IsEditingTextIn(TopLevel? root)
     {
-        Visual? current = FocusManager?.GetFocusedElement() as Visual;
+        Visual? current = root?.FocusManager?.GetFocusedElement() as Visual;
         while (current is not null)
         {
             if (current is TextBox or NumericUpDown)
@@ -696,6 +933,47 @@ public sealed partial class MainWindow : Window
 
         return false;
     }
+
+    private bool IsEditingText() => IsEditingTextIn(this);
+
+    private bool TryHandleUndoRedoHotkey(KeyEventArgs e, TopLevel? focusRoot)
+    {
+        if (e.Handled)
+            return false;
+
+        bool primaryMod = e.KeyModifiers.HasFlag(KeyModifiers.Control) || e.KeyModifiers.HasFlag(KeyModifiers.Meta);
+        if (!primaryMod || e.KeyModifiers.HasFlag(KeyModifiers.Alt))
+            return false;
+        if (IsEditingTextIn(focusRoot))
+            return false;
+
+        bool isShift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
+        if (e.Key == Key.Z && !isShift)
+        {
+            if (FindNodeCanvas()?.CancelActiveInteraction() == true)
+            {
+                e.Handled = true;
+                return true;
+            }
+
+            _shell.UndoCommand.Execute(null);
+            e.Handled = true;
+            return true;
+        }
+
+        if ((e.Key == Key.Z && isShift) || (e.Key == Key.Y && !isShift))
+        {
+            _shell.RedoCommand.Execute(null);
+            e.Handled = true;
+            return true;
+        }
+
+        return false;
+    }
+
+    private NodeCanvas? FindNodeCanvas()
+        => this.FindControl<Shell>("ShellRoot")?.FindControl<NodeCanvas>("NodeCanvasView")
+            ?? this.GetVisualDescendants().OfType<NodeCanvas>().FirstOrDefault();
 
     /// <summary>
     /// The inspector follows the shell's params state: a new node while it is open swaps the data context,
@@ -717,6 +995,7 @@ public sealed partial class MainWindow : Window
         {
             InspectorWindow window = new(this, () => _shell.Transport.Bpm);
             window.CloseRequested += () => _shell.Nodes.CloseParams();
+            window.KeyDownForwarded += e => TryHandleUndoRedoHotkey(e, window);
             _inspector = window;
         }
 
@@ -771,6 +1050,9 @@ public sealed partial class MainWindow : Window
             _shell.Nodes.UpdateControlPortLevels(metrics.ControlPortLevels);
             _shell.UpdateOutputAudio(metrics.OutputAudioLevel, metrics.OutputAudioDb);
             _shell.Nodes.UpdateOutputAudioLevel(metrics.OutputAudioLevel, metrics.OutputAudioDb);
+            _shell.RecordingDropsText = _session.IsRecording && _session.RecordingDroppedFrames > 0
+                ? $"пропущено кадров записи: {_session.RecordingDroppedFrames}"
+                : string.Empty;
             ReconcileMonitor(metrics.MonitorIndex);
         });
     }
@@ -812,6 +1094,12 @@ public sealed partial class MainWindow : Window
             line += string.Format(" | e2p {0:0.0} ms", e2p);
         if (metrics.StressMs is { } stressMs)
             line += string.Format(" | stress {0:0.00} ms", stressMs);
+        if (metrics.PacerFrames > 0)
+        {
+            line += string.Format(" | pacer miss {0}/{1} late p50 {2:0.00} p95 {3:0.00} p99 {4:0.00}ms acq {5:0.00}ms pres {6:0.00}ms",
+                metrics.PacerMisses, metrics.PacerFrames, metrics.PacerLateP50Ms,
+                metrics.PacerLateP95Ms, metrics.PacerLateP99Ms, metrics.AcquireWaitAvgMs, metrics.PresentCallAvgMs);
+        }
         if (metrics.AudioPeak is { } audio)
             line += string.Format(" | aud {0:0.00}", audio);
         if (metrics.DegradeLabel is { Length: > 0 } degrade)
@@ -1104,6 +1392,7 @@ public sealed partial class MainWindow : Window
     private void OnClosing(object? sender, WindowClosingEventArgs e)
     {
         _closing = true;
+        DetachNodePreviews();
         _inspector?.AllowClose(); // the owned tool window must not cancel the app's shutdown
         _inspector?.Close();      // a hidden tool window must not outlive the main window
         _settingsWindow?.AllowClose();

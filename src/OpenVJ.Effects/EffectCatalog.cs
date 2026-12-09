@@ -10,16 +10,17 @@ namespace OpenVJ.Effects;
 public static class EffectCatalog
 {
     /// <summary>
-    /// [Query] Declarations only, 41 entries: glitch 8, stylize 15 (MVP 5 + Stage-2 foundation 3 + spatial 5 +
-    /// Track-2 edge/invert 2), generators 8 (<c>gen.plasma</c> keeps its hand-written effect), feedback 5,
-    /// mask/key 4, and the metadata-only <c>core.merge</c>. Nothing compiles here — <paramref name="host"/> is
-    /// forwarded so each pack keeps the same factory shape.
+    /// [Query] Declarations only, 60 entries: glitch 8, stylize 22 (MVP 5 + foundation 4 + spatial 11 +
+    /// Track-2 edge/invert 2), generators 12 (<c>gen.plasma</c> keeps its hand-written effect), feedback 5,
+    /// mask/key 6, math 5, and composite 2 (<c>core.merge</c> + <c>fx.masked_blend</c>). Every entry carries its
+    /// description: <see cref="EffectDescriptions.Apply"/> throws when a declaration or a user parameter has no
+    /// text, so a missing explanation fails at startup instead of shipping as an empty tooltip.
     /// </summary>
     public static IReadOnlyList<IEffect> CreateAll(IEffectHost host)
     {
         ArgumentNullException.ThrowIfNull(host);
 
-        return
+        IEffect[] effects =
         [
             .. GlitchEffects.CreateAll(host),
             .. StylizeEffects.CreateAll(host),
@@ -31,8 +32,14 @@ public static class EffectCatalog
             new GenPlasmaEffect((source, language, layout) => host.CompileShader(source, language, layout)),
             .. FeedbackEffects.CreateAll(host),
             .. MaskKeyEffects.CreateAll(host),
+            .. MathEffects.CreateAll(host),
             .. CompositeEffects.CreateAll(host),
         ];
+
+        for (int i = 0; i < effects.Length; i++)
+            EffectDescriptions.Apply(effects[i]);
+
+        return effects;
     }
 
     /// <summary>
@@ -48,7 +55,7 @@ public static class EffectCatalog
         for (int i = 0; i < effects.Count; i++)
         {
             IEffect effect = effects[i];
-            if (effect.Category == EffectCategory.Composite)
+            if (string.Equals(effect.Id, "core.merge", StringComparison.Ordinal))
                 continue; // core.merge is a graph operator; the scheduler executes it, Create throws by design
             try
             {

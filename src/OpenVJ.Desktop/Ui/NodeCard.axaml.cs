@@ -1,6 +1,9 @@
+using System;
+using System.ComponentModel;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.VisualTree;
 using OpenVJ.Core.Scene;
 
@@ -22,7 +25,15 @@ public sealed partial class NodeCard : UserControl
     private Border CardBodyElement => _cardBody ??= this.FindControl<Border>("CardBody")
         ?? throw new InvalidOperationException("NodeCard XAML lost CardBody.");
 
+    private Border RerouteBodyElement => _rerouteBody ??= this.FindControl<Border>("RerouteBody")
+        ?? throw new InvalidOperationException("NodeCard XAML lost RerouteBody.");
+
+    private Border DragBodyElement => Node?.IsReroute == true ? RerouteBodyElement : CardBodyElement;
+
     private Border? _cardBody;
+    private Border? _rerouteBody;
+    private PropertyChangedEventHandler? _previewInvalidation;
+    private NodeViewModel? _invalidationNode;
     private IPointer? _capturedPointer;
     private Point _pressScreenPos;
     private Point _pressScenePos;
@@ -39,6 +50,41 @@ public sealed partial class NodeCard : UserControl
                 canvas.SetHoveredNode(null);
         };
         DetachedFromVisualTree += (_, _) => CancelLocalDrag();
+        Loaded += OnLoaded;
+        Unloaded += OnUnloaded;
+        DataContextChanged += OnDataContextChanged;
+    }
+
+    // The thumbnail Image must repaint on every bitmap copy; mutating the same WriteableBitmap instance
+    // does not invalidate it on its own (see PreviewBitmap.AttachInvalidation).
+    private void OnLoaded(object? sender, RoutedEventArgs e) => AttachPreviewInvalidation();
+
+    private void OnDataContextChanged(object? sender, EventArgs e)
+    {
+        DetachPreviewInvalidation();
+        AttachPreviewInvalidation();
+    }
+
+    private void OnUnloaded(object? sender, RoutedEventArgs e) => DetachPreviewInvalidation();
+
+    private void AttachPreviewInvalidation()
+    {
+        if (_invalidationNode is not null)
+            return;
+
+        if (Node is { } node && this.FindControl<Image>("PreviewImage") is { } image)
+        {
+            _invalidationNode = node;
+            _previewInvalidation = PreviewBitmap.AttachInvalidation(image, node, nameof(NodeViewModel.Preview));
+        }
+    }
+
+    private void DetachPreviewInvalidation()
+    {
+        if (_previewInvalidation is not null && _invalidationNode is not null)
+            _invalidationNode.PropertyChanged -= _previewInvalidation;
+        _previewInvalidation = null;
+        _invalidationNode = null;
     }
 
     private NodeCanvas? CanvasControl => this.FindAncestorOfType<NodeCanvas>();
@@ -63,7 +109,7 @@ public sealed partial class NodeCard : UserControl
         if (Node is not { } node || CanvasControl is not { } canvasControl || Canvas is not { } canvas)
             return;
 
-        PointerPointProperties props = e.GetCurrentPoint(CardBodyElement).Properties;
+        PointerPointProperties props = e.GetCurrentPoint(DragBodyElement).Properties;
         if (props.IsRightButtonPressed)
         {
             canvasControl.SurfaceElement.Focus();
@@ -91,7 +137,7 @@ public sealed partial class NodeCard : UserControl
         _capturedPointer = e.Pointer;
         _pressScreenPos = e.GetPosition(canvasControl);
         _pressScenePos = canvasControl.ScenePositionOf(e);
-        e.Pointer.Capture(CardBodyElement);
+        e.Pointer.Capture(DragBodyElement);
         e.Handled = true;
     }
 
@@ -106,7 +152,7 @@ public sealed partial class NodeCard : UserControl
             return;
         }
 
-        if (!e.GetCurrentPoint(CardBodyElement).Properties.IsLeftButtonPressed)
+        if (!e.GetCurrentPoint(DragBodyElement).Properties.IsLeftButtonPressed)
         {
             FinishDrag(canvasControl, canvas, e);
             return;
@@ -160,7 +206,7 @@ public sealed partial class NodeCard : UserControl
         _dragStarted = false;
         _capturedPointer = null;
 
-        if (pointer is not null && ReferenceEquals(pointer.Captured, CardBodyElement))
+        if (pointer is not null && (ReferenceEquals(pointer.Captured, CardBodyElement) || ReferenceEquals(pointer.Captured, RerouteBodyElement)))
             pointer.Capture(null);
 
         if (wasDragging)
@@ -176,7 +222,7 @@ public sealed partial class NodeCard : UserControl
         _dragStarted = false;
         _capturedPointer = null;
 
-        if (pointer is not null && ReferenceEquals(pointer.Captured, CardBodyElement))
+        if (pointer is not null && (ReferenceEquals(pointer.Captured, CardBodyElement) || ReferenceEquals(pointer.Captured, RerouteBodyElement)))
             pointer.Capture(null);
 
         if (wasDragging)
@@ -257,9 +303,12 @@ public sealed partial class NodeCard : UserControl
             flyout.Items.Add(inspect);
         }
 
-        MenuItem bypass = new() { Header = node.Enabled ? "Отключить (Bypass)" : "Включить" };
-        bypass.Click += (_, _) => node.Enabled = !node.Enabled;
-        flyout.Items.Add(bypass);
+        if (!node.IsReroute)
+        {
+            MenuItem bypass = new() { Header = node.Enabled ? "Отключить (Bypass)" : "Включить" };
+            bypass.Click += (_, _) => node.Enabled = !node.Enabled;
+            flyout.Items.Add(bypass);
+        }
 
         if (node.CanViewportMute)
         {
@@ -268,13 +317,14 @@ public sealed partial class NodeCard : UserControl
             flyout.Items.Add(mute);
         }
 
-        flyout.Items.Add(new Separator());
+        if (flyout.Items.Count > 0)
+            flyout.Items.Add(new Separator());
 
-        MenuItem delete = new() { Header = "Удалить ноду (Del)" };
+        MenuItem delete = new() { Header = node.IsReroute ? "Удалить точку (Del)" : "Удалить ноду (Del)" };
         delete.Click += (_, _) => canvas.RemoveNodeById(node.InstanceId);
         flyout.Items.Add(delete);
 
-        flyout.ShowAt(CardBodyElement, showAtPointer: true);
+        flyout.ShowAt(DragBodyElement, showAtPointer: true);
     }
 
     /// <summary>[Command] Press on the output dot starts a cable instead of a card drag.</summary>

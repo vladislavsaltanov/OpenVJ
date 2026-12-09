@@ -393,7 +393,7 @@ public sealed class AssetSessionTests
         public void Present(GpuTextureRef frame, OutputTargets targets) { }
         public void ClearCurrentInput() { }
         public void SetCurrentInput(GpuTextureRef source) { }
-        public void CommitHistory(DeckSlot deck, GpuTextureRef frame) { }
+        public void CommitHistory(DeckSlot deck, GpuTextureRef frame, int requiredFrames) { }
         public GpuTextureRef HistoryFrame(DeckSlot deck, int framesAgo) => default;
         public void ResetHistory() { }
         public void ReleaseHistory(DeckSlot deck) { }

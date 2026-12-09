@@ -7,7 +7,7 @@ namespace OpenVJ.Effects;
 /// Animated plasma generator: a full-frame SkSL generator that reads no source texture and owns no GPU
 /// allocation. Skia stays out of this assembly — the shader compiler arrives as a delegate.
 /// </summary>
-public sealed class GenPlasmaEffect : IEffect
+public sealed class GenPlasmaEffect : IEffect, IDescribableEffect
 {
     /// <summary>Generator SkSL: iTime animates the bands, iResolution normalises the pixel coordinate.</summary>
     public const string SkSl = @"uniform float iTime; uniform float2 iResolution; half4 main(float2 p){ float2 uv=(p/iResolution)*2.-1.; uv.x*=iResolution.x/iResolution.y; float v=sin(uv.x*4.+iTime)+sin(uv.y*3.-iTime*1.3)+sin((uv.x+uv.y)*2.+iTime*.7); v/=3.; half3 c=half3(sin(v*3.14),sin(v*3.14+2.1),sin(v*3.14+4.2))*.5+.5; return half4(c,1.); }";
@@ -30,7 +30,16 @@ public sealed class GenPlasmaEffect : IEffect
 
     public EffectCategory Category => EffectCategory.Generator;
 
-    public IReadOnlyList<EffectParam> Params { get; } = [new EffectParam("speed", ParamType.Float, "Speed", 1f, 0f, 4f)];
+    /// <summary>One-line explanation; empty until the catalog's description table is applied.</summary>
+    public string Description { get; private set; } = string.Empty;
+
+    public IReadOnlyList<EffectParam> Params { get; private set; } = [new EffectParam("speed", ParamType.Float, "Speed", 1f, 0f, 4f)];
+
+    void IDescribableEffect.ApplyDescription(string summary, IReadOnlyDictionary<string, string> paramTexts)
+    {
+        Description = summary;
+        Params = EffectDescriptionWriter.Describe(Params, paramTexts);
+    }
 
     /// <summary>Uniform layout the runtime effect expects, shared with the uniform-blob cache.</summary>
     public static ReadOnlySpan<UniformField> Layout => LayoutFields;

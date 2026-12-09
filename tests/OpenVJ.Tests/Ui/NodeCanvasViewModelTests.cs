@@ -46,8 +46,8 @@ public sealed class NodeCanvasViewModelTests
         Assert.Equal(camera.Y, background.Y);
         Assert.Equal(glitch.Y, cutout.Y);
 
-        // Each rank sits exactly one row below the previous one.
-        double rowStep = NodeCanvasViewModel.NodeHeight + NodeCanvasViewModel.RowGap;
+        // Each rank sits exactly one row below the previous one (card + preview band + cable gap).
+        double rowStep = NodeCanvasViewModel.RowPitch;
         Assert.Equal(NodeCanvasViewModel.Padding, camera.Y, 3);
         Assert.Equal(camera.Y + rowStep, glitch.Y, 3);
         Assert.Equal(glitch.Y + rowStep, merge.Y, 3);
@@ -62,7 +62,8 @@ public sealed class NodeCanvasViewModelTests
         Assert.Equal(NodeCanvasViewModel.Padding + (inner - NodeCanvasViewModel.NodeWidth) / 2, merge.X, 3);
 
         Assert.Equal(NodeCanvasViewModel.MinimumWidth, canvas.CanvasWidth, 3);
-        double expectedHeight = 2 * NodeCanvasViewModel.Padding + 5 * NodeCanvasViewModel.NodeHeight
+        double expectedHeight = 2 * NodeCanvasViewModel.Padding
+            + 5 * NodeCanvasViewModel.NodeHeight
             + 4 * NodeCanvasViewModel.RowGap;
         Assert.Equal(expectedHeight, canvas.CanvasHeight, 3);
     }
@@ -1181,5 +1182,86 @@ public sealed class NodeCanvasViewModelTests
             e => e.FromInstanceId == sineForBlur.InstanceId
                  && e.ToInstanceId == createdBlur!.InstanceId
                  && e.ToTargetId == blurCandidates[0].TargetId);
+    }
+
+    [Fact]
+    public void InsertAndDeleteReroute_PreservesControlModulationAndVideoChain()
+    {
+        NodeCanvasViewModel canvas = Loaded();
+        EdgeViewModel videoEdge = canvas.Edges.First(e => !e.IsControl);
+        (double vx, double vy) = videoEdge.PointAt(0.5);
+
+        Assert.True(canvas.InsertRerouteOnEdge(videoEdge, vx, vy));
+        NodeViewModel reroute = canvas.Nodes.Single(n => n.IsReroute);
+        Assert.Equal(NodeCanvasViewModel.RerouteSize, reroute.Width);
+        Assert.Equal(PortKind.Video, reroute.RerouteDomain);
+
+        canvas.Select(reroute);
+        Assert.True(canvas.DeleteSelected());
+        Assert.DoesNotContain(canvas.Nodes, n => n.IsReroute);
+        Assert.Contains(canvas.Graph.Edges, e => e.FromInstanceId == videoEdge.FromId && e.ToInstanceId == videoEdge.ToId);
+    }
+
+    [Fact]
+    public void DropControlCableOnExposedParamPin_WiresDirectlyWithoutTargetPicker()
+    {
+        NodeCanvasViewModel canvas = Loaded();
+        canvas.AddControlNode(ControlNodeCatalog.SineId, 20, 120);
+        NodeViewModel sine = canvas.Nodes.Single(n => n.EffectId == ControlNodeCatalog.SineId);
+
+        Assert.True(canvas.ToggleExposedParam("n_glitch", "amount", true));
+        NodeViewModel glitch = canvas.Nodes.Single(n => n.InstanceId == "n_glitch");
+        ControlPortPin exposedPin = glitch.ExposedPins.Single(p => p.PortId == "amount");
+
+        canvas.BeginControlCable(sine, "value", PortKind.Scalar);
+        bool wired = canvas.TryCompleteControlCable(glitch, exposedPin, out _, out IReadOnlyList<ControlTargetCandidate> candidates);
+
+        Assert.True(wired);
+        Assert.Empty(candidates);
+        Assert.Contains(canvas.Graph.ControlEdges, e =>
+            e.FromInstanceId == sine.InstanceId && e.ToInstanceId == "n_glitch" && e.ToTargetId == "amount");
+    }
+
+    [Fact]
+    public void MultiInputEffectCard_ExposesNamedVideoPinsAndSmartFreePortOrder()
+    {
+        NodeCanvasViewModel canvas = Loaded();
+        canvas.AddEffectStandalone(Catalog.Single(e => e.Id == "fx.masked_blend"), 160, 220);
+        NodeViewModel blend = canvas.Nodes.Single(n => n.EffectId == "fx.masked_blend");
+
+        Assert.True(blend.HasMultiEffectInputPorts);
+        Assert.False(blend.HasSingleInputPort);
+        Assert.Equal(3, blend.VideoInputPortCount);
+        Assert.Equal(["A", "B", "Mask"], blend.VideoInputPins.Select(p => p.Title).ToArray());
+
+        Assert.Equal(0, canvas.NextFreePort(blend));
+        canvas.BeginCable(Node(canvas, "n_cam1"));
+        Assert.True(canvas.CompleteCable(blend, 0));
+
+        Assert.Equal(1, canvas.NextFreePort(blend));
+        canvas.BeginCable(canvas.Nodes.Single(n => n.InstanceId == "n_glitch"));
+        Assert.True(canvas.CompleteCable(blend, 2));
+
+        Assert.Equal(1, canvas.NextFreePort(blend));
+        Assert.Equal("A", canvas.Edges.Single(e => !e.IsControl && e.ToId == blend.InstanceId && e.ToPort == 0).Label);
+        Assert.Equal("Mask", canvas.Edges.Single(e => !e.IsControl && e.ToId == blend.InstanceId && e.ToPort == 2).Label);
+    }
+
+    [Fact]
+    public void SyncNodeGradient_PersistsInGraphAndEmitsSceneChangedWhileKeepingInspectorOpen()
+    {
+        NodeCanvasViewModel canvas = Loaded();
+        canvas.AddEffectStandalone(Catalog.Single(e => e.Id == "fx.gradient_map"), 160, 220);
+        NodeViewModel node = canvas.Nodes.Single(n => n.EffectId == "fx.gradient_map");
+        canvas.OpenParams(node);
+        SceneGraph? emitted = null;
+        canvas.SceneChanged += g => emitted = g;
+
+        canvas.SyncNodeGradient(node.InstanceId, "gradient", GradientPresets.Plasma);
+
+        Assert.NotNull(emitted);
+        Assert.NotNull(canvas.Params);
+        Assert.Equal(GradientPresets.Plasma, emitted!.Nodes.Single(n => n.InstanceId == node.InstanceId).Gradients?["gradient"]);
+        Assert.Equal(GradientPresets.Plasma, canvas.Nodes.Single(n => n.InstanceId == node.InstanceId).Gradients?["gradient"]);
     }
 }

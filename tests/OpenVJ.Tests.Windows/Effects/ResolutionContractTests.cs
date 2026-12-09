@@ -29,6 +29,7 @@ public sealed class ResolutionContractTests
                  {
                      "gen.plasma", "gen.noise", "gen.gradient", "gen.solid", "gen.checker", "gen.grid",
                      "gen.image", "gen.video_loop",
+                     "gen.fbm_noise", "gen.simple_noise", "gen.voronoi", "gen.sdf_shape",
                  })
             data.Add(id);
         return data;
@@ -42,6 +43,7 @@ public sealed class ResolutionContractTests
                      "fx.chroma_bleed", "fx.block_glitch", "fx.pixel_sort", "fx.datamosh_lite", "fx.kuwahara", "fx.vhs",
                      "fx.crt", "fx.blur", "fx.kaleidoscope", "fx.pixelate", "fx.mirror_tile", "fx.zoom_blur",
                      "fx.noise_displace", "fx.edge_detect",
+                     "fx.polar_coords", "fx.tile_offset", "fx.twirl", "fx.spherize", "fx.radial_shear",
                  })
             data.Add(id);
         return data;
@@ -86,7 +88,11 @@ public sealed class ResolutionContractTests
             new GpuTextureRef(99, 1920, 1080, TexturePixelFormat.Rgba8));
 
         UniformField field = effect.Layout.ToArray().Single(candidate => candidate.Name == SkSlEffect.ResolutionId);
-        byte[] block = render.Passes.Count > 0 ? render.Passes[0].Block : render.HistoryPasses[0].Block;
+        byte[] block = render.Passes.Count > 0
+            ? render.Passes[0].Block
+            : render.MultiPasses.Count > 0
+                ? render.MultiPasses[0].Block
+                : render.HistoryPasses[0].Block;
         Assert.Equal(1920f, BinaryPrimitives.ReadSingleLittleEndian(block.AsSpan(field.ByteOffset)));
         Assert.Equal(1080f, BinaryPrimitives.ReadSingleLittleEndian(block.AsSpan(field.ByteOffset + sizeof(float))));
     }

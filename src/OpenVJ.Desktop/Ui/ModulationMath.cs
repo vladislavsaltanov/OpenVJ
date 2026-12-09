@@ -23,8 +23,15 @@ internal static class ModulationMath
         float span = declaredMax - declaredMin;
         float scale = ModMap.Scale(edge.Amount, span, edge.Bipolar);
         float offset = edge.Offset * span;
-        float low = ModMap.Signed(ModMap.Apply(edge.Curve, ModMap.Window(0f, edge.RangeMin, edge.RangeMax)), edge.Bipolar) * scale + offset;
-        float high = ModMap.Signed(ModMap.Apply(edge.Curve, ModMap.Window(1f, edge.RangeMin, edge.RangeMax)), edge.Bipolar) * scale + offset;
+        float lowShaped = ModMap.Apply(edge.Curve, ModMap.Window(0f, edge.RangeMin, edge.RangeMax));
+        float highShaped = ModMap.Apply(edge.Curve, ModMap.Window(1f, edge.RangeMin, edge.RangeMax));
+        if (edge.Invert)
+        {
+            lowShaped = 1f - lowShaped;
+            highShaped = 1f - highShaped;
+        }
+        float low = ModMap.Signed(lowShaped, edge.Bipolar) * scale + offset;
+        float high = ModMap.Signed(highShaped, edge.Bipolar) * scale + offset;
         return low <= high ? (low, high) : (high, low); // Step/Linear are monotone; be defensive regardless
     }
 
@@ -35,6 +42,8 @@ internal static class ModulationMath
         float scale = ModMap.Scale(edge.Amount, span, edge.Bipolar);
         float offset = edge.Offset * span;
         float curved = ModMap.Apply(edge.Curve, ModMap.Window(sourceValue, edge.RangeMin, edge.RangeMax));
+        if (edge.Invert)
+            curved = 1f - curved;
         return ModMap.Signed(curved, edge.Bipolar) * scale + offset;
     }
 

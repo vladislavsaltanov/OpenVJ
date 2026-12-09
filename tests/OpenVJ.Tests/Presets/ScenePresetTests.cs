@@ -774,4 +774,105 @@ public sealed class ScenePresetTests
             names.Add(property.Name);
         return string.Join(",", names);
     }
+
+    [Fact]
+    public void RoundTrip_RerouteExposedParamsAndControlEdgeInvert()
+    {
+        ScenePreset preset = new()
+        {
+            Id = "v02-track1",
+            Title = "v02-track1",
+            Graph = SceneGraph.Create(
+                [
+                    new SceneNode("s", NodeKind.Source, "src.camera.1", true, SceneNode.EmptyParams),
+                    new SceneNode("r", NodeKind.Reroute, SceneGraph.RerouteEffectId, true, SceneNode.EmptyParams,
+                        new CanvasPosition(100f, 50f)),
+                    new SceneNode("e", NodeKind.Effect, "fx.rgb_shift", true, SceneNode.EmptyParams,
+                        ExposedParams: ["amount", "angle"]),
+                    new SceneNode("c", NodeKind.ControlSource, ControlNodeCatalog.SineId, true, SceneNode.EmptyParams),
+                    new SceneNode("out", NodeKind.Output, "core.output", true, SceneNode.EmptyParams),
+                ],
+                [
+                    new SceneEdge("s", "r", 0),
+                    new SceneEdge("r", "e", 0),
+                    new SceneEdge("e", "out", 0),
+                ],
+                [
+                    ControlEdge.ForParam("c", "value", "e", "amount") with { Invert = true },
+                ]),
+        };
+
+        string json = ScenePresetSerializer.Serialize(preset);
+        ScenePreset restored = ScenePresetSerializer.Deserialize(json);
+
+        Assert.Contains("\"kind\": \"reroute\"", json, StringComparison.Ordinal);
+        Assert.Contains("\"exposedParams\"", json, StringComparison.Ordinal);
+        Assert.Contains("\"invert\": true", json, StringComparison.Ordinal);
+        Assert.Equal(NodeKind.Reroute, restored.Graph.Nodes[1].Kind);
+        Assert.Equal(["amount", "angle"], restored.Graph.Nodes[2].ExposedParams);
+        Assert.Empty(restored.Graph.Nodes[0].ExposedParams!);
+        Assert.True(restored.Graph.ControlEdges[0].Invert);
+    }
+
+    [Fact]
+    public void RoundTrip_NodeGradientsSerializeAndValidateBounds()
+    {
+        GradientValue custom = GradientValue.Create([
+            new(0.0f, 0.1f, 0.2f, 0.3f, 1.0f),
+            new(0.5f, 0.8f, 0.4f, 0.1f, 1.0f),
+            new(1.0f, 1.0f, 1.0f, 0.9f, 1.0f),
+        ], stepInterpolation: true);
+
+        ScenePreset preset = new()
+        {
+            Id = "v02-track3",
+            Title = "v02-track3",
+            Graph = SceneGraph.Create(
+                [
+                    new SceneNode("s", NodeKind.Source, "src.camera.1", true, SceneNode.EmptyParams),
+                    new SceneNode("gm", NodeKind.Effect, "fx.gradient_map", true, SceneNode.EmptyParams,
+                        Gradients: new Dictionary<string, GradientValue> { ["gradient"] = custom }),
+                    new SceneNode("out", NodeKind.Output, "core.output", true, SceneNode.EmptyParams),
+                ],
+                [
+                    new SceneEdge("s", "gm", 0),
+                    new SceneEdge("gm", "out", 0),
+                ]),
+        };
+
+        string json = ScenePresetSerializer.Serialize(preset);
+        ScenePreset restored = ScenePresetSerializer.Deserialize(json);
+
+        Assert.Contains("\"gradients\"", json, StringComparison.Ordinal);
+        GradientValue? restoredGrad = restored.Graph.Nodes[1].Gradients?["gradient"];
+        Assert.NotNull(restoredGrad);
+        Assert.Equal(custom, restoredGrad);
+        Assert.True(restoredGrad!.StepInterpolation);
+
+        // Fewer than 2 stops violates gradient contract bounds.
+        string oneStopOnly = """
+            {
+              "schema": "scene/3",
+              "schemaVersion": 3,
+              "nodes": [
+                {
+                  "instanceId": "gm",
+                  "kind": "effect",
+                  "effectId": "fx.gradient_map",
+                  "enabled": true,
+                  "gradients": {
+                    "gradient": {
+                      "step": false,
+                      "stops": [
+                        { "pos": 0.0, "color": [1, 0, 0, 1] }
+                      ]
+                    }
+                  }
+                }
+              ],
+              "edges": []
+            }
+            """;
+        Assert.Throws<ScenePresetException>(() => ScenePresetSerializer.Deserialize(oneStopOnly));
+    }
 }

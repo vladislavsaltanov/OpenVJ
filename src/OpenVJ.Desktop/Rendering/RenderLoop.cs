@@ -1,4 +1,5 @@
 ﻿using System.Diagnostics;
+using System.Runtime.InteropServices;
 using OpenVJ.Control.Commands;
 using OpenVJ.Core.Capture;
 using OpenVJ.Core.Inference;
@@ -24,7 +25,14 @@ internal readonly record struct FrameMetrics(double Fps, double MsAvg, double Ms
     long CaptureDroppedFrames = 0, long FileDroppedFrames = 0, long MaskDroppedFrames = 0,
     double? EventToPixelMs = null,
     float OutputAudioLevel = 0f,
-    float OutputAudioDb = -48f);
+    float OutputAudioDb = -48f,
+    long PacerMisses = 0,
+    long PacerFrames = 0,
+    double AcquireWaitAvgMs = 0,
+    double PresentCallAvgMs = 0,
+    double PacerLateP50Ms = 0,
+    double PacerLateP95Ms = 0,
+    double PacerLateP99Ms = 0);
 
 /// <summary>
 /// Frame loop on its own MTA thread: BeginFrame -> scene DAG (or capture CONV) -> Present -> EndFrame.
@@ -60,7 +68,11 @@ internal sealed class RenderLoop : IDisposable
     private readonly Action<OpenVJ.Core.Midi.ControlTargetKind>? _onMidiShellAction;
     private readonly Action<FrameCommand> _applyMidiCommand;
     private readonly Action<string, GpuTextureRef> _setSceneSource;
-    private bool _midiChangedScene;
+
+    // Render-thread scratch: one frame's queued/MIDI commands, coalesced by SceneRenderer.ApplyCommands
+    // so a burst validates each touched node once instead of once per tick.
+    private readonly List<FrameCommand> _commandBatch = new(64);
+    private readonly List<FrameCommand> _midiCommandBatch = new(64);
 
     // Recorder sink: set by the shell on the UI thread, read on the render thread once per frame. A single
     // delegate is allocated when recording starts, never per frame.
@@ -75,6 +87,14 @@ internal sealed class RenderLoop : IDisposable
     private readonly Func<FrameMetricsSnapshotInput> _captureMetricsSnapshot;
     private readonly AssetSession _assets;
     private readonly AudioStreamSession _audioStreams;
+    private readonly NodePreviewStore _previews = new();
+    private readonly NodePreviewStore _palettePreviews = new();
+    private readonly byte[] _paletteScratch = new byte[NodePreviewStore.ByteCount];
+    private readonly PalettePreviewSourceProvider _paletteSourceProvider = new();
+    private GraphScheduler? _paletteScheduler;
+    private string _paletteEffectId = string.Empty;
+    private int _paletteCooldown;
+    private readonly NodePreviewPump _previewPump;
     private readonly OpenVJ.Audio.AudioOutputMixer? _outputMixer;
     private readonly FileAudioPlaybackSnapshot _filePlayback = new();
     private bool _loopExited;
@@ -100,6 +120,11 @@ internal sealed class RenderLoop : IDisposable
     private int _outputHeight;
     private int _outputFps;
     private long _nextFrameDue;
+    private long _pacerFrames;
+    private long _pacerMisses;
+    private readonly double[] _pacerLatenessMs = new double[600];
+    private int _pacerLatenessIndex;
+    private int _pacerLatenessCount;
     private readonly OpenVJ.Control.Transport.AutoDegradeController _degrade;
 
     /// <summary>Decode target of the video file source; a separate slot so a camera frame is never overwritten.</summary>
@@ -150,7 +175,7 @@ internal sealed class RenderLoop : IDisposable
         _backend = backend ?? throw new ArgumentNullException(nameof(backend));
         ArgumentNullException.ThrowIfNull(onMetrics);
         _time = timeProvider ?? TimeProvider.System;
-        _pacer = framePacer ?? SystemFramePacer.Instance;
+        _pacer = framePacer ?? PollFramePacer.Instance;
         _degrade = new OpenVJ.Control.Transport.AutoDegradeController(_time, budgetMs: 16.67);
         _source = source;
         _mask = mask;
@@ -166,9 +191,17 @@ internal sealed class RenderLoop : IDisposable
         _isActiveLoop = () => !_disposed && _started && !Volatile.Read(ref _loopExited);
         _isShuttingDown = () => Volatile.Read(ref _loopExited) || _disposed;
         _captureMetricsSnapshot = CaptureMetricsSnapshot;
-        _applyMidiCommand = ApplyMidiCommand;
+        _applyMidiCommand = CollectMidiCommand;
         _setSceneSource = scene is not null ? scene.SetSource : static (_, _) => { };
         _assets = new AssetSession(backend, assetDecoder, captureRig);
+        _previewPump = new NodePreviewPump(backend, _previews);
+        // Hover previews capture from inside the scheduler, right after the hovered step writes its slot —
+        // after the frame that slot may already hold a later node's pixels.
+        scene?.SetPreviewHook((deck, instanceId, texture) =>
+        {
+            if (deck == scene.EditDeck)
+                _previewPump.CaptureStep(instanceId, texture);
+        });
         _outputMixer = outputMixer;
         _audioStreams = new AudioStreamSession(audioStreamHost, ReadFilePlaybackState, _assets.GetVideoPlaybackState, outputMixer);
 
@@ -181,6 +214,16 @@ internal sealed class RenderLoop : IDisposable
     }
     /// <summary>[Query] Render-thread owner for <c>gen.image</c> and <c>gen.video_loop</c> GPU assets and statuses.</summary>
     public AssetSession Assets => _assets;
+
+    /// <summary>
+    /// [Query] Node mini-preview hand-off: the UI thread sets the requested ids and reads published thumbnails
+    /// from it; the render thread fills it through the pump. No GPU type crosses this seam.
+    /// </summary>
+    public NodePreviewStore Previews => _previews;
+
+    /// <summary>[Query] Palette hover-preview hand-off: the browser publishes the hovered effect id, the render
+    /// thread fills the slot by running that one effect over the current input frame.</summary>
+    public NodePreviewStore PalettePreviews => _palettePreviews;
 
     /// <summary>[Query] True while a recording is open; the UI reads it to label the button.</summary>
     public bool IsRecording => _recording;
@@ -417,12 +460,95 @@ internal sealed class RenderLoop : IDisposable
         if (Stop())
         {
             _stopSignal.Dispose();
+            RunCleanupSafe(DropPaletteScheduler, "palettePreview.Dispose");
             return;
         }
 
         // The render thread outlived the bounded stop: dispose the signal now and a late frame dies with
         // ObjectDisposedException outside the frame try/catch. Leak the event with the process instead.
         Trace.WriteLine("[render] render thread did not stop within 2 s; keeping the stop signal alive.");
+    }
+
+    /// <summary>Small live-preview geometry for the palette: the effect runs at 320x180, the thumbnail is 128x72.</summary>
+    private const int PalettePreviewWidth = 320;
+
+    private const int PalettePreviewHeight = 180;
+
+    /// <summary>
+    /// [Command] Render thread, inside the frame after the scene drew: when a palette row is hovered, runs the
+    /// hovered effect (catalog defaults, current input frame blitted down to preview size) on a dedicated
+    /// one-node scheduler and publishes its thumbnail. Throttled to roughly every third frame; feedback
+    /// effects warm their history ring in the preserved scheduler while the hover lasts. Best-effort: any
+    /// failure just leaves the last thumbnail (invariant 8).
+    /// </summary>
+    private void RunPalettePreview(in FrameContext ctx, IRenderContext render)
+    {
+        IReadOnlyList<string> ids = _palettePreviews.RequestedIds;
+        if (ids.Count == 0)
+        {
+            DropPaletteScheduler();
+            return;
+        }
+
+        string effectId = ids[0];
+        if (!string.Equals(effectId, _paletteEffectId, StringComparison.Ordinal))
+        {
+            DropPaletteScheduler();
+            _paletteEffectId = effectId;
+            _paletteCooldown = 0;
+            _paletteScheduler = _scene?.TryCreateEffectPreviewScheduler(effectId);
+        }
+
+        if (_paletteScheduler is null)
+            return;
+
+        if (_paletteCooldown > 0)
+        {
+            _paletteCooldown--;
+            return;
+        }
+
+        _paletteCooldown = 4;
+
+        GpuTextureRef input = CurrentInputTexture;
+        if (input.IsValid && (input.Width != PalettePreviewWidth || input.Height != PalettePreviewHeight))
+        {
+            GpuTextureRef small = render.RentTempTexture(PalettePreviewWidth, PalettePreviewHeight);
+            if (small.IsValid)
+            {
+                render.Blit(input, small);
+                input = small;
+            }
+        }
+
+        _paletteSourceProvider.Texture = input;
+        GpuTextureRef output = _paletteScheduler.Execute(in ctx, render, _paletteSourceProvider, PalettePreviewWidth, PalettePreviewHeight);
+        if (output.IsValid
+            && _backend.TryCaptureRgba(output, _paletteScratch, NodePreviewStore.Width, NodePreviewStore.Height))
+        {
+            _palettePreviews.Publish(effectId, _paletteScratch);
+        }
+    }
+
+    /// <summary>[Command] Render thread: disposes the palette preview scheduler when the hover ends or moves.</summary>
+    private void DropPaletteScheduler()
+    {
+        _paletteScheduler?.Dispose();
+        _paletteScheduler = null;
+        _paletteEffectId = string.Empty;
+        _paletteCooldown = 0;
+    }
+
+    /// <summary>Feeds the palette preview scheduler the input texture the loop just blitted for this frame.</summary>
+    private sealed class PalettePreviewSourceProvider : ISourceFrameProvider
+    {
+        public GpuTextureRef Texture;
+
+        public bool TryGetSource(string sourceId, out GpuTextureRef texture)
+        {
+            texture = Texture;
+            return texture.IsValid;
+        }
     }
 
     private void Run()
@@ -521,7 +647,13 @@ internal sealed class RenderLoop : IDisposable
 
                         skipRender = _degrade.FrameDivisor > 1 && (frameNumber % _degrade.FrameDivisor) != 0 && _hasInput;
                         if (!skipRender)
+                        {
                             RenderScene(ctx, render);
+
+                            // Palette hover preview: still inside the frame, an extra small one-effect pass
+                            // over the current input when a palette row is hovered. Budgeted and best-effort.
+                            RunCleanupSafe(() => RunPalettePreview(in ctx, render), "palettePreview.Run");
+                        }
 
                         // Mask bus runs before the stress chain, and off the RAW capture: the scene already applied the
                         // cutout, so reading the composited frame back would feed the mask its own output.
@@ -670,10 +802,22 @@ internal sealed class RenderLoop : IDisposable
             _midiInput.Apply(slice, delta);
             if (_controlRouter is not null && _scene is not null)
             {
-                _midiChangedScene = false;
                 _controlRouter.ApplyMidiBatch(slice, _scene.Graph, _scene.Catalog, _scene.Crossfader,
                     _applyMidiCommand, _onMidiShellAction);
-                changed |= _midiChangedScene;
+                // Apply the collected commands once per drained batch: coalesced edits validate each
+                // touched node once, and the next drain iteration already routes against the new graph.
+                if (_midiCommandBatch.Count > 0)
+                {
+                    bool selectedBank = HasSelectBank(_midiCommandBatch);
+                    if (_scene.ApplyCommands(CollectionsMarshal.AsSpan(_midiCommandBatch)))
+                    {
+                        changed = true;
+                        if (selectedBank)
+                            _controlRouter?.ResetTakeover();
+                    }
+
+                    _midiCommandBatch.Clear();
+                }
             }
         }
 
@@ -684,14 +828,17 @@ internal sealed class RenderLoop : IDisposable
         }
     }
 
-    private void ApplyMidiCommand(FrameCommand command)
-    {
-        if (_scene is null || !_scene.ApplyCommand(in command))
-            return;
+    private void CollectMidiCommand(FrameCommand command) => _midiCommandBatch.Add(command);
 
-        _midiChangedScene = true;
-        if (command.Kind == CommandKind.SelectBank)
-            _controlRouter?.ResetTakeover();
+    private static bool HasSelectBank(List<FrameCommand> batch)
+    {
+        for (int i = 0; i < batch.Count; i++)
+        {
+            if (batch[i].Kind == CommandKind.SelectBank)
+                return true;
+        }
+
+        return false;
     }
 
     /// <summary>[Query] The texture the mask bus and history 0 sample: the decoder while a file plays, the camera otherwise.</summary>
@@ -1056,6 +1203,15 @@ internal sealed class RenderLoop : IDisposable
         if (_nextFrameDue == 0 || now - _nextFrameDue > period * 4)
             _nextFrameDue = now;
 
+        // Slot accounting: a frame that starts more than a tenth of a period late already missed its slot.
+        _pacerFrames++;
+        long latenessTicks = Math.Max(0, now - _nextFrameDue);
+        if (latenessTicks > period / 10)
+            _pacerMisses++;
+        _pacerLatenessMs[_pacerLatenessIndex] = latenessTicks / (double)_time.TimestampFrequency * 1000.0;
+        _pacerLatenessIndex = (_pacerLatenessIndex + 1) % _pacerLatenessMs.Length;
+        _pacerLatenessCount = Math.Min(_pacerLatenessCount + 1, _pacerLatenessMs.Length);
+
         _pacer.WaitUntil(_stopSignal, _nextFrameDue, _time);
 
         _nextFrameDue += period;
@@ -1172,13 +1328,22 @@ internal sealed class RenderLoop : IDisposable
                 if (ts != 0 && (earliestTimestamp == 0 || ts < earliestTimestamp))
                     earliestTimestamp = ts;
 
-                if (_scene.ApplyCommand(buffer[i]))
-                {
-                    changed = true;
-                    if (buffer[i].Kind == CommandKind.SelectBank)
-                        _controlRouter?.ResetTakeover();
-                }
+                _commandBatch.Add(buffer[i]);
             }
+        }
+
+        // One coalesced apply for the whole frame: a drag burst validates each touched node once.
+        if (_commandBatch.Count > 0)
+        {
+            bool selectedBank = HasSelectBank(_commandBatch);
+            if (_scene.ApplyCommands(CollectionsMarshal.AsSpan(_commandBatch)))
+            {
+                changed = true;
+                if (selectedBank)
+                    _controlRouter?.ResetTakeover();
+            }
+
+            _commandBatch.Clear();
         }
 
         if (changed)
@@ -1207,6 +1372,19 @@ internal sealed class RenderLoop : IDisposable
             || (_scene is not null && _scene.HasControlNodes)
             || _outputMixer is { OutputMeterLevel: > 0.005f };
         _metrics.RecordFrame(frameStart, renderEnd, LoopElapsedSeconds(), hasFastTelemetry, _captureMetricsSnapshot);
+    }
+
+    private double PacerLatenessPercentile(int percentile)
+    {
+        int count = _pacerLatenessCount;
+        if (count == 0)
+            return 0;
+
+        double[] sorted = new double[count];
+        Array.Copy(_pacerLatenessMs, sorted, count);
+        Array.Sort(sorted);
+        int index = Math.Min(count - 1, Math.Max(0, (int)Math.Ceiling(percentile / 100.0 * count) - 1));
+        return sorted[index];
     }
 
     private FrameMetricsSnapshotInput CaptureMetricsSnapshot()
@@ -1240,7 +1418,14 @@ internal sealed class RenderLoop : IDisposable
             _mask?.DroppedFrames ?? 0,
             _lastEventToPixelMs,
             _outputMixer?.OutputMeterLevel ?? 0f,
-            _outputMixer?.OutputDb ?? OpenVJ.Audio.AudioOutputMixer.MinMeterDb);
+            _outputMixer?.OutputDb ?? OpenVJ.Audio.AudioOutputMixer.MinMeterDb,
+            _pacerMisses,
+            _pacerFrames,
+            _backend.SwapchainAcquireWaitAvgMs,
+            _backend.SwapchainPresentAvgMs,
+            PacerLatenessPercentile(50),
+            PacerLatenessPercentile(95),
+            PacerLatenessPercentile(99));
     }
 
     /// <summary>[Query] Which deck is on air for the HUD: "A", "B" or "A+B" while the fader is in between.</summary>

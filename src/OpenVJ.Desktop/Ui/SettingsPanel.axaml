@@ -4,32 +4,172 @@
              x:Class="OpenVJ.Desktop.Ui.SettingsPanel"
              x:DataType="ui:ShellViewModel">
   <Border Background="#101010" Padding="14,12">
-    <StackPanel Spacing="10">
-      <CheckBox Content="Авто-деградация (p95)"
-                IsChecked="{Binding AutoDegradeEnabled, Mode=TwoWay}"
-                Foreground="#E6E6E6"
-                FontSize="12" />
+    <Grid RowDefinitions="Auto,*">
+      <StackPanel Grid.Row="0" Orientation="Horizontal" Spacing="4" Margin="0,0,0,8">
+        <Button Classes="pill" Content="Рендер" Command="{Binding ShowRenderSettingsCommand}" />
+        <Button Classes="pill" Content="Запись" Command="{Binding ShowRecordingSettingsCommand}" />
+        <Button Classes="pill" Content="Диагностика" Command="{Binding ShowDiagnosticsSettingsCommand}" />
+      </StackPanel>
 
-      <Border BorderBrush="#262626" BorderThickness="1" Padding="8" Background="#0B0B0B">
-        <StackPanel Spacing="4">
-          <TextBlock Text="{Binding DiagQuality, StringFormat='Качество: {0}'}" Foreground="#D8D8D8" FontSize="11" TextWrapping="Wrap" />
-          <TextBlock Text="{Binding DiagCapture, StringFormat='Захват: {0}'}" Foreground="#B0B0B0" FontSize="11" TextWrapping="Wrap" />
-          <TextBlock Text="{Binding DiagMask, StringFormat='Маска: {0}'}" Foreground="#B0B0B0" FontSize="11" TextWrapping="Wrap" />
-          <TextBlock Text="{Binding DiagAudio, StringFormat='Аудио: {0}'}" Foreground="#B0B0B0" FontSize="11" TextWrapping="Wrap" />
-          <TextBlock Text="{Binding DiagMidi, StringFormat='MIDI: {0}'}" Foreground="#B0B0B0" FontSize="11" TextWrapping="Wrap" />
-          <TextBlock Text="{Binding DiagFile, StringFormat='Файл: {0}'}" Foreground="#B0B0B0" FontSize="11" TextWrapping="Wrap" />
+      <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+        <StackPanel Spacing="10">
+
+          <!-- Рендер -->
+          <StackPanel Spacing="10" IsVisible="{Binding SettingsTabIsRender}">
+            <CheckBox Content="Авто-деградация (p95)"
+                      IsChecked="{Binding AutoDegradeEnabled, Mode=TwoWay}"
+                      Foreground="#E6E6E6"
+                      FontSize="12"
+                      ToolTip.Tip="При перегрузке GPU граф рендерится в полразрешения и/или через кадр." />
+            <StackPanel Spacing="4">
+              <TextBlock Text="Render adapter" Foreground="#D8D8D8" FontSize="11" />
+              <ComboBox ItemsSource="{Binding RenderAdapterOptions}"
+                        SelectedIndex="{Binding SelectedRenderAdapterIndex, Mode=TwoWay}"
+                        HorizontalAlignment="Stretch" FontSize="11"
+                        ToolTip.Tip="GPU для всего рендера: устройство, Skia, захват и энкодер. Auto — первый аппаратный адаптер. Монитор может быть на другом адаптере — презентацию доставит Windows." />
+              <TextBlock Text="Применится после перезапуска приложения"
+                         IsVisible="{Binding RenderAdapterRestartVisible}"
+                         Foreground="#E8B33C" FontSize="11" TextWrapping="Wrap" />
+              <TextBlock Text="{Binding RenderAdapterWarning}"
+                         IsVisible="{Binding RenderAdapterWarningVisible}"
+                         Foreground="#E86A4A" FontSize="11" TextWrapping="Wrap" />
+            </StackPanel>
+            <CheckBox Content="Презентация без vsync (tearing, только с FPS-пейсером)"
+                      IsChecked="{Binding RenderTearingEnabled, Mode=TwoWay}"
+                      Foreground="#E6E6E6" FontSize="11"
+                      ToolTip.Tip="Present без ожидания vblank: ниже задержка, возможен видимый разрыв кадра (tearing). Темп держит FPS-пейсер из Output-ноды. Применяется после перезапуска." />
+          </StackPanel>
+
+          <!-- Запись -->
+          <StackPanel Spacing="8" IsVisible="{Binding SettingsTabIsRecording}">
+            <TextBlock Text="Пресеты записи" Foreground="#D8D8D8" FontSize="11" />
+            <ComboBox ItemsSource="{Binding RecordingPresetOptions}"
+                      SelectedIndex="{Binding SelectedRecordingPresetIndex, Mode=TwoWay}"
+                      HorizontalAlignment="Stretch" FontSize="11"
+                      ToolTip.Tip="Готовые режимы одной кнопкой: кодек, качество, разрешение и fps подставляются автоматически." />
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="4">
+              <TextBox Text="{Binding RecordingPresetNameText, Mode=TwoWay}" FontSize="11" Watermark="имя своего пресета" />
+              <Button Grid.Column="1" Content="Сохранить" Command="{Binding SaveRecordingPresetCommand}" FontSize="11" Padding="6,2"
+                      ToolTip.Tip="Сохранить текущие поля как пользовательский пресет." />
+              <Button Grid.Column="2" Content="Удалить" Command="{Binding DeleteRecordingPresetCommand}" FontSize="11" Padding="6,2"
+                      ToolTip.Tip="Удалить выбранный пользовательский пресет (встроенные удалить нельзя)." />
+            </Grid>
+
+            <TextBlock Text="Бэкенд записи" Foreground="#D8D8D8" FontSize="11" Margin="0,4,0,0" />
+            <ComboBox ItemsSource="{Binding FfmpegBackendOptions}"
+                      SelectedIndex="{Binding SelectedFfmpegBackendIndex, Mode=TwoWay}"
+                      HorizontalAlignment="Stretch" FontSize="11"
+                      ToolTip.Tip="Built-in — Media Foundation внутри приложения. ffmpeg — внешний процесс: NVENC/AMF/QSV напрямую, без CPU-readback." />
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="4">
+              <TextBox Text="{Binding FfmpegPathText, Mode=TwoWay}" FontSize="11" Watermark="путь к ffmpeg.exe (пусто = из PATH)"
+                       ToolTip.Tip="Явный путь к ffmpeg.exe; пусто — поиск по PATH, затем C:\FFmpeg\bin." />
+              <Button Grid.Column="1" Content="Обзор…" Command="{Binding BrowseFfmpegCommand}" FontSize="11" Padding="6,2" />
+              <Button Grid.Column="2" Content="Скачать" Command="{Binding DownloadFfmpegCommand}" FontSize="11" Padding="6,2"
+                      ToolTip.Tip="Открыть страницу LGPL-сборок gyan.dev. Сборка не встраивается в приложение." />
+            </Grid>
+            <TextBlock Text="{Binding FfmpegStatusText}" Foreground="#9A9A9A" FontSize="10" TextWrapping="Wrap" />
+            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
+              <TextBox Text="{Binding RecordDirectoryText, Mode=TwoWay}" FontSize="11" Watermark="папка записи (пусто = Видео)"
+                       ToolTip.Tip="Куда пишутся записи: имя файла генерируется по времени. Пусто — папка «Видео». Не входит в пресеты записи." />
+              <Button Grid.Column="1" Content="Обзор…" Command="{Binding BrowseRecordDirectoryCommand}" FontSize="11" Padding="6,2" />
+            </Grid>
+
+            <TextBlock Text="Видео" Foreground="#D8D8D8" FontSize="11" Margin="0,4,0,0" />
+            <ComboBox ItemsSource="{Binding FfmpegCodecOptions}"
+                      SelectedIndex="{Binding SelectedFfmpegCodecIndex, Mode=TwoWay}"
+                      HorizontalAlignment="Stretch" FontSize="11"
+                      ToolTip.Tip="Только энкодеры, реально закодировавшие пробные кадры на этой машине." />
+            <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+              <ComboBox ItemsSource="{Binding FfmpegContainerOptions}"
+                        SelectedIndex="{Binding SelectedFfmpegContainerIndex, Mode=TwoWay}"
+                        HorizontalAlignment="Stretch" FontSize="11"
+                        ToolTip.Tip="Контейнер финального файла. Промежуточный файл всегда MKV (устойчив к крашу)." />
+              <ComboBox Grid.Column="1" ItemsSource="{Binding FfmpegQualityModeOptions}"
+                        SelectedIndex="{Binding SelectedFfmpegQualityModeIndex, Mode=TwoWay}"
+                        HorizontalAlignment="Stretch" FontSize="11"
+                        ToolTip.Tip="crf — постоянное качество (CQ у NVENC/AMF/QSV); bitrate — целевой битрейт VBR/CBR." />
+            </Grid>
+            <Grid ColumnDefinitions="*,Auto,*" ColumnSpacing="4">
+              <TextBox Text="{Binding FfmpegQualityValueText, Mode=TwoWay}" FontSize="11"
+                       ToolTip.Tip="CRF/CQ: 0–51, меньше = лучше. Битрейт: кбит/с." />
+              <ComboBox Grid.Column="1" ItemsSource="{Binding FfmpegRateControlOptions}"
+                        SelectedIndex="{Binding SelectedFfmpegRateControlIndex, Mode=TwoWay}"
+                        FontSize="11"
+                        ToolTip.Tip="Режим управления битрейтом (только для режима bitrate)." />
+              <TextBox Grid.Column="2" Text="{Binding FfmpegPresetText, Mode=TwoWay}" FontSize="11" Watermark="пресет (p4/medium…)"
+                       ToolTip.Tip="Скорость/качество энкодера: p1–p7 (NVENC), ultrafast…slow (libx264), speed/balanced/quality (AMF)." />
+            </Grid>
+            <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+              <TextBox Text="{Binding FfmpegProfileText, Mode=TwoWay}" FontSize="11" Watermark="профиль (пусто = авто)"
+                       ToolTip.Tip="Например high/main/baseline. Пусто — энкодер выбирает сам." />
+              <ComboBox Grid.Column="1" ItemsSource="{Binding FfmpegPixelFormatOptions}"
+                        SelectedIndex="{Binding SelectedFfmpegPixelFormatIndex, Mode=TwoWay}"
+                        HorizontalAlignment="Stretch" FontSize="11"
+                        ToolTip.Tip="Формат пикселей на выходе. Для HW-энкодеров yuv420p идёт нативным NV12 без конверсии." />
+            </Grid>
+            <Grid ColumnDefinitions="*,*,Auto" ColumnSpacing="4">
+              <ComboBox ItemsSource="{Binding RecordResolutionOptions}"
+                        SelectedIndex="{Binding SelectedRecordResolutionIndex, Mode=TwoWay}"
+                        HorizontalAlignment="Stretch" FontSize="11"
+                        ToolTip.Tip="Разрешение записи независимо от разрешения вывода (масштаб на GPU)." />
+              <TextBox Grid.Column="1" Text="{Binding RecordCustomSizeText, Mode=TwoWay}" FontSize="11" Watermark="1920x1080"
+                       ToolTip.Tip="Своё разрешение для режима Custom, формат ШИРИНАxВЫСОТА." />
+              <TextBox Grid.Column="2" Width="64" Text="{Binding RecordFpsText, Mode=TwoWay}" FontSize="11" Watermark="fps"
+                       ToolTip.Tip="Кадров в секунду в файле; 0 = как у вывода. Кадры рендера реже этой частоты не дублируются." />
+            </Grid>
+            <ComboBox ItemsSource="{Binding FfmpegFrameTimingOptions}"
+                      SelectedIndex="{Binding SelectedFfmpegFrameTimingIndex, Mode=TwoWay}"
+                      HorizontalAlignment="Stretch" FontSize="11"
+                      ToolTip.Tip="CFR — постоянный fps в файле; VFR — честные wall-clock метки кадров." />
+            <TextBlock Text="{Binding FfmpegFrameTimingNote}" Foreground="#9A9A9A" FontSize="10" TextWrapping="Wrap" />
+
+            <TextBlock Text="Аудио" Foreground="#D8D8D8" FontSize="11" Margin="0,4,0,0" />
+            <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="4">
+              <ComboBox ItemsSource="{Binding AudioCodecOptions}" SelectedIndex="{Binding SelectedAudioCodecIndex, Mode=TwoWay}" FontSize="11" HorizontalAlignment="Stretch"
+                        ToolTip.Tip="Кодек аудиодорожки при финальном муксе." />
+              <TextBox Grid.Column="1" Width="52" Text="{Binding AudioBitrateText, Mode=TwoWay}" FontSize="11" Watermark="kbps"
+                       ToolTip.Tip="Битрейт аудио, кбит/с (не для pcm/flac)." />
+              <TextBox Grid.Column="2" Width="72" Text="{Binding AudioSampleRateText, Mode=TwoWay}" FontSize="11" Watermark="Гц"
+                       ToolTip.Tip="Частота дискретизации на выходе; 0 = как захвачено." />
+              <TextBox Grid.Column="3" Width="40" Text="{Binding AudioChannelsText, Mode=TwoWay}" FontSize="11" Watermark="кан."
+                       ToolTip.Tip="Число каналов на выходе; 0 = как захвачено." />
+            </Grid>
+            <TextBox Text="{Binding ExtraArgsText, Mode=TwoWay}" FontSize="11" Watermark="Extra ffmpeg args"
+                     ToolTip.Tip="Свободные аргументы в конец команды кодирования видео (разделяются пробелами)." />
+            <TextBlock Text="{Binding RecordingDropsText}" Foreground="#E8B33C" FontSize="11" TextWrapping="Wrap" />
+            <StackPanel Spacing="2" IsVisible="{Binding RecordingRecoveryVisible}">
+              <TextBlock Text="{Binding RecordingRecoveryText}" Foreground="#E8B33C" FontSize="11" TextWrapping="Wrap" />
+              <Button Content="Recover (смонтировать)" Command="{Binding RecoverRecordingCommand}" FontSize="11" Padding="6,2" HorizontalAlignment="Left"
+                      ToolTip.Tip="Смонтировать незавершённую запись после краша приложения в финальный файл." />
+            </StackPanel>
+          </StackPanel>
+
+          <!-- Диагностика -->
+          <StackPanel Spacing="10" IsVisible="{Binding SettingsTabIsDiagnostics}">
+            <Border BorderBrush="#262626" BorderThickness="1" Padding="8" Background="#0B0B0B">
+              <StackPanel Spacing="4">
+                <TextBlock Text="{Binding DiagQuality, StringFormat='Качество: {0}'}" Foreground="#D8D8D8" FontSize="11" TextWrapping="Wrap" />
+                <TextBlock Text="{Binding DiagCapture, StringFormat='Захват: {0}'}" Foreground="#B0B0B0" FontSize="11" TextWrapping="Wrap" />
+                <TextBlock Text="{Binding DiagMask, StringFormat='Маска: {0}'}" Foreground="#B0B0B0" FontSize="11" TextWrapping="Wrap" />
+                <TextBlock Text="{Binding DiagAudio, StringFormat='Аудио: {0}'}" Foreground="#B0B0B0" FontSize="11" TextWrapping="Wrap" />
+                <TextBlock Text="{Binding DiagMidi, StringFormat='MIDI: {0}'}" Foreground="#B0B0B0" FontSize="11" TextWrapping="Wrap" />
+                <TextBlock Text="{Binding DiagFile, StringFormat='Файл: {0}'}" Foreground="#B0B0B0" FontSize="11" TextWrapping="Wrap" />
+              </StackPanel>
+            </Border>
+
+            <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+              <Button Classes="pill" Content="Открыть видео..." Command="{Binding OpenVideoFileCommand}" HorizontalAlignment="Stretch" />
+              <Button Grid.Column="1" Classes="pill" Content="Закрыть файл" Command="{Binding CloseVideoFileCommand}" HorizontalAlignment="Stretch" />
+            </Grid>
+
+            <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+              <Button Classes="pill" Content="Сохранить MIDI" Command="{Binding SaveMidiMapCommand}" HorizontalAlignment="Stretch" />
+              <Button Grid.Column="1" Classes="pill" Content="Загрузить MIDI" Command="{Binding LoadMidiMapCommand}" HorizontalAlignment="Stretch" />
+            </Grid>
+          </StackPanel>
+
         </StackPanel>
-      </Border>
-
-      <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
-        <Button Classes="pill" Content="Открыть видео..." Command="{Binding OpenVideoFileCommand}" HorizontalAlignment="Stretch" />
-        <Button Grid.Column="1" Classes="pill" Content="Закрыть файл" Command="{Binding CloseVideoFileCommand}" HorizontalAlignment="Stretch" />
-      </Grid>
-
-      <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
-        <Button Classes="pill" Content="Сохранить MIDI" Command="{Binding SaveMidiMapCommand}" HorizontalAlignment="Stretch" />
-        <Button Grid.Column="1" Classes="pill" Content="Загрузить MIDI" Command="{Binding LoadMidiMapCommand}" HorizontalAlignment="Stretch" />
-      </Grid>
-    </StackPanel>
+      </ScrollViewer>
+    </Grid>
   </Border>
 </UserControl>

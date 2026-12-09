@@ -18,7 +18,7 @@ internal sealed class RenderFrameContext : IRenderContext, IDeckHistoryPort
 
     public void BeginDeckHistory(Deck deck) => _activeDeck = deck;
 
-    public void CommitDeckHistory(Deck deck, GpuTextureRef frame) => _backend.CommitHistory(ToSlot(deck), frame);
+    public void CommitDeckHistory(Deck deck, GpuTextureRef frame, int requiredFrames) => _backend.CommitHistory(ToSlot(deck), frame, requiredFrames);
 
     public void ReleaseDeckHistory(Deck deck) => _backend.ReleaseHistory(ToSlot(deck));
 
@@ -47,6 +47,10 @@ internal sealed class RenderFrameContext : IRenderContext, IDeckHistoryPort
     public void DrawPassHistory(ICompiledShader shader, GpuTextureRef source,
         ReadOnlySpan<GpuTextureRef> history, GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock)
         => _backend.DrawPassHistory(shader, source, history, destination, uniformBlock);
+
+    public void DrawPassMulti(ICompiledShader shader, ReadOnlySpan<GpuTextureRef> sources,
+        ReadOnlySpan<PortFallbackKind> fallbacks, GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock)
+        => _backend.DrawPassMulti(shader, sources, fallbacks, destination, uniformBlock);
 
     public void Blit(GpuTextureRef source, GpuTextureRef target, BlendMode blend = BlendMode.Normal)
         => _backend.Blit(source, target, blend);

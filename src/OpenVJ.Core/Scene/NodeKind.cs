@@ -20,6 +20,9 @@ public enum NodeKind
 
     /// <summary>Control signal or spectrum processor (audio react, math/remap, signal mix).</summary>
     ControlProcessor,
+
+    /// <summary>Domain-adaptive cable waypoint collapsed at compile time with zero runtime cost.</summary>
+    Reroute,
 }
 
 /// <summary>Domain helpers for <see cref="NodeKind"/>.</summary>

@@ -29,7 +29,8 @@ public interface IEngineRenderBackend : IRenderBackend
 
     void SetCurrentInput(GpuTextureRef frame);
 
-    void CommitHistory(DeckSlot deck, GpuTextureRef frame);
+    /// <summary>[Command] Copies the deck output into its history ring, sized to <paramref name="requiredFrames"/>.</summary>
+    void CommitHistory(DeckSlot deck, GpuTextureRef frame, int requiredFrames);
 
     GpuTextureRef HistoryFrame(DeckSlot deck, int framesAgo);
 
@@ -58,6 +59,18 @@ public interface IEngineRenderBackend : IRenderBackend
 
     void CaptureRgb256(GpuTextureRef source, Span<byte> rgb, int size);
 
+    /// <summary>
+    /// [Command] Reads a small aspect-fitted RGBA8888 thumbnail of <paramref name="source"/> into
+    /// <paramref name="rgba"/> (letterboxed on opaque black, row-major, unpremultiplied). This is the second
+    /// sanctioned readback next to the 256x256 mask feed: it never feeds the frame path and is budgeted by the
+    /// caller's per-frame capture count.
+    /// <para>
+    /// The default implementation returns <c>false</c> — "this backend has no thumbnail support" — so every fake
+    /// and test backend keeps compiling and the UI simply shows no preview (degrade, never fail).
+    /// </para>
+    /// </summary>
+    bool TryCaptureRgba(GpuTextureRef source, Span<byte> rgba, int width, int height) => false;
+
     void DebugCaptureRgba(GpuTextureRef source, Span<byte> rgba, int size);
 
     void DrawPass(ICompiledShader shader, GpuTextureRef source, GpuTextureRef destination,
@@ -69,5 +82,18 @@ public interface IEngineRenderBackend : IRenderBackend
     void DrawPassHistory(ICompiledShader shader, GpuTextureRef source, ReadOnlySpan<GpuTextureRef> history,
         GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock);
 
+    /// <summary>
+    /// [Command] Binds up to 4 input textures (or their 1x1 fallback slots) to <c>srcTex0</c>.. <c>srcTex3</c>.
+    /// </summary>
+    void DrawPassMulti(ICompiledShader shader, ReadOnlySpan<GpuTextureRef> sources,
+        ReadOnlySpan<PortFallbackKind> fallbacks, GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock)
+        => DrawPass(shader, sources.Length > 0 ? sources[0] : default, destination, uniformBlock);
+
     void BlitExternal(GpuTextureRef source, GpuTextureRef destination);
+
+    /// <summary>[Query] Mean swapchain back-buffer fence-wait time (BeginFrame blocking attribution); 0 on fakes.</summary>
+    double SwapchainAcquireWaitAvgMs => 0;
+
+    /// <summary>[Query] Mean DXGI Present call duration; 0 on fakes.</summary>
+    double SwapchainPresentAvgMs => 0;
 }

@@ -10,19 +10,30 @@ namespace OpenVJ.Effects;
 /// compilation arrives as <see cref="IEffectHost.CompileShader"/> when a node is instantiated, drawing as
 /// <see cref="IRenderContext.DrawPass"/> once per frame.
 /// </summary>
-public sealed class SkSlEffect : IEffect
+public sealed class SkSlEffect : IEffect, IDescribableEffect
 {
-    /// <summary>Child slot every pass source declares and <c>DrawPass</c> binds.</summary>
+    /// <summary>Child slot every single-input pass source declares and <c>DrawPass</c> binds.</summary>
     private const string SourceChild = "srcTex";
+    private const int MaxInputPorts = 4;
     private const int MaxHistoryFrames = HistoryShaderChildren.MaxFrames;
+    private static readonly EffectInputPort[] DefaultSingleInput = [new("in", "Вход", PortFallbackKind.Transparent)];
+    private static readonly PortFallbackKind[] DefaultSingleFallback = [PortFallbackKind.Transparent];
+    private static readonly string[] MultiSourceChildren = ["srcTex0", "srcTex1", "srcTex2", "srcTex3"];
     private static readonly Regex ShaderComments = new(@"//[^\r\n]*|/\*[\s\S]*?\*/", RegexOptions.Compiled);
 
     private readonly string[] _passes;
     private readonly UniformField[] _layout;
+    private readonly int[] _paramByteOffsets;
+    private readonly GradientFieldBinding[] _gradientBindings;
     private readonly int _uniformSize;
     private readonly int _tempDivisor;
     private readonly int[] _resolutionSlots;
     private readonly int[] _assetSizeSlots;
+    private readonly int[] _hasInputsSlots;
+    private readonly int[] _phaseSlots;
+    private readonly int _speedParamIndex;
+    private EffectInputPort[] _inputPorts = DefaultSingleInput;
+    private PortFallbackKind[] _fallbacks = DefaultSingleFallback;
     private int _historyFrames;
 
     /// <summary>Declares a single-pass effect; compilation happens in <see cref="Create"/>.</summary>
@@ -73,11 +84,14 @@ public sealed class SkSlEffect : IEffect
         Params = [.. parameters];
         _passes = [.. passes];
         _tempDivisor = tempDivisor;
-        _layout = BuildLayout(Params, out int uniformSize);
+        _layout = BuildLayout(Params, out int uniformSize, out _paramByteOffsets, out _gradientBindings);
         _uniformSize = uniformSize;
-        _resolutionSlots = AutoDrivenVec2SlotsOf(Params, ResolutionId);
-        _assetSizeSlots = AutoDrivenVec2SlotsOf(Params, AssetSizeId);
-        _maskSizeSlots = AutoDrivenVec2SlotsOf(Params, MaskSizeId);
+        _resolutionSlots = AutoDrivenSlotsOf(Params, ResolutionId, ParamType.Vec2);
+        _assetSizeSlots = AutoDrivenSlotsOf(Params, AssetSizeId, ParamType.Vec2);
+        _maskSizeSlots = AutoDrivenSlotsOf(Params, MaskSizeId, ParamType.Vec2);
+        _hasInputsSlots = AutoDrivenSlotsOf(Params, HasInputsId, ParamType.Color);
+        _phaseSlots = AutoDrivenSlotsOf(Params, PhaseId, ParamType.Float);
+        _speedParamIndex = FindParamIndex(Params, "speed");
     }
 
     /// <summary>
@@ -99,14 +113,44 @@ public sealed class SkSlEffect : IEffect
     /// </summary>
     public const string MaskSizeId = "uMaskSize";
 
+    /// <summary>
+    /// Auto-driven Vec4/Color uniform holding <c>1.0</c> per connected input port (<c>0..3</c>) and
+    /// <c>0.0</c> when that port has no wired producer, allowing shaders to distinguish an unwired fallback
+    /// from valid black/transparent video.
+    /// </summary>
+    public const string HasInputsId = "uHasInputs";
+
+    /// <summary>
+    /// Auto-driven scalar uniform integrating <c>dt * speed</c> per frame so speed modulation never rewinds
+    /// animated procedural generators backwards in time.
+    /// </summary>
+    public const string PhaseId = "uPhase";
+
+    /// <summary>Uniform names backing a <see cref="ParamType.Gradient"/> parameter inside SkSL shaders.</summary>
+    public const string GradColorsId = "uGradColors";
+    public const string GradPositionsId = "uGradPos";
+    public const string GradCountId = "uGradCount";
+    public const string GradStepId = "uGradStep";
+
     private readonly int[] _maskSizeSlots;
 
-    private static int[] AutoDrivenVec2SlotsOf(IReadOnlyList<EffectParam> parameters, string id)
+    private static int FindParamIndex(IReadOnlyList<EffectParam> parameters, string id)
+    {
+        for (int i = 0; i < parameters.Count; i++)
+        {
+            if (string.Equals(parameters[i].Id, id, StringComparison.Ordinal))
+                return i;
+        }
+        return -1;
+    }
+
+    private static int[] AutoDrivenSlotsOf(IReadOnlyList<EffectParam> parameters, string id, ParamType type)
     {
         List<int> slots = [];
         for (int i = 0; i < parameters.Count; i++)
         {
-            if (parameters[i] is { Type: ParamType.Vec2, AutoDriven: true } parameter
+            if (parameters[i] is { AutoDriven: true } parameter
+                && parameter.Type == type
                 && string.Equals(parameter.Id, id, StringComparison.Ordinal))
             {
                 slots.Add(i);
@@ -122,9 +166,20 @@ public sealed class SkSlEffect : IEffect
 
     public EffectCategory Category { get; }
 
+    /// <summary>One-line explanation; empty until the catalog's description table is applied.</summary>
+    public string Description { get; private set; } = string.Empty;
+
     public bool IsVisible { get; init; } = true;
 
-    public IReadOnlyList<EffectParam> Params { get; }
+    public IReadOnlyList<EffectInputPort> InputPorts => _inputPorts;
+
+    public IReadOnlyList<EffectParam> Params { get; private set; }
+
+    void IDescribableEffect.ApplyDescription(string summary, IReadOnlyDictionary<string, string> paramTexts)
+    {
+        Description = summary;
+        Params = EffectDescriptionWriter.Describe(Params, paramTexts);
+    }
 
     /// <summary>First pass source; the headless catalog test compiles it with <c>SKRuntimeEffect</c>.</summary>
     public string SkSl => _passes[0];
@@ -140,6 +195,42 @@ public sealed class SkSlEffect : IEffect
     /// uniforms (float 4, float2 8, float3/float4 16); Texture/Curve params own no field.
     /// </summary>
     public ReadOnlySpan<UniformField> Layout => _layout;
+
+    /// <summary>[Command] Stable child name for a multi-input pass port (<c>srcTex0</c>.. <c>srcTex3</c>).</summary>
+    public static string MultiSourceChildName(int portIndex) => MultiSourceChildren[portIndex];
+
+    /// <summary>
+    /// [Command] Declares 1..4 named input ports with safe fallback textures. For 2..4 inputs the pass
+    /// shader must declare <c>uniform shader srcTex0</c>.. <c>srcTex{N-1}</c>.
+    /// </summary>
+    public SkSlEffect WithInputs(params EffectInputPort[] ports)
+    {
+        ArgumentNullException.ThrowIfNull(ports);
+        if (ports.Length is < 1 or > MaxInputPorts)
+            throw new ArgumentOutOfRangeException(nameof(ports), ports.Length, "An effect declares 1..4 input ports.");
+
+        if (ports.Length >= 2)
+        {
+            if (_passes.Length != 1)
+                throw new InvalidOperationException("Multi-input ports are supported on single-pass effects only.");
+
+            string shader = ShaderComments.Replace(_passes[0], string.Empty);
+            for (int i = 0; i < ports.Length; i++)
+            {
+                string child = MultiSourceChildName(i);
+                if (!DeclaresShaderChild(shader, child))
+                {
+                    throw new ArgumentException(
+                        $"A {ports.Length}-input effect must declare the '{child}' shader child: {Id}.",
+                        nameof(ports));
+                }
+            }
+        }
+
+        _inputPorts = [.. ports];
+        _fallbacks = Array.ConvertAll(ports, static p => p.Fallback);
+        return this;
+    }
 
     /// <summary>
     /// [Command] Declares that this effect reads the history ring (spec §7.4 feedback pack), so the engine
@@ -194,23 +285,66 @@ public sealed class SkSlEffect : IEffect
         return new Instance(this, shaders);
     }
 
-    private static UniformField[] BuildLayout(IReadOnlyList<EffectParam> parameters, out int size)
+    private readonly record struct GradientFieldBinding(
+        string ParamId,
+        GradientValue Default,
+        int ColorsOffset,
+        int PosOffset,
+        int CountOffset,
+        int StepOffset);
+
+    private static UniformField[] BuildLayout(
+        IReadOnlyList<EffectParam> parameters,
+        out int size,
+        out int[] paramByteOffsets,
+        out GradientFieldBinding[] gradientBindings)
     {
-        List<UniformField> fields = new(parameters.Count);
+        List<UniformField> fields = new(parameters.Count + 4);
+        paramByteOffsets = new int[parameters.Count];
+        Array.Fill(paramByteOffsets, -1);
+        List<GradientFieldBinding> grads = [];
         int offset = 0;
-        foreach (EffectParam parameter in parameters)
+        for (int i = 0; i < parameters.Count; i++)
         {
+            EffectParam parameter = parameters[i];
+            if (parameter.Type == ParamType.Gradient)
+            {
+                const int colorBytes = GradientValue.MaxStops * 4 * sizeof(float);
+                const int posBytes = GradientValue.MaxStops * sizeof(float);
+                int colorsOffset = offset;
+                fields.Add(new UniformField(GradColorsId, ParamType.Gradient, colorsOffset, colorBytes));
+                offset += colorBytes;
+
+                int posOffset = offset;
+                fields.Add(new UniformField(GradPositionsId, ParamType.Gradient, posOffset, posBytes));
+                offset += posBytes;
+
+                int countOffset = offset;
+                fields.Add(new UniformField(GradCountId, ParamType.Float, countOffset, sizeof(float)));
+                offset += sizeof(float);
+
+                int stepOffset = offset;
+                fields.Add(new UniformField(GradStepId, ParamType.Float, stepOffset, sizeof(float)));
+                offset += sizeof(float);
+
+                GradientValue defaultGrad = parameter.Default as GradientValue ?? GradientPresets.Thermal;
+                grads.Add(new GradientFieldBinding(parameter.Id, defaultGrad, colorsOffset, posOffset, countOffset, stepOffset));
+                continue;
+            }
+
             int slots = ParamValue.SlotCountOf(parameter.Type);
             if (slots == 0)
                 continue;
 
             int alignment = AlignmentOf(parameter.Type);
             offset = (offset + alignment - 1) / alignment * alignment;
+            paramByteOffsets[i] = offset;
             fields.Add(new UniformField(parameter.Id, parameter.Type, offset, slots * sizeof(float)));
             offset += slots * sizeof(float);
         }
 
         size = offset;
+        gradientBindings = grads.Count == 0 ? [] : [.. grads];
         return [.. fields];
     }
 
@@ -231,9 +365,13 @@ public sealed class SkSlEffect : IEffect
         private readonly SkSlEffect _owner;
         private readonly ICompiledShader[] _shaders;
         private readonly ParamValue[] _values;
+        private readonly GradientValue?[] _activeGradients;
         private readonly byte[] _block;
         private int _width = 1;
         private int _height = 1;
+        private double _lastTimeSeconds;
+        private double _phase;
+        private bool _hasLastTime;
 
         public Instance(SkSlEffect owner, ICompiledShader[] shaders)
         {
@@ -244,7 +382,14 @@ public sealed class SkSlEffect : IEffect
                 _values[i] = ToValue(owner.Params[i]);
 
             _block = new byte[owner._uniformSize];
+            _activeGradients = new GradientValue?[owner._gradientBindings.Length];
             Repack();
+            for (int g = 0; g < owner._gradientBindings.Length; g++)
+            {
+                GradientValue initial = owner._gradientBindings[g].Default;
+                _activeGradients[g] = initial;
+                PackGradient(in owner._gradientBindings[g], initial);
+            }
         }
 
         public int HistoryFramesRequired => _owner._historyFrames;
@@ -287,10 +432,30 @@ public sealed class SkSlEffect : IEffect
                 Repack();
         }
 
+        /// <summary>[Command] Updates cached gradient uniform arrays only when stops or step mode changed.</summary>
+        public void SetGradients(IReadOnlyDictionary<string, GradientValue>? gradients)
+        {
+            GradientFieldBinding[] bindings = _owner._gradientBindings;
+            for (int i = 0; i < bindings.Length; i++)
+            {
+                GradientValue next = gradients is not null
+                    && gradients.TryGetValue(bindings[i].ParamId, out GradientValue? found)
+                    ? found
+                    : bindings[i].Default;
+                if (Equals(_activeGradients[i], next))
+                    continue;
+
+                _activeGradients[i] = next;
+                PackGradient(in bindings[i], next);
+            }
+        }
+
         private bool IsAutoEngineSlot(int index)
             => ContainsSlot(_owner._resolutionSlots, index)
                 || ContainsSlot(_owner._assetSizeSlots, index)
-                || ContainsSlot(_owner._maskSizeSlots, index);
+                || ContainsSlot(_owner._maskSizeSlots, index)
+                || ContainsSlot(_owner._hasInputsSlots, index)
+                || ContainsSlot(_owner._phaseSlots, index);
 
         private static bool ContainsSlot(int[] slots, int index)
         {
@@ -308,16 +473,19 @@ public sealed class SkSlEffect : IEffect
             _width = Math.Max(1, frame.Width);
             _height = Math.Max(1, frame.Height);
 
-            if (UpdateVec2Slots(_owner._resolutionSlots, new ParamValue(_width, _height)))
+            if (UpdateSlot(_owner._resolutionSlots, new ParamValue(_width, _height), components: 2))
                 Repack();
         }
 
-        private bool UpdateVec2Slots(int[] slots, ParamValue value)
+        private bool UpdateSlot(int[] slots, ParamValue value, int components)
         {
             bool changed = false;
             foreach (int slot in slots)
             {
-                if (_values[slot].X == value.X && _values[slot].Y == value.Y)
+                ParamValue cur = _values[slot];
+                bool same = cur.X == value.X && cur.Y == value.Y
+                    && (components < 4 || (cur.Z == value.Z && cur.W == value.W));
+                if (same)
                     continue;
 
                 _values[slot] = value;
@@ -329,12 +497,20 @@ public sealed class SkSlEffect : IEffect
 
         public void Process(in FrameContext ctx, IRenderContext render, GpuTextureRef src, GpuTextureRef dst)
         {
+            Span<GpuTextureRef> single = stackalloc GpuTextureRef[1];
+            single[0] = src;
+            ProcessMulti(in ctx, render, single, dst);
+        }
+
+        public void ProcessMulti(in FrameContext ctx, IRenderContext render, ReadOnlySpan<GpuTextureRef> inputs, GpuTextureRef dst)
+        {
             ArgumentNullException.ThrowIfNull(render);
 
+            GpuTextureRef src = inputs.Length > 0 ? inputs[0] : default;
             if (_owner._assetSizeSlots.Length > 0)
             {
                 ParamValue assetSize = src.IsValid ? new ParamValue(src.Width, src.Height) : default;
-                if (UpdateVec2Slots(_owner._assetSizeSlots, assetSize))
+                if (UpdateSlot(_owner._assetSizeSlots, assetSize, components: 2))
                     Repack();
             }
 
@@ -342,8 +518,42 @@ public sealed class SkSlEffect : IEffect
             {
                 GpuTextureRef mask = render.GetMaskTexture();
                 ParamValue maskSize = mask.IsValid ? new ParamValue(mask.Width, mask.Height) : new ParamValue(1f, 1f);
-                if (UpdateVec2Slots(_owner._maskSizeSlots, maskSize))
+                if (UpdateSlot(_owner._maskSizeSlots, maskSize, components: 2))
                     Repack();
+            }
+
+            if (_owner._hasInputsSlots.Length > 0)
+            {
+                ParamValue flags = new(
+                    inputs.Length > 0 && inputs[0].IsValid ? 1f : 0f,
+                    inputs.Length > 1 && inputs[1].IsValid ? 1f : 0f,
+                    inputs.Length > 2 && inputs[2].IsValid ? 1f : 0f,
+                    inputs.Length > 3 && inputs[3].IsValid ? 1f : 0f);
+                if (UpdateSlot(_owner._hasInputsSlots, flags, components: 4))
+                    Repack();
+            }
+
+            if (_owner._phaseSlots.Length > 0)
+            {
+                double dt = _hasLastTime ? Math.Clamp(ctx.TimeSeconds - _lastTimeSeconds, 0.0, 5.0) : 0.0;
+                _hasLastTime = true;
+                _lastTimeSeconds = ctx.TimeSeconds;
+                double speed = _owner._speedParamIndex >= 0 ? _values[_owner._speedParamIndex].X : 1.0;
+                _phase += dt * speed;
+                if (UpdateSlot(_owner._phaseSlots, ParamValue.Of((float)_phase), components: 1))
+                    Repack();
+            }
+
+            if (_owner._inputPorts.Length >= 2)
+            {
+                int portCount = _owner._inputPorts.Length;
+                Span<GpuTextureRef> buffer = stackalloc GpuTextureRef[MaxInputPorts];
+                Span<GpuTextureRef> resolved = buffer[..portCount];
+                for (int i = 0; i < portCount; i++)
+                    resolved[i] = i < inputs.Length ? inputs[i] : default;
+
+                render.DrawPassMulti(_shaders[0], resolved, _owner._fallbacks, dst, _block);
+                return;
             }
 
             if (_shaders.Length == 1)
@@ -409,15 +619,14 @@ public sealed class SkSlEffect : IEffect
 
         private void Repack()
         {
-            ReadOnlySpan<UniformField> layout = _owner._layout;
-            int field = 0;
+            int[] offsets = _owner._paramByteOffsets;
             for (int i = 0; i < _values.Length; i++)
             {
-                int bytes = ParamValue.SlotCountOf(_owner.Params[i].Type) * sizeof(float);
-                if (bytes == 0)
+                int offset = offsets[i];
+                if (offset < 0)
                     continue;
 
-                int offset = layout[field++].ByteOffset;
+                int bytes = ParamValue.SlotCountOf(_owner.Params[i].Type) * sizeof(float);
                 ParamValue value = _values[i];
                 BinaryPrimitives.WriteSingleLittleEndian(_block.AsSpan(offset), value.X);
                 if (bytes >= 2 * sizeof(float))
@@ -427,6 +636,24 @@ public sealed class SkSlEffect : IEffect
                 if (bytes >= 4 * sizeof(float))
                     BinaryPrimitives.WriteSingleLittleEndian(_block.AsSpan(offset + 3 * sizeof(float)), value.W);
             }
+        }
+
+        private void PackGradient(in GradientFieldBinding binding, GradientValue gradient)
+        {
+            Span<float> colors = stackalloc float[GradientValue.MaxStops * 4];
+            Span<float> positions = stackalloc float[GradientValue.MaxStops];
+            gradient.WriteUniformData(colors, positions, out float count, out float stepFlag);
+
+            Span<byte> colorBytes = _block.AsSpan(binding.ColorsOffset, colors.Length * sizeof(float));
+            for (int i = 0; i < colors.Length; i++)
+                BinaryPrimitives.WriteSingleLittleEndian(colorBytes[(i * sizeof(float))..], colors[i]);
+
+            Span<byte> posBytes = _block.AsSpan(binding.PosOffset, positions.Length * sizeof(float));
+            for (int i = 0; i < positions.Length; i++)
+                BinaryPrimitives.WriteSingleLittleEndian(posBytes[(i * sizeof(float))..], positions[i]);
+
+            BinaryPrimitives.WriteSingleLittleEndian(_block.AsSpan(binding.CountOffset), count);
+            BinaryPrimitives.WriteSingleLittleEndian(_block.AsSpan(binding.StepOffset), stepFlag);
         }
     }
 }

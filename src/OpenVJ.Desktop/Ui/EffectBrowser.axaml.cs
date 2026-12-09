@@ -1,6 +1,9 @@
+using System.ComponentModel;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.VisualTree;
 
 namespace OpenVJ.Desktop.Ui;
 
@@ -52,4 +55,48 @@ public sealed partial class EffectBrowser : UserControl
     }
 
     private void OnRowReleased(object? sender, PointerReleasedEventArgs e) => _press = null;
+
+    // Repaint the row thumbnail on every bitmap copy (same-instance mutations do not invalidate the Image).
+    private void OnRowLoaded(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Avalonia.Controls.Control row
+            && row.DataContext is EffectItemViewModel item
+            && row.FindDescendantOfType<Image>() is { } image)
+        {
+            image.Tag = PreviewBitmap.AttachInvalidation(image, item, nameof(EffectItemViewModel.Preview));
+        }
+    }
+
+    private void OnRowUnloaded(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Avalonia.Controls.Control row
+            && row.DataContext is EffectItemViewModel item
+            && row.FindDescendantOfType<Image>() is { } image
+            && image.Tag is PropertyChangedEventHandler handler)
+        {
+            item.PropertyChanged -= handler;
+            image.Tag = null;
+        }
+    }
+
+    private void OnRowEntered(object? sender, PointerEventArgs e)
+    {
+        if (DataContext is EffectBrowserViewModel browser
+            && sender is Avalonia.Controls.Control row
+            && row.DataContext is EffectItemViewModel item)
+        {
+            browser.SetHoveredItem(item);
+        }
+    }
+
+    private void OnRowExited(object? sender, PointerEventArgs e)
+    {
+        if (DataContext is EffectBrowserViewModel browser
+            && sender is Avalonia.Controls.Control row
+            && row.DataContext is EffectItemViewModel item
+            && ReferenceEquals(browser.HoveredItem, item))
+        {
+            browser.SetHoveredItem(null);
+        }
+    }
 }

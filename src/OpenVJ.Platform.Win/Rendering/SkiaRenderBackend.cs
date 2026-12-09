@@ -24,6 +24,8 @@ public sealed class SkiaRenderBackend : IEngineRenderBackend
     /// <summary>Child slot every pass shader declares for its source texture (spec §3, PassEffects contract).</summary>
     private const string PassSourceChild = "srcTex";
 
+    private static readonly string[] MultiSourceChildren = ["srcTex0", "srcTex1", "srcTex2", "srcTex3"];
+
     /// <summary>History child slot a feedback pass reads its previous frame through (spec §7.4).</summary>
 
     /// <summary>Mask child slot a cutout/replace pass reads the mask bus through (spec §7.4, §8).</summary>
@@ -49,8 +51,11 @@ public sealed class SkiaRenderBackend : IEngineRenderBackend
     /// <summary>Frame the shell published as history 0 for this frame (the raw input, pre-scene).</summary>
     private GpuTextureRef _currentInput;
 
-    /// <summary>1x1 white slot bound as <c>srcTex</c> when a port has no producer (generators, partial graphs).</summary>
+    /// <summary>1x1 transparent slot bound as <c>srcTex</c> when a port has no producer.</summary>
     private GpuTextureRef _emptyTexture;
+    private GpuTextureRef _fallbackBlack;
+    private GpuTextureRef _fallbackWhite;
+    private GpuTextureRef _fallbackGray05;
 
     // Mask bus seam: the sampler lives on the mask slot's image cache, rebuilt only by UploadMask (<= 8 Hz) and
     // re-bound by every cutout call; plus the offscreen surface and readback scratch CaptureRgb256 needs.
@@ -58,6 +63,14 @@ public sealed class SkiaRenderBackend : IEngineRenderBackend
     private int _captureSize;
     private byte[] _captureRgba = Array.Empty<byte>();
     private GCHandle _capturePin;
+
+    // Node mini-previews: a second, independent readback cache (its own surface and pinned scratch) so the square
+    // mask capture keeps its geometry and nothing is shared between the two paths.
+    private SKSurface? _previewSurface;
+    private int _previewWidth;
+    private int _previewHeight;
+    private byte[] _previewRgba = Array.Empty<byte>();
+    private GCHandle _previewPin;
 
     // Sampled capture planes live outside the slot table: Skia references the D3D12 resource but never owns it
     // (no releaseProc), so a wrap is cached per (resource, size, format) and dropped when the session ends.
@@ -99,10 +112,18 @@ public sealed class SkiaRenderBackend : IEngineRenderBackend
         _maskTexture = CreateSlot(1, 1, TexturePixelFormat.Rgba8, shared: true, temp: false);
         ClearSlot(_slots[_maskTexture.SlotId], SKColors.White);
 
-        // Neutral sampler for an unbound input port: transparent black avoids washing out downstream passes when no
-        // source is attached, while still giving shaders a valid 1x1 sampler.
+        // Neutral samplers for unbound input ports (1x1 shared slots: Transparent, Black, White, Gray05).
         _emptyTexture = CreateSlot(1, 1, TexturePixelFormat.Rgba8, shared: true, temp: false);
         ClearSlot(_slots[_emptyTexture.SlotId], SKColors.Transparent);
+
+        _fallbackBlack = CreateSlot(1, 1, TexturePixelFormat.Rgba8, shared: true, temp: false);
+        ClearSlot(_slots[_fallbackBlack.SlotId], SKColors.Black);
+
+        _fallbackWhite = CreateSlot(1, 1, TexturePixelFormat.Rgba8, shared: true, temp: false);
+        ClearSlot(_slots[_fallbackWhite.SlotId], SKColors.White);
+
+        _fallbackGray05 = CreateSlot(1, 1, TexturePixelFormat.Rgba8, shared: true, temp: false);
+        ClearSlot(_slots[_fallbackGray05.SlotId], new SKColor(128, 128, 128, 255));
     }
 
     /// <summary>
@@ -292,6 +313,10 @@ public sealed class SkiaRenderBackend : IEngineRenderBackend
     /// here (not in EndFrame): DXGI presents whatever the queue has already executed.
     /// STEP 2 honours Preview only; Record/Vcam arrive with the capture rig.
     /// </summary>
+    public double SwapchainAcquireWaitAvgMs => _swapchain.AcquireWaitAvgMs;
+
+    public double SwapchainPresentAvgMs => _swapchain.PresentAvgMs;
+
     public void Present(GpuTextureRef frame, OutputTargets targets)
     {
         ThrowIfDisposed();
@@ -505,14 +530,24 @@ public sealed class SkiaRenderBackend : IEngineRenderBackend
     /// glitch. Runs right after the deck executes, before the crossfade merge, so a feedback pass only ever sees its
     /// own deck, and the next deck's passes cannot overwrite the pooled output before this copy is ordered.
     /// </summary>
-    public void CommitHistory(DeckSlot deck, GpuTextureRef frame)
+    public void CommitHistory(DeckSlot deck, GpuTextureRef frame, int requiredFrames)
     {
-        if (_disposed || !frame.IsValid)
+        if (_disposed || !frame.IsValid || requiredFrames <= 0)
             return;
 
+        int capacity = Math.Clamp(requiredFrames, 1, HistoryRing.DefaultCapacity);
         DeckHistory history = HistoryOf(deck == DeckSlot.A ? Deck.A : Deck.B);
-        if (history.Ring.Remember(frame.Width, frame.Height))
+        // The ring is sized to what the deck's plan actually reads (16 was the spec maximum, allocated
+        // unconditionally per deck). A depth change (feedback effect added/removed) drops the ring and
+        // reallocates cleared textures below, so reads never see a stale geometry or uninitialised slot.
+        if (history.Ring.Remember(frame.Width, frame.Height)
+            || history.Ring.Capacity != capacity
+            || history.Textures.Length != capacity)
+        {
             ReleaseHistoryTextures(history); // also frees the "nothing allocated yet" case, which is a no-op
+            history.Ring = new HistoryRing(capacity);
+            history.Ring.Remember(frame.Width, frame.Height);
+        }
 
         if (!_slots.TryGetValue(frame.SlotId, out TextureSlot? source))
             return; // an external wrap or a released slot: nothing to copy, no throw on the frame path
@@ -846,6 +881,66 @@ public sealed class SkiaRenderBackend : IEngineRenderBackend
     }
 
     /// <summary>
+    /// [Command] Track 4 node mini-preview: draws <paramref name="source"/> aspect-fitted and centred into a small
+    /// offscreen surface and reads it back as unpremultiplied RGBA8888. False means "no thumbnail this time"
+    /// (unknown slot, readback failure) — the caller keeps the last thumbnail and the frame keeps running.
+    /// </summary>
+    public bool TryCaptureRgba(GpuTextureRef source, Span<byte> rgba, int width, int height)
+    {
+        if (_disposed || width <= 0 || height <= 0 || rgba.Length < width * height * 4)
+            return false;
+        if (!_slots.TryGetValue(source.SlotId, out TextureSlot? sourceSlot))
+            return false;
+
+        SKSurface surface = EnsurePreviewSurface(width, height);
+        PreviewRect fit = PreviewFit.Compute(sourceSlot.Width, sourceSlot.Height, width, height);
+        surface.Canvas.Clear(new SKColor(0, 0, 0, 255)); // opaque black backdrop: letterbox bars stay clean
+        _blitPaint.BlendMode = SKBlendMode.SrcOver;
+        surface.Canvas.Save();
+        surface.Canvas.Translate(fit.X, fit.Y);
+        surface.Canvas.Scale(fit.ScaleX, fit.ScaleY);
+        sourceSlot.Surface.Draw(surface.Canvas, 0, 0, _blitPaint);
+        surface.Canvas.Restore();
+
+        byte[] scratch = EnsurePreviewScratch(width * height * 4);
+        SKImageInfo info = new(width, height, SKColorType.Rgba8888, SKAlphaType.Unpremul);
+        if (!surface.ReadPixels(info, _previewPin.AddrOfPinnedObject(), width * 4, 0, 0))
+            return false;
+
+        scratch.AsSpan(0, width * height * 4).CopyTo(rgba);
+        return true;
+    }
+
+    /// <summary>Offscreen thumbnail target for <see cref="TryCaptureRgba"/>, created once per geometry.</summary>
+    private SKSurface EnsurePreviewSurface(int width, int height)
+    {
+        if (_previewSurface is not null && _previewWidth == width && _previewHeight == height)
+            return _previewSurface;
+
+        _previewSurface?.Dispose();
+        _previewSurface = SKSurface.Create(_gr, budgeted: false,
+            new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Premul))
+            ?? throw new InvalidOperationException($"SKSurface.Create failed for the {width}x{height} preview surface.");
+        _previewWidth = width;
+        _previewHeight = height;
+        return _previewSurface;
+    }
+
+    /// <summary>Preview readback scratch, pinned once per geometry for the same reason as the mask capture.</summary>
+    private byte[] EnsurePreviewScratch(int length)
+    {
+        if (_previewRgba.Length >= length)
+            return _previewRgba;
+
+        if (_previewPin.IsAllocated)
+            _previewPin.Free();
+
+        _previewRgba = new byte[length];
+        _previewPin = GCHandle.Alloc(_previewRgba, GCHandleType.Pinned);
+        return _previewRgba;
+    }
+
+    /// <summary>
     /// [Command] TEMPORARY diagnostic: RGBA readback of one slot at <paramref name="size"/> squared, so a black
     /// viewport can be attributed to zero pixels or to zero alpha. Runs at most a few times per session.
     /// </summary>
@@ -902,6 +997,52 @@ public sealed class SkiaRenderBackend : IEngineRenderBackend
         _shaderPaint.BlendMode = SKBlendMode.SrcOver;
         MarkWritten(targetSlot); // write site
     }
+
+    /// <summary>
+    /// [Command] Multi-input pass: binds <c>srcTex0</c>.. <c>srcTex3</c> to valid input slots or preallocated
+    /// 1x1 fallback textures matching each port's <see cref="PortFallbackKind"/>.
+    /// </summary>
+    public void DrawPassMulti(ICompiledShader shader, ReadOnlySpan<GpuTextureRef> sources,
+        ReadOnlySpan<PortFallbackKind> fallbacks, GpuTextureRef destination, ReadOnlySpan<byte> uniformBlock)
+    {
+        ThrowIfDisposed();
+        if (shader is not CompiledSkShader compiled)
+            throw new ArgumentException("The shader was not compiled by this backend.", nameof(shader));
+        if (sources.Length is < 1 or > 4)
+            throw new ArgumentException("A multi-input pass supports 1..4 source ports.", nameof(sources));
+
+        TextureSlot targetSlot = RequireSlot(destination, nameof(destination));
+        for (int i = 0; i < sources.Length; i++)
+        {
+            PortFallbackKind fallback = i < fallbacks.Length ? fallbacks[i] : PortFallbackKind.Transparent;
+            TextureSlot portSlot = sources[i].IsValid
+                ? RequireSlot(sources[i], nameof(sources))
+                : FallbackSlot(fallback);
+            SKShader child = SlotShader(portSlot)
+                ?? throw new InvalidOperationException($"SKShader.CreateImage returned null for multi-input port {i}.");
+            compiled.BindChild(MultiSourceChildren[i], child);
+        }
+
+        BindMaskChildIfDeclared(compiled);
+        using SKShader? pass = compiled.Build(uniformBlock);
+        if (pass is null)
+            return;
+
+        _shaderPaint.Shader = pass;
+        _shaderPaint.BlendMode = SKBlendMode.Src;
+        targetSlot.Surface.Canvas.DrawRect(0, 0, targetSlot.Width, targetSlot.Height, _shaderPaint);
+        _shaderPaint.Shader = null;
+        _shaderPaint.BlendMode = SKBlendMode.SrcOver;
+        MarkWritten(targetSlot);
+    }
+
+    private TextureSlot FallbackSlot(PortFallbackKind fallback) => fallback switch
+    {
+        PortFallbackKind.Black => _slots[_fallbackBlack.SlotId],
+        PortFallbackKind.White => _slots[_fallbackWhite.SlotId],
+        PortFallbackKind.Gray05 => _slots[_fallbackGray05.SlotId],
+        _ => _slots[_emptyTexture.SlotId],
+    };
 
     /// <summary>
     /// [Command] Two-child pass for feedback effects (spec §7.4): <c>srcTex</c> is the node input, <c>histTex</c>
@@ -1019,6 +1160,10 @@ public sealed class SkiaRenderBackend : IEngineRenderBackend
         _captureSurface = null;
         if (_capturePin.IsAllocated)
             _capturePin.Free();
+        _previewSurface?.Dispose();
+        _previewSurface = null;
+        if (_previewPin.IsAllocated)
+            _previewPin.Free();
         _frameContext = null;
 
         foreach (TextureSlot slot in _slots.Values)
@@ -1419,7 +1564,7 @@ public sealed class SkiaRenderBackend : IEngineRenderBackend
     /// <summary>One deck's ring index plus the textures it hands out (spec §6.2.4).</summary>
     private sealed class DeckHistory
     {
-        public HistoryRing Ring { get; } = new();
+        public HistoryRing Ring { get; set; } = new();
 
         public GpuTextureRef[] Textures = Array.Empty<GpuTextureRef>();
     }

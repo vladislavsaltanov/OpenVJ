@@ -53,13 +53,13 @@ internal static class StarterBanks
     private static SceneBank Trails() => ModularBank("bank_04", "След", Chain(
         Effect("n_trails", "fx.trails", new Dictionary<string, ParamValue>
         {
-            ["decay"] = 0.93f,
-            ["zoom"] = 1.01f,
-            ["rotate"] = 0.2f,
+            ["decay"] = 0.88f,
+            ["zoom"] = 1.015f,
+            ["rotate"] = 0.005f,
             ["blend"] = 1f,
         })),
         [Lfo("sin_1", LfoShape.Sine, rate: 0.25, tempo: true)],
-        [Route("sin_1", "n_trails/rotate", depth: 0.3f)]);
+        [Route("sin_1", "n_trails/rotate", depth: 0.01f)]);
 
     private static SceneBank Chroma() => ModularBank("bank_05", "Хрома", Chain(
         Effect("n_chroma", "fx.chroma_bleed", new Dictionary<string, ParamValue>

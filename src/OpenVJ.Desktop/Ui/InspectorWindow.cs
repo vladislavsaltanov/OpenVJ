@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Threading;
 
@@ -51,8 +53,15 @@ internal sealed class InspectorWindow : Window
         Position = InitialPosition();
 
         Closing += OnClosing;
+        AddHandler(KeyDownEvent, OnInspectorKeyDownTunnel, RoutingStrategies.Tunnel);
         _timer.Tick += (_, _) => _parameters?.Tick(_clock.Elapsed.TotalSeconds, _bpm());
     }
+
+    /// <summary>Raised when the user presses Undo/Redo inside the floating inspector window.</summary>
+    public event Action<KeyEventArgs>? KeyDownForwarded;
+
+    private void OnInspectorKeyDownTunnel(object? sender, KeyEventArgs e)
+        => KeyDownForwarded?.Invoke(e);
 
     /// <summary>Raised when the user closes the tool window; the owner clears the params state, then hides.</summary>
     public event Action? CloseRequested;

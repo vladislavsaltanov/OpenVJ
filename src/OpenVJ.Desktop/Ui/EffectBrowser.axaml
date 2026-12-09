@@ -38,6 +38,18 @@
       <Setter Property="BorderBrush" Value="#E8E8E8" />
     </Style>
     <!-- Row affordances: star and "+" are glyph buttons, not chrome buttons. -->
+    <!-- Hovered row (and its floating thumbnail) renders above the rows below it. -->
+    <Style Selector="ItemsControl.rowsList ContentPresenter" x:DataType="vm:EffectItemViewModel">
+      <Setter Property="ZIndex" Value="{Binding PreviewZIndex}" />
+    </Style>
+    <!-- Hover preview thumbnail: opacity only, so it fades in/out instead of blinking with IsVisible. -->
+    <Style Selector="Border.hoverPreview">
+      <Setter Property="Transitions">
+        <Transitions>
+          <DoubleTransition Property="Opacity" Duration="0:0:0.18" Easing="CubicEaseOut" />
+        </Transitions>
+      </Setter>
+    </Style>
     <Style Selector="Border.rows Button.flat">
       <Setter Property="Background" Value="Transparent" />
       <Setter Property="BorderThickness" Value="0" />
@@ -93,7 +105,7 @@
                   VerticalScrollBarVisibility="Auto">
       <Border Classes="rows">
         <StackPanel>
-          <ItemsControl ItemsSource="{Binding Visible}">
+          <ItemsControl Classes="rowsList" ItemsSource="{Binding Visible}">
             <ItemsControl.ItemTemplate>
               <DataTemplate x:DataType="vm:EffectItemViewModel">
                 <Border BorderBrush="#242424"
@@ -104,24 +116,51 @@
                         PointerPressed="OnRowPressed"
                         PointerMoved="OnRowMoved"
                         PointerReleased="OnRowReleased"
-                        ToolTip.Tip="Перетащите в канвас: на кабель — врезка в цепь">
-                  <Grid ColumnDefinitions="*,Auto,Auto">
-                    <TextBlock Text="{Binding Title}"
-                               Foreground="#D6D6D6"
-                               FontSize="12"
-                               VerticalAlignment="Center"
-                               TextTrimming="CharacterEllipsis" />
-                    <Button Grid.Column="1"
-                            Classes="flat"
-                            Content="{Binding StarGlyph}"
-                            Command="{Binding ToggleFavouriteCommand}"
-                            ToolTip.Tip="В избранное" />
-                    <Button Grid.Column="2"
-                            Classes="flat"
-                            Content="+"
-                            Command="{Binding AddCommand}"
-                            ToolTip.Tip="Добавить узел перед выходом" />
-                  </Grid>
+                        PointerEntered="OnRowEntered"
+                        PointerExited="OnRowExited"
+                        Loaded="OnRowLoaded"
+                        Unloaded="OnRowUnloaded"
+                        ToolTip.Tip="{Binding CardToolTip}">
+                  <Panel>
+                    <Grid ColumnDefinitions="*,Auto,Auto">
+                      <TextBlock Text="{Binding Title}"
+                                 Foreground="#D6D6D6"
+                                 FontSize="12"
+                                 VerticalAlignment="Center"
+                                 TextTrimming="CharacterEllipsis" />
+                      <Button Grid.Column="1"
+                              Classes="flat"
+                              Content="{Binding StarGlyph}"
+                              Command="{Binding ToggleFavouriteCommand}"
+                              ToolTip.Tip="В избранное" />
+                      <Button Grid.Column="2"
+                              Classes="flat"
+                              Content="+"
+                              Command="{Binding AddCommand}"
+                              ToolTip.Tip="Добавить узел перед выходом" />
+                    </Grid>
+                    <!-- Live thumbnail of this effect over the current input frame: floats below the row
+                         while hovered (opacity-faded, lifted above rows below), hit-test off so drag/clicks
+                         pass through to the row. Inside the panel on purpose: the ScrollViewer clips
+                         anything floating left of it. -->
+                    <Canvas ClipToBounds="False">
+                      <Border Classes="hoverPreview"
+                              Canvas.Left="12"
+                              Canvas.Top="26"
+                              Opacity="{Binding PreviewOpacity}"
+                              IsHitTestVisible="False"
+                              Background="#050505"
+                              BorderBrush="#686868"
+                              BorderThickness="1">
+                        <Image x:Name="PreviewRowImage"
+                               Source="{Binding Preview}"
+                               Width="128"
+                               Height="72"
+                               Stretch="Fill"
+                               IsHitTestVisible="False" />
+                      </Border>
+                    </Canvas>
+                  </Panel>
                 </Border>
               </DataTemplate>
             </ItemsControl.ItemTemplate>

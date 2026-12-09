@@ -77,7 +77,8 @@ public sealed class WindowsVideoEncoder : IVideoEncoder
 
     public string? FinalizeFailure => _hardware?.FinalizeFailure ?? _writer?.FinalizeFailure ?? _finalFailure;
 
-    public string? EncoderName => _hardware?.EncoderName ?? (_writer is null ? null : "CPU readback");
+    public string? EncoderName => _hardware?.EncoderName
+        ?? (_writer is null ? null : $"CPU readback ({_writer.EffectiveVideo})");
 
     public string? CodecConfiguration => _hardware?.CodecConfiguration;
 
@@ -99,7 +100,10 @@ public sealed class WindowsVideoEncoder : IVideoEncoder
             hardware = H264HardwareEncoder.TryCreate(
                 _adapter, _bridge.Device11Pointer, path, width, height, fps, Bitrate, audio, out string? reason);
             if (hardware is null)
+            {
                 Trace.WriteLine($"[record] zero-copy hardware encode unavailable, recording via CPU readback: {reason}");
+                Console.WriteLine($"[record] zero-copy hardware encode unavailable, recording via CPU readback: {reason}");
+            }
         }
         else
         {

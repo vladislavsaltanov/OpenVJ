@@ -12,6 +12,20 @@ public interface IEffectInstance : IDisposable
 
     void Initialize(in FrameInfo frame);                 // frame size, color space
     void Process(in FrameContext ctx, IRenderContext render, GpuTextureRef src, GpuTextureRef dst);
+
+    /// <summary>
+    /// [Command] Multi-input pass entry point driven by <see cref="IEffect.InputPorts"/> order. Unwired ports
+    /// pass an invalid <see cref="GpuTextureRef"/>; default delegates to single-input <see cref="Process"/>.
+    /// </summary>
+    void ProcessMulti(in FrameContext ctx, IRenderContext render, ReadOnlySpan<GpuTextureRef> inputs, GpuTextureRef dst)
+        => Process(in ctx, render, inputs.Length > 0 ? inputs[0] : default, dst);
+
+    /// <summary>
+    /// [Command] Supplies node-level <see cref="GradientValue"/> overrides when the scene or a gradient stops
+    /// change; default no-op for effects without <see cref="ParamType.Gradient"/> parameters.
+    /// </summary>
+    void SetGradients(IReadOnlyDictionary<string, GradientValue>? gradients) { }
+
     int HistoryFramesRequired { get; }                   // 0..16 frames for feedback effects
     bool RequiresPersonMask { get; }                     // true only for nodes reading GetMaskTexture()
 }

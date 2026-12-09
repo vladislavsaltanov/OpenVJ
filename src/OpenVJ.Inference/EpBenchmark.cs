@@ -43,11 +43,12 @@ public static class EpBenchmark
         string modelId,
         float downsampleRatio,
         TimeProvider time,
-        CancellationToken cancellationToken)
-        => Task.Run(() => Select(modelPath, size, modelId, downsampleRatio, time, cancellationToken), cancellationToken);
+        CancellationToken cancellationToken,
+        int dmlDeviceId = -1)
+        => Task.Run(() => Select(modelPath, size, modelId, downsampleRatio, time, cancellationToken, dmlDeviceId), cancellationToken);
 
     /// <summary>[Query] Runs a deterministic 3-frame parity and NaN-guard comparison between <paramref name="candidateProvider"/> and CPU.</summary>
-    public static ParityVerdict VerifyParity(string modelPath, int size, float downsampleRatio, string candidateProvider)
+    public static ParityVerdict VerifyParity(string modelPath, int size, float downsampleRatio, string candidateProvider, int dmlDeviceId = -1)
     {
         if (string.Equals(candidateProvider, MachineProfile.CpuProvider, StringComparison.Ordinal))
             return new ParityVerdict(true, 0d, 0d, "CPU baseline");
@@ -58,7 +59,7 @@ public static class EpBenchmark
             return new ParityVerdict(false, 1d, 1d, "CPU reference produced invalid output");
 
         float[]? candAlpha = RunParitySequence(modelPath, size, downsampleRatio, candidateProvider,
-            out bool candFinite, out bool candSpread);
+            out bool candFinite, out bool candSpread, dmlDeviceId);
         if (candAlpha is null || !candFinite)
             return new ParityVerdict(false, 1d, 1d, "non-finite NaN/Inf in alpha or recurrent states");
 
@@ -93,7 +94,8 @@ public static class EpBenchmark
         string modelId,
         float downsampleRatio,
         TimeProvider time,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int dmlDeviceId)
     {
         List<string> rejected = [];
         string winner = string.Empty;
@@ -108,7 +110,7 @@ public static class EpBenchmark
             {
                 if (!string.Equals(provider, MachineProfile.CpuProvider, StringComparison.Ordinal))
                 {
-                    ParityVerdict parity = VerifyParity(modelPath, size, downsampleRatio, provider);
+                    ParityVerdict parity = VerifyParity(modelPath, size, downsampleRatio, provider, dmlDeviceId);
                     if (!parity.Passed)
                     {
                         rejected.Add($"{provider} rejected ({parity.Reason})");
@@ -116,7 +118,7 @@ public static class EpBenchmark
                     }
                 }
 
-                double milliseconds = Measure(modelPath, size, downsampleRatio, provider, time);
+                double milliseconds = Measure(modelPath, size, downsampleRatio, provider, time, dmlDeviceId);
                 if (raced && milliseconds >= winnerMs)
                 {
                     rejected.Add($"{provider} {milliseconds:F2} ms");
@@ -147,12 +149,13 @@ public static class EpBenchmark
         float downsampleRatio,
         string provider,
         out bool allFinite,
-        out bool hasResponse)
+        out bool hasResponse,
+        int dmlDeviceId = -1)
     {
         allFinite = false;
         hasResponse = false;
 
-        using SessionOptions options = MaskExecutionProviderFactory.CreateSessionOptions(provider);
+        using SessionOptions options = MaskExecutionProviderFactory.CreateSessionOptions(provider, dmlDeviceId: dmlDeviceId);
         using InferenceSession session = new(modelPath, options);
         using MaskSessionRunner runner = new(session, size, downsampleRatio);
 
@@ -233,9 +236,9 @@ public static class EpBenchmark
             : "XNNPACK unavailable on desktop ORT";
     }
 
-    private static double Measure(string modelPath, int size, float downsampleRatio, string provider, TimeProvider time)
+    private static double Measure(string modelPath, int size, float downsampleRatio, string provider, TimeProvider time, int dmlDeviceId = -1)
     {
-        using SessionOptions options = MaskExecutionProviderFactory.CreateSessionOptions(provider);
+        using SessionOptions options = MaskExecutionProviderFactory.CreateSessionOptions(provider, dmlDeviceId: dmlDeviceId);
         using InferenceSession session = new(modelPath, options);
         using MaskSessionRunner runner = new(session, size, downsampleRatio);
 

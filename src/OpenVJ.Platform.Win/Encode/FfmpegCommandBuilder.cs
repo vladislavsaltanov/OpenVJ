@@ -1,0 +1,179 @@
+using OpenVJ.Platform.Contract;
+
+namespace OpenVJ.Platform.Win.Encode;
+
+/// <summary>
+/// Pure ffmpeg argument construction for the record backend: raw NV12 frames arrive on stdin, the
+/// video-only intermediate is always Matroska (crash-survivable), and the final mux copies video
+/// while transcoding the sidecar WAV audio. Split out so the mapping is unit-testable without a GPU.
+/// </summary>
+internal static class FfmpegCommandBuilder
+{
+    /// <summary>[Query] Arguments for the streaming video encode: stdin NV12 → temporary Matroska file.</summary>
+    public static string[] BuildVideoArgs(FfmpegVideoOptions options, int width, int height, int fps, string tempVideoPath)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        List<string> args = new()
+        {
+            "-hide_banner", "-loglevel", "warning",
+            "-y",
+            "-f", "rawvideo",
+            "-pixel_format", "nv12",
+            "-video_size", $"{width}x{height}",
+        };
+
+        // VFR stamps by arrival wall clock (drops leave gaps, duration stays real time) on the record
+        // rate's timebase — without -framerate the rawvideo demuxer defaults tbr to 25 and ffmpeg
+        // silently drops most frames onto that grid (measured). CFR stamps by frame index instead.
+        if (string.Equals(options.FrameTiming, "cfr", StringComparison.OrdinalIgnoreCase))
+            args.AddRange(["-framerate", fps.ToString()]);
+        else
+            args.AddRange(["-framerate", fps.ToString(), "-use_wallclock_as_timestamps", "1"]);
+
+        args.AddRange([
+            "-i", "pipe:0",
+            "-an",
+            "-c:v", options.VideoCodec,
+        ]);
+
+        string codec = options.VideoCodec.ToLowerInvariant();
+        bool bitrateMode = string.Equals(options.QualityMode, "bitrate", StringComparison.OrdinalIgnoreCase);
+        if (codec.Contains("amf"))
+        {
+            if (bitrateMode)
+            {
+                args.AddRange(["-rc", string.Equals(options.RateControl, "cbr", StringComparison.OrdinalIgnoreCase) ? "cbr" : "vbr"]);
+                args.AddRange(["-b:v", $"{options.BitrateKbps}k"]);
+            }
+            else
+            {
+                args.AddRange(["-rc", "cqp", "-qp_i", options.Crf.ToString(), "-qp_p", options.Crf.ToString()]);
+            }
+
+            if (!string.IsNullOrWhiteSpace(options.Preset))
+                args.AddRange(["-quality", options.Preset]);
+        }
+        else if (codec.Contains("nvenc"))
+        {
+            if (bitrateMode)
+            {
+                args.AddRange(["-b:v", $"{options.BitrateKbps}k"]);
+                if (string.Equals(options.RateControl, "cbr", StringComparison.OrdinalIgnoreCase))
+                    args.AddRange(["-maxrate", $"{options.BitrateKbps}k", "-bufsize", $"{options.BitrateKbps * 2}k"]);
+            }
+            else
+            {
+                args.AddRange(["-cq", options.Crf.ToString()]);
+            }
+
+            if (!string.IsNullOrWhiteSpace(options.Preset))
+                args.AddRange(["-preset", options.Preset]);
+        }
+        else if (codec.Contains("qsv"))
+        {
+            if (bitrateMode)
+                args.AddRange(["-b:v", $"{options.BitrateKbps}k"]);
+            else
+                args.AddRange(["-global_quality", options.Crf.ToString()]);
+
+            if (!string.IsNullOrWhiteSpace(options.Preset))
+                args.AddRange(["-preset", options.Preset]);
+        }
+        else
+        {
+            if (bitrateMode)
+            {
+                args.AddRange(["-b:v", $"{options.BitrateKbps}k"]);
+                if (string.Equals(options.RateControl, "cbr", StringComparison.OrdinalIgnoreCase))
+                    args.AddRange(["-maxrate", $"{options.BitrateKbps}k", "-bufsize", $"{options.BitrateKbps * 2}k"]);
+            }
+            else
+            {
+                args.AddRange(["-crf", options.Crf.ToString()]);
+                if (codec.Contains("vpx"))
+                    args.AddRange(["-b:v", "0"]);
+            }
+
+            if (!string.IsNullOrWhiteSpace(options.Preset))
+                args.AddRange(["-preset", options.Preset]);
+        }
+
+        if (!string.IsNullOrWhiteSpace(options.Profile))
+            args.AddRange(["-profile:v", options.Profile]);
+
+        // Hardware encoders take NV12 directly; forcing yuv420p only invites a CPU scaler in between.
+        bool hardwareEncoder = codec.Contains("nvenc") || codec.Contains("amf") || codec.Contains("qsv");
+        if (!string.IsNullOrWhiteSpace(options.PixelFormat)
+            && !(hardwareEncoder && string.Equals(options.PixelFormat, "yuv420p", StringComparison.OrdinalIgnoreCase)))
+        {
+            args.AddRange(["-pix_fmt", options.PixelFormat]);
+        }
+        // Explicit output sync: left automatic, ffmpeg estimates tbr from the first arrivals and
+        // silently drops most frames to match it (measured: 595 of 3598 frames kept).
+        if (string.Equals(options.FrameTiming, "cfr", StringComparison.OrdinalIgnoreCase))
+            args.AddRange(["-vsync", "cfr", "-r", fps.ToString()]);
+        else
+            args.AddRange(["-vsync", "vfr"]);
+
+        args.AddRange(SplitExtra(options.ExtraArgs));
+        args.AddRange(["-f", "matroska", tempVideoPath]);
+        return [.. args];
+    }
+
+    /// <summary>
+    /// [Query] Arguments for the final mux: video copy from the intermediate, audio transcoded from WAV.
+    /// <paramref name="audioInputRateHz"/> &gt; 0 reinterprets the WAV at the measured device rate
+    /// (clock-skew compensation) and resamples the output back to the nominal captured rate.
+    /// </summary>
+    public static string[] BuildMuxArgs(
+        FfmpegVideoOptions options, string tempVideoPath, string? tempAudioWavPath, string finalPath,
+        int audioInputRateHz = 0, int nominalRateHz = 0)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        List<string> args =
+        [
+            "-hide_banner", "-loglevel", "warning",
+            "-y",
+            "-i", tempVideoPath,
+        ];
+        if (!string.IsNullOrEmpty(tempAudioWavPath))
+        {
+            if (audioInputRateHz > 0)
+                args.AddRange(["-ar", audioInputRateHz.ToString()]);
+            args.AddRange(["-i", tempAudioWavPath]);
+        }
+
+        args.AddRange(["-map", "0:v:0"]);
+        if (!string.IsNullOrEmpty(tempAudioWavPath))
+        {
+            args.AddRange(["-map", "1:a:0", "-c:a", options.AudioCodec]);
+            if (!string.Equals(options.AudioCodec, "pcm_s16le", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(options.AudioCodec, "flac", StringComparison.OrdinalIgnoreCase))
+            {
+                args.AddRange(["-b:a", $"{options.AudioBitrateKbps}k"]);
+            }
+
+            if (options.AudioSampleRate > 0)
+                args.AddRange(["-ar", options.AudioSampleRate.ToString()]);
+            else if (audioInputRateHz > 0 && nominalRateHz > 0)
+                args.AddRange(["-ar", nominalRateHz.ToString()]);
+            if (options.AudioChannels > 0)
+                args.AddRange(["-ac", options.AudioChannels.ToString()]);
+        }
+
+        args.AddRange(["-c:v", "copy"]);
+
+        string extension = Path.GetExtension(finalPath).TrimStart('.').ToLowerInvariant();
+        if (extension is "mp4" or "mov")
+            args.AddRange(["-movflags", "+faststart"]);
+
+        args.Add(finalPath);
+        return [.. args];
+    }
+
+    /// <summary>[Query] Splits free-form extra args on whitespace (no quote handling, by design).</summary>
+    internal static string[] SplitExtra(string? extra)
+        => string.IsNullOrWhiteSpace(extra)
+            ? []
+            : extra.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+}

@@ -26,6 +26,9 @@ public sealed record AudioTargetChoice(string? TargetId, string Label);
 /// </summary>
 public sealed class NodeParamsViewModel : ObservableObject, IDisposable
 {
+    private readonly Action<string?>? _beginGesture;
+    private readonly Action<string?>? _commitGesture;
+    private readonly Action? _cancelGesture;
     private readonly Action<ControlTarget>? _beginLearn;
     private readonly Action? _cancelLearn;
     private readonly Func<ControlTarget, ControlBinding?>? _queryBinding;
@@ -80,7 +83,13 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
         Action<Action>? dispatchToUi = null,
         IAudioCaptureCatalog? audioCatalog = null,
         Func<string, string>? queryAudioStatus = null,
-        Action<string?>? setAudioTarget = null)
+        Action<string?>? setAudioTarget = null,
+        IReadOnlyList<string>? exposedParams = null,
+        Action<string, bool>? onTogglePin = null,
+        Action<string?>? beginGesture = null,
+        Action<string?>? commitGesture = null,
+        Action? cancelGesture = null,
+        Action<string, GradientValue>? onGradientChanged = null)
     {
         ArgumentNullException.ThrowIfNull(node);
         _portLevels = null;
@@ -88,7 +97,11 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
 
         Node = node;
         Title = node.Title;
+        Description = node.Description;
         CloseCommand = new RelayCommand(close);
+        _beginGesture = beginGesture;
+        _commitGesture = commitGesture;
+        _cancelGesture = cancelGesture;
         _beginLearn = beginLearn;
         _cancelLearn = cancelLearn;
         _queryBinding = queryBinding;
@@ -222,19 +235,29 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
             {
                 EffectParam declaration = declaredParams[i];
                 int width = ParamValue.SlotCountOf(declaration.Type);
-                if (width > 0 && !declaration.AutoDriven)
+                if ((width > 0 || declaration.Type == ParamType.Gradient) && !declaration.AutoDriven)
                 {
-                    ControlTarget? target = beginLearn is null || declaration.Type is ParamType.Vec2 or ParamType.Vec3 or ParamType.Color
+                    ControlTarget? target = beginLearn is null
+                        || declaration.Type is ParamType.Vec2 or ParamType.Vec3 or ParamType.Color or ParamType.Gradient
                         ? null
                         : new ControlTarget(ControlTargetKind.NodeParam, node.InstanceId, declaration.Id, 0);
                     string[]? labels = enumLabels is not null && enumLabels.TryGetValue(declaration.Id, out string[]? found)
                         ? found
                         : null;
+                    bool canPin = width > 0 && onTogglePin is not null && node.Kind is NodeKind.Effect or NodeKind.Merge;
+                    bool isPinned = canPin && exposedParams is not null
+                        && exposedParams.Any(p => string.Equals(p, declaration.Id, StringComparison.Ordinal));
+                    GradientValue? initialGrad = declaration.Type == ParamType.Gradient
+                        && node.Gradients is not null
+                        && node.Gradients.TryGetValue(declaration.Id, out GradientValue? foundGrad)
+                        ? foundGrad
+                        : null;
                     ParamViewModel row = ParamViewModel.Create(
                         node.Slot, slot, declaration, node.Params, send,
                         target, beginLearn, cancelLearn, unbind, onParamChanged,
                         labels, incomingControlEdges, resolveNodeTitle, onControlEdgeChanged, onControlEdgeDeleted,
-                        sources);
+                        sources, canPin, isPinned, onTogglePin is null ? null : pinned => onTogglePin(declaration.Id, pinned),
+                        initialGrad, onGradientChanged);
                     parameters.Add(row);
                     if (HasAudioTargetPicker && string.Equals(declaration.Id, "sourceMode", StringComparison.Ordinal))
                         _sourceModeParam = row;
@@ -262,11 +285,16 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
     }
 
     private NodeParamsViewModel(ControlEdge edge, string title, Action close,
-        Action<ControlEdge> onChanged, Action<ControlEdge> onDeleted, ControlSourceInfo? source = null)
+        Action<ControlEdge> onChanged, Action<ControlEdge> onDeleted, ControlSourceInfo? source = null,
+        Action<string?>? beginGesture = null, Action<string?>? commitGesture = null, Action? cancelGesture = null)
     {
         Node = null!;
         Title = title;
+        Description = string.Empty;
         CloseCommand = new RelayCommand(close);
+        _beginGesture = beginGesture;
+        _commitGesture = commitGesture;
+        _cancelGesture = cancelGesture;
         LearnBypassCommand = new RelayCommand(() => { });
         UnbindBypassCommand = new RelayCommand(() => { });
         SelectCamera1Command = new RelayCommand(() => { });
@@ -297,16 +325,34 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
         Action close,
         Action<ControlEdge> onChanged,
         Action<ControlEdge> onDeleted,
-        ControlSourceInfo? source = null)
+        ControlSourceInfo? source = null,
+        Action<string?>? beginGesture = null,
+        Action<string?>? commitGesture = null,
+        Action? cancelGesture = null)
     {
         ArgumentNullException.ThrowIfNull(edge);
         string title = $"{sourceTitle} ({edge.FromPortId}) → {targetTitle}.{edge.ToTargetId}";
-        return new NodeParamsViewModel(edge, title, close, onChanged, onDeleted, source);
+        return new NodeParamsViewModel(edge, title, close, onChanged, onDeleted, source,
+            beginGesture, commitGesture, cancelGesture);
     }
+
+    /// <summary>[Command] Begins an Undo/Redo gesture transaction for continuous slider or color drags.</summary>
+    public void BeginGesture(string? label = null) => _beginGesture?.Invoke(label);
+
+    /// <summary>[Command] Commits an Undo/Redo gesture transaction when pointer drag ends.</summary>
+    public void CommitGesture(string? label = null) => _commitGesture?.Invoke(label);
+
+    /// <summary>[Command] Cancels an uncommitted Undo/Redo gesture transaction.</summary>
+    public void CancelGesture() => _cancelGesture?.Invoke();
 
     public NodeViewModel Node { get; }
 
     public string Title { get; }
+
+    /// <summary>One-line explanation of the inspected node; empty for a cable sheet or an undeclared node.</summary>
+    public string Description { get; }
+
+    public bool HasDescription => Description.Length > 0;
 
     public IReadOnlyList<ParamViewModel> Params { get; }
 
@@ -889,6 +935,8 @@ public sealed class ControlEdgeRouteViewModel : ObservableObject
 
     public string SourceLabel { get; }
 
+    internal ControlEdge Edge => _edge;
+
     public IReadOnlyList<string> Curves => CurveNames;
 
     public ICommand DeleteCommand { get; }
@@ -1001,6 +1049,21 @@ public sealed class ControlEdgeRouteViewModel : ObservableObject
             Update(_edge with { Bypass = value });
         }
     }
+
+    public bool Invert
+    {
+        get => _edge.Invert;
+        set
+        {
+            if (value == _edge.Invert)
+                return;
+            Update(_edge with { Invert = value });
+        }
+    }
+
+    public string RangeMinText => _edge.RangeMin.ToString("0.00", CultureInfo.InvariantCulture);
+
+    public string RangeMaxText => _edge.RangeMax.ToString("0.00", CultureInfo.InvariantCulture);
 
     /// <summary>[Query] True for an audio-domain source; the accent follows the domain, not the route.</summary>
     public bool IsAudio => _source is { } source
@@ -1185,18 +1248,24 @@ public sealed class ParamViewModel : ObservableObject
     private readonly string _paramId;
     private readonly float _min;
     private readonly float _max;
+    private readonly ParamValue _defaultValue;
+    private readonly GradientValue _defaultGradient;
     private readonly ControlTarget? _learnTarget;
     private readonly Action<ControlTarget>? _beginLearn;
     private readonly Action? _cancelLearn;
     private readonly Func<ControlTarget, bool>? _unbind;
     private readonly Action<string, ParamValue>? _onParamChanged;
+    private readonly Action<string, GradientValue>? _onGradientChanged;
     private ParamValue _currentValue;
+    private GradientValue _gradient;
     private double _value;
     private int _selectedIndex;
     private bool _isChecked;
     private bool _isLearning;
     private bool _hasBinding;
     private string _learnText = "MIDI";
+    private readonly Action<bool>? _onTogglePin;
+    private bool _isPinned;
     private double _bandLo = double.NaN;
     private double _bandHi = double.NaN;
     private double _liveValue = double.NaN;
@@ -1209,23 +1278,35 @@ public sealed class ParamViewModel : ObservableObject
         Action<string, ParamValue>? onParamChanged, string[]? customEnumLabels,
         IReadOnlyList<ControlEdge>? incomingControlEdges, Func<string, string>? resolveNodeTitle,
         Action<ControlEdge>? onControlEdgeChanged, Action<ControlEdge>? onControlEdgeDeleted,
-        IReadOnlyDictionary<string, ControlSourceInfo>? sources = null)
+        IReadOnlyDictionary<string, ControlSourceInfo>? sources = null,
+        bool canPin = false, bool isPinned = false, Action<bool>? onTogglePin = null,
+        GradientValue? currentGradient = null, Action<string, GradientValue>? onGradientChanged = null)
     {
         _send = send;
         _nodeSlot = nodeSlot;
         _slot = slot;
         _paramId = declaration.Id;
         _currentValue = current;
+        _defaultValue = ParamLayout.ToParamValue(declaration.Default);
+        _defaultGradient = declaration.Default as GradientValue ?? GradientPresets.Thermal;
+        _gradient = currentGradient ?? _defaultGradient;
+        _onGradientChanged = onGradientChanged;
         _learnTarget = learnTarget;
         _beginLearn = beginLearn;
         _cancelLearn = cancelLearn;
         _unbind = unbind;
         _onParamChanged = onParamChanged;
+        _onTogglePin = onTogglePin;
+        _isPinned = isPinned;
+        CanPin = canPin && onTogglePin is not null;
+        TogglePinCommand = new RelayCommand(() => IsPinned = !IsPinned);
+        ResetToDefaultCommand = new RelayCommand(ResetToDefault);
         HasLearn = learnTarget is not null && beginLearn is not null;
         LearnCommand = new RelayCommand(ToggleLearn);
         UnbindCommand = new RelayCommand(Unbind);
 
         Title = declaration.Title;
+        Description = declaration.Description ?? string.Empty;
         Type = declaration.Type;
         _min = MathF.Min(declaration.Min, declaration.Max);
         _max = MathF.Max(declaration.Min, declaration.Max);
@@ -1270,7 +1351,30 @@ public sealed class ParamViewModel : ObservableObject
             incomingControlEdges, resolveNodeTitle, onControlEdgeChanged, onControlEdgeDeleted);
     }
 
+    public string Id => _paramId;
+
     public string Title { get; }
+
+    /// <summary>One-line explanation of this parameter; empty when the declaration ships no text.</summary>
+    public string Description { get; }
+
+    public bool HasDescription => Description.Length > 0;
+
+    /// <summary>[Query] Row tooltip: what the parameter changes, plus the double-click reset hint.</summary>
+    public string ToolTip => HasDescription
+        ? $"{Description}\n\nДвойной клик ЛКМ — сбросить по умолчанию"
+        : "Двойной клик ЛКМ — сбросить по умолчанию";
+
+    /// <summary>[Query] Slider tooltip: the explanation plus the band-edge hint.</summary>
+    public string SliderToolTip
+    {
+        get
+        {
+            const string Hint = "Двойной клик ЛКМ — сбросить по умолчанию.\n"
+                + "Тяните края зелёной полосы, чтобы задать нижнюю и верхнюю границу значения; «Сила» и «Сдвиг» маршрута пересчитаются.";
+            return HasDescription ? $"{Description}\n\n{Hint}" : Hint;
+        }
+    }
 
     public ParamType Type { get; }
 
@@ -1288,7 +1392,104 @@ public sealed class ParamViewModel : ObservableObject
 
     public bool ShowColor => Type == ParamType.Color && Components.Count == 4;
 
+    public bool ShowGradient => Type == ParamType.Gradient;
+
     public bool ShowVector => Components.Count > 0 && Type != ParamType.Color;
+
+    public GradientValue Gradient
+    {
+        get => _gradient;
+        set
+        {
+            ArgumentNullException.ThrowIfNull(value);
+            if (!SetProperty(ref _gradient, value))
+                return;
+            _onGradientChanged?.Invoke(_paramId, value);
+        }
+    }
+
+    public bool CanPin { get; }
+
+    public ICommand TogglePinCommand { get; }
+
+    /// <summary>[Command] Restores this parameter to its declared default value.</summary>
+    public ICommand ResetToDefaultCommand { get; }
+
+    /// <summary>[Command] Restores this parameter (scalar, enum, toggle, color, gradient, or vector) to its declared default.</summary>
+    public void ResetToDefault()
+    {
+        switch (Type)
+        {
+            case ParamType.Float:
+                Value = _defaultValue.X;
+                break;
+            case ParamType.Enum:
+                SelectedIndex = Math.Clamp((int)MathF.Round(_defaultValue.X - _min), 0, Math.Max(0, Options.Count - 1));
+                break;
+            case ParamType.Toggle:
+                IsChecked = _defaultValue.X >= 0.5f;
+                break;
+            case ParamType.Gradient:
+                Gradient = _defaultGradient;
+                break;
+            case ParamType.Color:
+                SetColorComponent(0, _defaultValue.X, nameof(ColorR));
+                SetColorComponent(1, _defaultValue.Y, nameof(ColorG));
+                SetColorComponent(2, _defaultValue.Z, nameof(ColorB));
+                SetColorComponent(3, _defaultValue.W, nameof(ColorA));
+                break;
+            case ParamType.Vec2:
+            case ParamType.Vec3:
+                float[] defaults = [_defaultValue.X, _defaultValue.Y, _defaultValue.Z, _defaultValue.W];
+                for (int i = 0; i < Components.Count && i < defaults.Length; i++)
+                    Components[i].SetScalar(defaults[i]);
+                break;
+        }
+    }
+
+    /// <summary>
+    /// [Command] Parses keyboard input (supports '.' or ',' decimals) and clamps it to [Min, Max];
+    /// returns true when a finite number was parsed and applied.
+    /// </summary>
+    public bool TrySetValueFromText(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return false;
+
+        string normalized = text.Trim().Replace(',', '.');
+        if (!double.TryParse(normalized, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed)
+            || !double.IsFinite(parsed))
+        {
+            return false;
+        }
+
+        Value = parsed;
+        return true;
+    }
+
+    /// <summary>[Query] Formats the current scalar value for inline editing, preserving decimals finer than display Step.</summary>
+    public string FormatEditableValue()
+    {
+        string display = ValueText;
+        if (double.TryParse(display, NumberStyles.Float, CultureInfo.InvariantCulture, out double displayed)
+            && Math.Abs(displayed - _value) <= 1e-5)
+        {
+            return display;
+        }
+
+        return _value.ToString("0.#####", CultureInfo.InvariantCulture);
+    }
+
+    public bool IsPinned
+    {
+        get => _isPinned;
+        set
+        {
+            if (!CanPin || !SetProperty(ref _isPinned, value))
+                return;
+            _onTogglePin?.Invoke(value);
+        }
+    }
 
     public float ColorR
     {
@@ -1643,7 +1844,12 @@ public sealed class ParamViewModel : ObservableObject
         Func<string, string>? resolveNodeTitle = null,
         Action<ControlEdge>? onControlEdgeChanged = null,
         Action<ControlEdge>? onControlEdgeDeleted = null,
-        IReadOnlyDictionary<string, ControlSourceInfo>? sources = null)
+        IReadOnlyDictionary<string, ControlSourceInfo>? sources = null,
+        bool canPin = false,
+        bool isPinned = false,
+        Action<bool>? onTogglePin = null,
+        GradientValue? currentGradient = null,
+        Action<string, GradientValue>? onGradientChanged = null)
     {
         ArgumentNullException.ThrowIfNull(declaration);
         ArgumentNullException.ThrowIfNull(send);
@@ -1653,12 +1859,16 @@ public sealed class ParamViewModel : ObservableObject
             : ParamLayout.ToParamValue(declaration.Default);
         return new ParamViewModel(nodeSlot, slot, declaration, current, send,
             learnTarget, beginLearn, cancelLearn, unbind, onParamChanged, customEnumLabels,
-            incomingControlEdges, resolveNodeTitle, onControlEdgeChanged, onControlEdgeDeleted, sources);
+            incomingControlEdges, resolveNodeTitle, onControlEdgeChanged, onControlEdgeDeleted, sources,
+            canPin, isPinned, onTogglePin, currentGradient, onGradientChanged);
     }
 
     public static IReadOnlyList<string> EnumOptions(EffectParam declaration)
     {
         ArgumentNullException.ThrowIfNull(declaration);
+
+        if (declaration.EnumLabels is { Count: > 0 } labels)
+            return labels;
 
         int count = EnumCount(declaration);
         if (string.Equals(declaration.Id, "fit", StringComparison.Ordinal) && count == 3)
@@ -1771,8 +1981,32 @@ public sealed class ParamComponentViewModel : ObservableObject
     /// <summary>[Command] Updates displayed scalar text from the visual color picker without re-sending.</summary>
     internal void SyncFromExternal(float value)
     {
-        string formatted = ParamFormat.Scalar(value, _step);
+        string formatted = FormatPreservingPrecision(value, _step);
         SetProperty(ref _text, formatted, nameof(Text));
+    }
+
+    /// <summary>[Command] Sets a scalar value from code (e.g. default reset) and emits the frame command.</summary>
+    internal void SetScalar(float value)
+    {
+        if (!float.IsFinite(value))
+            return;
+
+        string formatted = FormatPreservingPrecision(value, _step);
+        SetProperty(ref _text, formatted, nameof(Text));
+        _onChanged?.Invoke(value);
+        _send(new FrameCommand(CommandKind.SetParam, _nodeSlot, _slot, value, float.NaN));
+    }
+
+    private static string FormatPreservingPrecision(float value, double step)
+    {
+        string formatted = ParamFormat.Scalar(value, step);
+        if (double.TryParse(formatted, NumberStyles.Float, CultureInfo.InvariantCulture, out double rounded)
+            && Math.Abs(rounded - value) <= 1e-5)
+        {
+            return formatted;
+        }
+
+        return value.ToString("0.####", CultureInfo.InvariantCulture);
     }
 
     public string Label { get; }

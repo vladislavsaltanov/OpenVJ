@@ -147,7 +147,14 @@ internal sealed class FrameMetricsTracker
             input.MaskDroppedFrames,
             input.EventToPixelMs,
             input.OutputAudioLevel,
-            input.OutputAudioDb);
+            input.OutputAudioDb,
+            input.PacerMisses,
+            input.PacerFrames,
+            input.AcquireWaitAvgMs,
+            input.PresentCallAvgMs,
+            input.PacerLateP50Ms,
+            input.PacerLateP95Ms,
+            input.PacerLateP99Ms);
 
         _framesInWindow = 0;
         _allocBytesInWindow = 0;
@@ -178,4 +185,11 @@ internal readonly record struct FrameMetricsSnapshotInput(
     long MaskDroppedFrames,
     double? EventToPixelMs,
     float OutputAudioLevel,
-    float OutputAudioDb);
+    float OutputAudioDb,
+    long PacerMisses = 0,
+    long PacerFrames = 0,
+    double AcquireWaitAvgMs = 0,
+    double PresentCallAvgMs = 0,
+    double PacerLateP50Ms = 0,
+    double PacerLateP95Ms = 0,
+    double PacerLateP99Ms = 0);

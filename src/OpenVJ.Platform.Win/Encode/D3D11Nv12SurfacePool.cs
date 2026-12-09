@@ -26,6 +26,9 @@ internal sealed class D3D11Nv12SurfacePool
     private readonly ID3D11Texture2D[] _nv12Textures;
     private readonly ID3D11VideoProcessorInputView[] _sharedInputViews;
     private readonly ID3D11VideoProcessorOutputView[] _nv12OutputViews;
+    private readonly int _width;
+    private readonly int _height;
+    private ID3D11Texture2D? _nv12Staging;
     private int _nextSlot;
 
     private D3D11Nv12SurfacePool(
@@ -37,8 +40,12 @@ internal sealed class D3D11Nv12SurfacePool
         SharedSlot[] slots,
         ID3D11Texture2D[] nv12Textures,
         ID3D11VideoProcessorInputView[] sharedInputViews,
-        ID3D11VideoProcessorOutputView[] nv12OutputViews)
+        ID3D11VideoProcessorOutputView[] nv12OutputViews,
+        int width,
+        int height)
     {
+        _width = width;
+        _height = height;
         _context = context;
         _videoDevice = videoDevice;
         _videoContext = videoContext;
@@ -140,7 +147,7 @@ internal sealed class D3D11Nv12SurfacePool
 
             return new D3D11Nv12SurfacePool(
                 encoderContext, videoDevice, videoContext, enumerator, processor,
-                slots, nv12Textures, sharedViews, outputViews);
+                slots, nv12Textures, sharedViews, outputViews, width, height);
         }
         catch
         {
@@ -275,8 +282,83 @@ internal sealed class D3D11Nv12SurfacePool
         }
     }
 
+    /// <summary>
+    /// [Command] Copies one converted NV12 slot into packed destination bytes (width*height*3/2) on the
+    /// encoder context: staging copy + Map on the calling (worker) thread, rows repacked to tight width.
+    /// </summary>
+    public bool TryReadbackNv12(int slot, Span<byte> destination, out Exception? failure)
+    {
+        failure = null;
+        if ((uint)slot >= (uint)_slots.Length || destination.Length < _width * _height * 3 / 2)
+        {
+            failure = new ArgumentException("NV12 readback slot or destination is out of range.", nameof(slot));
+            return false;
+        }
+
+        try
+        {
+            _nv12Staging ??= CreateNv12Staging();
+            _context.CopyResource(_nv12Staging, _nv12Textures[slot]);
+            Result mappedResult = _context.Map(_nv12Staging, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.None,
+                out MappedSubresource mapped);
+            if (mappedResult.Failure)
+                throw new InvalidOperationException($"Mapping the NV12 staging texture failed: {mappedResult}");
+            try
+            {
+                int pitch = (int)mapped.RowPitch;
+                unsafe
+                {
+                    byte* source = (byte*)mapped.DataPointer;
+                    if (pitch == _width)
+                    {
+                        // Tight rows (the common 4K/1080p pitch): both planes are contiguous blocks.
+                        new Span<byte>(source, _width * _height).CopyTo(destination);
+                        byte* chroma = source + (long)pitch * _height;
+                        new Span<byte>(chroma, _width * _height / 2)
+                            .CopyTo(destination.Slice(_width * _height));
+                    }
+                    else
+                    {
+                        for (int y = 0; y < _height; y++)
+                            new Span<byte>(source + (long)y * pitch, _width)
+                                .CopyTo(destination.Slice(y * _width, _width));
+
+                        byte* chroma = source + (long)pitch * _height;
+                        int chromaOffset = _width * _height;
+                        for (int y = 0; y < _height / 2; y++)
+                            new Span<byte>(chroma + (long)y * pitch, _width)
+                                .CopyTo(destination.Slice(chromaOffset + y * _width, _width));
+                    }
+                }
+            }
+            finally
+            {
+                _context.Unmap(_nv12Staging, 0);
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            failure = ex;
+            return false;
+        }
+    }
+
+    private ID3D11Texture2D CreateNv12Staging()
+    {
+        using ID3D11Device device = ((ID3D11DeviceChild)_nv12Textures[0]).Device;
+        {
+            return device.CreateTexture2D(new Texture2DDescription(
+                Format.NV12, (uint)_width, (uint)_height, 1, 1,
+                BindFlags.None, ResourceUsage.Staging, CpuAccessFlags.Read, 1, 0, ResourceOptionFlags.None));
+        }
+    }
+
     public void DisposeEncoderSide()
     {
+        _nv12Staging?.Dispose();
+        _nv12Staging = null;
         DisposeCreatedArrays(_slots, _nv12Textures, _sharedInputViews, _nv12OutputViews, includeRenderSide: false);
         _videoProcessor.Dispose();
         _videoEnumerator.Dispose();

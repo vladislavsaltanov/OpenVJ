@@ -112,4 +112,33 @@ public sealed class NodeParamsViewModelTests
         Assert.Single(canvas.Graph.ControlEdges, route);
         Assert.Equal("Файл не выбран", canvas.Params!.AssetFileName);
     }
+
+    [Fact]
+    public void TogglePinInInspector_ExposesPinOnNodeCardWithoutClosingInspector()
+    {
+        NodeCanvasViewModel canvas = new(_ => { });
+        canvas.SetCatalog(Catalog);
+        canvas.Load(SceneRenderer.DefaultScene);
+
+        NodeViewModel dither = canvas.Nodes.Single(n => n.InstanceId == "n_dither");
+        canvas.OpenParams(dither);
+        Assert.NotNull(canvas.Params);
+
+        ParamViewModel firstParam = canvas.Params!.Params[0];
+        Assert.True(firstParam.CanPin);
+        Assert.False(firstParam.IsPinned);
+
+        firstParam.TogglePinCommand.Execute(null);
+        Assert.True(firstParam.IsPinned);
+        Assert.NotNull(canvas.Params);
+
+        NodeViewModel updatedDither = canvas.Nodes.Single(n => n.InstanceId == "n_dither");
+        Assert.True(updatedDither.HasExposedPin(firstParam.Id));
+        Assert.True(updatedDither.HasExposedPins);
+        Assert.True(updatedDither.Height > NodeCanvasViewModel.NodeHeight);
+
+        firstParam.TogglePinCommand.Execute(null);
+        Assert.False(firstParam.IsPinned);
+        Assert.False(canvas.Nodes.Single(n => n.InstanceId == "n_dither").HasExposedPin(firstParam.Id));
+    }
 }

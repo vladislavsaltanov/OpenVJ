@@ -73,24 +73,31 @@ public static class FeedbackEffects
 
         half4 main(float2 p) {
             float2 size = max(uResolution, float2(1.0));
-            float2 centred = p / size - 0.5;
+            float2 aspect = float2(size.x / size.y, 1.0);
+            float2 centred = (p / size - 0.5) * aspect;
             float angle = rotate * 6.2831853;
             float ca = cos(angle);
             float sa = sin(angle);
-            // Inverse zoom/rotate: where this pixel sat in the previous frame.
+            // Inverse zoom/rotate in isotropic coordinates so wide frames rotate cleanly without shear.
             float2 q = float2(centred.x * ca - centred.y * sa, centred.x * sa + centred.y * ca) / max(zoom, 0.001);
-            half4 turned = histTex.eval((q + 0.5) * size);
-            half4 plain = histTex.eval(p);
-            float4 history = mix(
-                float4(plain.r, plain.g, plain.b, plain.a),
-                float4(turned.r, turned.g, turned.b, turned.a),
-                clamp(blend, 0.0, 1.0));
+            float2 uv = q / aspect + 0.5;
+            float inBounds = step(0.0, uv.x) * step(uv.x, 1.0) * step(0.0, uv.y) * step(uv.y, 1.0);
             half4 src = srcTex.eval(p);
-            // decay 0.80-0.99 is the spec range: below 0.8 the streak dies in a frame, above 0.99 it never clears.
-            float4 outColor = mix(
-                float4(src.r, src.g, src.b, src.a),
-                history,
-                clamp(decay, 0.0, 0.99));
+            float4 src4 = float4(src.r, src.g, src.b, src.a);
+            half4 turnedSample = histTex.eval(clamp(uv, float2(0.0), float2(1.0)) * size);
+            // Zero border samples outside [0..1] instead of repeating edge streaks from Clamp sampling.
+            float4 turned = mix(float4(0.0, 0.0, 0.0, src4.a),
+                float4(turnedSample.r, turnedSample.g, turnedSample.b, turnedSample.a), inBounds);
+            half4 plainSample = histTex.eval(p);
+            float4 plain = float4(plainSample.r, plainSample.g, plainSample.b, plainSample.a);
+            float4 history = mix(plain, turned, clamp(blend, 0.0, 1.0));
+            // decay 0.80-0.99 is the spec range; nudge sub-LSB deltas so 8-bit RGBA8 never locks stale trails.
+            float d = clamp(decay, 0.0, 0.99);
+            float4 diff = src4 - history;
+            float4 outColor = mix(src4, history, d);
+            float4 needsStep = step(float4(0.004), abs(diff)) * step(abs(outColor - history), float4(0.002));
+            float4 nudged = history + clamp(diff, float4(-0.0024), float4(0.0024));
+            outColor = mix(outColor, nudged, needsStep);
             return half4(half3(outColor.r, outColor.g, outColor.b), outColor.a);
         }
         """;
@@ -177,11 +184,9 @@ public static class FeedbackEffects
             float4 acc = float4(first.r, first.g, first.b, first.a);
             float weightSum = 1.0;
             for (int i = 1; i < 8; i++) {
-                // Copies past the declared count weigh nothing: SkSL wants a constant loop bound, so the
-                // cut-off lives in the weight, not in the loop.
-                float on = step(float(i) + 0.5, count);
+                if (float(i) >= count) break;
                 float t = float(i) / 8.0;
-                float w = pow(1.0 - t, mix(1.0, 0.35, clamp(opacityCurve, 0.0, 1.0))) * on;
+                float w = pow(1.0 - t, mix(1.0, 0.35, clamp(opacityCurve, 0.0, 1.0)));
                 float2 dir = float2(cos(t * 6.2831853), sin(t * 6.2831853));
                 half4 tap = historyFrame(p + dir * (spread * size.x * 0.05 * float(i)), float(i - 1));
                 acc = acc + float4(tap.r, tap.g, tap.b, tap.a) * w;
@@ -206,17 +211,17 @@ public static class FeedbackEffects
             float2 size = max(uResolution, float2(1.0));
             float count = clamp(floor(slices), 2.0, 24.0);
             float band = floor(clamp(p.y / size.y, 0.0, 0.999) * count);
-            float phase = fract(band / count + uTime * 0.05);
+            float phase = fract(band / count + uTime * 0.2);
             float window = clamp(timeWindow, 0.0, 1.0);
             float moment = phase * mix(1.0, 8.0, window);
             float index = floor(moment);
             float next = min(index + 1.0, 7.0);
-            half4 past = mix(historyFrame(p, index), historyFrame(p, next), fract(moment) * window);
+            half4 past = mix(historyFrame(p, index), historyFrame(p, next), fract(moment));
             half4 live = srcTex.eval(p);
             float4 outColor = mix(
                 float4(live.r, live.g, live.b, live.a),
                 float4(past.r, past.g, past.b, past.a),
-                step(0.0001, window));
+                smoothstep(0.0, 0.125, window));
             return half4(half3(outColor.r, outColor.g, outColor.b), outColor.a);
         }
         """;

@@ -4,7 +4,7 @@ using OpenVJ.Plugin.Contract;
 namespace OpenVJ.Effects.Catalog;
 
 /// <summary>Private frame capture with a rising-edge Hold/Live pulse toggle and a timed release crossfade.</summary>
-public sealed class FrameHoldEffect : IEffect
+public sealed class FrameHoldEffect : IEffect, IDescribableEffect
 {
     public const string SkSl = """
         uniform shader srcTex;
@@ -37,7 +37,10 @@ public sealed class FrameHoldEffect : IEffect
 
     public EffectCategory Category => EffectCategory.Feedback;
 
-    public IReadOnlyList<EffectParam> Params { get; } =
+    /// <summary>One-line explanation; empty until the catalog's description table is applied.</summary>
+    public string Description { get; private set; } = string.Empty;
+
+    public IReadOnlyList<EffectParam> Params { get; private set; } =
     [
         new EffectParam("holdSec", ParamType.Float, "Hold", 0.5f, 0.05f, 4f),
         new EffectParam("release", ParamType.Toggle, "Release", false, 0f, 1f, 1f),
@@ -47,6 +50,12 @@ public sealed class FrameHoldEffect : IEffect
     ];
 
     public static ReadOnlySpan<UniformField> Layout => LayoutFields;
+
+    void IDescribableEffect.ApplyDescription(string summary, IReadOnlyDictionary<string, string> paramTexts)
+    {
+        Description = summary;
+        Params = EffectDescriptionWriter.Describe(Params, paramTexts);
+    }
 
     public IEffectInstance Create(IEffectHost host)
     {

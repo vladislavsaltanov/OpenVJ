@@ -73,6 +73,57 @@ public static class GeneratorEffects
                 new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
                 new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true),
                 new EffectParam("uAssetSize", ParamType.Vec2, "Asset Size", default(ParamValue), 0f, 16384f, 1f, AutoDriven: true)),
+
+            new SkSlEffect("gen.fbm_noise", "FBM Noise", EffectCategory.Generator, FbmNoiseSkSl,
+                new EffectParam("scale", ParamType.Float, "Scale", 5f, 0.5f, 32f, 0.1f),
+                new EffectParam("offsetX", ParamType.Float, "Offset X", 0f, -2f, 2f, 0.01f),
+                new EffectParam("offsetY", ParamType.Float, "Offset Y", 0f, -2f, 2f, 0.01f),
+                new EffectParam("seed", ParamType.Float, "Seed", 1f, 0f, 100f, 0.5f),
+                new EffectParam("speed", ParamType.Float, "Speed", 0.5f, 0f, 4f, 0.01f),
+                new EffectParam("octaves", ParamType.Float, "Octaves", 4f, 1f, 6f, 1f),
+                new EffectParam("lacunarity", ParamType.Float, "Lacunarity", 2f, 1.2f, 4f, 0.05f),
+                new EffectParam("gain", ParamType.Float, "Gain", 0.5f, 0.1f, 0.9f, 0.01f),
+                new EffectParam("contrast", ParamType.Float, "Contrast", 1f, 0.2f, 3f, 0.01f),
+                new EffectParam(SkSlEffect.PhaseId, ParamType.Float, "Phase", 0f, 0f, 1e6f, 0.01f, AutoDriven: true),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+
+            new SkSlEffect("gen.simple_noise", "Simple Noise", EffectCategory.Generator, SimpleNoiseSkSl,
+                new EffectParam("scale", ParamType.Float, "Scale", 8f, 0.5f, 64f, 0.5f),
+                new EffectParam("offsetX", ParamType.Float, "Offset X", 0f, -2f, 2f, 0.01f),
+                new EffectParam("offsetY", ParamType.Float, "Offset Y", 0f, -2f, 2f, 0.01f),
+                new EffectParam("seed", ParamType.Float, "Seed", 2f, 0f, 100f, 0.5f),
+                new EffectParam("speed", ParamType.Float, "Speed", 0.5f, 0f, 4f, 0.01f),
+                new EffectParam("contrast", ParamType.Float, "Contrast", 1f, 0.2f, 3f, 0.01f),
+                new EffectParam(SkSlEffect.PhaseId, ParamType.Float, "Phase", 0f, 0f, 1e6f, 0.01f, AutoDriven: true),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+
+            new SkSlEffect("gen.voronoi", "Voronoi", EffectCategory.Generator, VoronoiSkSl,
+                new EffectParam("scale", ParamType.Float, "Scale", 6f, 1f, 32f, 0.1f),
+                new EffectParam("offsetX", ParamType.Float, "Offset X", 0f, -2f, 2f, 0.01f),
+                new EffectParam("offsetY", ParamType.Float, "Offset Y", 0f, -2f, 2f, 0.01f),
+                new EffectParam("seed", ParamType.Float, "Seed", 3f, 0f, 100f, 0.5f),
+                new EffectParam("speed", ParamType.Float, "Speed", 0.5f, 0f, 4f, 0.01f),
+                new EffectParam("mode", ParamType.Enum, "Mode", 0, 0f, 2f, 1f, EnumLabels: ["Distance", "Cells", "Edges"]),
+                new EffectParam("angleOffset", ParamType.Float, "Angle Offset", 1.5f, 0f, 6.283f, 0.01f),
+                new EffectParam("edgeWidth", ParamType.Float, "Edge Width", 0.08f, 0.01f, 0.4f, 0.005f),
+                new EffectParam(SkSlEffect.PhaseId, ParamType.Float, "Phase", 0f, 0f, 1e6f, 0.01f, AutoDriven: true),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+
+            new SkSlEffect("gen.sdf_shape", "SDF Shape", EffectCategory.Generator, SdfShapeSkSl,
+                new EffectParam("shape", ParamType.Enum, "Shape", 0, 0f, 4f, 1f, EnumLabels: ["Circle", "Ring", "Rounded Rect", "Polygon", "Star"]),
+                new EffectParam("radius", ParamType.Float, "Radius", 0.32f, 0.05f, 0.9f, 0.005f),
+                new EffectParam("thickness", ParamType.Float, "Thickness", 0.06f, 0.01f, 0.4f, 0.005f),
+                new EffectParam("sides", ParamType.Float, "Sides", 5f, 3f, 12f, 1f),
+                new EffectParam("softness", ParamType.Float, "Softness", 0.02f, 0.001f, 0.25f, 0.002f),
+                new EffectParam("rotation", ParamType.Float, "Rotation", 0f, -1f, 1f, 0.005f),
+                new EffectParam("tile", ParamType.Float, "Tile", 1f, 1f, 8f, 1f),
+                new EffectParam("scale", ParamType.Float, "Scale", 1f, 0.2f, 4f, 0.01f),
+                new EffectParam("offsetX", ParamType.Float, "Offset X", 0f, -1f, 1f, 0.01f),
+                new EffectParam("offsetY", ParamType.Float, "Offset Y", 0f, -1f, 1f, 0.01f),
+                new EffectParam("seed", ParamType.Float, "Seed", 0f, 0f, 100f, 0.5f),
+                new EffectParam("speed", ParamType.Float, "Speed", 0.5f, 0f, 4f, 0.01f),
+                new EffectParam(SkSlEffect.PhaseId, ParamType.Float, "Phase", 0f, 0f, 1e6f, 0.01f, AutoDriven: true),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
         ];
     }
 
@@ -121,9 +172,8 @@ public static class GeneratorEffects
             float amp = 0.5;
             float norm = 0.0;
             for (int i = 0; i < 6; i++) {
-                // The gate zeroes every octave past the declared count instead of breaking the loop: SkSL wants
-                // a constant loop bound, so the cut-off lives in the weight.
-                float weight = step(float(i) + 0.5, oct) * amp;
+                if (float(i) >= oct) break;
+                float weight = amp;
                 sum = sum + valueNoise(q) * weight;
                 norm = norm + weight;
                 q = q * 2.03;
@@ -381,6 +431,239 @@ public static class GeneratorEffects
             float outA = clamp(mix(bg.a, fg.a, lineMask) * srcTick, 0.0, 1.0);
             float3 outRgb = clamp(mix(bgPremul, fgPremul, lineMask) * srcTick, 0.0, outA);
             return half4(half3(outRgb.r, outRgb.g, outRgb.b), half(outA));
+        }
+        """;
+
+    private const string FbmNoiseSkSl = """
+        uniform shader srcTex;
+        uniform float scale;
+        uniform float offsetX;
+        uniform float offsetY;
+        uniform float seed;
+        uniform float speed;
+        uniform float octaves;
+        uniform float lacunarity;
+        uniform float gain;
+        uniform float contrast;
+        uniform float uPhase;
+        uniform float2 uResolution;
+
+        float hash31(float3 p) {
+            float3 q = fract(p * 0.1031);
+            q += dot(q, q.yzx + 33.33);
+            return fract((q.x + q.y) * q.z);
+        }
+
+        float noise3(float3 x) {
+            float3 i = floor(x);
+            float3 f = fract(x);
+            float3 u = f * f * (3.0 - 2.0 * f);
+            float n000 = hash31(i + float3(0.0, 0.0, 0.0));
+            float n100 = hash31(i + float3(1.0, 0.0, 0.0));
+            float n010 = hash31(i + float3(0.0, 1.0, 0.0));
+            float n110 = hash31(i + float3(1.0, 1.0, 0.0));
+            float n001 = hash31(i + float3(0.0, 0.0, 1.0));
+            float n101 = hash31(i + float3(1.0, 0.0, 1.0));
+            float n011 = hash31(i + float3(0.0, 1.0, 1.0));
+            float n111 = hash31(i + float3(1.0, 1.0, 1.0));
+            float nx00 = mix(n000, n100, u.x);
+            float nx10 = mix(n010, n110, u.x);
+            float nx01 = mix(n001, n101, u.x);
+            float nx11 = mix(n011, n111, u.x);
+            float nxy0 = mix(nx00, nx10, u.y);
+            float nxy1 = mix(nx01, nx11, u.y);
+            return mix(nxy0, nxy1, u.z);
+        }
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            float srcTick = 1.0 - max(0.0, -float(srcTex.eval(clamp(p, float2(0.5), max(res - 0.5, float2(0.5)))).a));
+            float2 uv = (p - res * 0.5) / res.y * clamp(scale, 0.5, 32.0) + float2(offsetX, offsetY) + float2(seed * 13.7, seed * 7.3);
+            float3 q = float3(uv, uPhase + speed * 0.0);
+            float oct = clamp(octaves, 1.0, 6.0);
+            float lac = clamp(lacunarity, 1.2, 4.0);
+            float g = clamp(gain, 0.1, 0.9);
+
+            float sum = 0.0;
+            float amp = 0.5;
+            float norm = 0.0;
+            for (int i = 0; i < 6; i++) {
+                if (float(i) >= oct) break;
+                float w = amp;
+                sum += noise3(q) * w;
+                norm += w;
+                q = q * float3(lac, lac, lac * 0.65);
+                amp *= g;
+            }
+            float v = sum / max(norm, 0.0001);
+            v = clamp((v - 0.5) * clamp(contrast, 0.2, 3.0) + 0.5, 0.0, 1.0) * srcTick;
+            return half4(half3(v), 1.0);
+        }
+        """;
+
+    private const string SimpleNoiseSkSl = """
+        uniform shader srcTex;
+        uniform float scale;
+        uniform float offsetX;
+        uniform float offsetY;
+        uniform float seed;
+        uniform float speed;
+        uniform float contrast;
+        uniform float uPhase;
+        uniform float2 uResolution;
+
+        float hash31(float3 p) {
+            float3 q = fract(p * 0.1031);
+            q += dot(q, q.yzx + 33.33);
+            return fract((q.x + q.y) * q.z);
+        }
+
+        float noise3(float3 x) {
+            float3 i = floor(x);
+            float3 f = fract(x);
+            float3 u = f * f * (3.0 - 2.0 * f);
+            float nx00 = mix(hash31(i), hash31(i + float3(1.0, 0.0, 0.0)), u.x);
+            float nx10 = mix(hash31(i + float3(0.0, 1.0, 0.0)), hash31(i + float3(1.0, 1.0, 0.0)), u.x);
+            float nx01 = mix(hash31(i + float3(0.0, 0.0, 1.0)), hash31(i + float3(1.0, 0.0, 1.0)), u.x);
+            float nx11 = mix(hash31(i + float3(0.0, 1.0, 1.0)), hash31(i + float3(1.0, 1.0, 1.0)), u.x);
+            return mix(mix(nx00, nx10, u.y), mix(nx01, nx11, u.y), u.z);
+        }
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            float srcTick = 1.0 - max(0.0, -float(srcTex.eval(clamp(p, float2(0.5), max(res - 0.5, float2(0.5)))).a));
+            float2 uv = (p - res * 0.5) / res.y * clamp(scale, 0.5, 64.0) + float2(offsetX, offsetY) + float2(seed * 11.1, seed * 5.9);
+            float v = noise3(float3(uv, uPhase + speed * 0.0));
+            v = clamp((v - 0.5) * clamp(contrast, 0.2, 3.0) + 0.5, 0.0, 1.0) * srcTick;
+            return half4(half3(v), 1.0);
+        }
+        """;
+
+    private const string VoronoiSkSl = """
+        uniform shader srcTex;
+        uniform float scale;
+        uniform float offsetX;
+        uniform float offsetY;
+        uniform float seed;
+        uniform float speed;
+        uniform float mode;
+        uniform float angleOffset;
+        uniform float edgeWidth;
+        uniform float uPhase;
+        uniform float2 uResolution;
+
+        float2 hash22(float2 p) {
+            float3 q = fract(float3(p.x, p.y, p.x) * float3(0.1031, 0.1030, 0.0973));
+            q += dot(q, q.yzx + 33.33);
+            return fract((q.xx + q.yz) * q.zy);
+        }
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            float srcTick = 1.0 - max(0.0, -float(srcTex.eval(clamp(p, float2(0.5), max(res - 0.5, float2(0.5)))).a));
+            float2 uv = (p - res * 0.5) / res.y * clamp(scale, 1.0, 32.0) + float2(offsetX, offsetY) + float2(seed * 9.3, seed * 4.1);
+            float2 n = floor(uv);
+            float2 f = fract(uv);
+
+            float f1 = 8.0;
+            float f2 = 8.0;
+            float cellVal = 0.0;
+            float ang = angleOffset + uPhase + speed * 0.0;
+
+            for (int j = -1; j <= 1; j++) {
+                for (int i = -1; i <= 1; i++) {
+                    float2 g = float2(float(i), float(j));
+                    float2 h = hash22(n + g);
+                    float2 pt = g + 0.5 + 0.45 * float2(sin(ang + h.x * 6.2831853), cos(ang + h.y * 6.2831853)) - f;
+                    float d = length(pt);
+                    if (d < f1) {
+                        f2 = f1;
+                        f1 = d;
+                        cellVal = h.x;
+                    } else if (d < f2) {
+                        f2 = d;
+                    }
+                }
+            }
+
+            int m = int(floor(mode + 0.5));
+            float v = clamp(f1, 0.0, 1.0);
+            if (m == 1) v = cellVal;
+            else if (m == 2) v = 1.0 - smoothstep(0.0, max(edgeWidth, 0.005), f2 - f1);
+            v *= srcTick;
+            return half4(half3(v), 1.0);
+        }
+        """;
+
+    private const string SdfShapeSkSl = """
+        uniform shader srcTex;
+        uniform float shape;
+        uniform float radius;
+        uniform float thickness;
+        uniform float sides;
+        uniform float softness;
+        uniform float rotation;
+        uniform float tile;
+        uniform float scale;
+        uniform float offsetX;
+        uniform float offsetY;
+        uniform float seed;
+        uniform float speed;
+        uniform float uPhase;
+        uniform float2 uResolution;
+
+        float sdRoundedBox(float2 p, float2 b, float r) {
+            float2 q = abs(p) - b + r;
+            return length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - r;
+        }
+
+        float sdNgon(float2 p, float r, float n) {
+            float a = atan(p.x, p.y) + 3.14159265;
+            float slice = 6.2831853 / max(n, 3.0);
+            float d = cos(floor(0.5 + a / slice) * slice - a) * length(p) - r;
+            return d;
+        }
+
+        float sdStar(float2 p, float r, float n, float inner) {
+            float slice = 6.2831853 / max(n, 3.0);
+            float halfSlice = slice * 0.5;
+            float a = atan(p.x, p.y) + 3.14159265;
+            float sector = fract(a / slice) * slice - halfSlice;
+            float2 q = float2(abs(sin(sector)), cos(sector)) * length(p);
+            float2 outerP = float2(0.0, r);
+            float2 innerP = float2(sin(halfSlice), cos(halfSlice)) * (r * inner);
+            float2 e = innerP - outerP;
+            float2 w = q - outerP;
+            float proj = clamp(dot(w, e) / max(dot(e, e), 0.0001), 0.0, 1.0);
+            float d = length(w - e * proj);
+            float signVal = (w.x * e.y - w.y * e.x) >= 0.0 ? 1.0 : -1.0;
+            return d * signVal;
+        }
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            float srcTick = 1.0 - max(0.0, -float(srcTex.eval(clamp(p, float2(0.5), max(res - 0.5, float2(0.5)))).a));
+            float2 uv = (p - res * 0.5) / res.y / max(scale, 0.05) - float2(offsetX, offsetY);
+            float tiles = max(floor(tile + 0.5), 1.0);
+            if (tiles > 1.5)
+                uv = fract((uv + 0.5) * tiles) - 0.5;
+
+            float rot = rotation * 6.2831853 + uPhase + seed * 0.0 + speed * 0.0;
+            float cs = cos(rot);
+            float sn = sin(rot);
+            float2 q = float2(cs * uv.x - sn * uv.y, sn * uv.x + cs * uv.y);
+
+            float r = clamp(radius, 0.02, 0.95);
+            int kind = int(floor(shape + 0.5));
+            float d = length(q) - r;
+            if (kind == 1) d = abs(length(q) - r) - clamp(thickness, 0.005, 0.4);
+            else if (kind == 2) d = sdRoundedBox(q, float2(r, r * 0.75), clamp(thickness, 0.005, 0.4) * r);
+            else if (kind == 3) d = sdNgon(q, r, floor(clamp(sides, 3.0, 12.0) + 0.5));
+            else if (kind == 4) d = sdStar(q, r, floor(clamp(sides, 3.0, 12.0) + 0.5), 0.45);
+
+            float edge = max(softness, 0.001);
+            float mask = clamp((1.0 - smoothstep(-edge, edge, d)) * srcTick, 0.0, 1.0);
+            return half4(half3(mask), 1.0);
         }
         """;
 }

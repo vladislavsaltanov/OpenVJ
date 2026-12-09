@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using OpenVJ.Platform.Contract;
 using SharpGen.Runtime;
@@ -45,6 +46,8 @@ public sealed class D3D12Swapchain : IDisposable, IRenderHost
     private readonly ID3D12CommandQueue _queue;
     private readonly bool _ownsGpu;
     private readonly uint _syncInterval;
+    private readonly bool _allowTearing;
+    private SwapChainFlags _swapChainFlags = SwapChainFlags.None;
     private IDXGISwapChain3 _swapChain = null!;
     private ID3D12Fence _fence = null!;
     private readonly ID3D12Resource?[] _backBuffers = new ID3D12Resource?[BufferCount];
@@ -58,7 +61,21 @@ public sealed class D3D12Swapchain : IDisposable, IRenderHost
     private volatile bool _occluded;
     private bool _disposed;
 
-    public D3D12Swapchain(nint hwnd, int width, int height)
+    /// <summary>[Query] True when this DXGI factory reports PRESENT_ALLOW_TEARING feature support.</summary>
+    internal static bool SupportsAllowTearing()
+    {
+        using IDXGIFactory2 factory = DXGI.CreateDXGIFactory2<IDXGIFactory2>(debug: false)
+            ?? throw new InvalidOperationException("CreateDXGIFactory2 returned null.");
+        using IDXGIFactory5 factory5 = factory.QueryInterface<IDXGIFactory5>();
+        return factory5.CheckFeatureSupport<uint>(Vortice.DXGI.Feature.PresentAllowTearing, 0);
+    }
+
+    /// <summary>True when this swapchain presents with ALLOW_TEARING (no vsync; the pacer owns the rate).</summary>
+    public bool TearingEnabled => _allowTearing;
+
+    /// <param name="preferredAdapterIndex">Raw DXGI enumeration index of the chosen render adapter, or -1 for Auto (first hardware adapter).</param>
+    /// <param name="allowTearing">Request vsync-free presenting (only when the platform reports support; otherwise ignored).</param>
+    public D3D12Swapchain(nint hwnd, int width, int height, int preferredAdapterIndex = -1, bool allowTearing = false)
     {
         ValidateArguments(hwnd, width, height);
 
@@ -66,27 +83,49 @@ public sealed class D3D12Swapchain : IDisposable, IRenderHost
         _height = height;
         _ownsGpu = true;
         _syncInterval = 1;
+        _allowTearing = allowTearing && SupportsAllowTearing();
+        Console.WriteLine($"[present] tearing requested={allowTearing} enabled={_allowTearing}");
+        if (_allowTearing)
+            _swapChainFlags = SwapChainFlags.AllowTearing;
 
         using IDXGIFactory2 factory = DXGI.CreateDXGIFactory2<IDXGIFactory2>(debug: false)
             ?? throw new InvalidOperationException("CreateDXGIFactory2 returned null.");
 
         // Ganesh requires the adapter alongside device + queue (GrD3DBackendContext.h: fAdapter
         // is a gr_cp<IDXGIAdapter1>); without it GRContext.CreateDirect3D returns null.
-        IDXGIAdapter1 adapter;
+        IDXGIAdapter1? adapter = null;
+        IDXGIAdapter1? firstHardware = null;
         for (uint i = 0; ; i++)
         {
             var enumResult = factory.EnumAdapters1(i, out IDXGIAdapter1 candidate);
             if (enumResult.Failure)
-                throw new InvalidOperationException("No hardware DXGI adapter is present.");
+                break;
 
-            if ((candidate.Description1.Flags & AdapterFlags.Software) != 0)
+            if (DxgiAdapterCatalog.IsExcluded(candidate.Description1))
             {
                 candidate.Dispose();
                 continue;
             }
 
-            adapter = candidate;
-            break;
+            firstHardware ??= candidate;
+            if ((int)i == preferredAdapterIndex)
+            {
+                adapter = candidate;
+                break;
+            }
+
+            if (!ReferenceEquals(candidate, firstHardware))
+                candidate.Dispose();
+        }
+
+        if (adapter is null)
+        {
+            adapter = firstHardware
+                ?? throw new InvalidOperationException("No hardware DXGI adapter is present.");
+        }
+        else if (firstHardware is not null && !ReferenceEquals(firstHardware, adapter))
+        {
+            firstHardware.Dispose();
         }
 
         _adapter = adapter;
@@ -143,6 +182,17 @@ public sealed class D3D12Swapchain : IDisposable, IRenderHost
     /// <summary>Zero-based index of the back buffer the latest AcquireBackBuffer handed out.</summary>
     public int CurrentIndex => _currentBufferIndex;
 
+    private long _acquireWaitTicks;
+    private int _acquireCount;
+    private long _presentTicks;
+    private int _presentCount;
+
+    /// <summary>[Query] Mean fence-wait duration inside AcquireBackBuffer (BeginFrame blocking attribution).</summary>
+    public double AcquireWaitAvgMs => _acquireCount == 0 ? 0 : _acquireWaitTicks / (double)Stopwatch.Frequency * 1000.0 / _acquireCount;
+
+    /// <summary>[Query] Mean duration of the DXGI Present call itself.</summary>
+    public double PresentAvgMs => _presentCount == 0 ? 0 : _presentTicks / (double)Stopwatch.Frequency * 1000.0 / _presentCount;
+
     /// <summary>
     /// Waits until the GPU finished the last frame that used the current back buffer, then returns
     /// that buffer's native ID3D12Resource*. Never hands out a buffer that present still owns.
@@ -152,7 +202,11 @@ public sealed class D3D12Swapchain : IDisposable, IRenderHost
         ThrowIfDisposed();
 
         int index = (int)_swapChain.CurrentBackBufferIndex;
-        if (!WaitForFenceValue(_bufferFenceValues[index], IdleTimeoutMilliseconds))
+        long waitStarted = Stopwatch.GetTimestamp();
+        bool signaled = WaitForFenceValue(_bufferFenceValues[index], IdleTimeoutMilliseconds);
+        _acquireWaitTicks += Stopwatch.GetTimestamp() - waitStarted;
+        _acquireCount++;
+        if (!signaled)
             throw new InvalidOperationException("GPU fence wait timed out on the frame path; the D3D12 device is wedged.");
         _currentBufferIndex = index;
         return _backBuffers[index]!.NativePointer;
@@ -181,7 +235,12 @@ public sealed class D3D12Swapchain : IDisposable, IRenderHost
         _fenceValue++;
         _queue.Signal(_fence, _fenceValue);
         _bufferFenceValues[_currentBufferIndex] = _fenceValue;
-        Result result = _swapChain.Present(_syncInterval, PresentFlags.None);
+        long presentStarted = Stopwatch.GetTimestamp();
+        Result result = _allowTearing
+            ? _swapChain.Present(0, PresentFlags.AllowTearing)
+            : _swapChain.Present(_syncInterval, PresentFlags.None);
+        _presentTicks += Stopwatch.GetTimestamp() - presentStarted;
+        _presentCount++;
         if (result.Code == DxgiStatusOccluded)
         {
             _occluded = true;
@@ -205,7 +264,7 @@ public sealed class D3D12Swapchain : IDisposable, IRenderHost
         WaitForGpuIdle();
         ReleaseBackBuffers();
         // CheckError fails loudly rather than leaving 1x1 back buffers stretched across the viewport.
-        _swapChain.ResizeBuffers(BufferCount, (uint)width, (uint)height, Format.R8G8B8A8_UNorm, SwapChainFlags.None)
+        _swapChain.ResizeBuffers(BufferCount, (uint)width, (uint)height, Format.R8G8B8A8_UNorm, _swapChainFlags)
             .CheckError();
         CacheBackBuffers();
         Array.Clear(_bufferFenceValues);
@@ -246,10 +305,11 @@ public sealed class D3D12Swapchain : IDisposable, IRenderHost
         if (_fenceEvent == 0)
             throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateEvent failed for the frame fence.");
 
-        // FlipDiscard + 3 buffers + no AllowTearing: Present uses the caller's sync interval, so the Win10 path stays valid.
+        // FlipDiscard + 3 buffers. AllowTearing only when explicitly requested and supported (see ctor):
+        // without it Present uses the caller's sync interval, so the Win10 path stays valid.
         SwapChainDescription1 description = new((uint)width, (uint)height, Format.R8G8B8A8_UNorm, stereo: false,
             Usage.RenderTargetOutput, BufferCount, Scaling.Stretch, SwapEffect.FlipDiscard, AlphaMode.Unspecified,
-            SwapChainFlags.None);
+            _swapChainFlags);
 
         using IDXGISwapChain1 swapChain = factory.CreateSwapChainForHwnd(_queue, hwnd, description, null, null);
         // Disable DXGI Alt+Enter / window-state subclassing so secondary monitor popups and child HWNDs stay untouched.

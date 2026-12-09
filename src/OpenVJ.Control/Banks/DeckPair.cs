@@ -70,7 +70,15 @@ public sealed class DeckPair : IDisposable
     /// [Command] Compiles the bank and binds its sources and routes atomically. A bank the engine rejects keeps the
     /// previous one running and is logged: a bad preset must not black a deck out.
     /// </summary>
-    public void Load(Deck deck, SceneBank bank)
+    public void Load(Deck deck, SceneBank bank) => LoadCore(deck, bank, preserveMatchingInstances: false);
+
+    /// <summary>
+    /// [Command] Applies a live structural edit (add/delete/rewire node) while preserving existing effect instances
+    /// for surviving nodes so procedural phase/time accumulators keep running without resetting.
+    /// </summary>
+    public void ApplyTopologyEdit(Deck deck, SceneBank bank) => LoadCore(deck, bank, preserveMatchingInstances: true);
+
+    private void LoadCore(Deck deck, SceneBank bank, bool preserveMatchingInstances)
     {
         ArgumentNullException.ThrowIfNull(bank);
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -78,7 +86,10 @@ public sealed class DeckPair : IDisposable
         DeckSlot slot = SlotOf(deck);
         try
         {
-            slot.Scheduler.Apply(bank.Graph);
+            if (preserveMatchingInstances)
+                slot.Scheduler.ApplyPreservingInstances(bank.Graph);
+            else
+                slot.Scheduler.Apply(bank.Graph);
         }
         catch (Exception exception)
         {
@@ -97,8 +108,8 @@ public sealed class DeckPair : IDisposable
     }
 
     /// <summary>
-    /// [Command] Updates canvas positions in place when node identities, kinds, effect ids, and edges match the
-    /// running deck, avoiding GPU instance teardown or overwriting live parameter/bypass edits on node drag.
+    /// [Command] Updates canvas positions and node gradients in place when node identities, kinds, effect ids, and
+    /// edges match the running deck, avoiding GPU instance teardown or overwriting live scalar/bypass edits.
     /// </summary>
     public bool TryUpdatePositions(Deck deck, SceneGraph positionedGraph)
     {
@@ -112,29 +123,40 @@ public sealed class DeckPair : IDisposable
 
         SceneNode[] updatedNodes = new SceneNode[current.Nodes.Count];
         bool anyPositionChanged = false;
+        bool anyGradientChanged = false;
         for (int i = 0; i < updatedNodes.Length; i++)
         {
             SceneNode live = current.Nodes[i];
-            CanvasPosition? pos = positionedGraph.Nodes[i].Position;
+            SceneNode incoming = positionedGraph.Nodes[i];
+            CanvasPosition? pos = incoming.Position;
             if (live.Position != pos)
                 anyPositionChanged = true;
-            updatedNodes[i] = live with { Position = pos };
+
+            bool gradientChanged = !GradientsEqual(live.Gradients, incoming.Gradients);
+            if (gradientChanged)
+                anyGradientChanged = true;
+
+            updatedNodes[i] = live with
+            {
+                Position = pos,
+                Gradients = gradientChanged ? incoming.Gradients : live.Gradients,
+            };
         }
 
-        if (!anyPositionChanged)
+        if (!anyPositionChanged && !anyGradientChanged)
             return true;
 
         SceneGraph next = SceneGraph.Create(updatedNodes, current.Edges, current.ControlEdges);
-        slot.AppliedGraph = next;
-        Volatile.Write(ref slot.Graph, next);
-        if (Volatile.Read(ref slot.Bank) is { } bank)
-            Volatile.Write(ref slot.Bank, bank with { Graph = next });
+        if (anyGradientChanged)
+            ApplyEditsToScheduler(slot, next);
+
+        CommitSlotGraph(slot, next);
         return true;
     }
 
     /// <summary>
     /// [Command] Rebinds control edges and modulation tables in place when video topology and node ids are unchanged,
-    /// preserving live parameter/bypass edits on the running deck and synchronizing the scheduler immediately.
+    /// preserving live scalar/bypass edits on the running deck while applying canvas positions and node gradients.
     /// </summary>
     public bool TryUpdateControlEdges(Deck deck, SceneGraph updatedGraph)
     {
@@ -152,8 +174,12 @@ public sealed class DeckPair : IDisposable
         for (int i = 0; i < mergedNodes.Length; i++)
         {
             SceneNode live = current.Nodes[i];
-            CanvasPosition? pos = updatedGraph.Nodes[i].Position ?? live.Position;
-            mergedNodes[i] = live with { Position = pos };
+            SceneNode incoming = updatedGraph.Nodes[i];
+            CanvasPosition? pos = incoming.Position ?? live.Position;
+            IReadOnlyDictionary<string, GradientValue>? gradients = GradientsEqual(live.Gradients, incoming.Gradients)
+                ? live.Gradients
+                : incoming.Gradients;
+            mergedNodes[i] = live with { Position = pos, Gradients = gradients };
         }
 
         SceneGraph next = SceneGraph.Create(mergedNodes, current.Edges, updatedGraph.ControlEdges);
@@ -164,17 +190,26 @@ public sealed class DeckPair : IDisposable
             bank?.Sources ?? Array.Empty<ModSource>(),
             bank?.Routes ?? Array.Empty<ModRoute>());
 
+        ApplyEditsToScheduler(slot, next);
+        CommitSlotGraph(slot, next);
+        return true;
+    }
+
+    private static void ApplyEditsToScheduler(DeckSlot slot, SceneGraph next)
+    {
         if (!slot.Scheduler.ApplyNodeEdits(next))
-            slot.Scheduler.Apply(next);
+            slot.Scheduler.ApplyPreservingInstances(next);
         else
             slot.Matrix.UpdateControlParams(next);
+        slot.EditsPending = false;
+    }
 
+    private static void CommitSlotGraph(DeckSlot slot, SceneGraph next)
+    {
         slot.AppliedGraph = next;
         Volatile.Write(ref slot.Graph, next);
-        slot.EditsPending = false;
-        if (bank is not null)
+        if (Volatile.Read(ref slot.Bank) is { } bank)
             Volatile.Write(ref slot.Bank, bank with { Graph = next });
-        return true;
     }
 
     private static bool HasIdenticalTopology(SceneGraph left, SceneGraph right)
@@ -225,6 +260,26 @@ public sealed class DeckPair : IDisposable
         return true;
     }
 
+    private static bool GradientsEqual(
+        IReadOnlyDictionary<string, GradientValue>? left,
+        IReadOnlyDictionary<string, GradientValue>? right)
+    {
+        int leftCount = left?.Count ?? 0;
+        int rightCount = right?.Count ?? 0;
+        if (leftCount != rightCount)
+            return false;
+        if (leftCount == 0)
+            return true;
+
+        foreach (KeyValuePair<string, GradientValue> pair in left!)
+        {
+            if (!right!.TryGetValue(pair.Key, out GradientValue? other) || !Equals(pair.Value, other))
+                return false;
+        }
+
+        return true;
+    }
+
     /// <summary>[Query] The bank last loaded into <paramref name="deck"/>, or null before the first successful load.</summary>
     public SceneBank? BankOf(Deck deck)
     {
@@ -242,9 +297,19 @@ public sealed class DeckPair : IDisposable
         return Volatile.Read(ref slot.Graph);
     }
 
-    /// <summary>[Command] Moves the fader; the extremes put the inaudible deck to sleep.</summary>
-    public void SetCrossfader(float value)
+    /// <summary>
+    /// [Command] Installs (or clears, with null) the node-preview hook on both deck schedulers. The hook fires
+    /// on the render thread while a deck executes, right after the step wrote its output slot; a sleeping deck
+    /// never executes, so it never fires. The caller gates on <see cref="Deck"/> being the edit deck.
+    /// </summary>
+    public void SetPreviewHook(Action<Deck, string, GpuTextureRef>? hook)
     {
+        _a.Scheduler.StepOutputHook = hook is null ? null : (instanceId, texture) => hook(Deck.A, instanceId, texture);
+        _b.Scheduler.StepOutputHook = hook is null ? null : (instanceId, texture) => hook(Deck.B, instanceId, texture);
+    }
+
+    /// <summary>[Command] Moves the fader; the extremes put the inaudible deck to sleep.</summary>
+    public void SetCrossfader(float value)    {
         if (float.IsNaN(value))
             return; // a NaN fader would leave both decks awake at an undefined level
 
@@ -334,8 +399,13 @@ public sealed class DeckPair : IDisposable
             EvaluateDeckControlSafely(_b, Deck.B, in ctx);
 
         // History is deck-scoped: each deck reads and commits its own ring, and a deck that sleeps frees it.
-        GpuTextureRef a = ExecuteDeckSafely(_a, Deck.A, awakeA, history, in ctx, render, sources, target.Width, target.Height);
-        GpuTextureRef b = ExecuteDeckSafely(_b, Deck.B, awakeB, history, in ctx, render, sources, target.Width, target.Height);
+        // A single awake deck renders straight into the presentation target (no final blit); with both
+        // decks awake the merge writes the target and each deck keeps its own temp.
+        bool singleDeck = awakeA ^ awakeB;
+        GpuTextureRef a = ExecuteDeckSafely(_a, Deck.A, awakeA, history, in ctx, render, sources, target.Width, target.Height,
+            singleDeck && awakeA ? target : default);
+        GpuTextureRef b = ExecuteDeckSafely(_b, Deck.B, awakeB, history, in ctx, render, sources, target.Width, target.Height,
+            singleDeck && awakeB ? target : default);
 
         if (awakeA && awakeB)
         {
@@ -358,7 +428,9 @@ public sealed class DeckPair : IDisposable
         if (!single.IsValid)
             return false;
 
-        render.Blit(single, target);
+        // A terminal passthrough/source alias hands back a texture other than the target: copy it over.
+        if (single.SlotId != target.SlotId)
+            render.Blit(single, target);
         return true;
     }
 
@@ -396,7 +468,8 @@ public sealed class DeckPair : IDisposable
     }
 
     private GpuTextureRef ExecuteDeckSafely(DeckSlot slot, Deck deck, bool awake, IDeckHistoryPort? history,
-        in FrameContext ctx, IRenderContext render, ISourceFrameProvider sources, int width, int height)
+        in FrameContext ctx, IRenderContext render, ISourceFrameProvider sources, int width, int height,
+        GpuTextureRef outputOverride = default)
     {
         if (!awake)
         {
@@ -407,9 +480,15 @@ public sealed class DeckPair : IDisposable
         try
         {
             history?.BeginDeckHistory(deck);
-            GpuTextureRef output = slot.Scheduler.Execute(in ctx, render, sources, width, height);
-            if (output.IsValid)
-                history?.CommitDeckHistory(deck, output);
+            GpuTextureRef output = slot.Scheduler.Execute(in ctx, render, sources, width, height, outputOverride);
+            // Commit only when the deck's plan reads history frames: an unconditional commit paid a
+            // full-frame copy (and a 16-texture ring) per deck per frame for scenes with no feedback.
+            // A plan that drops to zero frees a stale ring left by the previous bank.
+            int requiredFrames = slot.Scheduler.Plan.HistoryFramesRequired;
+            if (output.IsValid && requiredFrames > 0)
+                history?.CommitDeckHistory(deck, output, requiredFrames);
+            else if (requiredFrames == 0)
+                history?.ReleaseDeckHistory(deck);
             return output;
         }
         catch (Exception exception)
@@ -429,24 +508,123 @@ public sealed class DeckPair : IDisposable
         return true;
     }
 
-    /// <summary>[Command] Stages one node edit into a clone and validates the result before it becomes the model.</summary>
-    private bool StageEdit(DeckSlot slot, in FrameCommand command)
+    /// <summary>[Command] Applies a run of parameter/bypass edits: per edit-deck segment, the last value per
+    /// (node, parameter) wins and each touched node is cloned and revalidated once — a slider drag or MIDI
+    /// burst costs one <see cref="SceneGraph.Create"/> per node per frame instead of one per tick. Structural
+    /// commands (bank/deck/fader) break segments, so edits never move across an edit-deck switch.</summary>
+    public bool ApplyCommands(ReadOnlySpan<FrameCommand> commands)
     {
-        SceneGraph graph = slot.Graph;
-        IReadOnlyList<SceneNode> nodes = graph.Nodes;
-        if ((uint)command.Slot >= (uint)nodes.Count)
+        if (_disposed)
             return false;
 
-        SceneNode node = nodes[command.Slot];
-        SceneNode edited = command.Kind == CommandKind.SetBypass
-            ? node with { Enabled = command.Value >= 0.5f }
-            : WithParam(node, command.ParamIndex, command.Value, command.Value2);
+        bool changed = false;
+        int i = 0;
+        while (i < commands.Length)
+        {
+            if (commands[i].Kind is CommandKind.SetParam or CommandKind.SetBypass)
+            {
+                int segmentStart = i;
+                while (i < commands.Length && commands[i].Kind is CommandKind.SetParam or CommandKind.SetBypass)
+                    i++;
+                changed |= ApplyParamEdits(commands[segmentStart..i]);
+            }
+            else
+            {
+                changed |= ApplyCommand(commands[i]);
+                i++;
+            }
+        }
+
+        return changed;
+    }
+
+    /// <summary>[Command] Applies only SetParam/SetBypass edits (one edit-deck segment), coalesced per node.</summary>
+    public bool ApplyParamEdits(ReadOnlySpan<FrameCommand> edits)
+    {
+        if (_disposed || edits.IsEmpty)
+            return false;
+
+        bool changed = false;
+        DeckSlot slot = SlotOf(EditDeck);
+        Span<int> seenSlots = stackalloc int[64];
+        Span<FrameCommand> gathered = stackalloc FrameCommand[64];
+        for (int chunkStart = 0; chunkStart < edits.Length; chunkStart += 64)
+        {
+            ReadOnlySpan<FrameCommand> chunk = edits.Slice(chunkStart, Math.Min(64, edits.Length - chunkStart));
+            int seenCount = 0;
+            for (int i = 0; i < chunk.Length; i++)
+            {
+                int nodeSlot = chunk[i].Slot;
+                bool seen = false;
+                for (int s = 0; s < seenCount; s++)
+                    seen |= seenSlots[s] == nodeSlot;
+                if (seen)
+                    continue;
+
+                seenSlots[seenCount++] = nodeSlot;
+                int gatheredCount = 0;
+                for (int j = 0; j < chunk.Length; j++)
+                {
+                    if (chunk[j].Slot == nodeSlot && !HasLaterSameKey(chunk, j))
+                        gathered[gatheredCount++] = chunk[j];
+                }
+
+                changed |= StageEdits(slot, gathered[..gatheredCount]);
+            }
+        }
+
+        return changed;
+    }
+
+    private static bool HasLaterSameKey(ReadOnlySpan<FrameCommand> chunk, int index)
+    {
+        FrameCommand current = chunk[index];
+        for (int j = index + 1; j < chunk.Length; j++)
+        {
+            FrameCommand later = chunk[j];
+            if (later.Slot == current.Slot && later.Kind == current.Kind
+                && (current.Kind == CommandKind.SetBypass || later.ParamIndex == current.ParamIndex))
+                return true;
+        }
+
+        return false;
+    }
+
+    private bool StageEdit(DeckSlot slot, in FrameCommand command)
+    {
+        Span<FrameCommand> single = stackalloc FrameCommand[1];
+        single[0] = command;
+        return StageEdits(slot, single);
+    }
+
+    /// <summary>[Command] Stages all edits for one node into a clone and validates the result once.</summary>
+    private bool StageEdits(DeckSlot slot, ReadOnlySpan<FrameCommand> edits)
+    {
+        if (edits.IsEmpty)
+            return false;
+
+        SceneGraph graph = slot.Graph;
+        IReadOnlyList<SceneNode> nodes = graph.Nodes;
+        int nodeSlot = edits[0].Slot;
+        if ((uint)nodeSlot >= (uint)nodes.Count)
+            return false;
+
+        SceneNode node = nodes[nodeSlot];
+        SceneNode edited = node;
+        for (int i = 0; i < edits.Length; i++)
+        {
+            FrameCommand command = edits[i];
+            edited = command.Kind == CommandKind.SetBypass
+                ? edited with { Enabled = command.Value >= 0.5f }
+                : WithParam(edited, command.ParamIndex, command.Value, command.Value2);
+        }
+
         if (edited == node)
             return false;
 
         SceneNode[] copy = new SceneNode[nodes.Count];
         for (int i = 0; i < copy.Length; i++)
-            copy[i] = i == command.Slot ? edited : nodes[i];
+            copy[i] = i == nodeSlot ? edited : nodes[i];
 
         SceneGraph next;
         try

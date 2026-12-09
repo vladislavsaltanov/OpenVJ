@@ -40,18 +40,30 @@ public sealed class EffectBrowserViewModelTests
     {
         EffectBrowserViewModel browser = Loaded();
 
-        Assert.Equal(41, browser.All.Count);
-        Assert.Equal(41, browser.Visible.Count);
+        Assert.Equal(60, browser.All.Count);
+        Assert.Equal(60, browser.Visible.Count);
         Assert.Contains(browser.All, item => item.Id == "gen.image");
         Assert.Contains(browser.All, item => item.Id == "gen.video_loop");
         foreach (string track2Id in new[]
                  {
                      "gen.solid", "gen.checker", "gen.grid",
                      "fx.noise_displace", "fx.edge_detect", "fx.invert_threshold", "fx.chroma_key", "fx.crt",
+                     "fx.image_math", "fx.image_remap", "fx.masked_blend", "fx.displace",
+                     "fx.channel_extract", "fx.channel_combine", "fx.channel_swizzle",
+                     "fx.color_mask", "fx.replace_color",
+                     "fx.gradient_map", "gen.fbm_noise", "gen.simple_noise", "gen.voronoi", "gen.sdf_shape",
+                     "fx.polar_coords", "fx.tile_offset", "fx.twirl", "fx.spherize", "fx.radial_shear",
                  })
         {
             Assert.Contains(browser.All, item => item.Id == track2Id);
         }
+
+        EffectCategoryChipViewModel mathChip =
+            browser.Categories.Single(chip => chip.Category == EffectCategory.Math);
+        mathChip.SelectCommand.Execute(null);
+        Assert.Equal(5, browser.Visible.Count);
+        Assert.All(browser.Visible, item => Assert.Equal(EffectCategory.Math, item.Category));
+        browser.Categories[0].SelectCommand.Execute(null);
 
         browser.SearchText = "Image";
         Assert.Contains(browser.Visible, item => item.Id == "gen.image");
