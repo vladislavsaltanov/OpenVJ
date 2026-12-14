@@ -23,13 +23,13 @@
 | Contrast, Saturation, Hue, White Balance | `fx.color_grade` (brightness/contrast/saturation/hue/temperature/gamma/lift/gain) | есть |
 | Invert Colors | `fx.invert` (`Invert Alpha` по умолчанию: прозрачный чёрный → белый), `fx.invert_threshold` | есть |
 | Replace Color | `fx.replace_color` (range/fuzziness, `Preserve Luma` по умолчанию выкл) | есть |
-| Channel Mixer (взвешенная 3×3 матрица) | — (`fx.channel_swizzle` только перестановка + invert) | **пробел P1** |
+| Channel Mixer (взвешенная 3×3 матрица) | `fx.channel_mixer` (9 весов −2..2, дефолт — тождество) | есть |
 | Blend (Multiply/Screen/Overlay/…) | `core.merge` (режимы бленда + opacity), `fx.masked_blend` | есть |
 | Dither | `fx.dither` (Bayer) | есть |
 | Channel Mask | `fx.channel_extract` + `fx.channel_swizzle` (выход канала `0`) | частично |
 | Color Mask | `fx.color_mask` | есть |
 | Normal Blend / From Height / Strength / Unpack / Reconstruct Z | нормалей в пайплайне нет | N/A (From Height = возможен fake-relief из luma, P3) |
-| Colorspace Conversion (RGB↔Linear/HSV) | `fx.color_grade` hue частично | **пробел P1** |
+| Colorspace Conversion (RGB↔Linear/HSV) | `fx.colorspace_conversion` (From/To: RGB, Linear, HSV по формулам Unity) | есть |
 
 Never: не заводить вторую ноду коррекции там, где параметр уже живёт в `fx.color_grade`.
 
@@ -50,7 +50,7 @@ Never: не заводить вторую ноду коррекции там, г
 | Float/Int/Bool/Color/Vector константы | параметры эффектов + `ctrl.value` | есть |
 | Time | `uTime` (auto), `uPhase` у генераторов, `ctrl.beat`/`ctrl.sine` в control-графе | есть |
 | Gradient / Sample Gradient | `fx.gradient_map`, `gen.gradient` | есть |
-| Blackbody (Кельвины → цвет) | — | **пробел P2** (тривиальная аппроксимация) |
+| Blackbody (Кельвины → цвет) | `gen.blackbody` (формула Unity, 1000–40000 K) | есть |
 | Texture 2D / Sample / LOD | `gen.image`, `gen.video_loop`, источники камеры/файла | есть |
 | Texel Size | `1/uResolution` в шейдере | есть (неявно) |
 | Geometry / Lighting / Scene / Camera / Object / Stereo | 3D-сцены нет | N/A |
@@ -66,17 +66,17 @@ Never: не заводить вторую ноду коррекции там, г
 | Add / Subtract / Multiply / Divide / Power | `fx.image_remap` (B) + отдельные ноды `fx.math_add` / `fx.math_subtract` / `fx.math_multiply` / `fx.math_divide` / `fx.math_power` (две текстуры; неподключённый B — скалярный Float `valueB`, identity-дефолт ноды) | есть |
 | Square Root | `Power` с B=0.5 | есть (неявно) |
 | Absolute / Negate / One Minus | `Abs` / `Subtract` из нуля / `Invert` в remap | есть |
-| Exponential / Log / Reciprocal | — | **пробел P2** (по одной строке в remap) |
+| Exponential / Log / Reciprocal | `fx.math_exponential` (Base E/2), `fx.math_log` (Base E/2/10), `fx.math_reciprocal` (0 при |x|<1e-6) | есть |
 | Length / Normalize / Dot / Cross / Distance | — (dot только фиксированные веса luma_key) | пробел P3 |
 | Lerp / Inverse Lerp / Smoothstep | `fx.masked_blend`/`core.merge` opacity; `Remap` с out 0..1 = inverse+прямой lerp; `Smoothstep` в remap + `fx.math_smoothstep` (In + Edge1/Edge2 текстурами или скалярами, как в Unity) | частично |
 | Clamp / Saturate / Fraction / Min / Max | remap клампит выход; `fx.math_min` / `fx.math_max` / `fx.math_absdiff` / `fx.math_modulo` | есть |
 | Remap | `fx.image_remap` op Remap (edge0/edge1/outMin/outMax) | есть |
 | Random Range | `ctrl.random` (control-домен) | есть |
-| Ceiling / Floor / Round / Truncate / Sign | — (`Frac` есть, целый набор округлений нет) | **пробел P2** |
+| Ceiling / Floor / Round / Truncate / Sign | `fx.math_ceiling`, `fx.math_floor`, `fx.math_round`, `fx.math_truncate`, `fx.math_sign` | есть |
 | Step | `fx.math_step` (порты In/Edge, как в Unity) + скалярный Step в `fx.image_remap` | есть |
 | Sine / Cosine | remap Sine/Cosine (частота `steps`, фаза B) | есть |
 | Tangent / ArcSin / ArcCos / ArcTan | — | пробел P3 |
-| Sawtooth / Square / Triangle Wave | — (в control-домене `ctrl.sine`; в пиксель-домене нет) | **пробел P2** |
+| Sawtooth / Square / Triangle Wave | `fx.math_sawtooth_wave`, `fx.math_square_wave`, `fx.math_triangle_wave` (формулы Unity; в LDR отрицательная половина обрезается) | есть |
 | Fresnel / Reflection / Refraction / Rotate About Axis / Sphere Mask / Projection | 3D нет; screen-space рефракция — `fx.hedron` | N/A / частично |
 | DDX / DDY / DDXY | производные в SkSL не гарантированы (CPU/GPU) | N/A — считаем градиенты тепами (Sobel) |
 | Matrix Construction/Determinant/Split/Transpose | — | N/A |
@@ -85,7 +85,7 @@ Never: не заводить вторую ноду коррекции там, г
 
 | Unity | OpenVJ | Статус |
 |---|---|---|
-| Gradient Noise (Perlin) | `gen.noise`/`gen.simple_noise` — value noise, не градиентный | частично (**пробел P2**: настоящий Perlin) |
+| Gradient Noise (Perlin) | `gen.gradient_noise` — детерминированный хеш Unity 2021.2+; `gen.noise`/`gen.simple_noise` остаются value-noise | есть |
 | Simple Noise | `gen.simple_noise`, `gen.fbm_noise` | есть |
 | Voronoi | `gen.voronoi` | есть |
 | Checkerboard | `gen.checker` | есть |
@@ -101,7 +101,7 @@ Never: не заводить вторую ноду коррекции там, г
 | Radial Shear / Spherize / Twirl | `fx.radial_shear` / `fx.spherize` / `fx.twirl` | есть |
 | Triplanar | — | N/A (3D) |
 | Parallax / POM | fake-relief из luma возможен | пробел P3 |
-| Flipbook (атлас кадров) | `gen.video_loop` покрывает видео; атласный flipbook нет | **пробел P2** |
+| Flipbook (атлас кадров) | `fx.flipbook` (Width/Height/Tile + Invert X/Y, default Invert Y on) | есть |
 
 ## 7. UI-ноды (17.x) — Default Texture/SDF Text/Render Type/…
 
@@ -114,7 +114,7 @@ Never: не заводить вторую ноду коррекции там, г
 |---|---|---|
 | CRT Self (предыдущий кадр симуляции) | history ring: `WithHistory` у feedback-эффектов (`fx.trails`, `fx.hiss_glitch`, `fx.contour_glitch`, `fx.slit_*`) | есть |
 | CRT Size / Position | `uResolution`, `uPhase` | есть |
-| Logic: And/Or/Not/Branch/Comparison/IsNaN… | `ctrl.gate` (порог+гистерезис), `ctrl.switch`, `ctrl.math` (без Compare) | частично (**пробел P2**: Compare/And/Or для control-графа) |
+| Logic: And/Or/Not/Branch/Comparison/IsNaN… | `ctrl.and`, `ctrl.or`, `ctrl.not`, `ctrl.compare` (6 условий Unity); Branch ≈ `ctrl.switch`; IsNaN/IsInfinite не заведены | есть / частично |
 | Custom Function / Sub-graph / Keyword / Interpolator / Redirect | архитектура не та (ноды = эффекты каталога) | N/A |
 | Preview | node mini-previews (Track 4) | есть (концептуально) |
 
@@ -134,10 +134,13 @@ Never: не заводить вторую ноду коррекции там, г
 
 ## Приоритетный бэклог (пробелы выше)
 
-- **P1**: Channel Mixer (3×3 weighted), Colorspace Conversion (HSV↔RGB). Оба — один проход, без истории.
-- **P2**: Blackbody; Floor/Ceiling/Round/Sign в `fx.image_remap`; Sawtooth/Square/Triangle в remap;
-  Log/Exp/Reciprocal в remap; Flipbook-генератор; настоящий Perlin Gradient Noise; Compare/And/Or в control.
-- **P3**: Vector-алгебра на цвете (Dot/Cross/Length), fake Parallax из luma, Normal From Height.
+- **P1/P2 сделаны (2026-12-14)**: Channel Mixer, Colorspace Conversion, Blackbody, отдельные
+  `fx.math_*` Floor/Ceiling/Round/Truncate/Sign/Log/Exponential/Reciprocal/Sawtooth/Square/Triangle,
+  Gradient Noise (Perlin), Flipbook, `ctrl.compare`/`ctrl.and`/`ctrl.or`/`ctrl.not`.
+  `fx.image_remap` больше не расширяем: новые операции — отдельные ноды как в Unity Shader Graph
+  (remap остаётся для старых пресетов).
+- **P3**: Vector-алгебра на цвете (Dot/Cross/Length), fake Parallax из luma, Normal From Height,
+  Branch/IsNaN/IsInfinite в control.
 
 ## Verify
 

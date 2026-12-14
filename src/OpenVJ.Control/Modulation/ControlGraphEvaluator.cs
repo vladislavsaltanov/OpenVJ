@@ -302,7 +302,8 @@ public sealed class ControlGraphEvaluator
             if (step.Op is ControlNodeOp.Math or ControlNodeOp.Mix
                 or ControlNodeOp.MathAdd or ControlNodeOp.MathSub or ControlNodeOp.MathMul or ControlNodeOp.MathDiv
                 or ControlNodeOp.Smooth or ControlNodeOp.Gate or ControlNodeOp.Switch or ControlNodeOp.Combine
-                or ControlNodeOp.Custom)
+                or ControlNodeOp.Custom or ControlNodeOp.Compare or ControlNodeOp.And or ControlNodeOp.Or
+                or ControlNodeOp.Not)
             {
                 bool hasIn0 = TryReadInput(plan, ref step, 0, out float passthrough);
                 SetOutput(plan, ref step, 0, hasIn0 ? passthrough : 0f, hasIn0);
@@ -373,7 +374,56 @@ public sealed class ControlGraphEvaluator
             case ControlNodeOp.Custom:
                 EvalCustom(plan, ref step);
                 break;
+            case ControlNodeOp.Compare:
+                EvalCompare(plan, ref step);
+                break;
+            case ControlNodeOp.And:
+            case ControlNodeOp.Or:
+                EvalLogicBinary(plan, ref step, step.Op == ControlNodeOp.And);
+                break;
+            case ControlNodeOp.Not:
+                EvalNot(plan, ref step);
+                break;
         }
+    }
+
+    private static void EvalCompare(CompiledControlPlan plan, ref StepState step)
+    {
+        bool hasA = TryReadInput(plan, ref step, 0, out float a);
+        bool hasB = TryReadInput(plan, ref step, 1, out float b);
+        if (!hasA)
+            a = 0f;
+        if (!hasB)
+            b = step.EvalParamBuffer.Length > 1 ? step.EvalParamBuffer[1].X : 0f; // constB fallback
+
+        int condition = Math.Clamp((int)MathF.Round(step.EvalParamBuffer[0].X), 0, 5);
+        float result = condition switch
+        {
+            0 => a == b ? 1f : 0f,
+            1 => a != b ? 1f : 0f,
+            2 => a < b ? 1f : 0f,
+            3 => a <= b ? 1f : 0f,
+            4 => a > b ? 1f : 0f,
+            _ => a >= b ? 1f : 0f,
+        };
+
+        SetOutput(plan, ref step, 0, result, hasA || hasB);
+    }
+
+    private static void EvalLogicBinary(CompiledControlPlan plan, ref StepState step, bool isAnd)
+    {
+        bool hasA = TryReadInput(plan, ref step, 0, out float a);
+        bool hasB = TryReadInput(plan, ref step, 1, out float b);
+        bool ta = hasA && a != 0f;
+        bool tb = hasB && b != 0f;
+        float result = isAnd ? (ta && tb ? 1f : 0f) : (ta || tb ? 1f : 0f);
+        SetOutput(plan, ref step, 0, result, hasA || hasB);
+    }
+
+    private static void EvalNot(CompiledControlPlan plan, ref StepState step)
+    {
+        bool hasIn = TryReadInput(plan, ref step, 0, out float value);
+        SetOutput(plan, ref step, 0, hasIn && value != 0f ? 0f : 1f, hasIn);
     }
 
     private static void EvalCustom(CompiledControlPlan plan, ref StepState step)
@@ -1164,6 +1214,10 @@ public sealed class ControlGraphEvaluator
         Switch,
         Combine,
         Custom,
+        Compare,
+        And,
+        Or,
+        Not,
     }
 
     private readonly record struct ControlInputScale(
@@ -1619,6 +1673,10 @@ public sealed class ControlGraphEvaluator
             ControlNodeCatalog.SwitchId => ControlNodeOp.Switch,
             ControlNodeCatalog.CombineId => ControlNodeOp.Combine,
             ControlNodeCatalog.CustomId => ControlNodeOp.Custom,
+            ControlNodeCatalog.CompareId => ControlNodeOp.Compare,
+            ControlNodeCatalog.AndId => ControlNodeOp.And,
+            ControlNodeCatalog.OrId => ControlNodeOp.Or,
+            ControlNodeCatalog.NotId => ControlNodeOp.Not,
             _ => ControlNodeOp.Sine,
         };
 

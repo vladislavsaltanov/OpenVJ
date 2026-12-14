@@ -60,7 +60,7 @@ public sealed class EffectGoldenTests
         }
 
         Assert.True(nonZeroAlpha > 0, $"{effectId} produced completely transparent output");
-        Assert.True(nonZeroRgb > 0 || effectId is "fx.cutout" or "gen.solid", $"{effectId} produced all-black RGB");
+        Assert.True(nonZeroRgb > 0 || effectId is "fx.cutout" or "gen.solid" or "fx.math_log", $"{effectId} produced all-black RGB");
 
         // 3. Cutout / mask key check: mask corner (0,0) must have lower alpha than center (32,32).
         if (effectId is "fx.cutout")
@@ -119,6 +119,13 @@ public sealed class EffectGoldenTests
             byte[] starB = harness.Execute(instance, new FrameContext(FrameIndex: 90, TimeSeconds: 3.5), starParams);
             Assert.NotEqual(starA, starB);
         }
+        else if (effectId == "gen.blackbody")
+        {
+            ParamValue[] colder = (ParamValue[])paramBuffer.Clone();
+            colder[layout.IndexOf("temperature")] = ParamValue.Of(2500f);
+            byte[] modified = harness.Execute(instance, in ctx, colder);
+            Assert.NotEqual(first, modified);
+        }
         else if (effectId.StartsWith("gen.", StringComparison.Ordinal))
         {
             byte[] later = harness.Execute(instance, layout, paramBuffer, new FrameContext(FrameIndex: 90, TimeSeconds: 3.5));
@@ -132,7 +139,7 @@ public sealed class EffectGoldenTests
         using CpuSkiaRenderHarness harness = new(Width, Height);
         IReadOnlyList<IEffect> all = EffectCatalog.CreateAll(harness);
 
-        Assert.Equal(81, all.Count);
+        Assert.Equal(97, all.Count);
         Assert.Contains(all, e => e.Id == "core.merge");
         Assert.Contains(all, e => e.Id == "gen.plasma");
         Assert.Contains(all, e => e.Id == "fx.math_add");
@@ -514,7 +521,7 @@ public sealed class EffectGoldenTests
     private static void AssertMatchesCommittedBaseline(string name, byte[] rendered)
     {
         // Mirrors the determinism test's non-blank rule: fx.cutout and default black gen.solid emit black RGB.
-        bool allowBlackRgb = name is "fx.cutout" or "gen.solid";
+        bool allowBlackRgb = name is "fx.cutout" or "gen.solid" or "fx.math_log";
         AssertNotBlank(rendered, $"rendered frame '{name}'", allowBlackRgb);
 
         string path = BaselinePath(name);

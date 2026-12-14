@@ -15,6 +15,7 @@ public static class MathEffects
     private static readonly string[] ExtractChannelLabels = ["R", "G", "B", "A", "Luma"];
     private static readonly string[] CombineAlphaLabels = ["Luma", "Alpha"];
     private static readonly string[] SwizzleSourceLabels = ["R", "G", "B", "A", "0", "1"];
+    private static readonly string[] ColorSpaceLabels = ["RGB", "Linear", "HSV"];
 
     /// <summary>[Query] Declarations only: shaders compile on <see cref="SkSlEffect.Create"/>.</summary>
     public static IReadOnlyList<IEffect> CreateAll(IEffectHost host)
@@ -74,8 +75,102 @@ public static class MathEffects
                 new EffectParam("invertB", ParamType.Toggle, "Invert B", false, 0f, 1f, 1f),
                 new EffectParam("invertA", ParamType.Toggle, "Invert A", false, 0f, 1f, 1f),
                 new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+
+            new SkSlEffect("fx.channel_mixer", "Channel Mixer", EffectCategory.Math, ChannelMixerSkSl,
+                new EffectParam("redR", ParamType.Float, "R ← R", 1f, -2f, 2f, 0.01f),
+                new EffectParam("redG", ParamType.Float, "R ← G", 0f, -2f, 2f, 0.01f),
+                new EffectParam("redB", ParamType.Float, "R ← B", 0f, -2f, 2f, 0.01f),
+                new EffectParam("greenR", ParamType.Float, "G ← R", 0f, -2f, 2f, 0.01f),
+                new EffectParam("greenG", ParamType.Float, "G ← G", 1f, -2f, 2f, 0.01f),
+                new EffectParam("greenB", ParamType.Float, "G ← B", 0f, -2f, 2f, 0.01f),
+                new EffectParam("blueR", ParamType.Float, "B ← R", 0f, -2f, 2f, 0.01f),
+                new EffectParam("blueG", ParamType.Float, "B ← G", 0f, -2f, 2f, 0.01f),
+                new EffectParam("blueB", ParamType.Float, "B ← B", 1f, -2f, 2f, 0.01f),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+
+            new SkSlEffect("fx.colorspace_conversion", "Colorspace Conversion", EffectCategory.Math, ColorspaceConversionSkSl,
+                new EffectParam("from", ParamType.Enum, "From", 0, 0f, 2f, 1f, EnumLabels: ColorSpaceLabels),
+                new EffectParam("to", ParamType.Enum, "To", 0, 0f,2f, 1f, EnumLabels: ColorSpaceLabels),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+
+            // Unity Shader Graph round/range/log math nodes, one operation per node (not fx.image_remap modes).
+            UnaryMathEffect("fx.math_floor", "Math Floor", "floor(v)"),
+            UnaryMathEffect("fx.math_ceiling", "Math Ceiling", "ceil(v)"),
+            UnaryMathEffect("fx.math_round", "Math Round", "sign(v) * floor(abs(v) + 0.5)"),
+            UnaryMathEffect("fx.math_truncate", "Math Truncate", "sign(v) * floor(abs(v))"),
+            UnaryMathEffect("fx.math_sign", "Math Sign", "sign(v)"),
+            UnaryMathEffect("fx.math_log", "Math Log",
+                "float4(safeLog(v.r, base), safeLog(v.g, base), safeLog(v.b, base), safeLog(v.a, base))",
+                [new EffectParam("base", ParamType.Enum, "Base", 0, 0f, 2f, 1f, EnumLabels: LogBaseLabels)],
+                "uniform float base;"),
+            UnaryMathEffect("fx.math_exponential", "Math Exponential",
+                "exp(v * mix(1.0, 0.69314718056, step(0.5, base)))",
+                [new EffectParam("base", ParamType.Enum, "Base", 0, 0f, 1f, 1f, EnumLabels: ExpBaseLabels)],
+                "uniform float base;"),
+            UnaryMathEffect("fx.math_reciprocal", "Math Reciprocal",
+                "float4(safeRecip(v.r), safeRecip(v.g), safeRecip(v.b), safeRecip(v.a))"),
+            UnaryMathEffect("fx.math_sawtooth_wave", "Math Sawtooth Wave", "2.0 * (v - floor(0.5 + v))"),
+            UnaryMathEffect("fx.math_square_wave", "Math Square Wave", "1.0 - 2.0 * floor((v - floor(v)) + 0.5)"),
+            UnaryMathEffect("fx.math_triangle_wave", "Math Triangle Wave",
+                "2.0 * abs(2.0 * (v - floor(0.5 + v))) - 1.0"),
         ];
     }
+
+    private static readonly string[] LogBaseLabels = ["Base E", "Base 2", "Base 10"];
+    private static readonly string[] ExpBaseLabels = ["Base E", "Base 2"];
+
+    private static SkSlEffect UnaryMathEffect(string id, string title, string expression,
+        EffectParam[]? extraParams = null, string extraUniforms = "")
+    {
+        List<EffectParam> parameters = new();
+        if (extraParams is not null)
+            parameters.AddRange(extraParams);
+        parameters.Add(new EffectParam("clamp01", ParamType.Toggle, "Clamp [0..1]", false, 0f, 1f, 1f));
+        parameters.Add(new EffectParam("affectAlpha", ParamType.Toggle, "Affect Alpha", false, 0f, 1f, 1f));
+        parameters.Add(new EffectParam("uResolution", ParamType.Vec2, "Resolution",
+            new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true));
+
+        string sksl = UnaryMathTemplate
+            .Replace("__EXTRA_UNIFORMS__", extraUniforms, StringComparison.Ordinal)
+            .Replace("__EXPR__", expression, StringComparison.Ordinal);
+        return new SkSlEffect(id, title, EffectCategory.Math, sksl, [.. parameters]);
+    }
+
+    // Unity Shader Graph unary math nodes over straight RGB: operation in __EXPR__ on float4 v (rgb, alpha).
+    private const string UnaryMathTemplate = """
+        uniform shader srcTex;
+        uniform float clamp01;
+        uniform float affectAlpha;
+        __EXTRA_UNIFORMS__
+        uniform float2 uResolution;
+
+        float safeLog(float x, float mode) {
+            if (x <= 0.0) return 0.0;
+            float l = log(x);
+            if (mode > 1.5) return l * 0.4342944819;
+            if (mode > 0.5) return l * 1.4426950409;
+            return l;
+        }
+
+        float safeRecip(float x) {
+            return abs(x) < 1e-6 ? 0.0 : 1.0 / x;
+        }
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            float2 q = clamp(p, float2(0.5), max(res - 0.5, float2(0.5)));
+            half4 pre = srcTex.eval(q);
+            float alpha = float(pre.a);
+            float3 rgb = alpha > 0.0001 ? float3(pre.rgb) / alpha : float3(0.0);
+            float4 v = float4(rgb, alpha);
+            float4 r = __EXPR__;
+            if (clamp01 >= 0.5)
+                r = clamp(r, 0.0, 1.0);
+            float outA = clamp(mix(alpha, r.a, step(0.5, affectAlpha)), 0.0, 1.0);
+            float3 outRgb = max(r.rgb, float3(0.0)) * outA;
+            return half4(half3(outRgb), half(outA));
+        }
+        """;
 
     /// <summary>
     /// One binary-math node: texture ports (A/In with transparent fallback, B/Edge with black fallback) or,
@@ -361,6 +456,92 @@ public static class MathEffects
             float b = pickChannel(rgb, a, outB, invertB);
             float oa = pickChannel(rgb, a, outA, invertA);
             return half4(half3(float3(r, g, b) * oa), half(oa));
+        }
+        """;
+
+    // Unity Channel Mixer: each output channel is the dot product of the straight-RGB input with its
+    // weight column; alpha is preserved (premultiplied on output).
+    private const string ChannelMixerSkSl = """
+        uniform shader srcTex;
+        uniform float redR;
+        uniform float redG;
+        uniform float redB;
+        uniform float greenR;
+        uniform float greenG;
+        uniform float greenB;
+        uniform float blueR;
+        uniform float blueG;
+        uniform float blueB;
+        uniform float2 uResolution;
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            half4 c = srcTex.eval(clamp(p, float2(0.5), max(res - 0.5, float2(0.5))));
+            float a = float(c.a);
+            float3 rgb = a > 0.0001 ? float3(c.rgb) / a : float3(0.0);
+            float3 outRgb = float3(
+                dot(rgb, float3(redR, redG, redB)),
+                dot(rgb, float3(greenR, greenG, greenB)),
+                dot(rgb, float3(blueR, blueG, blueB)));
+            outRgb = clamp(outRgb, 0.0, 1.0);
+            return half4(half3(outRgb * a), half(a));
+        }
+        """;
+
+    // Unity Colorspace Conversion node: RGB, Linear (sRGB transfer) and HSV modes with the exact
+    // generated-node conversion formulas; alpha is preserved, output is clamped to LDR 0..1.
+    private const string ColorspaceConversionSkSl = """
+        uniform shader srcTex;
+        uniform float from;
+        uniform float to;
+        uniform float2 uResolution;
+
+        float3 rgbToLinear(float3 c) {
+            float3 lo = c / 12.92;
+            float3 hi = pow(max(abs((c + 0.055) / 1.055), float3(1.192092896e-07)), float3(2.4));
+            float3 loSel = step(c, float3(0.04045));
+            return mix(hi, lo, loSel);
+        }
+
+        float3 linearToRgb(float3 c) {
+            float3 lo = c * 12.92;
+            float3 hi = pow(max(abs(c), float3(1.192092896e-07)), float3(1.0 / 2.4)) * 1.055 - 0.055;
+            float3 loSel = step(c, float3(0.0031308));
+            return mix(hi, lo, loSel);
+        }
+
+        float3 rgbToHsv(float3 c) {
+            float4 K = float4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
+            float4 P = mix(float4(c.bg, K.wz), float4(c.gb, K.xy), step(c.b, c.g));
+            float4 Q = mix(float4(P.xyw, c.r), float4(c.r, P.yzx), step(P.x, c.r));
+            float D = Q.x - min(Q.w, Q.y);
+            float E = 1e-10;
+            return float3(abs(Q.z + (Q.w - Q.y) / (6.0 * D + E)), D / (Q.x + E), Q.x);
+        }
+
+        float3 hsvToRgb(float3 c) {
+            float4 K = float4(1.0, 2.0 / 3.0, 1.0 / 3.0, 3.0);
+            float3 P = abs(fract(c.xxx + K.xyz) * 6.0 - K.www);
+            return c.z * mix(K.xxx, clamp(P - K.xxx, 0.0, 1.0), c.y);
+        }
+
+        float3 convert(float3 c, int f, int t) {
+            if (f == t) return c;
+            if (f == 0 && t == 1) return rgbToLinear(c);
+            if (f == 1 && t == 0) return linearToRgb(c);
+            if (f == 0 && t == 2) return rgbToHsv(c);
+            if (f == 2 && t == 0) return hsvToRgb(c);
+            if (f == 1 && t == 2) return rgbToHsv(linearToRgb(c));
+            return rgbToLinear(hsvToRgb(c));
+        }
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            half4 c = srcTex.eval(clamp(p, float2(0.5), max(res - 0.5, float2(0.5))));
+            float a = float(c.a);
+            float3 rgb = a > 0.0001 ? float3(c.rgb) / a : float3(0.0);
+            float3 outRgb = clamp(convert(rgb, int(floor(from + 0.5)), int(floor(to + 0.5))), 0.0, 1.0);
+            return half4(half3(outRgb * a), half(a));
         }
         """;
 }

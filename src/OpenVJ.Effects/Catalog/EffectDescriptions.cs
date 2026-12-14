@@ -293,7 +293,27 @@ public static class EffectDescriptions
             ("offsetX", "Постоянный сдвиг по горизонтали."),
             ("offsetY", "Постоянный сдвиг по вертикали.")),
 
+        ["fx.flipbook"] = new(
+            "Flipbook (как в Unity Shader Graph): показывает одну ячейку атласа Width×Height и растягивает её на весь кадр.",
+            ("width", "Число ячеек по горизонтали."),
+            ("height", "Число ячеек по вертикали."),
+            ("tile", "Номер текущей ячейки (0 — первая; можно модулировать)."),
+            ("invertX", "Перечислять ячейки справа налево."),
+            ("invertY", "Перечислять ячейки сверху вниз (по умолчанию включено, как в Unity).")),
+
         // ---- Generators --------------------------------------------------------------------------
+        ["gen.blackbody"] = new(
+            "Blackbody (Unity Shader Graph): цвет свечения абсолютно чёрного тела по температуре в кельвинах.",
+            ("temperature", "Температура в кельвинах (1000–40000 K).")),
+
+        ["gen.gradient_noise"] = new(
+            "Gradient Noise (Unity Shader Graph): настоящий шум Перлина с детерминированным хешем Unity 2021.2+.",
+            ("scale", "Масштаб шума: больше — мельче детали."),
+            ("offsetX", "Сдвиг по горизонтали."),
+            ("offsetY", "Сдвиг по вертикали."),
+            ("seed", "Зерно: другое число — другой рисунок шума."),
+            ("speed", "Скорость прокрутки по горизонтали.")),
+
         ["gen.noise"] = new(
             "Генератор шума: анимированное облако значений, входной кадр игнорируется.",
             ("scale", "Масштаб: больше — мельче детали."),
@@ -554,6 +574,35 @@ public static class EffectDescriptions
             ("clamp01", "Ограничивать результат диапазоном 0..1."),
             ("affectAlpha", "Применять операцию и к альфе.")),
 
+        ["fx.math_floor"] = UnaryMathText(
+            "Floor (Unity Shader Graph): наибольшее целое, меньшее или равное входу, покомпонентно по RGB."),
+        ["fx.math_ceiling"] = UnaryMathText(
+            "Ceiling (Unity Shader Graph): наименьшее целое, большее или равное входу, покомпонентно по RGB."),
+        ["fx.math_round"] = UnaryMathText(
+            "Round (Unity Shader Graph): округление до ближайшего целого, покомпонентно по RGB."),
+        ["fx.math_truncate"] = UnaryMathText(
+            "Truncate (Unity Shader Graph): целая часть значения (отбрасывание дробной части), покомпонентно по RGB."),
+        ["fx.math_sign"] = UnaryMathText(
+            "Sign (Unity Shader Graph): −1 для отрицательных, 0 для нуля и 1 для положительных значений."),
+        ["fx.math_log"] = new(
+            "Log (Unity Shader Graph): логарифм входа по выбранной базе (E, 2 или 10); неположительные значения дают 0.",
+            ("base", "База логарифма: Base E, Base 2 или Base 10."),
+            ("clamp01", "Ограничивать результат диапазоном 0..1."),
+            ("affectAlpha", "Применять операцию и к альфе.")),
+        ["fx.math_exponential"] = new(
+            "Exponential (Unity Shader Graph): e^x или 2^x от входа, покомпонентно по RGB.",
+            ("base", "База экспоненты: Base E или Base 2."),
+            ("clamp01", "Ограничивать результат диапазоном 0..1."),
+            ("affectAlpha", "Применять операцию и к альфе.")),
+        ["fx.math_reciprocal"] = UnaryMathText(
+            "Reciprocal (Unity Shader Graph): 1 / вход, покомпонентно; около нуля возвращает 0 вместо бесконечности."),
+        ["fx.math_sawtooth_wave"] = UnaryMathText(
+            "Sawtooth Wave (Unity Shader Graph): 2·(In − floor(0.5 + In)); период 1, диапазон −1..1 (в LDR отрицательная половина обрезается)."),
+        ["fx.math_square_wave"] = UnaryMathText(
+            "Square Wave (Unity Shader Graph): 1 − 2·round(frac(In)); знак меандра с периодом 1."),
+        ["fx.math_triangle_wave"] = UnaryMathText(
+            "Triangle Wave (Unity Shader Graph): 2·|2·(In − floor(0.5 + In))| − 1; период 1, диапазон −1..1 (в LDR отрицательная половина обрезается)."),
+
         ["fx.image_remap"] = new(
             "Математика по Shader Graph над каналом: бинарные операции со входом B, пороги, кривые и ступени.",
             ("remapOp", "Операция: Add, Subtract, Multiply, Divide, Power, Step, Smoothstep, Remap, Invert, Abs, Frac, Posterize, Sine, Cosine."),
@@ -585,6 +634,23 @@ public static class EffectDescriptions
             ("invertB", "Инвертировать синий канал."),
             ("invertA", "Инвертировать альфу.")),
 
+        ["fx.channel_mixer"] = new(
+            "Channel Mixer (как в Unity Shader Graph): каждый выходной канал — взвешенная сумма входных каналов R, G и B; альфа сохраняется.",
+            ("redR", "Вклад входного красного канала в выходной R (Unity OutRedInRed)."),
+            ("redG", "Вклад входного зелёного канала в выходной R (Unity OutRedInGreen)."),
+            ("redB", "Вклад входного синего канала в выходной R (Unity OutRedInBlue)."),
+            ("greenR", "Вклад входного красного канала в выходной G."),
+            ("greenG", "Вклад входного зелёного канала в выходной G."),
+            ("greenB", "Вклад входного синего канала в выходной G."),
+            ("blueR", "Вклад входного красного канала в выходной B."),
+            ("blueG", "Вклад входного зелёного канала в выходной B."),
+            ("blueB", "Вклад входного синего канала в выходной B.")),
+
+        ["fx.colorspace_conversion"] = new(
+            "Colorspace Conversion (как в Unity Shader Graph): переводит цвет между RGB, Linear (sRGB-кривая) и HSV; альфа сохраняется.",
+            ("from", "Исходное пространство: RGB, Linear или HSV."),
+            ("to", "Целевое пространство: RGB, Linear или HSV.")),
+
         ["fx.custom"] = new(
             "Пользовательская функция: выполняет написанный вами SkSL-код над кадром. В коде доступны вход input, аргументы arg0..arg7, переменная out (копия входа), p, uResolution и uTime; пустой код пропускает кадр без изменений.",
             ("arg0", "Скалярный аргумент 1 (в коде — объявленное имя, по умолчанию arg0)."),
@@ -609,6 +675,11 @@ public static class EffectDescriptions
             ("invertMask", "Инвертировать маску."),
             ("opacity", "Сила смешивания.")),
     };
+
+    private static EffectText UnaryMathText(string summary) => new(
+        summary,
+        ("clamp01", "Ограничивать результат диапазоном 0..1."),
+        ("affectAlpha", "Применять операцию и к альфе."));
 
     /// <summary>[Query] True when the table carries text for <paramref name="effectId"/>.</summary>
     public static bool Contains(string effectId) => Table.ContainsKey(effectId);

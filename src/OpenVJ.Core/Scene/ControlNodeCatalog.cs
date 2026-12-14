@@ -116,6 +116,10 @@ public static class ControlNodeCatalog
     public const string SwitchId = "ctrl.switch";
     public const string CombineId = "ctrl.combine";
     public const string CustomId = "ctrl.custom";
+    public const string CompareId = "ctrl.compare";
+    public const string AndId = "ctrl.and";
+    public const string OrId = "ctrl.or";
+    public const string NotId = "ctrl.not";
 
     private static readonly ControlNodeDescriptor[] AllDescriptors = BuildCatalog();
     private static readonly Dictionary<string, ControlNodeDescriptor> ById = BuildLookup(AllDescriptors);
@@ -757,6 +761,82 @@ public static class ControlNodeCatalog
                 ],
                 enumLabels: new Dictionary<string, string[]>(0),
                 description: "Пользовательская формула от входа и скалярных аргументов."),
+
+            new ControlNodeDescriptor(
+                CompareId,
+                "Сравнение / Compare",
+                NodeKind.ControlProcessor,
+                inputs:
+                [
+                    new ControlPortDescriptor("a", "A", PortKind.Scalar),
+                    new ControlPortDescriptor("b", "B", PortKind.Scalar),
+                ],
+                outputs:
+                [
+                    new ControlPortDescriptor("out", "Выход", PortKind.Scalar),
+                ],
+                parameters:
+                [
+                    new EffectParam("condition", ParamType.Enum, "Условие", 0, 0f, 5f, 1f,
+                        Description: "Условие сравнения A и B: Equal, NotEqual, Less, LessOrEqual, Greater, GreaterOrEqual."),
+                    new EffectParam("constB", ParamType.Float, "B (фикс.)", 0f, -4f, 4f, 0.05f,
+                        Description: "Значение B, когда вход B не подключён."),
+                ],
+                enumLabels: new Dictionary<string, string[]>(StringComparer.Ordinal)
+                {
+                    ["condition"] = ["Equal", "NotEqual", "Less", "LessOrEqual", "Greater", "GreaterOrEqual"],
+                },
+                description: "Сравнивает A и B (Boolean как 1/0), как Comparison в Unity Shader Graph."),
+
+            new ControlNodeDescriptor(
+                AndId,
+                "Логика: И / And",
+                NodeKind.ControlProcessor,
+                inputs:
+                [
+                    new ControlPortDescriptor("a", "A", PortKind.Scalar),
+                    new ControlPortDescriptor("b", "B", PortKind.Scalar),
+                ],
+                outputs:
+                [
+                    new ControlPortDescriptor("out", "Выход", PortKind.Scalar),
+                ],
+                parameters: [],
+                enumLabels: new Dictionary<string, string[]>(0),
+                description: "Логическое И (Boolean: 1, когда оба входа ненулевые), как And в Unity Shader Graph."),
+
+            new ControlNodeDescriptor(
+                OrId,
+                "Логика: ИЛИ / Or",
+                NodeKind.ControlProcessor,
+                inputs:
+                [
+                    new ControlPortDescriptor("a", "A", PortKind.Scalar),
+                    new ControlPortDescriptor("b", "B", PortKind.Scalar),
+                ],
+                outputs:
+                [
+                    new ControlPortDescriptor("out", "Выход", PortKind.Scalar),
+                ],
+                parameters: [],
+                enumLabels: new Dictionary<string, string[]>(0),
+                description: "Логическое ИЛИ (Boolean: 1, когда хотя бы один вход ненулевой), как Or в Unity Shader Graph."),
+
+            new ControlNodeDescriptor(
+                NotId,
+                "Логика: НЕ / Not",
+                NodeKind.ControlProcessor,
+                inputs:
+                [
+                    new ControlPortDescriptor("in", "Вход", PortKind.Scalar),
+                ],
+                outputs:
+                [
+                    new ControlPortDescriptor("out", "Выход", PortKind.Scalar),
+                ],
+                parameters: [],
+                enumLabels: new Dictionary<string, string[]>(0),
+                description: "Логическое НЕ (Boolean: 1, когда вход равен нулю), как Not в Unity Shader Graph."),
         ];
     }
 }

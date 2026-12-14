@@ -102,6 +102,14 @@ public static class SpatialEffects
                 new EffectParam("offsetX", ParamType.Float, "Offset X", 0f, -1f, 1f, 0.01f),
                 new EffectParam("offsetY", ParamType.Float, "Offset Y", 0f, -1f, 1f, 0.01f),
                 new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+
+            new SkSlEffect("fx.flipbook", "Flipbook", EffectCategory.Stylize, FlipbookSkSl,
+                new EffectParam("width", ParamType.Float, "Width (tiles)", 4f, 1f, 16f, 1f),
+                new EffectParam("height", ParamType.Float, "Height (tiles)", 4f, 1f, 16f, 1f),
+                new EffectParam("tile", ParamType.Float, "Tile", 0f, 0f, 255f, 1f),
+                new EffectParam("invertX", ParamType.Toggle, "Invert X", false, 0f, 1f, 1f),
+                new EffectParam("invertY", ParamType.Toggle, "Invert Y", true, 0f, 1f, 1f),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
         ];
     }
 
@@ -478,6 +486,37 @@ public static class SpatialEffects
             float2 shear = float2(-d.y, d.x) * (delta2 * float2(strengthX, strengthY));
             float2 outUv = fract(uv + shear / aspect + float2(offsetX, offsetY));
             return srcTex.eval(clamp(outUv * res, minCoord, maxCoord));
+        }
+        """;
+
+    // Unity Shader Graph Flipbook node: samples one Width x Height atlas cell and stretches it over the
+    // frame; tile order is row-major from the top-left when Invert Y is on (Unity default).
+    private const string FlipbookSkSl = """
+        uniform shader srcTex;
+        uniform float width;
+        uniform float height;
+        uniform float tile;
+        uniform float invertX;
+        uniform float invertY;
+        uniform float2 uResolution;
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            float2 minCoord = float2(0.5);
+            float2 maxCoord = max(res - 0.5, minCoord);
+            float w = max(floor(width + 0.5), 1.0);
+            float h = max(floor(height + 0.5), 1.0);
+            float count = w * h;
+            float t = floor(mod(tile + 0.00001, count));
+            float base = floor((t + 0.5) / w);
+            float tileX = t - w * base;
+            float colFromLeft = mix(tileX, w - 1.0 - tileX, step(0.5, invertX));
+            float rowFromTop = mix(h - 1.0 - base, base, step(0.5, invertY));
+            float2 cellSize = res / float2(w, h);
+            float2 outUv = p / res;
+            float2 local = clamp(outUv * cellSize, minCoord, max(cellSize - 0.5, minCoord));
+            float2 samplePx = float2(colFromLeft, rowFromTop) * cellSize + local;
+            return srcTex.eval(clamp(samplePx, minCoord, maxCoord));
         }
         """;
 }

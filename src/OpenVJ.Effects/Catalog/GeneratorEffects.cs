@@ -140,6 +140,20 @@ public static class GeneratorEffects
                 new EffectParam("speed", ParamType.Float, "Speed", 0.5f, 0f, 4f, 0.01f),
                 new EffectParam(SkSlEffect.PhaseId, ParamType.Float, "Phase", 0f, 0f, 1e6f, 0.01f, AutoDriven: true),
                 new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+
+            // Unity Shader Graph Input/Procedural nodes as generators.
+            new SkSlEffect("gen.blackbody", "Blackbody", EffectCategory.Generator, BlackbodySkSl,
+                new EffectParam("temperature", ParamType.Float, "Temperature (K)", 6500f, 1000f, 40000f, 50f),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+
+            new SkSlEffect("gen.gradient_noise", "Gradient Noise", EffectCategory.Generator, GradientNoiseSkSl,
+                new EffectParam("scale", ParamType.Float, "Scale", 8f, 0.5f, 64f, 0.5f),
+                new EffectParam("offsetX", ParamType.Float, "Offset X", 0f, -2f, 2f, 0.01f),
+                new EffectParam("offsetY", ParamType.Float, "Offset Y", 0f, -2f, 2f, 0.01f),
+                new EffectParam("seed", ParamType.Float, "Seed", 1f, 0f, 100f, 0.5f),
+                new EffectParam("speed", ParamType.Float, "Speed", 0.5f, 0f, 4f, 0.01f),
+                new EffectParam(SkSlEffect.PhaseId, ParamType.Float, "Phase", 0f, 0f, 1e6f, 0.01f, AutoDriven: true),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
         ];
     }
 
@@ -743,6 +757,74 @@ public static class GeneratorEffects
             float alpha = clamp(mask + glow * 0.45, 0.0, 1.0);
             vec3 premul = col * mask + hedronPalette(palT) * glow * 0.45;
             return half4(half3(clamp(premul, 0.0, 1.0)), half(alpha));
+        }
+        """;
+
+    // Unity Shader Graph Blackbody node: Kelvin temperature to color with the Unity generated-code
+    // approximation (clamped to 0..1, full alpha).
+    private const string BlackbodySkSl = """
+        uniform shader srcTex;
+        uniform float temperature;
+        uniform float2 uResolution;
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            float srcTick = 1.0 - max(0.0, -float(srcTex.eval(clamp(p, float2(0.5), max(res - 0.5, float2(0.5)))).a));
+            float t = max(temperature, 1.0);
+            float3 color = float3(255.0);
+            color.x = 56100000.0 * pow(t, -1.5) + 148.0;
+            color.y = 100.04 * log(t) - 623.6;
+            if (t > 6500.0) color.y = 35200000.0 * pow(t, -1.5) + 184.0;
+            color.z = 194.18 * log(t) - 1448.6;
+            color = clamp(color, 0.0, 255.0) / 255.0;
+            if (t < 1000.0) color *= t / 1000.0;
+            color *= srcTick;
+            return half4(half3(color), 1.0);
+        }
+        """;
+
+    // Unity Shader Graph Gradient Noise node: deterministic 2D Perlin gradient noise (Unity 2021.2+
+    // deterministic hash) over UV * Scale, shifted by offsets and animated by uPhase, output 0..1.
+    private const string GradientNoiseSkSl = """
+        uniform shader srcTex;
+        uniform float scale;
+        uniform float offsetX;
+        uniform float offsetY;
+        uniform float seed;
+        uniform float speed;
+        uniform float uPhase;
+        uniform float2 uResolution;
+
+        float mod289(float x) {
+            return x - 289.0 * floor(x / 289.0);
+        }
+
+        float2 gradientDir(float2 p) {
+            p = float2(mod289(p.x), mod289(p.y));
+            float x = mod289((34.0 * p.x + 1.0) * p.x) + p.y;
+            x = mod289((34.0 * x + 1.0) * x);
+            x = (x / 41.0 - floor(x / 41.0)) * 2.0 - 1.0;
+            return normalize(float2(x - floor(x + 0.5), abs(x) - 0.5));
+        }
+
+        float gradientNoise(float2 p) {
+            float2 ip = floor(p);
+            float2 fp = p - ip;
+            float d00 = dot(gradientDir(ip), fp);
+            float d01 = dot(gradientDir(ip + float2(0.0, 1.0)), fp - float2(0.0, 1.0));
+            float d10 = dot(gradientDir(ip + float2(1.0, 0.0)), fp - float2(1.0, 0.0));
+            float d11 = dot(gradientDir(ip + float2(1.0, 1.0)), fp - float2(1.0, 1.0));
+            float2 t = fp * fp * fp * (fp * (fp * 6.0 - 15.0) + 10.0);
+            return mix(mix(d00, d01, t.y), mix(d10, d11, t.y), t.x);
+        }
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            float srcTick = 1.0 - max(0.0, -float(srcTex.eval(clamp(p, float2(0.5), max(res - 0.5, float2(0.5)))).a));
+            float2 uv = (p / res) * clamp(scale, 0.5, 64.0)
+                + float2(offsetX + uPhase + seed * 13.7, offsetY + seed * 7.3);
+            float v = clamp(gradientNoise(uv) + 0.5, 0.0, 1.0) * srcTick;
+            return half4(half3(v), 1.0);
         }
         """;
 }
