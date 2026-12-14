@@ -700,8 +700,9 @@ public static class GeneratorEffects
     /// <summary>
     /// Standalone Hedron object: the shared polar field (<see cref="GlitchEffects.HedronFieldSkSl"/>) shaded
     /// with an iridescent cosine palette, per-channel palette dispersion by radius, groove darkening and an
-    /// additive boundary glow, premultiplied over transparency. Sequencer-quantized phase (from
-    /// <c>uPhase</c>) steps the rings; sample-and-hold jitter and per-sector glitch rotations re-roll per tick.
+    /// additive boundary glow, premultiplied over the wired input frame (transparent fallback leaves it on
+    /// transparency). Sequencer-quantized phase (from <c>uPhase</c>) steps the rings; sample-and-hold jitter and
+    /// per-sector glitch rotations re-roll per tick.
     /// </summary>
     private const string HedronGenSkSl = GlitchEffects.HedronFieldSkSl + """
         uniform shader srcTex;
@@ -721,6 +722,7 @@ public static class GeneratorEffects
 
         half4 main(float2 p) {
             float2 res = max(uResolution, float2(1.0));
+            half4 behind = srcTex.eval(clamp(p, float2(0.5), max(res - 0.5, float2(0.5))));
             float2 uv = p / res;
             float2 q0 = ((uv - 0.5) * float2(res.x / res.y, 1.0) * 2.0
                 + vec2(offsetX, offsetY)) * clamp(scale, 0.2, 4.0);
@@ -756,7 +758,10 @@ public static class GeneratorEffects
             float glow = exp(-abs(r - radius) * 26.0);
             float alpha = clamp(mask + glow * 0.45, 0.0, 1.0);
             vec3 premul = col * mask + hedronPalette(palT) * glow * 0.45;
-            return half4(half3(clamp(premul, 0.0, 1.0)), half(alpha));
+            // Premultiplied source-over the connected input frame.
+            float3 outRgb = premul + float3(behind.r, behind.g, behind.b) * (1.0 - alpha);
+            float outA = clamp(alpha + float(behind.a) * (1.0 - alpha), 0.0, 1.0);
+            return half4(half3(clamp(outRgb, 0.0, 1.0)), half(outA));
         }
         """;
 

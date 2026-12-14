@@ -372,19 +372,47 @@ public sealed class Track2EffectsTests
     }
 
     [Fact]
-    public void HedronGenerator_CenterOpaque_CornerTransparent()
+    public void HedronGenerator_WithoutInput_CenterOpaque_CornerTransparent()
     {
         using EffectGoldenTests.CpuSkiaRenderHarness harness = new(Width, Height);
+        GpuTextureRef transparent = harness.CreateSolidSlot(0, 0, 0, 0);
 
         (IEffectInstance instance, ParamLayout layout, ParamValue[] values) =
             Create("gen.hedron", harness, Width, Height);
         using (instance)
         {
             layout.Resolve(null, in FixedContext, values);
-            byte[] output = ExecuteOnSlot(harness, instance, harness.SourceTexture, values);
+            byte[] output = ExecuteOnSlot(harness, instance, transparent, values);
 
             AssertClose(255, Pixel(output, 32, 32, 3), 3);
             AssertClose(0, Pixel(output, 2, 2, 3), 3);
+        }
+    }
+
+    [Fact]
+    public void HedronGenerator_WithConnectedInput_ShowsInputBehindObject()
+    {
+        using EffectGoldenTests.CpuSkiaRenderHarness harness = new(Width, Height);
+        GpuTextureRef background = harness.CreateSolidSlot(20, 40, 80, 255);
+        byte[] backgroundPixels = harness.ReadRgba(background);
+
+        (IEffectInstance instance, ParamLayout layout, ParamValue[] values) =
+            Create("gen.hedron", harness, Width, Height);
+        using (instance)
+        {
+            layout.Resolve(null, in FixedContext, values);
+            byte[] output = ExecuteOnSlot(harness, instance, background, values);
+
+            AssertPremulInvariant(output);
+            // Outside the object disc the wired background stays untouched; the disc stays the opaque object.
+            AssertClose(20, Pixel(output, 2, 2, 0), 2);
+            AssertClose(40, Pixel(output, 2, 2, 1), 2);
+            AssertClose(80, Pixel(output, 2, 2, 2), 2);
+            AssertClose(255, Pixel(output, 2, 2, 3), 2);
+            AssertClose(255, Pixel(output, 32, 32, 3), 3);
+            Assert.NotEqual(
+                [Pixel(backgroundPixels, 32, 32, 0), Pixel(backgroundPixels, 32, 32, 1), Pixel(backgroundPixels, 32, 32, 2)],
+                [Pixel(output, 32, 32, 0), Pixel(output, 32, 32, 1), Pixel(output, 32, 32, 2)]);
         }
     }
 
