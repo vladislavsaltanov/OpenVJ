@@ -666,7 +666,7 @@ public static class EffectDescriptions
             ("valueB", "Вектор B (RGB), когда вход B не подключён.")),
 
         ["fx.vector_cross"] = new(
-            "Cross Product (как в Unity Shader Graph): векторное произведение RGB-векторов A и B; в LDR отрицательные компоненты обрезаются до 0.",
+            "Cross Product (как в Unity Shader Graph): векторное произведение RGB-векторов A и B; в LDR компоненты обрезаются до 0..1.",
             ("valueB", "Вектор B (RGB), когда вход B не подключён.")),
 
         ["fx.vector_length"] = new(

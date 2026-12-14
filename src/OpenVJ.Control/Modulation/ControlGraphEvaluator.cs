@@ -142,6 +142,8 @@ public sealed class ControlGraphEvaluator
                 continue;
 
             float raw = plan.SlotValues[edge.SourceSlot];
+            if (!float.IsFinite(raw))
+                continue; // raw non-finite constants are only for Is NaN / Is Infinite, never a parameter value
             float windowed = ModMap.Window(raw, edge.RangeMin, edge.RangeMax);
             float shaped = ModMap.Apply(edge.Curve, windowed);
             if (edge.Invert)
@@ -290,7 +292,10 @@ public sealed class ControlGraphEvaluator
             if ((uint)mod.SourceSlot >= (uint)plan.SlotValid.Length || !plan.SlotValid[mod.SourceSlot])
                 continue;
 
-            float windowed = ModMap.Window(plan.SlotValues[mod.SourceSlot], mod.RangeMin, mod.RangeMax);
+            float raw = plan.SlotValues[mod.SourceSlot];
+            if (!float.IsFinite(raw))
+                continue; // same policy as video edges: non-finite raw values never move a parameter
+            float windowed = ModMap.Window(raw, mod.RangeMin, mod.RangeMax);
             float shaped = ModMap.Apply(mod.Curve, windowed);
             if (mod.Invert)
                 shaped = 1f - shaped;
@@ -450,13 +455,13 @@ public sealed class ControlGraphEvaluator
 
     private static void EvalIsNan(CompiledControlPlan plan, ref StepState step)
     {
-        bool hasIn = TryReadInput(plan, ref step, 0, out float value);
+        bool hasIn = TryReadInput(plan, ref step, 0, out float value, allowNonFinite: true);
         SetOutput(plan, ref step, 0, hasIn && float.IsNaN(value) ? 1f : 0f, hasIn);
     }
 
     private static void EvalIsInfinite(CompiledControlPlan plan, ref StepState step)
     {
-        bool hasIn = TryReadInput(plan, ref step, 0, out float value);
+        bool hasIn = TryReadInput(plan, ref step, 0, out float value, allowNonFinite: true);
         SetOutput(plan, ref step, 0, hasIn && float.IsInfinity(value) ? 1f : 0f, hasIn);
     }
 
@@ -1136,7 +1141,8 @@ public sealed class ControlGraphEvaluator
         SetOutput(plan, ref step, 1, hasGateStep ? gateVal : (x >= 0.5f ? 1f : 0f), true);
     }
 
-    private static bool TryReadInput(CompiledControlPlan plan, ref StepState step, int inputIndex, out float value)
+    private static bool TryReadInput(CompiledControlPlan plan, ref StepState step, int inputIndex, out float value,
+        bool allowNonFinite = false)
     {
         if ((uint)inputIndex >= (uint)step.InputSlots.Length)
         {
@@ -1166,6 +1172,8 @@ public sealed class ControlGraphEvaluator
             value = raw;
         }
 
+        if (!allowNonFinite && !float.IsFinite(value))
+            value = 0f;
         return true;
     }
 

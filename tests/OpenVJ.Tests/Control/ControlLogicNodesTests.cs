@@ -4,6 +4,7 @@ using OpenVJ.Control.Modulation;
 using OpenVJ.Control.Transport;
 using OpenVJ.Core.Scene;
 using OpenVJ.Plugin.Contract;
+using OpenVJ.Tests.Scene;
 using Xunit;
 
 namespace OpenVJ.Tests.Control;
@@ -151,6 +152,78 @@ public sealed class ControlLogicNodesTests
     public void Branch_UnwiredPredicate_CountsAsFalse()
     {
         Assert.Equal(0.2f, EvalBranch(0f, 0.7f, 0.2f, wirePredicate: false), 4);
+    }
+
+    [Fact]
+    public void Branch_NonFinitePredicate_CountsAsFalse()
+    {
+        Assert.Equal(0.2f, EvalBranch(float.NaN, 0.7f, 0.2f), 4);
+        Assert.Equal(0.2f, EvalBranch(float.PositiveInfinity, 0.7f, 0.2f), 4);
+    }
+
+    [Theory]
+    [InlineData(float.NaN)]
+    [InlineData(float.PositiveInfinity)]
+    [InlineData(float.NegativeInfinity)]
+    public void NonFiniteValue_IsSanitizedInTelemetryAndSnapshots(float nonFinite)
+    {
+        SceneGraph graph = SceneGraph.Create(
+            [
+                new SceneNode("vin", NodeKind.ControlSource, ControlNodeCatalog.ValueId, true,
+                    new Dictionary<string, ParamValue> { ["value"] = nonFinite }),
+            ],
+            []);
+        ControlGraphEvaluator evaluator = NewEvaluator();
+        evaluator.Compile(graph, []);
+        evaluator.Evaluate(in Frame);
+
+        Assert.True(evaluator.TryGetPrimaryOutput("vin", out float primary));
+        Assert.True(float.IsFinite(primary));
+        Assert.Equal(0f, primary, 4);
+
+        Dictionary<string, float> ports = new();
+        evaluator.SnapshotPortOutputs(ports);
+        Assert.Equal(0f, ports["vin/out"], 4);
+
+        Dictionary<string, float> snapshot = new();
+        evaluator.SnapshotPrimaryOutputs(snapshot);
+        Assert.Equal(0f, snapshot["vin"], 4);
+    }
+
+    [Theory]
+    [InlineData(float.NaN)]
+    [InlineData(float.PositiveInfinity)]
+    public void NonFiniteValue_DoesNotModulateControlParamsOrVideoTargets(float nonFinite)
+    {
+        FakeEffect effect = new("fx.a", parameters: [new EffectParam("amount", ParamType.Float, "Amount", 0.25f, 0f, 1f)]);
+        SceneGraph graph = SceneGraph.Create(
+            [
+                new SceneNode("vin", NodeKind.ControlSource, ControlNodeCatalog.ValueId, true,
+                    new Dictionary<string, ParamValue> { ["value"] = nonFinite }),
+                new SceneNode("vout", NodeKind.ControlSource, ControlNodeCatalog.ValueId, true,
+                    new Dictionary<string, ParamValue> { ["value"] = 0.25f }),
+                SceneFixtures.Effect("e", "fx.a", parameters: new Dictionary<string, ParamValue>
+                {
+                    ["amount"] = ParamValue.Of(0.25f),
+                }),
+                SceneFixtures.Output("out"),
+            ],
+            [SceneFixtures.Edge("e", "out")],
+            [
+                new ControlEdge("vin", "out", "vout", "value", Amount: 1f, Bipolar: false),
+                new ControlEdge("vin", "out", "e", "amount", Amount: 1f, Bipolar: false),
+            ]);
+
+        ControlGraphEvaluator evaluator = NewEvaluator();
+        evaluator.Compile(graph, [effect]);
+        ParamLayout layout = new(effect.Params);
+        ParamValue[] values = layout.CreateBuffer();
+        layout.Resolve(null, in Frame, values);
+        evaluator.ModulateVideoNode(2, layout, values, in Frame);
+
+        Assert.Equal(0.25f, values[0].X, 4);
+        Assert.True(evaluator.TryGetPrimaryOutput("vout", out float controlValue));
+        Assert.Equal(0.25f, controlValue, 4);
     }
 
     [Fact]
