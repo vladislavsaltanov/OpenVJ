@@ -301,6 +301,16 @@ public static class EffectDescriptions
             ("invertX", "Перечислять ячейки справа налево."),
             ("invertY", "Перечислять ячейки сверху вниз (по умолчанию включено, как в Unity).")),
 
+        ["fx.parallax"] = new(
+            "Parallax Mapping (fake-рельеф из яркости кадра, как одношаговый Parallax в Unity Shader Graph): яркие пиксели сдвигают выборку UV вдоль направления взгляда, создавая иллюзию глубины.",
+            ("strength", "Амплитуда сдвига в долях высоты кадра (0 — без искажения)."),
+            ("angle", "Направление сдвига в долях оборота."),
+            ("edgeMode", "Что за краями кадра: Clamp, Repeat или Mirror.")),
+
+        ["fx.normal_from_height"] = new(
+            "Normal From Height (fake-relief из яркости, как в Unity Shader Graph): строит карту нормалей по градиенту яркости (Sobel) и кодирует её в RGB как n·0.5+0.5; плоский кадр даёт (0.5, 0.5, 1.0).",
+            ("strength", "Сила наклона нормали; 0 — плоская нормаль (0.5, 0.5, 1.0).")),
+
         // ---- Generators --------------------------------------------------------------------------
         ["gen.blackbody"] = new(
             "Blackbody (Unity Shader Graph): цвет свечения абсолютно чёрного тела по температуре в кельвинах.",
@@ -650,6 +660,17 @@ public static class EffectDescriptions
             "Colorspace Conversion (как в Unity Shader Graph): переводит цвет между RGB, Linear (sRGB-кривая) и HSV; альфа сохраняется.",
             ("from", "Исходное пространство: RGB, Linear или HSV."),
             ("to", "Целевое пространство: RGB, Linear или HSV.")),
+
+        ["fx.vector_dot"] = new(
+            "Dot Product (как в Unity Shader Graph): скалярное произведение RGB-векторов входа A и B; результат в серых тонах, в LDR обрезается до 0..1. Если вход B не подключён, берётся вектор Vector B.",
+            ("valueB", "Вектор B (RGB), когда вход B не подключён.")),
+
+        ["fx.vector_cross"] = new(
+            "Cross Product (как в Unity Shader Graph): векторное произведение RGB-векторов A и B; в LDR отрицательные компоненты обрезаются до 0.",
+            ("valueB", "Вектор B (RGB), когда вход B не подключён.")),
+
+        ["fx.vector_length"] = new(
+            "Length (как в Unity Shader Graph): длина RGB-вектора пикселя (√(R²+G²+B²)) в серых тонах; в LDR значения выше 1 обрезаются."),
 
         ["fx.custom"] = new(
             "Пользовательская функция: выполняет написанный вами SkSL-код над кадром. В коде доступны вход input, аргументы arg0..arg7, переменная out (копия входа), p, uResolution и uTime; пустой код пропускает кадр без изменений.",

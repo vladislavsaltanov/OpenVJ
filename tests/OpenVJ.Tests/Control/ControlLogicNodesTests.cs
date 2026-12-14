@@ -137,6 +137,52 @@ public sealed class ControlLogicNodesTests
         Assert.Equal(expected, output, 4);
     }
 
+    [Theory]
+    [InlineData(1f, 0.7f, 0.2f, 0.7f)]
+    [InlineData(0f, 0.7f, 0.2f, 0.2f)]
+    [InlineData(-0.5f, 0.7f, 0.2f, 0.7f)] // Unity truthiness: any non-zero value is true
+    [InlineData(0.25f, 0.7f, 0.2f, 0.7f)] // 0.25 is true, unlike ctrl.switch's >= 0.5 gate
+    public void Branch_PicksTrueOrFalseByPredicateTruthiness(float predicate, float whenTrue, float whenFalse, float expected)
+    {
+        Assert.Equal(expected, EvalBranch(predicate, whenTrue, whenFalse), 4);
+    }
+
+    [Fact]
+    public void Branch_UnwiredPredicate_CountsAsFalse()
+    {
+        Assert.Equal(0.2f, EvalBranch(0f, 0.7f, 0.2f, wirePredicate: false), 4);
+    }
+
+    [Fact]
+    public void IsNanAndIsInfinite_DetectNonFiniteControlValues()
+    {
+        Assert.Equal(1f, EvalUnaryControl(ControlNodeCatalog.IsNaNId, float.NaN), 4);
+        Assert.Equal(0f, EvalUnaryControl(ControlNodeCatalog.IsNaNId, float.PositiveInfinity), 4);
+        Assert.Equal(0f, EvalUnaryControl(ControlNodeCatalog.IsNaNId, 0.5f), 4);
+
+        Assert.Equal(1f, EvalUnaryControl(ControlNodeCatalog.IsInfiniteId, float.PositiveInfinity), 4);
+        Assert.Equal(1f, EvalUnaryControl(ControlNodeCatalog.IsInfiniteId, float.NegativeInfinity), 4);
+        Assert.Equal(0f, EvalUnaryControl(ControlNodeCatalog.IsInfiniteId, float.NaN), 4);
+        Assert.Equal(0f, EvalUnaryControl(ControlNodeCatalog.IsInfiniteId, 0.5f), 4);
+    }
+
+    [Fact]
+    public void IsNanAndIsInfinite_UnwiredInput_ReturnZero()
+    {
+        foreach (string id in new[] { ControlNodeCatalog.IsNaNId, ControlNodeCatalog.IsInfiniteId })
+        {
+            SceneGraph graph = SceneGraph.Create(
+                [new SceneNode("guard", NodeKind.ControlProcessor, id, true, SceneNode.EmptyParams)],
+                []);
+            ControlGraphEvaluator evaluator = NewEvaluator();
+            evaluator.Compile(graph, []);
+            evaluator.Evaluate(in Frame);
+
+            Assert.True(evaluator.TryGetPrimaryOutput("guard", out float output));
+            Assert.Equal(0f, output, 4);
+        }
+    }
+
     [Fact]
     public void LogicNodes_ExposeUnityPortsAndControls()
     {
@@ -158,5 +204,64 @@ public sealed class ControlLogicNodesTests
         Assert.True(ControlNodeCatalog.TryGet(ControlNodeCatalog.NotId, out ControlNodeDescriptor not));
         Assert.Equal("in", Assert.Single(not.Inputs).Id);
         Assert.Equal("out", Assert.Single(not.Outputs).Id);
+
+        Assert.True(ControlNodeCatalog.TryGet(ControlNodeCatalog.BranchId, out ControlNodeDescriptor branch));
+        Assert.Equal(("predicate", "true", "false"), (branch.Inputs[0].Id, branch.Inputs[1].Id, branch.Inputs[2].Id));
+        Assert.Equal("out", Assert.Single(branch.Outputs).Id);
+
+        foreach (string id in new[] { ControlNodeCatalog.IsNaNId, ControlNodeCatalog.IsInfiniteId })
+        {
+            Assert.True(ControlNodeCatalog.TryGet(id, out ControlNodeDescriptor guard));
+            Assert.Equal("in", Assert.Single(guard.Inputs).Id);
+            Assert.Equal("out", Assert.Single(guard.Outputs).Id);
+        }
+    }
+
+    private static float EvalBranch(float predicate, float whenTrue, float whenFalse, bool wirePredicate = true)
+    {
+        var parameters = new Dictionary<string, ParamValue>();
+        SceneGraph graph = SceneGraph.Create(
+            [
+                new SceneNode("vp", NodeKind.ControlSource, ControlNodeCatalog.ValueId, true,
+                    new Dictionary<string, ParamValue> { ["value"] = predicate }),
+                new SceneNode("vt", NodeKind.ControlSource, ControlNodeCatalog.ValueId, true,
+                    new Dictionary<string, ParamValue> { ["value"] = whenTrue }),
+                new SceneNode("vf", NodeKind.ControlSource, ControlNodeCatalog.ValueId, true,
+                    new Dictionary<string, ParamValue> { ["value"] = whenFalse }),
+                new SceneNode("branch", NodeKind.ControlProcessor, ControlNodeCatalog.BranchId, true, parameters),
+            ],
+            [],
+            wirePredicate
+                ? [
+                    new ControlEdge("vp", "out", "branch", "predicate", Amount: 1f, Bipolar: false),
+                    new ControlEdge("vt", "out", "branch", "true", Amount: 1f, Bipolar: false),
+                    new ControlEdge("vf", "out", "branch", "false", Amount: 1f, Bipolar: false),
+                ]
+                : [
+                    new ControlEdge("vt", "out", "branch", "true", Amount: 1f, Bipolar: false),
+                    new ControlEdge("vf", "out", "branch", "false", Amount: 1f, Bipolar: false),
+                ]);
+        ControlGraphEvaluator evaluator = NewEvaluator();
+        evaluator.Compile(graph, []);
+        evaluator.Evaluate(in Frame);
+        Assert.True(evaluator.TryGetPrimaryOutput("branch", out float output));
+        return output;
+    }
+
+    private static float EvalUnaryControl(string nodeId, float input)
+    {
+        SceneGraph graph = SceneGraph.Create(
+            [
+                new SceneNode("vin", NodeKind.ControlSource, ControlNodeCatalog.ValueId, true,
+                    new Dictionary<string, ParamValue> { ["value"] = input }),
+                new SceneNode("node", NodeKind.ControlProcessor, nodeId, true, SceneNode.EmptyParams),
+            ],
+            [],
+            [new ControlEdge("vin", "out", "node", "in", Amount: 1f, Bipolar: false)]);
+        ControlGraphEvaluator evaluator = NewEvaluator();
+        evaluator.Compile(graph, []);
+        evaluator.Evaluate(in Frame);
+        Assert.True(evaluator.TryGetPrimaryOutput("node", out float output));
+        return output;
     }
 }

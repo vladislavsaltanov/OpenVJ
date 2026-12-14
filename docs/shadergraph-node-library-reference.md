@@ -28,7 +28,7 @@
 | Dither | `fx.dither` (Bayer) | есть |
 | Channel Mask | `fx.channel_extract` + `fx.channel_swizzle` (выход канала `0`) | частично |
 | Color Mask | `fx.color_mask` | есть |
-| Normal Blend / From Height / Strength / Unpack / Reconstruct Z | нормалей в пайплайне нет | N/A (From Height = возможен fake-relief из luma, P3) |
+| Normal Blend / From Height / Strength / Unpack / Reconstruct Z | `fx.normal_from_height` (карта нормалей n·0.5+0.5 из luma кадра, Sobel, Strength) | частично (остальные Normal-ноды — N/A) |
 | Colorspace Conversion (RGB↔Linear/HSV) | `fx.colorspace_conversion` (From/To: RGB, Linear, HSV по формулам Unity) | есть |
 
 Never: не заводить вторую ноду коррекции там, где параметр уже живёт в `fx.color_grade`.
@@ -67,7 +67,7 @@ Never: не заводить вторую ноду коррекции там, г
 | Square Root | `Power` с B=0.5 | есть (неявно) |
 | Absolute / Negate / One Minus | `Abs` / `Subtract` из нуля / `Invert` в remap | есть |
 | Exponential / Log / Reciprocal | `fx.math_exponential` (Base E/2), `fx.math_log` (Base E/2/10), `fx.math_reciprocal` (0 при |x|<1e-6) | есть |
-| Length / Normalize / Dot / Cross / Distance | — (dot только фиксированные веса luma_key) | пробел P3 |
+| Length / Normalize / Dot / Cross / Distance | `fx.vector_length`, `fx.vector_dot`, `fx.vector_cross` (RGB-вектор пикселя; B — вторая текстура или `valueB`-цвет; LDR клампит 0..1) | есть (Normalize/Distance нет) |
 | Lerp / Inverse Lerp / Smoothstep | `fx.masked_blend`/`core.merge` opacity; `Remap` с out 0..1 = inverse+прямой lerp; `Smoothstep` в remap + `fx.math_smoothstep` (In + Edge1/Edge2 текстурами или скалярами, как в Unity) | частично |
 | Clamp / Saturate / Fraction / Min / Max | remap клампит выход; `fx.math_min` / `fx.math_max` / `fx.math_absdiff` / `fx.math_modulo` | есть |
 | Remap | `fx.image_remap` op Remap (edge0/edge1/outMin/outMax) | есть |
@@ -100,7 +100,7 @@ Never: не заводить вторую ноду коррекции там, г
 | Polar Coordinates | `fx.polar_coords` | есть |
 | Radial Shear / Spherize / Twirl | `fx.radial_shear` / `fx.spherize` / `fx.twirl` | есть |
 | Triplanar | — | N/A (3D) |
-| Parallax / POM | fake-relief из luma возможен | пробел P3 |
+| Parallax / POM | `fx.parallax` — одношаговый fake-parallax из luma кадра (Strength/Direction/Edge Mode) | частично (без отдельной heightmap-текстуры и occlusion) |
 | Flipbook (атлас кадров) | `fx.flipbook` (Width/Height/Tile + Invert X/Y, default Invert Y on) | есть |
 
 ## 7. UI-ноды (17.x) — Default Texture/SDF Text/Render Type/…
@@ -114,7 +114,7 @@ Never: не заводить вторую ноду коррекции там, г
 |---|---|---|
 | CRT Self (предыдущий кадр симуляции) | history ring: `WithHistory` у feedback-эффектов (`fx.trails`, `fx.hiss_glitch`, `fx.contour_glitch`, `fx.slit_*`) | есть |
 | CRT Size / Position | `uResolution`, `uPhase` | есть |
-| Logic: And/Or/Not/Branch/Comparison/IsNaN… | `ctrl.and`, `ctrl.or`, `ctrl.not`, `ctrl.compare` (6 условий Unity); Branch ≈ `ctrl.switch`; IsNaN/IsInfinite не заведены | есть / частично |
+| Logic: And/Or/Not/Branch/Comparison/IsNaN… | `ctrl.and`, `ctrl.or`, `ctrl.not`, `ctrl.compare` (6 условий Unity), `ctrl.branch` (истина — любое ненулевое), `ctrl.is_nan`, `ctrl.is_infinite` | есть |
 | Custom Function / Sub-graph / Keyword / Interpolator / Redirect | архитектура не та (ноды = эффекты каталога) | N/A |
 | Preview | node mini-previews (Track 4) | есть (концептуально) |
 
@@ -139,8 +139,14 @@ Never: не заводить вторую ноду коррекции там, г
   Gradient Noise (Perlin), Flipbook, `ctrl.compare`/`ctrl.and`/`ctrl.or`/`ctrl.not`.
   `fx.image_remap` больше не расширяем: новые операции — отдельные ноды как в Unity Shader Graph
   (remap остаётся для старых пресетов).
-- **P3**: Vector-алгебра на цвете (Dot/Cross/Length), fake Parallax из luma, Normal From Height,
-  Branch/IsNaN/IsInfinite в control.
+- **P3 сделаны (2026-12-15)**: `fx.vector_dot` / `fx.vector_cross` / `fx.vector_length`
+  (RGB-вектор, вторая текстура или `valueB`-цвет; LDR клампит отрицательные/сверхдиапазонные
+  компоненты), `fx.parallax` (одношаговый fake-parallax из luma кадра),
+  `fx.normal_from_height` (Sobel-градиент luma → normal map `n·0.5+0.5`), `ctrl.branch`,
+  `ctrl.is_nan`, `ctrl.is_infinite` (контрольные выходы конечны по политике движка; нечисловые
+  константы из `ctrl.value` программа может проверить этими нодами).
+  Остаточные пробелы: Normalize/Distance, Normal Blend/Strength/Unpack/Reconstruct Z,
+  Parallax с отдельной heightmap-текстурой и occlusion.
 
 ## Verify
 

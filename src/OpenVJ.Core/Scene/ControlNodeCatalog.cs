@@ -120,6 +120,9 @@ public static class ControlNodeCatalog
     public const string AndId = "ctrl.and";
     public const string OrId = "ctrl.or";
     public const string NotId = "ctrl.not";
+    public const string BranchId = "ctrl.branch";
+    public const string IsNaNId = "ctrl.is_nan";
+    public const string IsInfiniteId = "ctrl.is_infinite";
 
     private static readonly ControlNodeDescriptor[] AllDescriptors = BuildCatalog();
     private static readonly Dictionary<string, ControlNodeDescriptor> ById = BuildLookup(AllDescriptors);
@@ -837,6 +840,56 @@ public static class ControlNodeCatalog
                 parameters: [],
                 enumLabels: new Dictionary<string, string[]>(0),
                 description: "Логическое НЕ (Boolean: 1, когда вход равен нулю), как Not в Unity Shader Graph."),
+
+            new ControlNodeDescriptor(
+                BranchId,
+                "Ветвление / Branch",
+                NodeKind.ControlProcessor,
+                inputs:
+                [
+                    new ControlPortDescriptor("predicate", "Предикат", PortKind.Scalar),
+                    new ControlPortDescriptor("true", "Истина", PortKind.Scalar),
+                    new ControlPortDescriptor("false", "Ложь", PortKind.Scalar),
+                ],
+                outputs:
+                [
+                    new ControlPortDescriptor("out", "Выход", PortKind.Scalar),
+                ],
+                parameters: [],
+                enumLabels: new Dictionary<string, string[]>(0),
+                description: "Выбирает True или False по предикату (истина — любое ненулевое значение), как Branch в Unity Shader Graph."),
+
+            new ControlNodeDescriptor(
+                IsNaNId,
+                "Is NaN",
+                NodeKind.ControlProcessor,
+                inputs:
+                [
+                    new ControlPortDescriptor("in", "Вход", PortKind.Scalar),
+                ],
+                outputs:
+                [
+                    new ControlPortDescriptor("out", "Выход", PortKind.Scalar),
+                ],
+                parameters: [],
+                enumLabels: new Dictionary<string, string[]>(0),
+                description: "Boolean: 1, если вход — NaN (не число), иначе 0, как Is NaN в Unity Shader Graph."),
+
+            new ControlNodeDescriptor(
+                IsInfiniteId,
+                "Is Infinite",
+                NodeKind.ControlProcessor,
+                inputs:
+                [
+                    new ControlPortDescriptor("in", "Вход", PortKind.Scalar),
+                ],
+                outputs:
+                [
+                    new ControlPortDescriptor("out", "Выход", PortKind.Scalar),
+                ],
+                parameters: [],
+                enumLabels: new Dictionary<string, string[]>(0),
+                description: "Boolean: 1, если вход — ±бесконечность, иначе 0, как Is Infinite в Unity Shader Graph."),
         ];
     }
 }

@@ -110,6 +110,20 @@ public static class SpatialEffects
                 new EffectParam("invertX", ParamType.Toggle, "Invert X", false, 0f, 1f, 1f),
                 new EffectParam("invertY", ParamType.Toggle, "Invert Y", true, 0f, 1f, 1f),
                 new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+
+            // Unity Shader Graph Parallax Mapping (single step, no occlusion) with the frame luma as the
+            // fake height map: brighter pixels shift the sampled UV further along the view direction.
+            new SkSlEffect("fx.parallax", "Parallax Mapping", EffectCategory.Stylize, ParallaxSkSl,
+                new EffectParam("strength", ParamType.Float, "Strength", 0.06f, 0f, 0.25f, 0.005f),
+                new EffectParam("angle", ParamType.Float, "Direction", 0f, -1f, 1f, 0.005f),
+                new EffectParam("edgeMode", ParamType.Enum, "Edge Mode", 0, 0f, 2f, 1f, EnumLabels: ["Clamp", "Repeat", "Mirror"]),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+
+            // Unity Shader Graph Normal From Height adapted to 2D: Sobel gradient of the frame luma becomes a
+            // tangent-space normal map encoded in RGB (n * 0.5 + 0.5), premultiplied over the input alpha.
+            new SkSlEffect("fx.normal_from_height", "Normal From Height", EffectCategory.Stylize, NormalFromHeightSkSl,
+                new EffectParam("strength", ParamType.Float, "Strength", 0.1f, 0f, 1f, 0.005f),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
         ];
     }
 
@@ -517,6 +531,87 @@ public static class SpatialEffects
             float2 local = clamp(outUv * cellSize, minCoord, max(cellSize - 0.5, minCoord));
             float2 samplePx = float2(colFromLeft, rowFromTop) * cellSize + local;
             return srcTex.eval(clamp(samplePx, minCoord, maxCoord));
+        }
+        """;
+
+    // Single-step parallax over the frame's own luma as height: offset scales with frame height so the
+    // strength stays resolution-independent; edgeMode wraps the shifted sample like fx.displace.
+    private const string ParallaxSkSl = """
+        uniform shader srcTex;
+        uniform float strength;
+        uniform float angle;
+        uniform float edgeMode;
+        uniform float2 uResolution;
+
+        float lumaOf(half4 c) {
+            float a = float(c.a);
+            if (a <= 0.0001) return 0.0;
+            float3 rgb = float3(c.rgb) / a;
+            return clamp(dot(rgb, float3(0.299, 0.587, 0.114)), 0.0, 1.0);
+        }
+
+        float2 wrapUv(float2 uv, int mode) {
+            if (mode == 1) return fract(uv);
+            if (mode == 2) {
+                float2 m = uv - 2.0 * floor(uv * 0.5);
+                return min(m, 2.0 - m);
+            }
+            return clamp(uv, 0.0, 1.0);
+        }
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            float2 minCoord = float2(0.5);
+            float2 maxCoord = max(res - 0.5, minCoord);
+            half4 center = srcTex.eval(clamp(p, minCoord, maxCoord));
+            float height = lumaOf(center);
+            float a = angle * 6.2831853;
+            float2 dir = float2(cos(a), sin(a));
+            float2 offset = dir * (height * clamp(strength, 0.0, 0.25) * res.y);
+            float2 uv = (p + offset) / res;
+            float2 wrapped = wrapUv(uv, int(floor(edgeMode + 0.5)));
+            return srcTex.eval(clamp(wrapped * res, minCoord, maxCoord));
+        }
+        """;
+
+    // Height is the straight luma of the frame; Sobel gradient over a one-texel step scaled by frame height
+    // yields resolution-independent slope. Flat height encodes (0.5, 0.5, 1.0).
+    private const string NormalFromHeightSkSl = """
+        uniform shader srcTex;
+        uniform float strength;
+        uniform float2 uResolution;
+
+        float heightAt(float2 p, float2 minCoord, float2 maxCoord) {
+            half4 c = srcTex.eval(clamp(p, minCoord, maxCoord));
+            float a = float(c.a);
+            if (a <= 0.0001) return 0.0;
+            return clamp(dot(float3(c.rgb) / a, float3(0.299, 0.587, 0.114)), 0.0, 1.0);
+        }
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            float2 minCoord = float2(0.5);
+            float2 maxCoord = max(res - 0.5, minCoord);
+            float2 q = clamp(p, minCoord, maxCoord);
+
+            float h00 = heightAt(q + float2(-1.0, -1.0), minCoord, maxCoord);
+            float h10 = heightAt(q + float2(0.0, -1.0), minCoord, maxCoord);
+            float h20 = heightAt(q + float2(1.0, -1.0), minCoord, maxCoord);
+            float h01 = heightAt(q + float2(-1.0, 0.0), minCoord, maxCoord);
+            float h21 = heightAt(q + float2(1.0, 0.0), minCoord, maxCoord);
+            float h02 = heightAt(q + float2(-1.0, 1.0), minCoord, maxCoord);
+            float h12 = heightAt(q + float2(0.0, 1.0), minCoord, maxCoord);
+            float h22 = heightAt(q + float2(1.0, 1.0), minCoord, maxCoord);
+
+            float gx = (-h00 + h20 - 2.0 * h01 + 2.0 * h21 - h02 + h22) * 0.125;
+            float gy = (-h00 - 2.0 * h10 - h20 + h02 + 2.0 * h12 + h22) * 0.125;
+            float slopeScale = clamp(strength, 0.0, 1.0) * res.y;
+            vec3 n = normalize(vec3(-gx * slopeScale, -gy * slopeScale, 1.0));
+            vec3 encoded = n * 0.5 + 0.5;
+
+            half4 center = srcTex.eval(q);
+            float outA = clamp(float(center.a), 0.0, 1.0);
+            return half4(half3(encoded * outA), half(outA));
         }
         """;
 }

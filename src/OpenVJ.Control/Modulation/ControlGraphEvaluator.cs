@@ -94,6 +94,7 @@ public sealed class ControlGraphEvaluator
 
             step.Enabled = node.Enabled;
             step.ParamLayout.Resolve(node.Params, default, step.BaseParamBuffer);
+            ApplyRawValueParam(node, step.ParamLayout, step.BaseParamBuffer);
             ApplyCustomArgDefaults(node, step.CustomData, step.ParamLayout, step.BaseParamBuffer);
 
             // Recompute stream keys in topological order so changing sourceMode via SetParam updates downstream consumers.
@@ -239,7 +240,8 @@ public sealed class ControlGraphEvaluator
                 if ((uint)slot >= (uint)plan.SlotValues.Length || !plan.SlotValid[slot])
                     continue;
 
-                destination[step.InstanceId + "/" + step.OutputPortIds[port]] = Volatile.Read(ref plan.SlotValues[slot]);
+                float value = Volatile.Read(ref plan.SlotValues[slot]);
+                destination[step.InstanceId + "/" + step.OutputPortIds[port]] = float.IsFinite(value) ? value : 0f;
             }
         }
     }
@@ -271,7 +273,8 @@ public sealed class ControlGraphEvaluator
                     ? 1
                     : 0;
                 int primarySlot = step.OutputStart + slotOffset;
-                Volatile.Write(ref telemetry[s], plan.SlotValid[primarySlot] ? plan.SlotValues[primarySlot] : 0f);
+                float telemetryValue = plan.SlotValid[primarySlot] ? plan.SlotValues[primarySlot] : 0f;
+                Volatile.Write(ref telemetry[s], float.IsFinite(telemetryValue) ? telemetryValue : 0f);
             }
         }
     }
@@ -303,7 +306,7 @@ public sealed class ControlGraphEvaluator
                 or ControlNodeOp.MathAdd or ControlNodeOp.MathSub or ControlNodeOp.MathMul or ControlNodeOp.MathDiv
                 or ControlNodeOp.Smooth or ControlNodeOp.Gate or ControlNodeOp.Switch or ControlNodeOp.Combine
                 or ControlNodeOp.Custom or ControlNodeOp.Compare or ControlNodeOp.And or ControlNodeOp.Or
-                or ControlNodeOp.Not)
+                or ControlNodeOp.Not or ControlNodeOp.Branch or ControlNodeOp.IsNaN or ControlNodeOp.IsInfinite)
             {
                 bool hasIn0 = TryReadInput(plan, ref step, 0, out float passthrough);
                 SetOutput(plan, ref step, 0, hasIn0 ? passthrough : 0f, hasIn0);
@@ -342,7 +345,9 @@ public sealed class ControlGraphEvaluator
                 EvalMidiIn(plan, ref step, input);
                 break;
             case ControlNodeOp.Value:
-                SetOutput(plan, ref step, 0, step.EvalParamBuffer[0].X, true);
+                // Raw on purpose: Is NaN / Is Infinite inspect non-finite constants that a programmatic graph can
+                // store; every other node output stays sanitized to a finite value.
+                WriteRawOutput(plan, ref step, 0, step.EvalParamBuffer[0].X, true);
                 break;
             case ControlNodeOp.Beat:
                 EvalBeat(plan, ref step);
@@ -384,6 +389,15 @@ public sealed class ControlGraphEvaluator
             case ControlNodeOp.Not:
                 EvalNot(plan, ref step);
                 break;
+            case ControlNodeOp.Branch:
+                EvalBranch(plan, ref step);
+                break;
+            case ControlNodeOp.IsNaN:
+                EvalIsNan(plan, ref step);
+                break;
+            case ControlNodeOp.IsInfinite:
+                EvalIsInfinite(plan, ref step);
+                break;
         }
     }
 
@@ -424,6 +438,45 @@ public sealed class ControlGraphEvaluator
     {
         bool hasIn = TryReadInput(plan, ref step, 0, out float value);
         SetOutput(plan, ref step, 0, hasIn && value != 0f ? 0f : 1f, hasIn);
+    }
+
+    private static void EvalBranch(CompiledControlPlan plan, ref StepState step)
+    {
+        bool hasPredicate = TryReadInput(plan, ref step, 0, out float predicate);
+        bool pickTrue = hasPredicate && predicate != 0f;
+        bool valid = TryReadInput(plan, ref step, pickTrue ? 1 : 2, out float chosen);
+        SetOutput(plan, ref step, 0, valid ? chosen : 0f, valid);
+    }
+
+    private static void EvalIsNan(CompiledControlPlan plan, ref StepState step)
+    {
+        bool hasIn = TryReadInput(plan, ref step, 0, out float value);
+        SetOutput(plan, ref step, 0, hasIn && float.IsNaN(value) ? 1f : 0f, hasIn);
+    }
+
+    private static void EvalIsInfinite(CompiledControlPlan plan, ref StepState step)
+    {
+        bool hasIn = TryReadInput(plan, ref step, 0, out float value);
+        SetOutput(plan, ref step, 0, hasIn && float.IsInfinity(value) ? 1f : 0f, hasIn);
+    }
+
+    /// <summary>
+    /// Preserves a non-finite constant on <c>ctrl.value</c> (ParamLayout folds non-finite inputs to the minimum,
+    /// which would hide NaN/Infinity from the guard nodes). Finite values keep the normal clamp path.
+    /// </summary>
+    private static void ApplyRawValueParam(SceneNode node, ParamLayout layout, ParamValue[] buffer)
+    {
+        if (!string.Equals(node.EffectId, ControlNodeCatalog.ValueId, StringComparison.Ordinal)
+            || node.Params is null
+            || !node.Params.TryGetValue("value", out ParamValue stored)
+            || float.IsFinite(stored.X))
+        {
+            return;
+        }
+
+        int index = layout.IndexOf("value");
+        if ((uint)index < (uint)buffer.Length)
+            buffer[index] = stored;
     }
 
     private static void EvalCustom(CompiledControlPlan plan, ref StepState step)
@@ -1117,12 +1170,15 @@ public sealed class ControlGraphEvaluator
     }
 
     private static void SetOutput(CompiledControlPlan plan, ref StepState step, int portIndex, float value, bool valid)
+        => WriteRawOutput(plan, ref step, portIndex, float.IsFinite(value) ? value : 0f, valid);
+
+    private static void WriteRawOutput(CompiledControlPlan plan, ref StepState step, int portIndex, float value, bool valid)
     {
         if ((uint)portIndex >= (uint)step.OutputCount)
             return;
 
         int slot = step.OutputStart + portIndex;
-        plan.SlotValues[slot] = float.IsFinite(value) ? value : 0f;
+        plan.SlotValues[slot] = value;
         plan.SlotValid[slot] = valid;
     }
 
@@ -1218,6 +1274,9 @@ public sealed class ControlGraphEvaluator
         And,
         Or,
         Not,
+        Branch,
+        IsNaN,
+        IsInfinite,
     }
 
     private readonly record struct ControlInputScale(
@@ -1438,6 +1497,7 @@ public sealed class ControlGraphEvaluator
                 ParamLayout paramLayout = new(desc.Params);
                 ParamValue[] baseBuffer = paramLayout.CreateBuffer();
                 paramLayout.Resolve(node.Params, default, baseBuffer);
+                ApplyRawValueParam(node, paramLayout, baseBuffer);
                 ApplyCustomArgDefaults(node, desc.Custom, paramLayout, baseBuffer);
 
                 CustomExpression? customExpression = null;
@@ -1677,6 +1737,9 @@ public sealed class ControlGraphEvaluator
             ControlNodeCatalog.AndId => ControlNodeOp.And,
             ControlNodeCatalog.OrId => ControlNodeOp.Or,
             ControlNodeCatalog.NotId => ControlNodeOp.Not,
+            ControlNodeCatalog.BranchId => ControlNodeOp.Branch,
+            ControlNodeCatalog.IsNaNId => ControlNodeOp.IsNaN,
+            ControlNodeCatalog.IsInfiniteId => ControlNodeOp.IsInfinite,
             _ => ControlNodeOp.Sine,
         };
 

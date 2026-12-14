@@ -93,6 +93,27 @@ public static class MathEffects
                 new EffectParam("to", ParamType.Enum, "To", 0, 0f,2f, 1f, EnumLabels: ColorSpaceLabels),
                 new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
 
+            // Unity Shader Graph vector nodes over straight RGB: A is the frame's color vector, B is a second
+            // texture or the valueB color fallback; LDR output clips negative/over-range components.
+            new SkSlEffect("fx.vector_dot", "Vector Dot", EffectCategory.Math, VectorDotSkSl,
+                new EffectParam("valueB", ParamType.Color, "Vector B", new ParamValue(1f, 1f, 1f, 1f), -2f, 2f, 0.01f),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true),
+                new EffectParam(SkSlEffect.HasInputsId, ParamType.Color, "Has Inputs", default(ParamValue), 0f, 1f, 1f, AutoDriven: true))
+                .WithInputs(
+                    new EffectInputPort("a", "A", PortFallbackKind.Transparent),
+                    new EffectInputPort("b", "B", PortFallbackKind.Black)),
+
+            new SkSlEffect("fx.vector_cross", "Vector Cross", EffectCategory.Math, VectorCrossSkSl,
+                new EffectParam("valueB", ParamType.Color, "Vector B", new ParamValue(1f, 1f, 1f, 1f), -2f, 2f, 0.01f),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true),
+                new EffectParam(SkSlEffect.HasInputsId, ParamType.Color, "Has Inputs", default(ParamValue), 0f, 1f, 1f, AutoDriven: true))
+                .WithInputs(
+                    new EffectInputPort("a", "A", PortFallbackKind.Transparent),
+                    new EffectInputPort("b", "B", PortFallbackKind.Black)),
+
+            new SkSlEffect("fx.vector_length", "Vector Length", EffectCategory.Math, VectorLengthSkSl,
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+
             // Unity Shader Graph round/range/log math nodes, one operation per node (not fx.image_remap modes).
             UnaryMathEffect("fx.math_floor", "Math Floor", "floor(v)"),
             UnaryMathEffect("fx.math_ceiling", "Math Ceiling", "ceil(v)"),
@@ -542,6 +563,79 @@ public static class MathEffects
             float3 rgb = a > 0.0001 ? float3(c.rgb) / a : float3(0.0);
             float3 outRgb = clamp(convert(rgb, int(floor(from + 0.5)), int(floor(to + 0.5))), 0.0, 1.0);
             return half4(half3(outRgb * a), half(a));
+        }
+        """;
+
+    // Unity Shader Graph Dot Product over straight RGB vectors; B is the second texture when wired, else
+    // the valueB color. The scalar result fills the frame as grayscale in LDR (clamped 0..1), alpha from A.
+    private const string VectorDotSkSl = """
+        uniform shader srcTex0;
+        uniform shader srcTex1;
+        uniform half4 valueB;
+        uniform float2 uResolution;
+        uniform half4 uHasInputs;
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            float2 q = clamp(p, float2(0.5), max(res - 0.5, float2(0.5)));
+            half4 aPre = srcTex0.eval(q);
+            float aA = float(aPre.a);
+            float3 a = aA > 0.0001 ? float3(aPre.rgb) / aA : float3(0.0);
+            float3 b;
+            if (uHasInputs.y >= 0.5) {
+                half4 bPre = srcTex1.eval(q);
+                float bA = float(bPre.a);
+                b = bA > 0.0001 ? float3(bPre.rgb) / bA : float3(0.0);
+            } else {
+                b = float3(valueB.rgb);
+            }
+            float value = clamp(dot(a, b), 0.0, 1.0);
+            float outA = clamp(aA, 0.0, 1.0);
+            return half4(half3(value * outA), half(outA));
+        }
+        """;
+
+    // Unity Shader Graph Cross Product over straight RGB vectors; LDR cannot carry negative components,
+    // so each component is clipped to 0..1 (the documented LDR limitation of the catalog).
+    private const string VectorCrossSkSl = """
+        uniform shader srcTex0;
+        uniform shader srcTex1;
+        uniform half4 valueB;
+        uniform float2 uResolution;
+        uniform half4 uHasInputs;
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            float2 q = clamp(p, float2(0.5), max(res - 0.5, float2(0.5)));
+            half4 aPre = srcTex0.eval(q);
+            float aA = float(aPre.a);
+            float3 a = aA > 0.0001 ? float3(aPre.rgb) / aA : float3(0.0);
+            float3 b;
+            if (uHasInputs.y >= 0.5) {
+                half4 bPre = srcTex1.eval(q);
+                float bA = float(bPre.a);
+                b = bA > 0.0001 ? float3(bPre.rgb) / bA : float3(0.0);
+            } else {
+                b = float3(valueB.rgb);
+            }
+            float3 value = clamp(cross(a, b), 0.0, 1.0);
+            float outA = clamp(aA, 0.0, 1.0);
+            return half4(half3(value * outA), half(outA));
+        }
+        """;
+
+    // Unity Shader Graph Length over straight RGB: grayscale magnitude clamped to LDR, alpha from the input.
+    private const string VectorLengthSkSl = """
+        uniform shader srcTex;
+        uniform float2 uResolution;
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            half4 pre = srcTex.eval(clamp(p, float2(0.5), max(res - 0.5, float2(0.5))));
+            float a = clamp(float(pre.a), 0.0, 1.0);
+            float3 rgb = a > 0.0001 ? float3(pre.rgb) / a : float3(0.0);
+            float value = clamp(length(rgb), 0.0, 1.0);
+            return half4(half3(value * a), half(a));
         }
         """;
 }
