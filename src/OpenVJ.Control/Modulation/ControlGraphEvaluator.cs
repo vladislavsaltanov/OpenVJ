@@ -89,9 +89,12 @@ public sealed class ControlGraphEvaluator
             string? targetAsset = node.AssetOf(AudioStreamKey.TargetAssetKey) ?? node.AssetOf(AssetPathKey.PathParamId);
             if (!string.Equals(targetAsset, step.AudioTargetAsset, StringComparison.Ordinal))
                 return false;
+            if (!ReferenceEquals(node.Custom, step.CustomData))
+                return false; // body/metadata change needs a plan recompile to rebuild the AST
 
             step.Enabled = node.Enabled;
             step.ParamLayout.Resolve(node.Params, default, step.BaseParamBuffer);
+            ApplyCustomArgDefaults(node, step.CustomData, step.ParamLayout, step.BaseParamBuffer);
 
             // Recompute stream keys in topological order so changing sourceMode via SetParam updates downstream consumers.
             if (step.Op is ControlNodeOp.AudioIn or ControlNodeOp.AudioExtract)
@@ -163,6 +166,25 @@ public sealed class ControlGraphEvaluator
     }
 
     /// <summary>[Query] Reads the primary output slot value of a control node for UI live meters.</summary>
+    /// <summary>
+    /// [Query] Compile-time error of a control node (custom expression parse error), or false when it has none.
+    /// </summary>
+    public bool TryGetNodeError(string instanceId, out string? error)
+    {
+        CompiledControlPlan plan = Volatile.Read(ref _plan);
+        for (int i = 0; i < plan.Steps.Length; i++)
+        {
+            if (string.Equals(plan.Steps[i].InstanceId, instanceId, StringComparison.Ordinal))
+            {
+                error = plan.Steps[i].CustomError;
+                return !string.IsNullOrEmpty(error);
+            }
+        }
+
+        error = null;
+        return false;
+    }
+
     public bool TryGetPrimaryOutput(string instanceId, out float value)
     {
         CompiledControlPlan plan = Volatile.Read(ref _plan);
@@ -279,7 +301,8 @@ public sealed class ControlGraphEvaluator
             // Bypassing processors passes input 0 through (silencing extra outputs); bypassing sources mutes them.
             if (step.Op is ControlNodeOp.Math or ControlNodeOp.Mix
                 or ControlNodeOp.MathAdd or ControlNodeOp.MathSub or ControlNodeOp.MathMul or ControlNodeOp.MathDiv
-                or ControlNodeOp.Smooth or ControlNodeOp.Gate or ControlNodeOp.Switch or ControlNodeOp.Combine)
+                or ControlNodeOp.Smooth or ControlNodeOp.Gate or ControlNodeOp.Switch or ControlNodeOp.Combine
+                or ControlNodeOp.Custom)
             {
                 bool hasIn0 = TryReadInput(plan, ref step, 0, out float passthrough);
                 SetOutput(plan, ref step, 0, hasIn0 ? passthrough : 0f, hasIn0);
@@ -347,6 +370,51 @@ public sealed class ControlGraphEvaluator
             case ControlNodeOp.Combine:
                 EvalCombine(plan, ref step, dt);
                 break;
+            case ControlNodeOp.Custom:
+                EvalCustom(plan, ref step);
+                break;
+        }
+    }
+
+    private static void EvalCustom(CompiledControlPlan plan, ref StepState step)
+    {
+        if (step.CustomExpression is null)
+        {
+            SetOutput(plan, ref step, 0, 0f, false);
+            return;
+        }
+
+        bool hasInput = TryReadInput(plan, ref step, 0, out float input);
+        Span<float> args = stackalloc float[CustomNodeRules.MaxArgs];
+        int count = Math.Min(step.EvalParamBuffer.Length, args.Length);
+        for (int i = 0; i < count; i++)
+            args[i] = step.EvalParamBuffer[i].X;
+
+        float result = step.CustomExpression.Evaluate(hasInput ? input : 0f, args);
+        SetOutput(plan, ref step, 0, result, true);
+    }
+
+    private static void ApplyCustomArgDefaults(
+        SceneNode node, CustomNodeData? custom, ParamLayout layout, ParamValue[] buffer)
+    {
+        if (custom is null)
+            return;
+
+        int count = Math.Min(custom.Args.Count, CustomNodeRules.MaxArgs);
+        for (int i = 0; i < count; i++)
+        {
+            string slotId = CustomNodeRules.SlotIdOf(i);
+            if (node.Params.ContainsKey(slotId))
+                continue;
+            int index = layout.IndexOf(slotId);
+            if (index < 0)
+                continue;
+            ParamDescriptor descriptor = layout.Describe(index);
+            float value = custom.Args[i].Default;
+            if (!float.IsFinite(value))
+                continue;
+            buffer[index] = ParamValue.Of(Math.Clamp(value, MathF.Min(descriptor.Min, descriptor.Max),
+                MathF.Max(descriptor.Min, descriptor.Max)));
         }
     }
 
@@ -1095,6 +1163,7 @@ public sealed class ControlGraphEvaluator
         Gate,
         Switch,
         Combine,
+        Custom,
     }
 
     private readonly record struct ControlInputScale(
@@ -1161,6 +1230,9 @@ public sealed class ControlGraphEvaluator
         public long CycleCounter;
         public byte CombineSmoothMask;
         public CombineSmoothBuffer CombineSmoothValues;
+        public CustomNodeData? CustomData;
+        public CustomExpression? CustomExpression;
+        public string? CustomError;
     }
 
     [System.Runtime.CompilerServices.InlineArray(6)]
@@ -1312,6 +1384,19 @@ public sealed class ControlGraphEvaluator
                 ParamLayout paramLayout = new(desc.Params);
                 ParamValue[] baseBuffer = paramLayout.CreateBuffer();
                 paramLayout.Resolve(node.Params, default, baseBuffer);
+                ApplyCustomArgDefaults(node, desc.Custom, paramLayout, baseBuffer);
+
+                CustomExpression? customExpression = null;
+                string? customError = null;
+                if (string.Equals(node.EffectId, ControlNodeCatalog.CustomId, StringComparison.Ordinal))
+                {
+                    CustomNodeData data = desc.Custom ?? CustomNodeData.CreateDefault(CustomNodeDomain.Control);
+                    if (!CustomExpression.TryParse(data.Code, data.InputName, data.ArgNames(),
+                            out customExpression, out customError))
+                    {
+                        customExpression = null;
+                    }
+                }
 
                 int[] inputSlots = new int[desc.Inputs.Count];
                 Array.Fill(inputSlots, -1);
@@ -1339,6 +1424,9 @@ public sealed class ControlGraphEvaluator
                     OutputPortIds = outputPortIds,
                     OutputStart = totalSlots,
                     OutputCount = desc.Outputs.Count,
+                    CustomData = node.Custom,
+                    CustomExpression = customExpression,
+                    CustomError = customError,
                 };
 
                 totalSlots += desc.Outputs.Count;
@@ -1530,6 +1618,7 @@ public sealed class ControlGraphEvaluator
             ControlNodeCatalog.GateId => ControlNodeOp.Gate,
             ControlNodeCatalog.SwitchId => ControlNodeOp.Switch,
             ControlNodeCatalog.CombineId => ControlNodeOp.Combine,
+            ControlNodeCatalog.CustomId => ControlNodeOp.Custom,
             _ => ControlNodeOp.Sine,
         };
 

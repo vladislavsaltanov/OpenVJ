@@ -89,7 +89,8 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
         Action<string?>? beginGesture = null,
         Action<string?>? commitGesture = null,
         Action? cancelGesture = null,
-        Action<string, GradientValue>? onGradientChanged = null)
+        Action<string, GradientValue>? onGradientChanged = null,
+        Action<CustomNodeData>? onCustomChanged = null)
     {
         ArgumentNullException.ThrowIfNull(node);
         _portLevels = null;
@@ -227,6 +228,18 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
             enumLabels = control.EnumLabels;
         }
 
+        if (string.Equals(node.EffectId, CustomNodeRules.VideoEffectId, StringComparison.Ordinal)
+            || string.Equals(node.EffectId, ControlNodeCatalog.CustomId, StringComparison.Ordinal))
+        {
+            CustomNodeDomain domain = string.Equals(node.EffectId, CustomNodeRules.VideoEffectId, StringComparison.Ordinal)
+                ? CustomNodeDomain.Video
+                : CustomNodeDomain.Control;
+            CustomEditor = new CustomNodeEditorViewModel(node, domain, onCustomChanged);
+            CustomNodeData customData = node.Custom ?? CustomNodeData.CreateDefault(domain);
+            declaredParams = BuildCustomDeclarations(customData);
+            enumLabels = null;
+        }
+
         List<ParamViewModel> parameters = new();
         if (declaredParams is not null)
         {
@@ -277,7 +290,7 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
         Params = parameters;
         HasParams = parameters.Count > 0;
         DirectEdges = Array.Empty<ControlEdgeRouteViewModel>();
-        Hint = IsSourceNode || HasParams || HasAssetPicker
+        Hint = IsSourceNode || HasParams || HasAssetPicker || CustomEditor is not null
             ? string.Empty
             : (declaredParams is null ? "У этого узла нет параметров" : "Нет редактируемых параметров");
 
@@ -441,6 +454,28 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
     public CombineRackViewModel? CombineRack { get; }
 
     public bool IsCombineNode => CombineRack is not null;
+
+    /// <summary>Custom function editor for <c>fx.custom</c> / <c>ctrl.custom</c>; null for built-in nodes.</summary>
+    public CustomNodeEditorViewModel? CustomEditor { get; }
+
+    public bool IsCustomNode => CustomEditor is not null;
+
+    private static IReadOnlyList<EffectParam> BuildCustomDeclarations(CustomNodeData data)
+    {
+        if (data.Args.Count == 0)
+            return Array.Empty<EffectParam>();
+
+        EffectParam[] parameters = new EffectParam[data.Args.Count];
+        for (int i = 0; i < parameters.Length; i++)
+        {
+            CustomArg arg = data.Args[i];
+            parameters[i] = new EffectParam(
+                CustomNodeRules.SlotIdOf(i), ParamType.Float, arg.Name, arg.Default, -4f, 4f, 0.01f,
+                Description: $"Аргумент {i + 1} ({CustomNodeRules.SlotIdOf(i)}).");
+        }
+
+        return parameters;
+    }
 
     public bool HasDirectEdges => DirectEdges.Count > 0;
 

@@ -133,8 +133,10 @@ public sealed class GraphScheduler : IDisposable
             SceneNode node = graph.Nodes[plan.Steps[step].NodeIndex];
             NodeRuntime runtime = _runtimes[step];
             bool gradientsChanged = !ReferenceEquals(runtime.Gradients, node.Gradients);
+            bool customChanged = !ReferenceEquals(runtime.Custom, node.Custom);
             bool nodeChanged = !ReferenceEquals(runtime.Params, node.Params)
                 || gradientsChanged
+                || customChanged
                 || plan.Steps[step].Enabled != node.Enabled;
             runtime.Params = node.Params;
             if (gradientsChanged)
@@ -142,6 +144,8 @@ public sealed class GraphScheduler : IDisposable
                 runtime.Gradients = node.Gradients;
                 runtime.Instance?.SetGradients(runtime.Gradients);
             }
+            if (customChanged)
+                PushCustom(runtime, node.Custom);
             runtime.AssetSourceKey = runtime.HasAssetParam
                 ? AssetPathKey.ResolveSourceKey(_deckTag, node)
                 : null;
@@ -287,6 +291,7 @@ public sealed class GraphScheduler : IDisposable
         try
         {
             layout.Resolve(runtime.Params, in ctx, runtime.Buffer);
+            ApplyCustomArgDefaults(runtime);
             Modulator?.Modulate(step.NodeIndex, layout, runtime.Buffer, in ctx);
             instance.SetParams(runtime.Buffer); // contract: once per frame, bypassed or not
 
@@ -436,6 +441,44 @@ public sealed class GraphScheduler : IDisposable
         else
             render.Clear(output);
     }
+
+    private static void PushCustom(NodeRuntime runtime, CustomNodeData? custom)
+    {
+        runtime.Custom = custom;
+        if (runtime.Instance is null)
+            return;
+        if (custom is null)
+        {
+            runtime.Instance.SetCustom(null, null, null);
+            return;
+        }
+
+        runtime.Instance.SetCustom(custom.Code, custom.InputName, custom.ArgNames());
+    }
+
+    private static void ApplyCustomArgDefaults(NodeRuntime runtime)
+    {
+        if (runtime.Custom is not { } custom || runtime.Layout is not { } layout)
+            return;
+
+        int count = Math.Min(custom.Args.Count, CustomNodeRules.MaxArgs);
+        for (int i = 0; i < count; i++)
+        {
+            string slotId = CustomNodeRules.SlotIdOf(i);
+            if (runtime.Params.ContainsKey(slotId))
+                continue;
+            int index = layout.IndexOf(slotId);
+            if (index < 0)
+                continue;
+            ParamDescriptor descriptor = layout.Describe(index);
+            float value = custom.Args[i].Default;
+            if (!float.IsFinite(value))
+                continue;
+            runtime.Buffer[index] = ParamValue.Of(Math.Clamp(value,
+                MathF.Min(descriptor.Min, descriptor.Max), MathF.Max(descriptor.Min, descriptor.Max)));
+        }
+    }
+
     private void ExecuteMerge(ExecutionPlan plan, in PlanStep step, int stepIndex, in FrameContext ctx,
         IRenderContext render, Span<GpuTextureRef> inputs)
     {
@@ -683,6 +726,9 @@ public sealed class GraphScheduler : IDisposable
                     runtime.InitializedHeight = surviving.InitializedHeight;
                     if (!ReferenceEquals(surviving.Gradients, node.Gradients))
                         runtime.Instance!.SetGradients(runtime.Gradients);
+                    runtime.Custom = surviving.Custom;
+                    if (!ReferenceEquals(surviving.Custom, node.Custom))
+                        PushCustom(runtime, node.Custom);
                 }
                 else
                 {
@@ -690,6 +736,7 @@ public sealed class GraphScheduler : IDisposable
                     {
                         runtime.Instance = effect.Create(_compiler.Host);
                         runtime.Instance.SetGradients(runtime.Gradients);
+                        PushCustom(runtime, node.Custom);
                     }
                     catch (Exception exception)
                     {
@@ -970,6 +1017,7 @@ public sealed class GraphScheduler : IDisposable
         public IReadOnlyDictionary<string, ParamValue> Params = SceneNode.EmptyParams;
         public IReadOnlyDictionary<string, GradientValue>? Gradients;
         public IReadOnlyDictionary<string, string>? Assets;
+        public CustomNodeData? Custom;
         public int InitializedWidth;
         public int InitializedHeight;
         public bool UsesFallback;

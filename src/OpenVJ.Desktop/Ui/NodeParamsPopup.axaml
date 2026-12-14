@@ -408,6 +408,79 @@
           </StackPanel>
         </StackPanel>
 
+        <StackPanel IsVisible="{Binding IsCustomNode}" Margin="12,4,12,8">
+          <StackPanel DataContext="{Binding CustomEditor}"
+                      x:DataType="ui:CustomNodeEditorViewModel"
+                      Spacing="6">
+            <TextBlock Text="{Binding CodeHint}"
+                       Foreground="#8C8C8C"
+                       FontSize="11"
+                       TextWrapping="Wrap" />
+            <TextBox Text="{Binding Code, Mode=TwoWay}"
+                     AcceptsReturn="True"
+                     TextWrapping="NoWrap"
+                     MinHeight="96"
+                     MaxHeight="240"
+                     FontFamily="Consolas"
+                     FontSize="11.5"
+                     PlaceholderText="{Binding CodePlaceholder}" />
+            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+              <TextBlock Classes="lane" Text="{Binding InputLabel}" />
+              <TextBox Grid.Column="1"
+                       Text="{Binding InputName, Mode=TwoWay}"
+                       FontFamily="Consolas"
+                       FontSize="11.5"
+                       Padding="4,2" />
+            </Grid>
+            <TextBlock Classes="lane" Text="Аргументы" />
+            <ItemsControl ItemsSource="{Binding Args}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="ui:CustomArgViewModel">
+                  <Grid ColumnDefinitions="*,64,Auto" ColumnSpacing="4" Margin="0,0,0,4">
+                    <TextBox Text="{Binding Name, Mode=TwoWay}"
+                             FontFamily="Consolas"
+                             FontSize="11"
+                             Padding="4,2"
+                             ToolTip.Tip="Имя аргумента в коде" />
+                    <TextBox Grid.Column="1"
+                             Text="{Binding DefaultText, Mode=TwoWay}"
+                             FontFamily="Consolas"
+                             FontSize="11"
+                             Padding="4,2"
+                             ToolTip.Tip="Значение по умолчанию" />
+                    <Button Grid.Column="2"
+                            Classes="close"
+                            Content="&#x2715;"
+                            Command="{Binding RemoveCommand}"
+                            ToolTip.Tip="Удалить аргумент" />
+                  </Grid>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <Button Content="+ Аргумент"
+                    Command="{Binding AddArgCommand}"
+                    IsEnabled="{Binding CanAddArg}"
+                    HorizontalAlignment="Left"
+                    FontSize="11"
+                    Padding="8,3" />
+            <TextBlock Text="{Binding ErrorMessage}"
+                       IsVisible="{Binding HasError}"
+                       Foreground="#FF8A80"
+                       FontSize="11"
+                       TextWrapping="Wrap" />
+            <TextBlock Text="{Binding StatusMessage}"
+                       IsVisible="{Binding HasStatus}"
+                       Foreground="#8C8C8C"
+                       FontSize="11"
+                       TextWrapping="Wrap" />
+            <Button Content="Применить"
+                    Command="{Binding ApplyCommand}"
+                    HorizontalAlignment="Left"
+                    FontSize="11.5"
+                    Padding="10,4" />
+          </StackPanel>
+        </StackPanel>
+
         <ItemsControl ItemsSource="{Binding Params}">
           <ItemsControl.ItemTemplate>
             <DataTemplate x:DataType="ui:ParamViewModel">

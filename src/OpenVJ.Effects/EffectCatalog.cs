@@ -33,6 +33,7 @@ public static class EffectCatalog
             .. FeedbackEffects.CreateAll(host),
             .. MaskKeyEffects.CreateAll(host),
             .. MathEffects.CreateAll(host),
+            new CustomEffect(),
             .. CompositeEffects.CreateAll(host),
         ];
 

@@ -135,6 +135,7 @@ public sealed class NodeViewModel : ObservableObject
         Params = node.Params;
         Assets = node.Assets;
         Gradients = node.Gradients;
+        Custom = node.Custom;
         Title = title;
         Description = description ?? string.Empty;
         HasParams = hasParams;
@@ -201,6 +202,8 @@ public sealed class NodeViewModel : ObservableObject
     public IReadOnlyDictionary<string, string>? Assets { get; private set; }
 
     public IReadOnlyDictionary<string, GradientValue>? Gradients { get; private set; }
+
+    public CustomNodeData? Custom { get; private set; }
 
     /// <summary>[Query] Non-empty bound asset path for <paramref name="paramId"/>, or null when unset.</summary>
     public string? AssetOf(string paramId)
@@ -421,6 +424,8 @@ public sealed class NodeViewModel : ObservableObject
     /// <summary>True when <c>⚙</c> or double-click can open an inspector (effects, media sources, or control nodes).</summary>
     /// <summary>[Command] Keeps the view-model's snapshot aligned when gradients change inside the inspector.</summary>
     internal void UpdateGradients(IReadOnlyDictionary<string, GradientValue>? gradients) => Gradients = gradients;
+
+    internal void UpdateCustom(CustomNodeData? custom) => Custom = custom;
 
     public bool CanInspect => HasParams || Kind == NodeKind.Source || IsControlNode;
 

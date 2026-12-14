@@ -98,3 +98,19 @@ One new optional field on `SceneNode`: `CustomNodeData? Custom` — a Core recor
 
 - Exact `SetCustom` signature (struct payload vs separate code/args params) — settle at build time against `RuntimeEntry`.
 - Whether the control evaluator's per-step arg slots should be resolved by name at compile (planned) — verify against `EvalParamBuffer` layout code during build.
+
+## Implementation notes (2026-12-14)
+
+- **Video wrapper names: `In` / `Out`.** SkSL reserves both `input` and `out` as keywords (verified by
+  SKRuntimeEffect compile failure), so the generated wrapper samples into the declared input (default name
+  `In`) and exposes the output copy as `Out`: `half4 Out = In;` … `return Out;`. User body example:
+  `Out.rgb *= 1.0 + amount;`. `Out` is reserved; `In`, `in`, `out`, `input` are rejected as input/arg names.
+- **Inspector validation:** identifiers + arg rules live-validate in the editor; for `ctrl.custom` the
+  expression is parsed live via `CustomExpression.TryParse`. Desktop has no SkiaSharp dependency, so the
+  video SkSL compile attempt happens when Apply reaches the engine: compile errors are logged, kept on the
+  instance (`CustomEffect.Instance.Error`) and the node passes the input through.
+- **Scene sync:** `NodeCanvasViewModel.SyncNodeCustom` updates the local graph and raises `SceneChanged`;
+  `DeckPair.TryUpdatePositions` returns false on custom-data change so `TryUpdateControlEdges` recompiles the
+  control plan (updated AST) and pushes `SetCustom` to the video instance in place.
+- **Registered catalog:** `fx.custom` under Math; `ctrl.custom` in `ControlNodeCatalog` (19 control nodes).
+  Control arg defaults fall back to `CustomNodeData.Args[i].Default` when the param slot is absent.

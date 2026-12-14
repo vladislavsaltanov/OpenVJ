@@ -525,7 +525,8 @@ public sealed class NodeCanvasViewModel : ObservableObject
             beginGesture: BeginGraphGesture,
             commitGesture: CommitGraphGesture,
             cancelGesture: CancelGraphGesture,
-            onGradientChanged: (paramId, grad) => SyncNodeGradient(node.InstanceId, paramId, grad));
+            onGradientChanged: (paramId, grad) => SyncNodeGradient(node.InstanceId, paramId, grad),
+            onCustomChanged: custom => SyncNodeCustom(node.InstanceId, custom));
     }
 
     /// <summary>[Command] Opens the parameter popover for one control cable.</summary>
@@ -2696,6 +2697,36 @@ public sealed class NodeCanvasViewModel : ObservableObject
                 if (string.Equals(Nodes[v].InstanceId, instanceId, StringComparison.Ordinal))
                 {
                     Nodes[v].UpdateGradients(updatedGradients);
+                    break;
+                }
+            }
+            SceneChanged?.Invoke(_graph);
+            return;
+        }
+    }
+
+    /// <summary>[Command] Persists a custom function body edit and pushes it live to the running scene graph.</summary>
+    public void SyncNodeCustom(string instanceId, CustomNodeData custom)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(instanceId);
+        ArgumentNullException.ThrowIfNull(custom);
+
+        for (int i = 0; i < _graph.Nodes.Count; i++)
+        {
+            SceneNode current = _graph.Nodes[i];
+            if (!string.Equals(current.InstanceId, instanceId, StringComparison.Ordinal))
+                continue;
+
+            SceneNode[] nodes = new SceneNode[_graph.Nodes.Count];
+            for (int n = 0; n < nodes.Length; n++)
+                nodes[n] = n == i ? current with { Custom = custom } : _graph.Nodes[n];
+
+            _graph = SceneGraph.Create(nodes, _graph.Edges, _graph.ControlEdges);
+            for (int v = 0; v < Nodes.Count; v++)
+            {
+                if (string.Equals(Nodes[v].InstanceId, instanceId, StringComparison.Ordinal))
+                {
+                    Nodes[v].UpdateCustom(custom);
                     break;
                 }
             }

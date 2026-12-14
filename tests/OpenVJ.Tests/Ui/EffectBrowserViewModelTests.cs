@@ -40,8 +40,8 @@ public sealed class EffectBrowserViewModelTests
     {
         EffectBrowserViewModel browser = Loaded();
 
-        Assert.Equal(80, browser.All.Count);
-        Assert.Equal(80, browser.Visible.Count);
+        Assert.Equal(81, browser.All.Count);
+        Assert.Equal(81, browser.Visible.Count);
         Assert.Contains(browser.All, item => item.Id == "gen.image");
         Assert.Contains(browser.All, item => item.Id == "gen.video_loop");
         foreach (string track2Id in new[]
@@ -61,7 +61,7 @@ public sealed class EffectBrowserViewModelTests
         EffectCategoryChipViewModel mathChip =
             browser.Categories.Single(chip => chip.Category == EffectCategory.Math);
         mathChip.SelectCommand.Execute(null);
-        Assert.Equal(15, browser.Visible.Count);
+        Assert.Equal(16, browser.Visible.Count);
         Assert.All(browser.Visible, item => Assert.Equal(EffectCategory.Math, item.Category));
         browser.Categories[0].SelectCommand.Execute(null);
 

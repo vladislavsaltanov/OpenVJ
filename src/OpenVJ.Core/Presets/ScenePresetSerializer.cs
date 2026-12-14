@@ -259,7 +259,44 @@ public static class ScenePresetSerializer
 
         return new SceneNode(instanceId, kind, effectId, enabled, ReadParams(element, instanceId),
             ReadPosition(element, instanceId), ReadAssets(element, instanceId), ReadExposedParams(element, instanceId),
-            ReadGradients(element, instanceId));
+            ReadGradients(element, instanceId), ReadCustom(element, instanceId));
+    }
+
+    private static CustomNodeData? ReadCustom(JsonElement node, string instanceId)
+    {
+        if (!node.TryGetProperty("custom", out JsonElement custom))
+            return null;
+        if (custom.ValueKind != JsonValueKind.Object)
+            throw new ScenePresetException($"node '{instanceId}' has a non-object 'custom'");
+
+        string owner = $"node '{instanceId}' custom";
+        string code = RequiredString(custom, "code", owner);
+        string input = RequiredString(custom, "input", owner);
+        List<CustomArg> args = new();
+        if (custom.TryGetProperty("args", out JsonElement argsElement))
+        {
+            if (argsElement.ValueKind != JsonValueKind.Array)
+                throw new ScenePresetException($"{owner} has a non-array 'args'");
+            if (argsElement.GetArrayLength() > CustomNodeRules.MaxArgs)
+            {
+                throw new ScenePresetException(
+                    $"{owner} has more than {CustomNodeRules.MaxArgs} args");
+            }
+
+            int index = 0;
+            foreach (JsonElement arg in argsElement.EnumerateArray())
+            {
+                if (arg.ValueKind != JsonValueKind.Object)
+                    throw new ScenePresetException($"{owner} arg {index} is not an object");
+                string argOwner = $"{owner} arg {index}";
+                string name = RequiredString(arg, "name", argOwner);
+                float defaultValue = OptionalFloat(arg, "default", argOwner) ?? 0f;
+                args.Add(new CustomArg(name, defaultValue));
+                index++;
+            }
+        }
+
+        return new CustomNodeData(code, input, args);
     }
 
     private static IReadOnlyDictionary<string, GradientValue>? ReadGradients(JsonElement node, string instanceId)
@@ -950,6 +987,23 @@ public static class ScenePresetSerializer
                 writer.WriteEndArray();
                 writer.WriteEndObject();
             }
+            writer.WriteEndObject();
+        }
+
+        if (node.Custom is { } custom)
+        {
+            writer.WriteStartObject("custom");
+            writer.WriteString("code", custom.Code);
+            writer.WriteString("input", custom.InputName);
+            writer.WriteStartArray("args");
+            foreach (CustomArg arg in custom.Args)
+            {
+                writer.WriteStartObject();
+                writer.WriteString("name", arg.Name);
+                writer.WriteNumber("default", arg.Default);
+                writer.WriteEndObject();
+            }
+            writer.WriteEndArray();
             writer.WriteEndObject();
         }
 

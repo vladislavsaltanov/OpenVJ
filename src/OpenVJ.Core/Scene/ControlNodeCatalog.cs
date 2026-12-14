@@ -29,7 +29,8 @@ public sealed class ControlNodeDescriptor
         ControlPortDescriptor[] outputs,
         EffectParam[] parameters,
         IReadOnlyDictionary<string, string[]> enumLabels,
-        string description = "")
+        string description = "",
+        CustomNodeData? custom = null)
     {
         Id = id;
         Title = title;
@@ -39,6 +40,7 @@ public sealed class ControlNodeDescriptor
         Params = parameters;
         EnumLabels = enumLabels;
         Description = description;
+        Custom = custom;
     }
 
     public string Id { get; }
@@ -47,6 +49,12 @@ public sealed class ControlNodeDescriptor
 
     /// <summary>One-line explanation the palette and the node card tooltip show; empty means "not declared".</summary>
     public string Description { get; }
+
+    /// <summary>Per-instance author data for <c>ctrl.custom</c>; null for built-in nodes.</summary>
+    public CustomNodeData? Custom { get; }
+
+    internal ControlNodeDescriptor WithCustom(CustomNodeData? custom)
+        => new(Id, Title, Kind, [.. Inputs], [.. Outputs], [.. Params], EnumLabels, Description, custom);
 
     public NodeKind Kind { get; }
 
@@ -107,6 +115,7 @@ public static class ControlNodeCatalog
     public const string GateId = "ctrl.gate";
     public const string SwitchId = "ctrl.switch";
     public const string CombineId = "ctrl.combine";
+    public const string CustomId = "ctrl.custom";
 
     private static readonly ControlNodeDescriptor[] AllDescriptors = BuildCatalog();
     private static readonly Dictionary<string, ControlNodeDescriptor> ById = BuildLookup(AllDescriptors);
@@ -168,7 +177,17 @@ public static class ControlNodeCatalog
         }
 
         if (node.Kind.IsControl())
+        {
+            if (string.Equals(node.EffectId, CustomId, StringComparison.Ordinal)
+                && node.Custom is { } custom
+                && TryGet(effectId: node.EffectId, out ControlNodeDescriptor baseDescriptor))
+            {
+                descriptor = baseDescriptor.WithCustom(custom);
+                return true;
+            }
+
             return TryGet(node.EffectId, out descriptor);
+        }
 
         descriptor = null!;
         return false;
@@ -704,6 +723,40 @@ public static class ControlNodeCatalog
                     ["op"] = ["Sum", "Average", "Multiply", "Min", "Max", "Subtract (1-2)"],
                 },
                 description: "Смешивает до четырёх сигналов и прогоняет результат через цепочку шагов."),
+
+            new ControlNodeDescriptor(
+                CustomId,
+                "Своя функция",
+                NodeKind.ControlProcessor,
+                inputs:
+                [
+                    new ControlPortDescriptor("in", "Вход", PortKind.Scalar),
+                ],
+                outputs:
+                [
+                    new ControlPortDescriptor("out", "Выход", PortKind.Scalar),
+                ],
+                parameters:
+                [
+                    new EffectParam("arg0", ParamType.Float, "Arg 1", 0f, -4f, 4f, 0.01f,
+                        Description: "Скалярный аргумент 1 (слот arg0)."),
+                    new EffectParam("arg1", ParamType.Float, "Arg 2", 0f, -4f, 4f, 0.01f,
+                        Description: "Скалярный аргумент 2 (слот arg1)."),
+                    new EffectParam("arg2", ParamType.Float, "Arg 3", 0f, -4f, 4f, 0.01f,
+                        Description: "Скалярный аргумент 3 (слот arg2)."),
+                    new EffectParam("arg3", ParamType.Float, "Arg 4", 0f, -4f, 4f, 0.01f,
+                        Description: "Скалярный аргумент 4 (слот arg3)."),
+                    new EffectParam("arg4", ParamType.Float, "Arg 5", 0f, -4f, 4f, 0.01f,
+                        Description: "Скалярный аргумент 5 (слот arg4)."),
+                    new EffectParam("arg5", ParamType.Float, "Arg 6", 0f, -4f, 4f, 0.01f,
+                        Description: "Скалярный аргумент 6 (слот arg5)."),
+                    new EffectParam("arg6", ParamType.Float, "Arg 7", 0f, -4f, 4f, 0.01f,
+                        Description: "Скалярный аргумент 7 (слот arg6)."),
+                    new EffectParam("arg7", ParamType.Float, "Arg 8", 0f, -4f, 4f, 0.01f,
+                        Description: "Скалярный аргумент 8 (слот arg7)."),
+                ],
+                enumLabels: new Dictionary<string, string[]>(0),
+                description: "Пользовательская формула от входа и скалярных аргументов."),
         ];
     }
 }

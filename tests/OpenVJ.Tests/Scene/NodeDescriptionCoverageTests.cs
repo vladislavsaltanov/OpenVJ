@@ -15,7 +15,7 @@ public sealed class NodeDescriptionCoverageTests
     [Fact]
     public void EveryControlNode_HasANonEmptyDescription()
     {
-        Assert.Equal(18, ControlNodeCatalog.All.Count);
+        Assert.Equal(19, ControlNodeCatalog.All.Count);
 
         foreach (ControlNodeDescriptor descriptor in ControlNodeCatalog.All)
         {
@@ -40,7 +40,7 @@ public sealed class NodeDescriptionCoverageTests
             }
         }
 
-        Assert.Equal(56, total);
+        Assert.Equal(64, total);
     }
 
     [Fact]

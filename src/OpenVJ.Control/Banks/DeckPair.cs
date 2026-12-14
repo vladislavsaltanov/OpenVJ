@@ -124,6 +124,7 @@ public sealed class DeckPair : IDisposable
         SceneNode[] updatedNodes = new SceneNode[current.Nodes.Count];
         bool anyPositionChanged = false;
         bool anyGradientChanged = false;
+        bool anyCustomChanged = false;
         for (int i = 0; i < updatedNodes.Length; i++)
         {
             SceneNode live = current.Nodes[i];
@@ -136,12 +137,21 @@ public sealed class DeckPair : IDisposable
             if (gradientChanged)
                 anyGradientChanged = true;
 
+            bool customChanged = !CustomEqual(live.Custom, incoming.Custom);
+            if (customChanged)
+                anyCustomChanged = true;
+
             updatedNodes[i] = live with
             {
                 Position = pos,
                 Gradients = gradientChanged ? incoming.Gradients : live.Gradients,
+                Custom = customChanged ? incoming.Custom : live.Custom,
             };
         }
+
+        // A custom code change needs the control plan recompiled too, which the control-edge update path does.
+        if (anyCustomChanged)
+            return false;
 
         if (!anyPositionChanged && !anyGradientChanged)
             return true;
@@ -179,7 +189,10 @@ public sealed class DeckPair : IDisposable
             IReadOnlyDictionary<string, GradientValue>? gradients = GradientsEqual(live.Gradients, incoming.Gradients)
                 ? live.Gradients
                 : incoming.Gradients;
-            mergedNodes[i] = live with { Position = pos, Gradients = gradients };
+            CustomNodeData? custom = CustomEqual(live.Custom, incoming.Custom)
+                ? live.Custom
+                : incoming.Custom;
+            mergedNodes[i] = live with { Position = pos, Gradients = gradients, Custom = custom };
         }
 
         SceneGraph next = SceneGraph.Create(mergedNodes, current.Edges, updatedGraph.ControlEdges);
@@ -274,6 +287,28 @@ public sealed class DeckPair : IDisposable
         foreach (KeyValuePair<string, GradientValue> pair in left!)
         {
             if (!right!.TryGetValue(pair.Key, out GradientValue? other) || !Equals(pair.Value, other))
+                return false;
+        }
+
+        return true;
+    }
+
+    private static bool CustomEqual(CustomNodeData? left, CustomNodeData? right)
+    {
+        if (ReferenceEquals(left, right))
+            return true;
+        if (left is null || right is null)
+            return false;
+        if (!string.Equals(left.Code, right.Code, StringComparison.Ordinal)
+            || !string.Equals(left.InputName, right.InputName, StringComparison.Ordinal)
+            || left.Args.Count != right.Args.Count)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < left.Args.Count; i++)
+        {
+            if (left.Args[i] != right.Args[i])
                 return false;
         }
 

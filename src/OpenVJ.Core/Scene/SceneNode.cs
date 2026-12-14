@@ -18,7 +18,8 @@ public sealed record SceneNode(
     CanvasPosition? Position = null,
     IReadOnlyDictionary<string, string>? Assets = null,
     IReadOnlyList<string>? ExposedParams = null,
-    IReadOnlyDictionary<string, GradientValue>? Gradients = null)
+    IReadOnlyDictionary<string, GradientValue>? Gradients = null,
+    CustomNodeData? Custom = null)
 {
     /// <summary>
     /// Shared empty override map: a node without parameter overrides never allocates a dictionary, and a
@@ -58,10 +59,12 @@ public sealed record SceneNode(
         IReadOnlyDictionary<string, string>? frozenAssets = FreezeAssets(Assets);
         IReadOnlyList<string> frozenExposed = FreezeExposedParams(ExposedParams);
         IReadOnlyDictionary<string, GradientValue>? frozenGradients = FreezeGradients(Gradients);
+        CustomNodeData? frozenCustom = Custom?.Freeze();
         if (ReferenceEquals(frozenParams, Params)
             && ReferenceEquals(frozenAssets, Assets)
             && ReferenceEquals(frozenExposed, ExposedParams)
-            && ReferenceEquals(frozenGradients, Gradients))
+            && ReferenceEquals(frozenGradients, Gradients)
+            && ReferenceEquals(frozenCustom, Custom))
         {
             return this;
         }
@@ -72,6 +75,7 @@ public sealed record SceneNode(
             Assets = frozenAssets,
             ExposedParams = frozenExposed,
             Gradients = frozenGradients,
+            Custom = frozenCustom,
         };
     }
 

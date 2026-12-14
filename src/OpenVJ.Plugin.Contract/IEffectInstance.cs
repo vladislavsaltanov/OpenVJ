@@ -26,6 +26,12 @@ public interface IEffectInstance : IDisposable
     /// </summary>
     void SetGradients(IReadOnlyDictionary<string, GradientValue>? gradients) { }
 
+    /// <summary>
+    /// [Command] Supplies the author-written body and declared argument names of a custom function node when the
+    /// node's custom data changes (or when the instance is created); default no-op for built-in effects.
+    /// </summary>
+    void SetCustom(string? code, string? inputName, IReadOnlyList<string>? argNames) { }
+
     int HistoryFramesRequired { get; }                   // 0..16 frames for feedback effects
     bool RequiresPersonMask { get; }                     // true only for nodes reading GetMaskTexture()
 }
