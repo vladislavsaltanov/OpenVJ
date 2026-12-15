@@ -56,6 +56,12 @@ public static class FoundationEffects
                 new EffectParam("threshold", ParamType.Float, "Threshold", 0.05f, 0f, 0.5f, 0.005f),
                 new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
 
+            new SkSlEffect("fx.bloom", "Bloom", EffectCategory.Stylize, BloomSkSl,
+                new EffectParam("threshold", ParamType.Float, "Threshold", 0.6f, 0f, 1f, 0.01f),
+                new EffectParam("intensity", ParamType.Float, "Intensity", 0.8f, 0f, 2f, 0.01f),
+                new EffectParam("radius", ParamType.Float, "Radius", 8f, 1f, 48f, 0.5f),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+
             new SkSlEffect("fx.metaballs", "Metaballs", EffectCategory.Stylize, MetaballsSkSl,
                 new EffectParam("radius", ParamType.Float, "Radius", 24f, 4f, 96f, 1f),
                 new EffectParam("threshold", ParamType.Float, "Threshold", 0.35f, 0f, 1f, 0.005f),
@@ -421,6 +427,56 @@ public static class FoundationEffects
             float3 rgb = clamp(float3(outColor.r, outColor.g, outColor.b),
                 float3(0.0), float3(outColor.a));
             return half4(half3(rgb), half(outColor.a));
+        }
+        """;
+
+    // Single-pass bloom: a 5x5 Gaussian blur over bright pixels (brightness = max RGB channel, above threshold)
+    // added to the straight-RGB source; alpha is preserved and transparent pixels stay empty. Radius is in
+    // pixels at 720p and scales with frame height.
+    private const string BloomSkSl = """
+        uniform shader srcTex;
+        uniform float threshold;
+        uniform float intensity;
+        uniform float radius;
+        uniform float2 uResolution;
+
+        float3 brightRgb(float2 p, float2 minCoord, float2 maxCoord, float threshold) {
+            half4 c = srcTex.eval(clamp(p, minCoord, maxCoord));
+            float a = float(c.a);
+            if (a <= 0.0001) return float3(0.0);
+            float3 rgb = clamp(float3(c.rgb) / a, 0.0, 1.0);
+            float peak = max(rgb.r, max(rgb.g, rgb.b));
+            if (peak <= threshold) return float3(0.0);
+            float gate = clamp((peak - threshold) / max(1.0 - threshold, 0.0001), 0.0, 1.0);
+            return rgb * gate;
+        }
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            float2 minCoord = float2(0.5);
+            float2 maxCoord = max(res - 0.5, minCoord);
+            float2 q = clamp(p, minCoord, maxCoord);
+            half4 c = srcTex.eval(q);
+            float a = clamp(float(c.a), 0.0, 1.0);
+            if (a <= 0.0001) return half4(0.0);
+            float3 base = float3(c.rgb) / a;
+
+            float thr = clamp(threshold, 0.0, 1.0);
+            float r = clamp(radius, 1.0, 48.0) * (res.y / 720.0);
+            float stepPx = r * 0.45;
+            float3 acc = float3(0.0);
+            float total = 0.0;
+            for (int y = -2; y <= 2; y++) {
+                for (int x = -2; x <= 2; x++) {
+                    float w = exp(-0.35 * float(x * x + y * y));
+                    float2 pos = q + float2(float(x), float(y)) * stepPx;
+                    acc += brightRgb(pos, minCoord, maxCoord, thr) * w;
+                    total += w;
+                }
+            }
+            float3 glow = acc / max(total, 0.0001);
+            float3 outRgb = clamp(base + glow * clamp(intensity, 0.0, 2.0), 0.0, 1.0);
+            return half4(half3(outRgb * a), half(a));
         }
         """;
 }

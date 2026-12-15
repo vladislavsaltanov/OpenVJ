@@ -214,6 +214,7 @@ public sealed class NodeQuickSearchViewModel : ObservableObject
             "fx.channel_swizzle" => " channel swizzle swap invert каналы перестановка",
             "fx.color_mask" => " color mask range chroma цветовой ключ маска",
             "fx.grain" => " grain film зерно шум плёнка пленка кинематографичный",
+            "fx.bloom" => " bloom glow свечение блик сияние яркость",
             "fx.black_as_alpha" => " black as alpha key luma черный чёрный альфа прозрачность ключ яркость",
             "fx.replace_color" => " replace color swap hue замена цвета",
             "fx.gradient_map" => " gradient map colorize palette lut градиент покраска палитра",
