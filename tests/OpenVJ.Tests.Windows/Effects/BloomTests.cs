@@ -9,7 +9,8 @@ namespace OpenVJ.Tests.Effects;
 
 /// <summary>
 /// Bloom effect: bright pixels above threshold bleed via an additive Gaussian glow, with intensity/radius
-/// controls. Works on straight RGB, preserves source alpha and leaves transparent pixels empty.
+/// controls. Works in premultiplied space: opaque pixels keep alpha, transparent input stays empty, and glow
+/// emitted from bright areas around a transparent background is visible (Black As Alpha chains).
 /// </summary>
 public sealed class BloomTests
 {
@@ -160,7 +161,7 @@ public sealed class BloomTests
     }
 
     [Fact]
-    public void Bloom_PreservesAlphaPremul_TransparentStaysBlack()
+    public void Bloom_PreservesPremul_TransparentStaysBlack_AndGlowReachesTransparentBackground()
     {
         using EffectGoldenTests.CpuSkiaRenderHarness harness = new(Width, Height);
         GpuTextureRef transparent = harness.CreateSolidSlot(0, 0, 0, 0);
@@ -180,10 +181,43 @@ public sealed class BloomTests
         });
         for (int i = 0; i < output.Length; i += 4)
         {
-            Assert.InRange(output[i + 3], 127, 129);
             Assert.True(output[i] <= output[i + 3] && output[i + 1] <= output[i + 3] && output[i + 2] <= output[i + 3],
-                $"Premultiplied invariant violated at pixel {i / 4}.");
+                $"Premultiplied invariant violated at pixel {i / 4}: ({output[i]},{output[i + 1]},{output[i + 2]},{output[i + 3]}).");
         }
+
+        // Black As Alpha output: transparent black background with an opaque bright block. Bloom must emit its
+        // glow onto the transparent neighbours (nonzero RGB and alpha) instead of early-returning alpha 0.
+        byte[] masked = new byte[Width * Height * 4];
+        for (int y = 0; y < Height; y++)
+        {
+            for (int x = 0; x < Width; x++)
+            {
+                int i = (y * Width + x) * 4;
+                bool bright = x is >= 30 and <= 33 && y is >= 30 and <= 33;
+                masked[i] = bright ? (byte)255 : (byte)0;
+                masked[i + 1] = bright ? (byte)255 : (byte)0;
+                masked[i + 2] = bright ? (byte)255 : (byte)0;
+                masked[i + 3] = bright ? (byte)255 : (byte)0;
+            }
+        }
+
+        GpuTextureRef transparentBg = harness.CreateTexture(Width, Height, TexturePixelFormat.Rgba8);
+        harness.UploadRgba(transparentBg, masked, Width, Height);
+        byte[] composed = Run(harness, transparentBg, (layout, values) =>
+        {
+            values[layout.IndexOf("threshold")] = ParamValue.Of(0.5f);
+            values[layout.IndexOf("intensity")] = ParamValue.Of(1.5f);
+            values[layout.IndexOf("radius")] = ParamValue.Of(48f);
+        });
+
+        int near = (31 * Width + 27) * 4;
+        Assert.True(composed[near] > 3, $"Expected glow on transparent neighbour, got RGB {composed[near]}.");
+        Assert.True(composed[near + 3] > 3, $"Expected glow alpha on transparent neighbour, got {composed[near + 3]}.");
+        Assert.True(composed[near] <= composed[near + 3]);
+
+        int far = (5 * Width + 5) * 4;
+        Assert.InRange(composed[far], 0, 1);
+        Assert.InRange(composed[far + 3], 0, 1);
     }
 
     private static byte[] Run(EffectGoldenTests.CpuSkiaRenderHarness harness, GpuTextureRef src,

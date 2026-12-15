@@ -24,7 +24,8 @@ public sealed class BloomEffect : IEffect, IDescribableEffect
             float peak = max(rgb.r, max(rgb.g, rgb.b));
             if (peak <= thr) return float3(0.0);
             float gate = clamp((peak - thr) / max(1.0 - thr, 0.0001), 0.0, 1.0);
-            return rgb * gate;
+            // Premultiplied emission: a semi-transparent bright pixel emits proportionally less light.
+            return rgb * (gate * a);
         }
 
         half4 main(float2 p) {
@@ -83,8 +84,6 @@ public sealed class BloomEffect : IEffect, IDescribableEffect
             float2 q = clamp(p, minCoord, maxCoord);
             half4 c = srcTex0.eval(q);
             float a = clamp(float(c.a), 0.0, 1.0);
-            if (a <= 0.0001) return half4(0.0);
-            float3 base = float3(c.rgb) / a;
 
             float2 halfRes = max(res * 0.5, float2(1.0));
             float2 halfMin = float2(0.5);
@@ -103,8 +102,11 @@ public sealed class BloomEffect : IEffect, IDescribableEffect
                 total += w;
             }
             float3 glow = acc / max(total, 0.0001);
-            float3 outRgb = clamp(base + glow * clamp(intensity, 0.0, 2.0), 0.0, 1.0);
-            return half4(half3(outRgb * a), half(a));
+            // Additive premultiplied light: c.rgb is already premultiplied, glow is premultiplied emission.
+            // A transparent pixel (Black As Alpha output) receives glow and raises its alpha enough to stay premul.
+            float3 outRgb = clamp(float3(c.rgb) + glow * clamp(intensity, 0.0, 2.0), 0.0, 1.0);
+            float outA = max(a, max(outRgb.r, max(outRgb.g, outRgb.b)));
+            return half4(half3(outRgb), half(outA));
         }
         """;
 
