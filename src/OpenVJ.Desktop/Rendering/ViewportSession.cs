@@ -399,9 +399,14 @@ internal sealed class ViewportSession : IDisposable
             throw new InvalidOperationException("Выход ещё не готов: запись можно начать после первого кадра.");
         int nominalFps = fps > 0 ? fps : _loop.OutputFps > 0 ? _loop.OutputFps : 60;
 
-        // The track travels with the take: live muxes the loopback tap, an offline pass the source file's own track.
+        // The track travels with the take: live records the routed Output bus (only audio reaching an enabled Output
+        // node with its audio toggle on — never the global loopback analyzer tap), an offline pass the file's track.
         // Either may be absent, and a null track degrades the take to video only (invariant 8).
-        AudioTrackOptions? audio = offlineTimestamps ? _fileAudio?.Format : (_audio.IsRunning ? _audio.Format : null);
+        AudioTrackOptions? audio = offlineTimestamps
+            ? _fileAudio?.Format
+            : _outputMixer.HasOutputRoutes
+                ? new AudioTrackOptions(AudioOutputMixer.SampleRate, AudioOutputMixer.Channels, 16)
+                : null;
 
         IVideoEncoder CreateBuiltin()
         {
@@ -476,9 +481,9 @@ internal sealed class ViewportSession : IDisposable
         _encoder = encoder;
         _target = target;
         _lastRecordingNote = fallbackNote ?? encoder.EncoderName;
-        // A live take starts at the current wall clock: loopback buffered before Start belongs to the previous one.
+        // A live take starts at the current wall clock: Output PCM buffered before Start belongs to the previous one.
         if (audio is not null && !offlineTimestamps)
-            _audio.ResetPcm();
+            _outputMixer.StartOutputTap();
 
         // One PCM buffer per take and one pending offline block: the sink must not allocate per frame.
         long audioFrames = 0;
@@ -519,7 +524,7 @@ internal sealed class ViewportSession : IDisposable
                 {
                     // The cursor advances by whole frames, so every chunk lands at the time it was captured.
                     int read;
-                    while ((read = _audio.ReadPcm(pcmBuffer)) > 0)
+                    while ((read = _outputMixer.ReadOutputPcm(pcmBuffer)) > 0)
                     {
                         long audioTs = audioFrames * 10_000_000L / live.SampleRate;
                         _encoder?.EncodeAudio(pcmBuffer.AsSpan(0, read), audioTs);
@@ -569,6 +574,7 @@ internal sealed class ViewportSession : IDisposable
         try
         {
             await _loop.DisarmRecordingAsync().ConfigureAwait(false);
+            _outputMixer.StopOutputTap();
 
             string path = _target;
             await Task.Run(() =>
@@ -605,6 +611,7 @@ internal sealed class ViewportSession : IDisposable
     // Synchronous teardown only after RenderLoop.Dispose() has already stopped the render thread.
     private void StopRecordingAfterLoopStopped()
     {
+        _outputMixer.StopOutputTap();
         IVideoEncoder? encoder = Interlocked.Exchange(ref _encoder, null);
         if (encoder is null)
             return;

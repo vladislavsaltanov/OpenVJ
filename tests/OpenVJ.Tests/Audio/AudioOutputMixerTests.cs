@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using OpenVJ.Audio;
 using Xunit;
 
@@ -82,5 +83,55 @@ public sealed class AudioOutputMixerTests
         mixer.RenderMix(spk, 480);
         Assert.True(mixer.OutputMeterLevel < activeMeter);
         Assert.True(mixer.OutputMeterLevel > 0.4f);
+    }
+
+    [Fact]
+    public void OutputTap_RecordsOnlyRoutedOutputBus_IndependentOfViewportMaster_AndAdvancesSilence()
+    {
+        var mixer = new AudioOutputMixer();
+        float[] spk = new float[480 * 2];
+        byte[] pcm = new byte[960 * 4];
+
+        // No Output route: an analyzer-only loopback stream (not synced as a route) must never reach the take tap.
+        Assert.False(mixer.HasOutputRoutes);
+        mixer.StartOutputTap();
+        float[] loopbackTone = new float[480 * 2];
+        Array.Fill(loopbackTone, 0.8f);
+        mixer.PushPcm("os.loopback:default", loopbackTone);
+        mixer.RenderMix(spk, 480);
+        int read = mixer.ReadOutputPcm(pcm);
+        Assert.Equal(480 * 4, read);
+        Assert.All(pcm.AsSpan(0, read).ToArray(), b => Assert.Equal(0, b));
+        Assert.Equal(0, mixer.ReadOutputPcm(pcm));
+
+        // Routed audio reaches the Output bus even while the viewport master is muted; speakers stay silent.
+        mixer.SyncRoutes([new AudioOutputSlotSpec("s1", OutputGain: 1f, ViewportGain: 1f)]);
+        Assert.True(mixer.HasOutputRoutes);
+        mixer.SetMaster(volume: 1f, muted: true);
+        mixer.RenderMix(spk, 480); // settle master/gain ramps on silence
+        Assert.Equal(480 * 4, mixer.ReadOutputPcm(pcm));
+        float[] routedTone = new float[480 * 2];
+        Array.Fill(routedTone, 0.5f);
+        mixer.PushPcm("s1", routedTone);
+        mixer.RenderMix(spk, 480);
+        Assert.All(spk, s => Assert.Equal(0f, s, 5));
+        read = mixer.ReadOutputPcm(pcm);
+        Assert.Equal(480 * 4, read);
+        short[] samples = MemoryMarshal.Cast<byte, short>(pcm.AsSpan(0, read)).ToArray();
+        Assert.True(samples.Max() > 16000, $"Expected routed tone in tap, got peak {samples.Max()}.");
+        Assert.Equal(samples[^2], samples[^1]);
+
+        // Clearing routes disarms sound output but keeps the tap's wall-clock timeline moving with silence.
+        mixer.SyncRoutes([]);
+        Assert.False(mixer.HasOutputRoutes);
+        mixer.RenderMix(spk, 480);
+        read = mixer.ReadOutputPcm(pcm);
+        Assert.Equal(480 * 4, read);
+        Assert.All(pcm.AsSpan(0, read).ToArray(), b => Assert.Equal(0, b));
+
+        // Disarming stops buffering.
+        mixer.StopOutputTap();
+        mixer.RenderMix(spk, 480);
+        Assert.Equal(0, mixer.ReadOutputPcm(pcm));
     }
 }

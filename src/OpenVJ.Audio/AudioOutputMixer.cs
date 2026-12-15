@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
 
 namespace OpenVJ.Audio;
 
@@ -18,6 +19,8 @@ public sealed class AudioOutputMixer
     public const float MinMeterDb = -48f;
 
     private const int RingSamples = RingFrames * Channels;
+    private const int OutputTapBytesPerFrame = Channels * sizeof(short);
+    private const int OutputTapRingSamples = SampleRate * 2 * Channels; // 2 s bounded take tap at 48 kHz
     private const int GainRampFrames = 384; // 8 ms at 48 kHz
     private const float MeterReleaseTauSeconds = 0.28f;
 
@@ -27,8 +30,15 @@ public sealed class AudioOutputMixer
     private readonly float[] _outAccum = new float[RingSamples];
     private readonly float[] _spkAccum = new float[RingSamples];
     private readonly float[] _slotScratch = new float[RingSamples];
+    private readonly short[] _outputTapRing = new short[OutputTapRingSamples];
+    private readonly object _outputTapGate = new();
     private volatile StreamSlot[] _renderSnapshot = [];
+    private volatile bool _hasOutputRoutes;
 
+    private int _outputTapRead;
+    private int _outputTapWrite;
+    private int _outputTapCount;
+    private volatile bool _outputTapActive;
     private float _targetMasterGain = 1f;
     private float _currentMasterGain = 1f;
     private volatile bool _hardwareMuted;
@@ -45,6 +55,9 @@ public sealed class AudioOutputMixer
 
     /// <summary>[Query] Raw linear peak amplitude of the last Output mix quantum.</summary>
     public float OutputPeakLinear => _outputPeakLinear;
+
+    /// <summary>[Query] True while at least one synced route feeds the Output bus (and therefore a live take).</summary>
+    public bool HasOutputRoutes => _hasOutputRoutes;
 
     /// <summary>[Command] Sets Master viewport volume [0, 1] (quadratic taper <c>v*v</c>) and Master mute cleanly.</summary>
     public void SetMaster(float volume, bool muted)
@@ -95,6 +108,7 @@ public sealed class AudioOutputMixer
             }
 
             _renderSnapshot = _slots.Count == 0 ? [] : _slots.ToArray();
+            _hasOutputRoutes = _renderSnapshot.Length > 0;
         }
     }
 
@@ -113,6 +127,64 @@ public sealed class AudioOutputMixer
     {
         if (!string.IsNullOrEmpty(streamKey) && _byKey.TryGetValue(streamKey, out StreamSlot? slot))
             slot.Clear();
+    }
+
+    /// <summary>[Command] Arms and clears the Output-bus PCM tap for a live recording take.</summary>
+    public void StartOutputTap()
+    {
+        lock (_outputTapGate)
+        {
+            _outputTapRead = 0;
+            _outputTapWrite = 0;
+            _outputTapCount = 0;
+            _outputTapActive = true;
+        }
+    }
+
+    /// <summary>[Command] Disarms the Output-bus PCM tap and drops buffered samples.</summary>
+    public void StopOutputTap()
+    {
+        lock (_outputTapGate)
+        {
+            _outputTapActive = false;
+            _outputTapRead = 0;
+            _outputTapWrite = 0;
+            _outputTapCount = 0;
+        }
+    }
+
+    /// <summary>
+    /// [Query] Copies buffered Output-bus interleaved stereo int16 PCM (48 kHz) into <paramref name="destination"/>;
+    /// returns whole-frame bytes copied, 0 when disarmed or empty. While armed the mixer writes silence when no
+    /// route is active, so a take's audio timeline keeps advancing in wall-clock time.
+    /// </summary>
+    public int ReadOutputPcm(Span<byte> destination)
+    {
+        if (!_outputTapActive || destination.Length < OutputTapBytesPerFrame)
+            return 0;
+
+        int maxFrames = destination.Length / OutputTapBytesPerFrame;
+        lock (_outputTapGate)
+        {
+            if (!_outputTapActive)
+                return 0;
+
+            int frames = Math.Min(maxFrames, _outputTapCount / Channels);
+            if (frames <= 0)
+                return 0;
+
+            int samples = frames * Channels;
+            Span<short> dest = MemoryMarshal.Cast<byte, short>(destination[..(samples * sizeof(short))]);
+            int first = Math.Min(samples, OutputTapRingSamples - _outputTapRead);
+            _outputTapRing.AsSpan(_outputTapRead, first).CopyTo(dest[..first]);
+            int remaining = samples - first;
+            if (remaining > 0)
+                _outputTapRing.AsSpan(0, remaining).CopyTo(dest.Slice(first, remaining));
+
+            _outputTapRead = (_outputTapRead + samples) % OutputTapRingSamples;
+            _outputTapCount -= samples;
+            return samples * sizeof(short);
+        }
     }
 
     /// <summary>
@@ -149,6 +221,7 @@ public sealed class AudioOutputMixer
         StreamSlot[] slots = _renderSnapshot;
         if (slots.Length == 0)
         {
+            WriteOutputTap(outAccum, frames);
             spkDest.Clear();
             _currentMasterGain = AdvanceGain(masterCur, masterTarget, masterStep, frames);
             UpdateMeter(0f, frames);
@@ -158,6 +231,7 @@ public sealed class AudioOutputMixer
         Span<float> scratch = _slotScratch.AsSpan(0, sampleCount);
         for (int s = 0; s < slots.Length; s++)
             slots[s].Accumulate(frames, scratch, outAccum, spkAccum);
+        WriteOutputTap(outAccum, frames);
 
         float blockPeak = 0f;
         for (int f = 0; f < frames; f++)
@@ -204,6 +278,42 @@ public sealed class AudioOutputMixer
     {
         float next = current + signedStep * frames;
         return signedStep >= 0f ? MathF.Min(next, target) : MathF.Max(next, target);
+    }
+
+    private void WriteOutputTap(ReadOnlySpan<float> output, int frames)
+    {
+        if (!_outputTapActive)
+            return;
+
+        int sampleCount = frames * Channels;
+        lock (_outputTapGate)
+        {
+            if (!_outputTapActive)
+                return;
+
+            int overflow = (_outputTapCount + sampleCount) - OutputTapRingSamples;
+            if (overflow > 0)
+            {
+                int drop = Math.Min(overflow, _outputTapCount);
+                _outputTapRead = (_outputTapRead + drop) % OutputTapRingSamples;
+                _outputTapCount -= drop;
+            }
+
+            int first = Math.Min(sampleCount, OutputTapRingSamples - _outputTapWrite);
+            ConvertOutputToPcm16(output[..first], _outputTapRing.AsSpan(_outputTapWrite, first));
+            int remaining = sampleCount - first;
+            if (remaining > 0)
+                ConvertOutputToPcm16(output.Slice(first, remaining), _outputTapRing.AsSpan(0, remaining));
+
+            _outputTapWrite = (_outputTapWrite + sampleCount) % OutputTapRingSamples;
+            _outputTapCount += sampleCount;
+        }
+    }
+
+    private static void ConvertOutputToPcm16(ReadOnlySpan<float> source, Span<short> destination)
+    {
+        for (int i = 0; i < destination.Length; i++)
+            destination[i] = (short)Math.Clamp(MathF.Round(SoftClip(source[i]) * 32768f), short.MinValue, short.MaxValue);
     }
 
     private static float SoftClip(float sample)
