@@ -44,7 +44,7 @@ public sealed class EffectCatalogTests
         "fx.math_sawtooth_wave", "fx.math_square_wave", "fx.math_triangle_wave",
         "gen.blackbody", "gen.gradient_noise", "fx.flipbook",
         "fx.vector_dot", "fx.vector_cross", "fx.vector_length",
-        "fx.parallax", "fx.normal_from_height", "fx.grain",
+        "fx.parallax", "fx.normal_from_height", "fx.grain", "fx.glitch_invert_sort",
         "core.merge", "fx.masked_blend",
     ];
 
@@ -69,8 +69,8 @@ public sealed class EffectCatalogTests
         IReadOnlyList<IEffect> catalog = CreateCatalog();
         string[] actual = [.. catalog.Select(effect => effect.Id)];
 
-        Assert.Equal(105, actual.Length);
-        Assert.Equal(105, actual.Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(106, actual.Length);
+        Assert.Equal(106, actual.Distinct(StringComparer.Ordinal).Count());
         Assert.Equal(ExpectedIds.Order(StringComparer.Ordinal), actual.Order(StringComparer.Ordinal));
         Assert.All(catalog, effect => Assert.False(string.IsNullOrWhiteSpace(effect.Title), effect.Id));
     }
@@ -80,7 +80,7 @@ public sealed class EffectCatalogTests
     {
         IReadOnlyList<IEffect> catalog = CreateCatalog();
 
-        Assert.Equal(105, catalog.Count);
+        Assert.Equal(106, catalog.Count);
         Assert.All(catalog, effect => Assert.True(effect.IsVisible, $"{effect.Id} should be visible in Track 3."));
     }
 
@@ -89,7 +89,7 @@ public sealed class EffectCatalogTests
     {
         IReadOnlyList<IEffect> catalog = CreateCatalog();
 
-        Assert.Equal(12, catalog.Count(effect => effect.Category == EffectCategory.Glitch));
+        Assert.Equal(13, catalog.Count(effect => effect.Category == EffectCategory.Glitch));
         Assert.Equal(30, catalog.Count(effect => effect.Category == EffectCategory.Stylize));
         Assert.Equal(15, catalog.Count(effect => effect.Category == EffectCategory.Generator));
         Assert.Equal(7, catalog.Count(effect => effect.Category == EffectCategory.Feedback));

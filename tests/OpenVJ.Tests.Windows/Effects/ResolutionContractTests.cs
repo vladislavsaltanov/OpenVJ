@@ -44,7 +44,7 @@ public sealed class ResolutionContractTests
                      "fx.crt", "fx.blur", "fx.kaleidoscope", "fx.pixelate", "fx.mirror_tile", "fx.zoom_blur",
                      "fx.noise_displace", "fx.edge_detect",
                      "fx.polar_coords", "fx.tile_offset", "fx.twirl", "fx.spherize", "fx.radial_shear",
-                     "fx.parallax", "fx.normal_from_height", "fx.bloom",
+                     "fx.parallax", "fx.normal_from_height", "fx.bloom", "fx.glitch_invert_sort",
                  })
             data.Add(id);
         return data;

@@ -126,6 +126,22 @@ public static class GlitchEffects
                 new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
                 new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true))
                 .WithHistory(1),
+
+            // Timed glitch inverter + directional pixel sort: interval/gap burst gate, speed/frequency animated
+            // band selection, full/partial/step (brightness-range) inversion, and local rank-sort sideways shift.
+            new SkSlEffect("fx.glitch_invert_sort", "Glitch Invert Sort", EffectCategory.Glitch, GlitchInvertSortSkSl,
+                new EffectParam("mode", ParamType.Enum, "Mode", 0, 0f, 2f, 1f, EnumLabels: ["Partial", "Full", "Step"]),
+                new EffectParam("interval", ParamType.Float, "Interval", 1f, 0.1f, 10f, 0.05f),
+                new EffectParam("gap", ParamType.Float, "Gap", 0.25f, 0f, 1f, 0.01f),
+                new EffectParam("speed", ParamType.Float, "Speed", 1f, 0f, 4f, 0.05f),
+                new EffectParam("frequency", ParamType.Float, "Frequency", 8f, 1f, 64f, 1f),
+                new EffectParam("invert", ParamType.Float, "Invert", 1f, 0f, 1f, 0.01f),
+                new EffectParam("stepMin", ParamType.Float, "Step Min", 0f, 0f, 1f, 0.01f),
+                new EffectParam("stepMax", ParamType.Float, "Step Max", 0.5f, 0f, 1f, 0.01f),
+                new EffectParam("direction", ParamType.Float, "Direction", 0f, 0f, 1f, 0.01f),
+                new EffectParam("sort", ParamType.Float, "Sort", 0.6f, 0f, 1f, 0.01f),
+                new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
         ];
     }
 
@@ -724,6 +740,115 @@ public static class GlitchEffects
             float s = step(0.997, h21(floor(p) + tq));
             float outB = abs(v - s);
             return half4(half3(color.rgb * outB), 1.0);
+        }
+        """;
+
+    /// <summary>
+    /// Timed glitch inverter plus directional pixel sort. Each <c>interval</c> second cycle is idle for its first
+    /// <c>gap</c> fraction; when active, <c>mode</c> selects what glitches: Partial picks animated horizontal bands
+    /// (<c>frequency</c>, <c>speed</c>), Full takes the whole frame, Step takes pixels whose source luma lies in
+    /// <c>stepMin..stepMax</c>. Glitched pixels are inverted by <c>invert</c> and, when <c>sort</c> &gt; 0, the
+    /// glitched part is shifted along <c>direction</c> and rank-sorted in a 16-tap local window, blended by
+    /// <c>sort</c>. Straight-RGB processing preserves source alpha and leaves transparent pixels empty.
+    /// </summary>
+    private const string GlitchInvertSortSkSl = """
+        uniform shader srcTex;
+        uniform float mode;
+        uniform float interval;
+        uniform float gap;
+        uniform float speed;
+        uniform float frequency;
+        uniform float invert;
+        uniform float stepMin;
+        uniform float stepMax;
+        uniform float direction;
+        uniform float sort;
+        uniform float uTime;
+        uniform float2 uResolution;
+
+        float hash11(float n) {
+            return fract(sin(n * 127.1) * 43758.5453);
+        }
+
+        float luma(float3 rgb) {
+            return dot(rgb, float3(0.299, 0.587, 0.114));
+        }
+
+        float3 straightRgb(half4 c) {
+            float a = float(c.a);
+            return a > 0.0001 ? clamp(float3(c.rgb) / a, 0.0, 1.0) : float3(0.0);
+        }
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            float2 minCoord = float2(0.5);
+            float2 maxCoord = max(res - 0.5, minCoord);
+            float2 pp = clamp(p, minCoord, maxCoord);
+            half4 baseSample = srcTex.eval(pp);
+            float baseAlpha = clamp(float(baseSample.a), 0.0, 1.0);
+            if (baseAlpha <= 0.0001) return half4(0.0);
+            float3 baseRgb = clamp(float3(baseSample.rgb) / baseAlpha, 0.0, 1.0);
+
+            // Periodic burst gate: the first gap fraction of each interval seconds is idle.
+            float period = max(interval, 0.05);
+            float phase = fract(uTime / period);
+            float gapAmt = clamp(gap, 0.0, 1.0);
+            float active = step(gapAmt, phase);
+            if (active <= 0.0001) return baseSample;
+
+            float2 uv = pp / res;
+            float spd = clamp(speed, 0.0, 4.0);
+            float st = uTime * spd;
+            float tick = floor(st * 8.0);
+            float bands = max(frequency, 1.0);
+            float band = floor(uv.y * bands + st * 0.35);
+            float bandRand = hash11(band * 7.31 + tick * 17.13);
+
+            float modeClamped = clamp(mode, 0.0, 2.0);
+            float isFull = step(0.5, modeClamped) * step(modeClamped, 1.5);
+            float isStep = step(1.5, modeClamped);
+            float isPartial = 1.0 - isFull - isStep;
+
+            float lo = min(clamp(stepMin, 0.0, 1.0), clamp(stepMax, 0.0, 1.0));
+            float hi = max(clamp(stepMin, 0.0, 1.0), clamp(stepMax, 0.0, 1.0));
+            float baseLuma = luma(baseRgb);
+            float inRange = step(lo, baseLuma) * step(baseLuma, hi);
+
+            float partial = step(0.5, bandRand);
+            float mask = active * (isPartial * partial + isFull + isStep * inRange);
+            if (mask <= 0.0001) return baseSample;
+
+            float invertAmt = clamp(invert, 0.0, 1.0) * mask;
+            float sortAmt = clamp(sort, 0.0, 1.0) * mask;
+            if (invertAmt <= 0.0001 && sortAmt <= 0.0001) return baseSample;
+            if (sortAmt <= 0.0001) {
+                float3 inverted = mix(baseRgb, 1.0 - baseRgb, invertAmt);
+                return half4(half3(inverted * baseAlpha), half(baseAlpha));
+            }
+
+            float angle = direction * 6.2831853;
+            float2 dir = float2(cos(angle), sin(angle));
+            float scale = max(res.y / 720.0, 0.05);
+            // Shift the glitched part along +direction, then rank-sort locally around the shifted source point.
+            float shiftRand = hash11(band * 5.71 + tick * 3.3 + 1.0);
+            float shiftPx = (0.25 + 0.75 * shiftRand) * sortAmt * res.x * 0.25;
+            float2 sourceP = clamp(pp - dir * shiftPx, minCoord, maxCoord);
+            float3 shiftedRgb = straightRgb(srcTex.eval(sourceP));
+            float run = mix(8.0, 28.0, clamp(sort, 0.0, 1.0)) * scale;
+            float stride = run / 16.0;
+            float target = luma(shiftedRgb);
+            float darker = 0.0;
+            for (int i = 0; i < 16; i++) {
+                float offset = (float(i) - 7.5) * stride;
+                float2 tap = clamp(sourceP + dir * offset, minCoord, maxCoord);
+                darker += step(luma(straightRgb(srcTex.eval(tap))), target);
+            }
+            float rank = darker / 16.0;
+            float2 sortedP = clamp(sourceP + dir * ((rank - 0.5) * run), minCoord, maxCoord);
+            float3 sortedRgb = straightRgb(srcTex.eval(sortedP));
+            float3 rgb = mix(shiftedRgb, sortedRgb, sortAmt);
+            rgb = mix(rgb, 1.0 - rgb, invertAmt);
+            return half4(half3(clamp(rgb, 0.0, 1.0) * baseAlpha), half(baseAlpha));
         }
         """;
 }
