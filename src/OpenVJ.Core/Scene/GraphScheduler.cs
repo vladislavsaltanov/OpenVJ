@@ -33,6 +33,13 @@ public sealed class GraphScheduler : IDisposable
 
     private GpuTextureRef[] _sourceTextures = Array.Empty<GpuTextureRef>();
     private bool[] _rentSlot = Array.Empty<bool>();
+
+    /// <summary>Per-step compile-time flag: effect category is Generator (renders without an input picture).</summary>
+    private bool[] _stepGenerates = Array.Empty<bool>();
+
+    /// <summary>Per-step frame flag: a real picture reaches this step's output (source/generator-backed). Steps
+    /// without one render transparent black instead of letting effects invent artifacts from an empty input.</summary>
+    private bool[] _stepHasPicture = Array.Empty<bool>();
     private int _frameWidth;
     private int _frameHeight;
     private int _initializedWidth;
@@ -92,6 +99,16 @@ public sealed class GraphScheduler : IDisposable
         _aliasSafe = ComputeAliasSafety(plan, runtimes);
         _sourceTextures = new GpuTextureRef[plan.Steps.Count];
         _rentSlot = PlanRentedSlots(plan);
+        _stepGenerates = new bool[plan.Steps.Count];
+        for (int i = 0; i < plan.Steps.Count; i++)
+        {
+            PlanStep step = plan.Steps[i];
+            _stepGenerates[i] = step.Kind == NodeKind.Effect
+                && _compiler.Registry.TryGet(step.EffectId, out IEffect effect)
+                && effect.Category == EffectCategory.Generator;
+        }
+
+        _stepHasPicture = new bool[plan.Steps.Count];
         // Force EnsureInitialized to check per-runtime dimensions so new instances initialize on next frame
         // while already-initialized surviving instances skip redundant Initialize calls at unchanged resolution.
         _initializedWidth = 0;
@@ -206,17 +223,29 @@ public sealed class GraphScheduler : IDisposable
         for (int step = 0; step < plan.Steps.Count; step++)
         {
             PlanStep current = plan.Steps[step];
+            bool anyInputPicture = AnyInputPicture(current);
             switch (current.Kind)
             {
                 case NodeKind.Source:
                     // Zero copy: the capture texture already lives on the GPU, the slot just aliases it.
                     _slots[current.OutputSlot] = _sourceTextures[step];
+                    _stepHasPicture[step] = _sourceTextures[step].IsValid;
                     break;
                 case NodeKind.Effect:
-                    ExecuteEffect(plan, current, step, ctx, render, sources);
+                    ExecuteEffect(plan, current, step, ctx, render, sources, anyInputPicture);
                     break;
                 case NodeKind.Merge:
-                    ExecuteMerge(plan, current, step, ctx, render, mergeInputs);
+                    if (anyInputPicture)
+                    {
+                        ExecuteMerge(plan, current, step, ctx, render, mergeInputs);
+                        _stepHasPicture[step] = true;
+                    }
+                    else
+                    {
+                        // Nothing upstream has a picture: clear the rented slot so stale pixels never present.
+                        _stepHasPicture[step] = false;
+                        ClearStepOutput(current, render);
+                    }
                     break;
                 case NodeKind.Output:
                 case NodeKind.ControlSource:
@@ -253,10 +282,12 @@ public sealed class GraphScheduler : IDisposable
         _aliasSafe = Array.Empty<bool>();
         _sourceTextures = Array.Empty<GpuTextureRef>();
         _rentSlot = Array.Empty<bool>();
+        _stepGenerates = Array.Empty<bool>();
+        _stepHasPicture = Array.Empty<bool>();
     }
 
     private void ExecuteEffect(ExecutionPlan plan, in PlanStep step, int stepIndex, in FrameContext ctx,
-        IRenderContext render, ISourceFrameProvider sources)
+        IRenderContext render, ISourceFrameProvider sources, bool anyPictureInput)
     {
         int portCount = Math.Clamp(step.InputSteps.Length, 1, SceneGraph.MaxVideoInputPorts);
         Span<GpuTextureRef> buffer = stackalloc GpuTextureRef[SceneGraph.MaxVideoInputPorts];
@@ -280,11 +311,13 @@ public sealed class GraphScheduler : IDisposable
         NodeRuntime runtime = _runtimes[stepIndex];
         IEffectInstance? instance = runtime.Instance;
         ParamLayout? layout = runtime.Layout;
+        bool primaryPicture = PrimaryInputPicture(step);
         if (instance is null || layout is null || runtime.Faulted || runtime.UsesFallback)
         {
             // Missing, faulted, or never-instantiated node degrades to passthrough so the rest of the
             // graph stays live. UsesFallback must short-circuit here: the stub instance would blit.
             Passthrough(render, primaryInput, output, in step, stepIndex);
+            _stepHasPicture[stepIndex] = primaryPicture;
             return;
         }
 
@@ -301,6 +334,17 @@ public sealed class GraphScheduler : IDisposable
                 // pass through, and a freshly rented slot holds the previous frame's pixels, so it is cleared.
                 runtime.HistoryProxy?.Reset();
                 Passthrough(render, primaryInput, output, in step, stepIndex);
+                _stepHasPicture[stepIndex] = primaryPicture;
+                return;
+            }
+
+            if (!_stepGenerates[stepIndex] && !runtime.HasAssetParam && !anyPictureInput)
+            {
+                // No source/generator feeds this video chain: output transparent black instead of letting the
+                // effect invent endless artifacts from an empty input (zero-depth rule).
+                runtime.HistoryProxy?.Reset();
+                ClearStepOutput(step, render);
+                _stepHasPicture[stepIndex] = false;
                 return;
             }
 
@@ -308,6 +352,7 @@ public sealed class GraphScheduler : IDisposable
             if (historyFrames == 0)
             {
                 instance.ProcessMulti(in ctx, render, inputs, output);
+                _stepHasPicture[stepIndex] = true;
                 return;
             }
 
@@ -321,6 +366,8 @@ public sealed class GraphScheduler : IDisposable
                 GpuTextureRef toRecord = historyFrames == 1 ? output : primaryInput;
                 proxy.Record(toRecord);
             }
+
+            _stepHasPicture[stepIndex] = true;
         }
         catch (Exception exception)
         {
@@ -329,7 +376,43 @@ public sealed class GraphScheduler : IDisposable
             runtime.HistoryProxy?.Reset();
             _compiler.Host.Log($"effect '{step.EffectId}' ({step.InstanceId}) failed at runtime, bypassing to passthrough: {exception.Message}");
             Passthrough(render, primaryInput, output, in step, stepIndex);
+            _stepHasPicture[stepIndex] = primaryPicture;
         }
+    }
+
+    /// <summary>[Query] True when any input port of <paramref name="step"/> produced a picture this frame.</summary>
+    private bool AnyInputPicture(in PlanStep step)
+    {
+        for (int port = 0; port < step.InputSteps.Length; port++)
+        {
+            int producer = step.InputSteps[port];
+            if (producer >= 0 && (uint)producer < (uint)_stepHasPicture.Length && _stepHasPicture[producer])
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>[Query] True when port 0 of <paramref name="step"/> produced a picture this frame.</summary>
+    private bool PrimaryInputPicture(in PlanStep step)
+    {
+        if (step.InputSteps.Length == 0)
+            return false;
+        int producer = step.InputSteps[0];
+        return producer >= 0 && (uint)producer < (uint)_stepHasPicture.Length && _stepHasPicture[producer];
+    }
+
+    private void ClearStepOutput(in PlanStep step, IRenderContext render)
+    {
+        if ((uint)step.OutputSlot >= (uint)_slots.Length)
+            return;
+        GpuTextureRef output = (uint)step.OutputSlot < (uint)_rentedSlots.Length && _rentedSlots[step.OutputSlot].IsValid
+            ? _rentedSlots[step.OutputSlot]
+            : _slots[step.OutputSlot];
+        if (!output.IsValid)
+            return;
+        render.Clear(output);
+        _slots[step.OutputSlot] = output;
     }
 
     /// <summary>

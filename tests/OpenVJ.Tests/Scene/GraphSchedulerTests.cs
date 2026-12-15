@@ -176,6 +176,51 @@ public sealed class GraphSchedulerTests
     }
 
     [Fact]
+    public void EffectChainWithoutSource_ClearsBlackAndSkipsProcessing()
+    {
+        FakeEffect first = new("fx.first");
+        FakeEffect second = new("fx.second", historyFrames: 1);
+        using GraphScheduler scheduler = new(SceneFixtures.Compiler(first, second));
+        scheduler.Apply(SceneGraph.Create(
+            [
+                SceneFixtures.Effect("e1", "fx.first"),
+                SceneFixtures.Effect("e2", "fx.second"),
+                SceneFixtures.Output("out"),
+            ],
+            [SceneFixtures.Edge("e1", "e2"), SceneFixtures.Edge("e2", "out")]));
+
+        FakeRenderContext render = new();
+        GpuTextureRef frame = scheduler.Execute(Frame, render, new FakeSourceProvider());
+
+        Assert.True(frame.IsValid);
+        Assert.Equal(0, first.Instances[0].ProcessCount);
+        Assert.Equal(0, second.Instances[0].ProcessCount);
+        Assert.Equal(2, render.Cleared.Count); // every skipped step clears its rented slot
+    }
+
+    [Fact]
+    public void GeneratorWithoutSource_StillProcesses_AndDownstreamEffectRuns()
+    {
+        FakeEffect generator = new("gen.x") { Category = EffectCategory.Generator };
+        FakeEffect downstream = new("fx.after");
+        using GraphScheduler scheduler = new(SceneFixtures.Compiler(generator, downstream));
+        scheduler.Apply(SceneGraph.Create(
+            [
+                SceneFixtures.Effect("g", "gen.x"),
+                SceneFixtures.Effect("e", "fx.after"),
+                SceneFixtures.Output("out"),
+            ],
+            [SceneFixtures.Edge("g", "e"), SceneFixtures.Edge("e", "out")]));
+
+        FakeRenderContext render = new();
+        GpuTextureRef frame = scheduler.Execute(Frame, render, new FakeSourceProvider());
+
+        Assert.True(frame.IsValid);
+        Assert.Equal(1, generator.Instances[0].ProcessCount);
+        Assert.Equal(1, downstream.Instances[0].ProcessCount);
+    }
+
+    [Fact]
     public void MergeWithoutBoundPorts_StillExecutes()
     {
         using GraphScheduler scheduler = new(SceneFixtures.Compiler());
@@ -411,10 +456,12 @@ public sealed class GraphSchedulerTests
         FakeSourceProvider sources = new();
         sources.Sources["src.camera.1"] = FakeRenderContext.Texture(7, 64, 64);
 
-        scheduler.Execute(Frame, render, sources);
+        GpuTextureRef frame = scheduler.Execute(Frame, render, sources);
 
-        Assert.Equal(1, effect.Instances[0].ProcessCount);
-        Assert.False(effect.Instances[0].LastSource.IsValid); // no fallback texture: downstream draws black
+        // No source has produced a picture yet: skip the effect and clear its slot (zero-depth rule).
+        Assert.Equal(0, effect.Instances[0].ProcessCount);
+        Assert.Single(render.Cleared);
+        Assert.True(frame.IsValid);
     }
 
     [Fact]
@@ -974,7 +1021,7 @@ internal sealed class FakeEffect : IEffect
 
     public string Title => Id;
 
-    public EffectCategory Category => EffectCategory.Glitch;
+    public EffectCategory Category { get; init; } = EffectCategory.Glitch;
 
     public IReadOnlyList<EffectInputPort> InputPorts => InputPortsOverride ?? [new("in", "Вход")];
 
