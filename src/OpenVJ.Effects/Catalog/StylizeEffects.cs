@@ -66,8 +66,68 @@ public static class StylizeEffects
                 new EffectParam("invert", ParamType.Float, "Invert", 1f, 0f, 1f, 0.01f),
                 new EffectParam("invertAlpha", ParamType.Toggle, "Invert Alpha", true, 0f, 1f, 1f),
                 new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+
+            new SkSlEffect("fx.grain", "Grain", EffectCategory.Stylize, GrainSkSl,
+                new EffectParam("mode", ParamType.Enum, "Mode", 0, 0f, 1f, 1f, EnumLabels: ["Cinematic", "Regular"]),
+                new EffectParam("amount", ParamType.Float, "Amount", 0.3f, 0f, 1f, 0.01f),
+                new EffectParam("uTime", ParamType.Float, "Time", 0f, 0f, 3600f, 0.01f, AutoDriven: true),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
         ];
     }
+
+    // Film/video grain in two modes: Cinematic (soft two-scale monochrome grain held on a 24 fps cadence,
+    // strongest in midtones) and Regular (crisp per-pixel uniform white grain at 60 Hz). Both work on straight
+    // RGB, preserve source alpha and leave transparent pixels empty.
+    private const string GrainSkSl = """
+        uniform shader srcTex;
+        uniform float mode;
+        uniform float amount;
+        uniform float uTime;
+        uniform float2 uResolution;
+
+        float hash21(float2 p) {
+            float3 q = fract(float3(p.x, p.y, p.x) * float3(0.1031, 0.1030, 0.0973));
+            q += dot(q, q.yzx + 33.33);
+            return fract((q.x + q.y) * q.z);
+        }
+
+        float valueNoise(float2 p) {
+            float2 cell = floor(p);
+            float2 f = fract(p);
+            float2 w = f * f * (3.0 - 2.0 * f);
+            float a = hash21(cell);
+            float b = hash21(cell + float2(1.1043, 0.1031));
+            float c = hash21(cell + float2(0.1031, 1.1043));
+            float d = hash21(cell + float2(1.1043, 1.1043));
+            return mix(mix(a, b, w.x), mix(c, d, w.x), w.y);
+        }
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            float2 q = clamp(p, float2(0.5), max(res - 0.5, float2(0.5)));
+            half4 c = srcTex.eval(q);
+            float a = clamp(float(c.a), 0.0, 1.0);
+            if (a <= 0.0001) return half4(0.0);
+            float3 rgb = float3(c.rgb) / a;
+            float amt = clamp(amount, 0.0, 1.0);
+            float grain = 0.0;
+            if (mode < 0.5) {
+                float tick = floor(uTime * 24.0);
+                float soft = valueNoise(p * 0.7 + float2(tick * 13.7, tick * 7.3));
+                float fine = hash21(floor(p) + float2(tick * 17.3, tick * 9.1));
+                float luma = dot(rgb, float3(0.299, 0.587, 0.114));
+                float mid = 1.0 - abs(2.0 * luma - 1.0);
+                float weight = 0.35 + 0.65 * mid;
+                grain = ((soft * 0.6 + fine * 0.4) - 0.5) * 2.0 * amt * 0.24 * weight;
+            } else {
+                float tick = floor(uTime * 60.0);
+                float n = hash21(floor(p) + float2(tick * 17.3, tick * 9.1)) - 0.5;
+                grain = n * 2.0 * amt * 0.3;
+            }
+            float3 outRgb = clamp(rgb + grain, 0.0, 1.0);
+            return half4(half3(outRgb * a), half(a));
+        }
+        """;
 
     /// <summary>
     /// 3x5 dot-matrix glyphs. The spec's <c>glyphAtlas</c> child cannot be bound through the srcTex-only pass

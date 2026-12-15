@@ -24,7 +24,7 @@ public sealed class GlitchStylizeCatalogTests
     [
         "fx.rgb_shift", "fx.chroma_bleed", "fx.scanlines", "fx.block_glitch", "fx.pixel_sort", "fx.vhs",
         "fx.bad_tracking", "fx.crt", "fx.hiss_glitch", "fx.tremble_glitch", "fx.hedron", "fx.contour_glitch", "fx.ascii", "fx.dither", "fx.halftone", "fx.posterize", "fx.kuwahara",
-        "fx.edge_detect", "fx.invert_threshold", "fx.invert",
+        "fx.edge_detect", "fx.invert_threshold", "fx.invert", "fx.grain",
     ];
 
     /// <summary>Every catalog id as theory data, so a broken shader names its effect instead of a line number.</summary>
@@ -100,12 +100,12 @@ public sealed class GlitchStylizeCatalogTests
         IReadOnlyList<IEffect> stylize = StylizeEffects.CreateAll(StubHost);
 
         Assert.Equal(12, glitch.Count);
-        Assert.Equal(8, stylize.Count);
+        Assert.Equal(9, stylize.Count);
         Assert.All(glitch, effect => Assert.Equal(EffectCategory.Glitch, effect.Category));
         Assert.All(stylize, effect => Assert.Equal(EffectCategory.Stylize, effect.Category));
 
         string[] actual = [.. CreateCatalog().Select(effect => effect.Id)];
-        Assert.Equal(20, actual.Length);
+        Assert.Equal(21, actual.Length);
         Assert.Equal(actual.Distinct(StringComparer.Ordinal).Count(), actual.Length);
         Assert.Equal(ExpectedIds.Order(StringComparer.Ordinal), actual.Order(StringComparer.Ordinal));
     }
@@ -135,6 +135,7 @@ public sealed class GlitchStylizeCatalogTests
             ["fx.edge_detect"] = ["strength", "threshold", "edgeColor", "overlay", "uResolution"],
             ["fx.invert_threshold"] = ["invert", "threshold", "softness", "thresholdMix", "uResolution"],
             ["fx.invert"] = ["invert", "invertAlpha", "uResolution"],
+            ["fx.grain"] = ["mode", "amount", "uTime", "uResolution"],
         };
 
         foreach ((string id, string[] ids) in expected)
@@ -163,6 +164,7 @@ public sealed class GlitchStylizeCatalogTests
     [InlineData("fx.tremble_glitch")]
     [InlineData("fx.hedron")]
     [InlineData("fx.contour_glitch")]
+    [InlineData("fx.grain")]
     public void AnimatedEffects_DeclareAutoDrivenTime(string id)
     {
         EffectParam time = Assert.Single(Effect(id).Params, parameter => parameter.Id == "uTime");
@@ -177,7 +179,7 @@ public sealed class GlitchStylizeCatalogTests
     [Fact]
     public void StaticEffects_DeclareNoTimeUniform()
     {
-        string[] animatedIds = ["fx.block_glitch", "fx.vhs", "fx.bad_tracking", "fx.scanlines", "fx.crt", "fx.hiss_glitch", "fx.tremble_glitch", "fx.hedron", "fx.contour_glitch"];
+        string[] animatedIds = ["fx.block_glitch", "fx.vhs", "fx.bad_tracking", "fx.scanlines", "fx.crt", "fx.hiss_glitch", "fx.tremble_glitch", "fx.hedron", "fx.contour_glitch", "fx.grain"];
 
         foreach (IEffect effect in CreateCatalog().Where(effect => !animatedIds.Contains(effect.Id)))
             Assert.DoesNotContain(effect.Params, parameter => parameter.Id == "uTime");
