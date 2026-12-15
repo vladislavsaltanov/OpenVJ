@@ -74,7 +74,7 @@ public sealed class EffectGoldenTests
 
         // 4. Mask / key effects: bg_replace and luma_key must modify the raw input pixels.
         byte[] sourceBytes = harness.ReadSourceRgba();
-        if (effectId is "fx.bg_replace" or "fx.luma_key")
+        if (effectId is "fx.bg_replace" or "fx.luma_key" or "fx.black_as_alpha")
             Assert.NotEqual(sourceBytes, first);
 
         // 5. Time / parameter responsiveness for time-driven vs static generators.
@@ -139,7 +139,7 @@ public sealed class EffectGoldenTests
         using CpuSkiaRenderHarness harness = new(Width, Height);
         IReadOnlyList<IEffect> all = EffectCatalog.CreateAll(harness);
 
-        Assert.Equal(102, all.Count);
+        Assert.Equal(103, all.Count);
         Assert.Contains(all, e => e.Id == "core.merge");
         Assert.Contains(all, e => e.Id == "gen.plasma");
         Assert.Contains(all, e => e.Id == "fx.math_add");

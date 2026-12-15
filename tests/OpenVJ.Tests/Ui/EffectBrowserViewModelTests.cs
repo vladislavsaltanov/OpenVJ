@@ -40,8 +40,8 @@ public sealed class EffectBrowserViewModelTests
     {
         EffectBrowserViewModel browser = Loaded();
 
-        Assert.Equal(102, browser.All.Count);
-        Assert.Equal(102, browser.Visible.Count);
+        Assert.Equal(103, browser.All.Count);
+        Assert.Equal(103, browser.Visible.Count);
         Assert.Contains(browser.All, item => item.Id == "gen.image");
         Assert.Contains(browser.All, item => item.Id == "gen.video_loop");
         foreach (string track2Id in new[]

@@ -40,6 +40,13 @@ public static class MaskKeyEffects
                 new EffectParam("spill", ParamType.Float, "Spill", 0.3f),
                 new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
 
+            // Black-to-alpha key: shared Rec.601 luma below the threshold turns the pixel transparent, keeping
+            // the original colour and source alpha above the soft band (no spill/desaturation).
+            new SkSlEffect("fx.black_as_alpha", "Black As Alpha", EffectCategory.MaskKey, BlackAsAlphaSkSl,
+                new EffectParam("threshold", ParamType.Float, "Threshold", 0.15f, 0f, 1f, 0.005f),
+                new EffectParam("softness", ParamType.Float, "Softness", 0.05f, 0f, 0.5f, 0.005f),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true)),
+
             new SkSlEffect("fx.chroma_key", "Chroma Key", EffectCategory.MaskKey, ChromaKeySkSl,
                 new EffectParam("keyHue", ParamType.Float, "Key Hue", 0.333f, 0f, 1f, 0.005f),
                 new EffectParam("tolerance", ParamType.Float, "Tolerance", 0.10f, 0f, 0.5f, 0.005f),
@@ -163,6 +170,29 @@ public static class MaskKeyEffects
             rgb = mix(rgb, float3(luma, luma, luma), clamp(spill, 0.0, 1.0) * 0.5);
             // Premultiplied output: the kept colour is scaled by the key, the way the surface expects it.
             return half4(half3(rgb.r * key, rgb.g * key, rgb.b * key), key);
+        }
+        """;
+
+    // Black as alpha: common Rec.601 luma below the threshold maps to alpha 0; above threshold + softness the
+    // pixel stays opaque with its straight colour, multiplied by the source alpha (premultiplied output).
+    private const string BlackAsAlphaSkSl = """
+        uniform shader srcTex;
+        uniform float threshold;
+        uniform float softness;
+        uniform float2 uResolution;
+
+        half4 main(float2 p) {
+            float2 res = max(uResolution, float2(1.0));
+            half4 c = srcTex.eval(clamp(p, float2(0.5), max(res - 0.5, float2(0.5))));
+            float srcA = clamp(float(c.a), 0.0, 1.0);
+            float3 straight = srcA > 0.0001 ? float3(c.rgb) / srcA : float3(0.0);
+            float luma = dot(straight, float3(0.299, 0.587, 0.114));
+            float t = clamp(threshold, 0.0, 1.0);
+            float soft = clamp(softness, 0.0, 0.5);
+            float hi = min(t + soft, 1.0);
+            float matte = (soft > 0.0001 && hi > t) ? smoothstep(t, hi, luma) : step(t, luma);
+            float outA = clamp(srcA * matte, 0.0, 1.0);
+            return half4(half3(straight * outA), half(outA));
         }
         """;
 

@@ -27,7 +27,7 @@ public sealed class EffectDescriptionTests
     {
         IReadOnlyList<IEffect> catalog = CreateCatalog();
 
-        Assert.Equal(102, catalog.Count);
+        Assert.Equal(103, catalog.Count);
         Assert.All(catalog, effect =>
         {
             Assert.False(string.IsNullOrWhiteSpace(effect.Description), effect.Id);
