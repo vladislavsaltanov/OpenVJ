@@ -363,9 +363,9 @@ public static class ControlNodeCatalog
                     new EffectParam("rangeMode", ParamType.Toggle, "Диапазон частот", false,
                         Description: "Использовать выбранный на спектре диапазон частот вместо полосы."),
                     new EffectParam("freqLow", ParamType.Float, "Нижняя частота", 0f, 0f, 1f, 0.005f,
-                        Description: "Нижняя граница диапазона на лог-шкале 40 Гц – 16 кГц (0..1)."),
+                        Description: "Нижняя граница диапазона на лог-шкале 20 Гц – 16 кГц (0..1)."),
                     new EffectParam("freqHigh", ParamType.Float, "Верхняя частота", 1f, 0f, 1f, 0.005f,
-                        Description: "Верхняя граница диапазона на лог-шкале 40 Гц – 16 кГц (0..1)."),
+                        Description: "Верхняя граница диапазона на лог-шкале 20 Гц – 16 кГц (0..1)."),
                 ],
                 enumLabels: new Dictionary<string, string[]>(StringComparer.Ordinal)
                 {

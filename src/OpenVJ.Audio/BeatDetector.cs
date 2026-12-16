@@ -2,7 +2,7 @@ namespace OpenVJ.Audio;
 
 /// <summary>
 /// Lightweight real-time beat tracker fed by the analyzer's per-frame band magnitudes. Positive spectral flux across
-/// the 12 log bands drives an adaptive onset gate; accepted onsets are folded into a tempo estimate and a beat gate
+/// the 13 log bands drives an adaptive onset gate; accepted onsets are folded into a tempo estimate and a beat gate
 /// that rejects sub-beat subdivisions. Exposes a decaying pulse, beat phase, BPM, confidence and strength as lock-free
 /// snapshots for the render thread. Zero allocation after construction.
 /// </summary>

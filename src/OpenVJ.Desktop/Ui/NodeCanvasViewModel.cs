@@ -170,7 +170,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
     /// <summary>Wired by the shell to query live stream status (<c>""</c> when streaming or localized state text).</summary>
     public Func<string, string>? QueryAudioStreamStatus { get; set; }
 
-    /// <summary>Wired by the shell to copy the live 12-band spectrum for an audio stream key into a caller buffer.</summary>
+    /// <summary>Wired by the shell to copy the live analyzer bands for an audio stream key into a caller buffer.</summary>
     public Func<string, float[], bool>? QueryAudioBands { get; set; }
 
     /// <summary>[Command] Updates active MIDI Learn badges inside an open parameter sheet.</summary>

@@ -303,7 +303,7 @@ public static class ScenePresetMigration
         }
     }
 
-    // SpectrumAnalyzer publishes 12 log bands (0..11): map them into the 5 semantic groups (All/Sub/Bass/Mid/High).
+    // Legacy presets encode 12 band indices (0..11): map them into the 5 semantic groups (All/Sub/Bass/Mid/High).
     private static float MapBandGroup(int band) => band switch
     {
         0 or 1 => 1f,        // Sub (40-80 Hz)

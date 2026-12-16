@@ -297,7 +297,7 @@
                                    High="{Binding SpectrumHigh, Mode=TwoWay}"
                                    Bands="{Binding SpectrumBands}" />
           <Grid ColumnDefinitions="*,*">
-            <TextBlock Text="40 Гц" Foreground="#56615F" FontSize="9" FontFamily="Consolas" />
+            <TextBlock Text="20 Гц" Foreground="#56615F" FontSize="9" FontFamily="Consolas" />
             <TextBlock Grid.Column="1" Text="16 кГц" Foreground="#56615F" FontSize="9" FontFamily="Consolas" HorizontalAlignment="Right" />
           </Grid>
         </StackPanel>

@@ -1,3 +1,4 @@
+using OpenVJ.Audio;
 using OpenVJ.Control.Commands;
 using OpenVJ.Core.Scene;
 using OpenVJ.Desktop.Rendering;
@@ -407,8 +408,8 @@ public sealed class AudioNodeUiTests
 
         Assert.True(vm.HasSpectrumRange);
         Assert.DoesNotContain(vm.Params, p => p.Id is "band" or "rangeMode" or "freqLow" or "freqHigh");
-        Assert.InRange(vm.SpectrumLow, 2d / 12d, 2d / 12d + 1e-4);
-        Assert.InRange(vm.SpectrumHigh, 5d / 12d - 1e-4, 5d / 12d);
+        Assert.InRange(vm.SpectrumLow, 2d / BandLayout.BandCount, 2d / BandLayout.BandCount + 1e-4);
+        Assert.InRange(vm.SpectrumHigh, 5d / BandLayout.BandCount - 1e-4, 5d / BandLayout.BandCount);
         Assert.Contains("Гц", vm.SpectrumRangeText);
         string initialRangeText = vm.SpectrumRangeText;
 

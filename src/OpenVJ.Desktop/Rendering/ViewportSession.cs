@@ -813,7 +813,7 @@ internal sealed class ViewportSession : IDisposable
     public IAudioStreamHost? AudioStreams => _audioStreams;
 
     /// <summary>
-    /// [Query] Copies the live 12-band analyzer snapshot for <paramref name="streamKey"/> into <paramref name="destination"/>
+    /// [Query] Copies the live analyzer band snapshot for <paramref name="streamKey"/> into <paramref name="destination"/>
     /// for the inspector spectrum curve; returns false and zeroes the buffer when the stream has no frames yet.
     /// </summary>
     public bool TryCopyAudioBands(string streamKey, float[] destination)

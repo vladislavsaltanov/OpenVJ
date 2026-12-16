@@ -462,7 +462,7 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
     /// <summary>[Query] True for <c>ctrl.audio_react</c>: shows the live spectrum curve and frequency-range window.</summary>
     public bool HasSpectrumRange => _isAudioReactNode;
 
-    /// <summary>[Query] Live 12-band spectrum snapshot for the curve, updated on the inspector timer.</summary>
+    /// <summary>[Query] Live analyzer band snapshot for the curve, updated on the inspector timer.</summary>
     public IReadOnlyList<float>? SpectrumBands
     {
         get => _spectrumBands;
@@ -476,7 +476,7 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
         private set => SetProperty(ref _spectrumRangeText, value);
     }
 
-    /// <summary>[Command] Normalized lower frequency bound (0 = 40 Hz, 1 = 16 kHz) selected on the spectrum curve.</summary>
+    /// <summary>[Command] Normalized lower frequency bound (0 = 20 Hz, 1 = 16 kHz) selected on the spectrum curve.</summary>
     public double SpectrumLow
     {
         get => _spectrumLow;
@@ -490,7 +490,7 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
         }
     }
 
-    /// <summary>[Command] Normalized upper frequency bound (0 = 40 Hz, 1 = 16 kHz) selected on the spectrum curve.</summary>
+    /// <summary>[Command] Normalized upper frequency bound (0 = 20 Hz, 1 = 16 kHz) selected on the spectrum curve.</summary>
     public double SpectrumHigh
     {
         get => _spectrumHigh;

@@ -1292,11 +1292,11 @@ public sealed class ControlGraphEvaluator
         int end;
         switch (group)
         {
-            case 1: start = 0; end = 2; break;   // Sub
-            case 2: start = 2; end = 5; break;   // Bass
-            case 3: start = 5; end = 9; break;   // Mid
-            case 4: start = 9; end = 12; break;  // High
-            default: start = 0; end = bands.Length; break; // All
+            case 1: start = 0; end = 2; break;              // Sub
+            case 2: start = 2; end = 5; break;              // Bass
+            case 3: start = 5; end = 9; break;              // Mid
+            case 4: start = 9; end = bands.Length; break;   // High
+            default: start = 0; end = bands.Length; break;  // All
         }
 
         end = Math.Min(end, bands.Length);

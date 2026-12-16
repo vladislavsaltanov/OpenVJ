@@ -1,18 +1,18 @@
 namespace OpenVJ.Audio;
 
 /// <summary>
-/// Log-spaced band map of the §13 analyzer: 12 bands from 40 Hz to 16 kHz, derived once for a sample rate and
+/// Log-spaced band map of the §13 analyzer: 13 bands from 20 Hz to 16 kHz, derived once for a sample rate and
 /// window size, immutable afterwards, so the render thread can read it while the capture thread analyses.
 /// Edges are geometric (equal ratios), which also makes every band a contiguous run of FFT bins: the analyzer
 /// sums ranges instead of testing an edge per bin per frame.
 /// </summary>
 public sealed class BandLayout
 {
-    /// <summary>Band count from spec §13.</summary>
-    public const int BandCount = 12;
+    /// <summary>Band count from spec §13 (one extra band keeps the per-band log resolution when the floor drops to 20 Hz).</summary>
+    public const int BandCount = 13;
 
     /// <summary>Lowest mapped frequency in hertz (spec §13).</summary>
-    public const float LowestFrequency = 40f;
+    public const float LowestFrequency = 20f;
 
     /// <summary>Highest mapped frequency in hertz (spec §13).</summary>
     public const float HighestFrequency = 16000f;
@@ -82,13 +82,13 @@ public sealed class BandLayout
     /// <summary>[Query] Number of usable spectrum bins: DC through the Nyquist bin.</summary>
     public int BinCount => (FftSize >> 1) + 1;
 
-    /// <summary>[Query] The 13 half-open band edges in hertz: band i spans [edge i, edge i + 1).</summary>
+    /// <summary>[Query] The 14 half-open band edges in hertz: band i spans [edge i, edge i + 1).</summary>
     public ReadOnlySpan<float> Edges => _edges;
 
     /// <summary>[Query] Geometric centre of each band in hertz, for the band visualiser.</summary>
     public ReadOnlySpan<float> Centers => _centers;
 
-    /// <summary>[Query] Band index for bins 0..<see cref="BinCount"/>, or -1 outside 40 Hz..16 kHz.</summary>
+    /// <summary>[Query] Band index for bins 0..<see cref="BinCount"/>, or -1 outside 20 Hz..16 kHz.</summary>
     public ReadOnlySpan<int> BandOfBin => _bandOfBin;
 
     /// <summary>[Query] First bin of each band; paired with <see cref="BinsPerBand"/>.</summary>

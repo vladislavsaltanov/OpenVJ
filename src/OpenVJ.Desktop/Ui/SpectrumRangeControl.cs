@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Data;
 using Avalonia.Input;
 using Avalonia.Media;
+using OpenVJ.Audio;
 
 namespace OpenVJ.Desktop.Ui;
 
@@ -44,10 +45,12 @@ public sealed class SpectrumRangeControl : Avalonia.Controls.Control
     private static readonly IPen FocusPen = new Pen(new SolidColorBrush(Color.Parse("#7DE8DC")), 1);
 
     public static readonly StyledProperty<double> LowProperty =
-        AvaloniaProperty.Register<SpectrumRangeControl, double>(nameof(Low), 2d / 12d, defaultBindingMode: BindingMode.TwoWay);
+        AvaloniaProperty.Register<SpectrumRangeControl, double>(
+            nameof(Low), 2d / BandLayout.BandCount, defaultBindingMode: BindingMode.TwoWay);
 
     public static readonly StyledProperty<double> HighProperty =
-        AvaloniaProperty.Register<SpectrumRangeControl, double>(nameof(High), 5d / 12d, defaultBindingMode: BindingMode.TwoWay);
+        AvaloniaProperty.Register<SpectrumRangeControl, double>(
+            nameof(High), 5d / BandLayout.BandCount, defaultBindingMode: BindingMode.TwoWay);
 
     public static readonly StyledProperty<IReadOnlyList<float>?> BandsProperty =
         AvaloniaProperty.Register<SpectrumRangeControl, IReadOnlyList<float>?>(nameof(Bands));
@@ -109,7 +112,7 @@ public sealed class SpectrumRangeControl : Avalonia.Controls.Control
         double highX = ValueToX(high, width);
 
         IReadOnlyList<float>? bands = Bands;
-        int bandCount = bands is { Count: > 0 } ? bands.Count : 12;
+        int bandCount = bands is { Count: > 0 } ? bands.Count : BandLayout.BandCount;
         // Band i occupies [i/bandCount, (i+1)/bandCount] of the log-frequency axis; plot each band at its
         // centre and mirror the first/last band on the edges so the curve spans the full draggable range.
         int count = bandCount + 2;

@@ -204,6 +204,36 @@ public sealed class SpectrumAnalyzerTests
     }
 
     [Fact]
+    public void TransientBurst_DoesNotDuckFollowingSteadySignal()
+    {
+        SpectrumAnalyzer analyzer = Primed();
+        int band = analyzer.Layout.BandContaining(1000f);
+        float[] steady = Sine(1000f, 80 * HopSize, 0.2f);
+        analyzer.Push(steady);
+        float before = analyzer.Bands[band];
+        Assert.True(before > 0.85f, $"steady level {before:0.000}");
+
+        // A short loud hit saturates its own band, then the steady signal must return to the same level
+        // instead of staying ducked by the hit's peak for seconds.
+        analyzer.Push(Sine(1000f, 4 * HopSize, 0.8f));
+        analyzer.Push(Sine(1000f, 30 * HopSize, 0.2f));
+        float after = analyzer.Bands[band];
+        Assert.True(after > 0.85f, $"post-hit steady level dropped to {after:0.000} (was {before:0.000})");
+    }
+
+    [Fact]
+    public void BandLayout_Covers20HzTo16kHz()
+    {
+        SpectrumAnalyzer analyzer = Primed();
+        Assert.Equal(20f, BandLayout.LowestFrequency);
+        Assert.Equal(16000f, BandLayout.HighestFrequency);
+        Assert.Equal(0, analyzer.Layout.BandContaining(20f));
+        Assert.InRange(analyzer.Layout.BandContaining(25f), 0, SpectrumAnalyzer.BandCount - 1);
+        Assert.Equal(-1, analyzer.Layout.BandContaining(15f));
+        Assert.Equal(SpectrumAnalyzer.BandCount, BandLayout.BandCount);
+    }
+
+    [Fact]
     public void Constructor_RejectsEnvelopeTimesOutsideTheSpecRange()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() => new SpectrumAnalyzer(attackMilliseconds: 1f));

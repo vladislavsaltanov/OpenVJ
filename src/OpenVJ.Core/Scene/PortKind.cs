@@ -12,6 +12,6 @@ public enum PortKind
     /// <summary>Single-frame trigger pulse (<c>0</c> or <c>1</c>).</summary>
     Trigger,
 
-    /// <summary>Reference to a shared 12-band spectrum snapshot from an audio input node.</summary>
+    /// <summary>Reference to a shared analyzer band snapshot from an audio input node.</summary>
     Spectrum,
 }
