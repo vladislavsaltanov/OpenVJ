@@ -402,22 +402,30 @@ public sealed partial class MainWindow : Window
                 AllowMultiple = false,
                 FileTypeFilter = [FfmpegFileType],
             }).ConfigureAwait(true);
-            if (files.Count > 0)
+            if (files.Count > 0 && LocalPathOf(files[0]) is { } ffmpegPath)
             {
-                _shell.FfmpegPathText = files[0].Path.LocalPath;
+                _shell.FfmpegPathText = ffmpegPath;
                 _ffmpegProbedPath = null;
                 KickFfmpegProbe();
             }
         };
         _shell.BrowseRecordDirectoryRequested = async () =>
         {
-            IReadOnlyList<Avalonia.Platform.Storage.IStorageFolder> folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+            try
             {
-                Title = "Папка записи",
-                AllowMultiple = false,
-            }).ConfigureAwait(true);
-            if (folders.Count > 0)
-                _shell.RecordDirectoryText = folders[0].Path.LocalPath;
+                IReadOnlyList<Avalonia.Platform.Storage.IStorageFolder> folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+                {
+                    Title = "Папка записи",
+                    AllowMultiple = false,
+                }).ConfigureAwait(true);
+                if (folders.Count > 0 && LocalPathOf(folders[0]) is { } folderPath)
+                    _shell.RecordDirectoryText = folderPath;
+            }
+            catch (Exception exception)
+            {
+                System.Diagnostics.Trace.WriteLine($"[record] folder picker failed: {exception.GetType().Name}: {exception.Message}");
+                _shell.Status.Hint = $"Не удалось выбрать папку: {exception.Message}";
+            }
         };
         _shell.DownloadFfmpegRequested = () =>
         {
@@ -603,6 +611,12 @@ public sealed partial class MainWindow : Window
         Patterns = ["ffmpeg.exe"],
     };
 
+    /// <summary>
+    /// A picker item's local path. Use the Avalonia helper instead of <c>Path.LocalPath</c>: for drive roots (or when
+    /// the URI builder fails) <c>Path</c> is a relative URI and <c>LocalPath</c> throws (crash on folder pick).
+    /// </summary>
+    internal static string? LocalPathOf(IStorageItem? item) => item?.TryGetLocalPath();
+
     private async Task<string?> PickVideoSourceAsync()
     {
         if (_session is null)
@@ -615,10 +629,9 @@ public sealed partial class MainWindow : Window
             FileTypeFilter = [VideoFileType],
         }).ConfigureAwait(true);
 
-        if (files.Count == 0)
+        if (files.Count == 0 || LocalPathOf(files[0]) is not { } path)
             return null;
 
-        string path = files[0].Path.LocalPath;
         _shell.Status.Hint = $"Загрузка видео: {Path.GetFileName(path)}…";
         try
         {
@@ -648,7 +661,7 @@ public sealed partial class MainWindow : Window
             FileTypeFilter = [isImage ? ImageFileType : VideoFileType],
         }).ConfigureAwait(true);
 
-        return files.Count == 0 ? null : files[0].Path.LocalPath;
+        return files.Count == 0 ? null : LocalPathOf(files[0]);
     }
 
     private async Task OpenVideoFileAsync()
@@ -663,10 +676,9 @@ public sealed partial class MainWindow : Window
             FileTypeFilter = [VideoFileType],
         }).ConfigureAwait(true);
 
-        if (files.Count == 0)
+        if (files.Count == 0 || LocalPathOf(files[0]) is not { } path)
             return;
 
-        string path = files[0].Path.LocalPath;
         _shell.Status.Hint = $"Загрузка видео: {Path.GetFileName(path)}…";
         try
         {
@@ -702,10 +714,9 @@ public sealed partial class MainWindow : Window
             FileTypeChoices = [MidiMapFileType],
         }).ConfigureAwait(true);
 
-        if (file is null)
+        if (file is null || LocalPathOf(file) is not { } path)
             return;
 
-        string path = file.Path.LocalPath;
         ControlMapSerializer.Save(Path.GetFileNameWithoutExtension(path), _session.ControlRouter.Bindings, path);
         _shell.Status.Hint = $"MIDI-карта сохранена: {Path.GetFileName(path)}";
     }
@@ -722,10 +733,9 @@ public sealed partial class MainWindow : Window
             FileTypeFilter = [MidiMapFileType],
         }).ConfigureAwait(true);
 
-        if (files.Count == 0)
+        if (files.Count == 0 || LocalPathOf(files[0]) is not { } path)
             return;
 
-        string path = files[0].Path.LocalPath;
         (string id, IReadOnlyList<ControlMappingEntry> entries) = ControlMapSerializer.Load(path);
         _session.ControlRouter.Load(entries);
         _shell.Status.Hint = $"MIDI-карта '{id}' ({entries.Count})";
@@ -744,10 +754,9 @@ public sealed partial class MainWindow : Window
             FileTypeChoices = [PresetFileType],
         }).ConfigureAwait(true);
 
-        if (file is null)
+        if (file is null || LocalPathOf(file) is not { } path)
             return false;
 
-        string path = file.Path.LocalPath;
         string stem = Path.GetFileNameWithoutExtension(path);
         ScenePreset preset = _session.ExportPreset(stem, stem);
         ScenePresetSerializer.Save(preset, path);
@@ -895,10 +904,10 @@ public sealed partial class MainWindow : Window
             FileTypeFilter = [PresetFileType],
         }).ConfigureAwait(true);
 
-        if (files.Count == 0)
+        if (files.Count == 0 || LocalPathOf(files[0]) is not { } path)
             return;
 
-        await ApplyPresetFileWithRestoreCheckAsync(files[0].Path.LocalPath).ConfigureAwait(true);
+        await ApplyPresetFileWithRestoreCheckAsync(path).ConfigureAwait(true);
     }
 
     private ScenePreset ApplyPresetFile(string path)
