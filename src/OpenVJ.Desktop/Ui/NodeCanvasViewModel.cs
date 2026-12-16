@@ -170,6 +170,9 @@ public sealed class NodeCanvasViewModel : ObservableObject
     /// <summary>Wired by the shell to query live stream status (<c>""</c> when streaming or localized state text).</summary>
     public Func<string, string>? QueryAudioStreamStatus { get; set; }
 
+    /// <summary>Wired by the shell to copy the live 12-band spectrum for an audio stream key into a caller buffer.</summary>
+    public Func<string, float[], bool>? QueryAudioBands { get; set; }
+
     /// <summary>[Command] Updates active MIDI Learn badges inside an open parameter sheet.</summary>
     public void NotifyLearnState(ControlTarget? pending) => Params?.RefreshLearnState(pending, QueryLearnBinding);
 
@@ -526,7 +529,67 @@ public sealed class NodeCanvasViewModel : ObservableObject
             commitGesture: CommitGraphGesture,
             cancelGesture: CancelGraphGesture,
             onGradientChanged: (paramId, grad) => SyncNodeGradient(node.InstanceId, paramId, grad),
-            onCustomChanged: custom => SyncNodeCustom(node.InstanceId, custom));
+            onCustomChanged: custom => SyncNodeCustom(node.InstanceId, custom),
+            resolveAudioStreamKey: ResolveAudioStreamKeyForNode,
+            readSpectrumBands: QueryAudioBands);
+    }
+
+    /// <summary>[Query] Effective analyzer stream key for a node, following wired spectrum cables with priority.</summary>
+    private string? ResolveAudioStreamKeyForNode(string nodeId)
+        => ResolveAudioStreamKey(_graph, GetEditDeckTag?.Invoke() ?? "A", nodeId, 0);
+
+    private static string? ResolveAudioStreamKey(SceneGraph graph, string deckTag, string nodeId, int depth)
+    {
+        if (depth > graph.Nodes.Count)
+            return null;
+
+        SceneNode? node = FindGraphNode(graph, nodeId);
+        if (node is null)
+            return null;
+
+        if (node.Kind == NodeKind.Reroute)
+        {
+            for (int i = 0; i < graph.ControlEdges.Count; i++)
+            {
+                ControlEdge edge = graph.ControlEdges[i];
+                if (!edge.Bypass
+                    && string.Equals(edge.ToInstanceId, nodeId, StringComparison.Ordinal)
+                    && string.Equals(edge.ToTargetId, SceneGraph.RerouteInputPortId, StringComparison.Ordinal))
+                {
+                    return ResolveAudioStreamKey(graph, deckTag, edge.FromInstanceId, depth + 1);
+                }
+            }
+            return null;
+        }
+
+        if (node.Kind == NodeKind.Source
+            || ControlNodeCatalog.IsVideoAudioProducer(node)
+            || string.Equals(node.EffectId, ControlNodeCatalog.AudioFileId, StringComparison.Ordinal))
+        {
+            return AudioStreamKey.ResolveOwnStreamKey(deckTag, node);
+        }
+
+        if (node.EffectId is ControlNodeCatalog.AudioInId or ControlNodeCatalog.AudioExtractId
+            or ControlNodeCatalog.AudioReactId or ControlNodeCatalog.BeatReactId)
+        {
+            for (int i = 0; i < graph.ControlEdges.Count; i++)
+            {
+                ControlEdge edge = graph.ControlEdges[i];
+                if (!edge.Bypass
+                    && string.Equals(edge.ToInstanceId, nodeId, StringComparison.Ordinal)
+                    && string.Equals(edge.ToTargetId, "spectrum", StringComparison.Ordinal))
+                {
+                    return ResolveAudioStreamKey(graph, deckTag, edge.FromInstanceId, depth + 1);
+                }
+            }
+
+            AudioSourceMode mode = AudioStreamKey.ResolveMode(node);
+            if (mode == AudioSourceMode.FromNode)
+                return null;
+            return AudioStreamKey.ResolveOwnStreamKey(deckTag, node);
+        }
+
+        return null;
     }
 
     /// <summary>[Command] Opens the parameter popover for one control cable.</summary>

@@ -812,6 +812,27 @@ internal sealed class ViewportSession : IDisposable
     /// <summary>[Query] Per-stream audio catalog and host for control nodes, or null on headless platforms.</summary>
     public IAudioStreamHost? AudioStreams => _audioStreams;
 
+    /// <summary>
+    /// [Query] Copies the live 12-band analyzer snapshot for <paramref name="streamKey"/> into <paramref name="destination"/>
+    /// for the inspector spectrum curve; returns false and zeroes the buffer when the stream has no frames yet.
+    /// </summary>
+    public bool TryCopyAudioBands(string streamKey, float[] destination)
+    {
+        ArgumentNullException.ThrowIfNull(destination);
+        if (!string.IsNullOrEmpty(streamKey) && _audioRegistry.TryGetBands(streamKey, out ReadOnlySpan<float> bands))
+        {
+            int count = Math.Min(bands.Length, destination.Length);
+            for (int i = 0; i < count; i++)
+                destination[i] = float.IsFinite(bands[i]) ? Math.Clamp(bands[i], 0f, 1f) : 0f;
+            if (count < destination.Length)
+                Array.Clear(destination, count, destination.Length - count);
+            return true;
+        }
+
+        Array.Clear(destination);
+        return false;
+    }
+
     /// <summary>[Command] Sets master viewport speaker monitoring volume [0, 1] and Mute cleanly.</summary>
     public void SetAudioMonitor(float volume, bool muted) => _outputMixer.SetMaster(volume, muted);
 

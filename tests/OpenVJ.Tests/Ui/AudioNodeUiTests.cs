@@ -1,3 +1,4 @@
+using OpenVJ.Control.Commands;
 using OpenVJ.Core.Scene;
 using OpenVJ.Desktop.Rendering;
 using OpenVJ.Desktop.Ui;
@@ -311,6 +312,170 @@ public sealed class AudioNodeUiTests
 
         Assert.Equal(ControlNodeCatalog.AudioFileId, pickedEffectId);
         Assert.Equal(@"C:\media\song.mp3", savedPath);
+    }
+
+    [Fact]
+    public void Inspector_WiredSpectrum_ForcesInputModeAndLocksSourceSelector()
+    {
+        var catalog = new FakeCatalog();
+        SceneNode reactNode = new("c_react", NodeKind.ControlProcessor, ControlNodeCatalog.AudioReactId, true,
+            new Dictionary<string, ParamValue> { ["sourceMode"] = ParamValue.Of(1f) },
+            Assets: new Dictionary<string, string> { [AudioStreamKey.TargetAssetKey] = "spk-1" });
+        ControlEdge[] incoming = [ControlEdge.ForPort("s_file", "spectrum", "c_react", "spectrum")];
+        Dictionary<string, ControlSourceInfo> sources = new(StringComparer.Ordinal)
+        {
+            ["s_file"] = new("s_file", "src.file:C:\\media\\clip.mp4", SceneNode.EmptyParams),
+        };
+
+        using var wiredVm = new NodeParamsViewModel(
+            new NodeViewModel(0, reactNode, "Аудио реакция", true, _ => { }, _ => { }),
+            effect: null,
+            send: _ => { },
+            close: () => { },
+            incomingControlEdges: incoming,
+            sources: sources,
+            dispatchToUi: action => action(),
+            audioCatalog: catalog,
+            queryAudioStatus: _ => string.Empty,
+            setAudioTarget: _ => { });
+
+        ParamViewModel wiredMode = wiredVm.Params.Single(p => p.Id == "sourceMode");
+        Assert.Equal(0, wiredMode.SelectedIndex); // cable wins even though stored mode was Loopback
+        Assert.False(wiredMode.CanEdit);
+        Assert.False(wiredVm.ShowAudioTargetSelector);
+        Assert.Contains("clip.mp4", wiredVm.AudioStreamStatusText);
+
+        using var freeVm = new NodeParamsViewModel(
+            new NodeViewModel(0, reactNode, "Аудио реакция", true, _ => { }, _ => { }),
+            effect: null,
+            send: _ => { },
+            close: () => { },
+            dispatchToUi: action => action(),
+            audioCatalog: catalog,
+            queryAudioStatus: _ => string.Empty,
+            setAudioTarget: _ => { });
+        ParamViewModel freeMode = freeVm.Params.Single(p => p.Id == "sourceMode");
+        Assert.Equal(1, freeMode.SelectedIndex); // no cable: stored Loopback remains selected and editable
+        Assert.True(freeMode.CanEdit);
+        Assert.True(freeVm.ShowAudioTargetSelector);
+
+        SceneNode beatNode = new("c_beat", NodeKind.ControlProcessor, ControlNodeCatalog.BeatReactId, true,
+            new Dictionary<string, ParamValue> { ["sourceMode"] = ParamValue.Of(1f) });
+        using var beatVm = new NodeParamsViewModel(
+            new NodeViewModel(0, beatNode, "Бит-детект", true, _ => { }, _ => { }),
+            effect: null,
+            send: _ => { },
+            close: () => { },
+            incomingControlEdges: [ControlEdge.ForPort("s_file", "spectrum", "c_beat", "spectrum")],
+            sources: sources,
+            dispatchToUi: action => action(),
+            audioCatalog: catalog,
+            queryAudioStatus: _ => string.Empty,
+            setAudioTarget: _ => { });
+
+        ParamViewModel beatMode = beatVm.Params.Single(p => p.Id == "sourceMode");
+        Assert.Equal(4, beatMode.SelectedIndex); // index 4 is the input-only mode
+        Assert.Equal("Из входа", beatMode.Options[4]);
+        Assert.False(beatMode.CanEdit);
+        Assert.False(beatVm.ShowAudioTargetSelector);
+    }
+
+    [Fact]
+    public void Inspector_AudioReact_SpectrumRangeReadsLiveBandsAndWritesFrequencyParams()
+    {
+        SceneNode reactNode = new("c_react", NodeKind.ControlProcessor, ControlNodeCatalog.AudioReactId, true, SceneNode.EmptyParams);
+        List<FrameCommand> commands = [];
+        Dictionary<string, float> changed = new(StringComparer.Ordinal);
+        string? observedKey = null;
+
+        using var vm = new NodeParamsViewModel(
+            new NodeViewModel(0, reactNode, "Аудио реакция", true, _ => { }, _ => { }),
+            effect: null,
+            send: command => commands.Add(command),
+            close: () => { },
+            onParamChanged: (paramId, value) => changed[paramId] = value.X,
+            incomingControlEdges: [ControlEdge.ForPort("s_file", "spectrum", "c_react", "spectrum")],
+            dispatchToUi: action => action(),
+            resolveAudioStreamKey: nodeId => nodeId == "s_file" ? "src.file:clip.mp4" : null,
+            readSpectrumBands: (key, destination) =>
+            {
+                observedKey = key;
+                Array.Clear(destination);
+                destination[3] = 0.75f;
+                return true;
+            });
+
+        Assert.True(vm.HasSpectrumRange);
+        Assert.DoesNotContain(vm.Params, p => p.Id is "band" or "rangeMode" or "freqLow" or "freqHigh");
+        Assert.InRange(vm.SpectrumLow, 2d / 12d, 2d / 12d + 1e-4);
+        Assert.InRange(vm.SpectrumHigh, 5d / 12d - 1e-4, 5d / 12d);
+        Assert.Contains("Гц", vm.SpectrumRangeText);
+        string initialRangeText = vm.SpectrumRangeText;
+
+        vm.Tick(0.5, 120);
+        Assert.Equal("src.file:clip.mp4", observedKey);
+        Assert.NotNull(vm.SpectrumBands);
+        Assert.Equal(0.75f, vm.SpectrumBands![3], 4);
+
+        vm.SpectrumHigh = 8d / 12d;
+        vm.SpectrumLow = 4d / 12d;
+        Assert.Equal(1f, changed["rangeMode"], 4);
+        Assert.Equal((float)(4d / 12d), changed["freqLow"], 4);
+        Assert.Equal((float)(8d / 12d), changed["freqHigh"], 4);
+        Assert.Contains(commands, c => c.Kind == CommandKind.SetParam && c.ParamIndex == 6 && c.Value >= 0.5f);
+        Assert.Contains(commands, c => c.Kind == CommandKind.SetParam && c.ParamIndex == 7 && Math.Abs(c.Value - (float)(4d / 12d)) < 1e-4f);
+        Assert.Contains(commands, c => c.Kind == CommandKind.SetParam && c.ParamIndex == 8 && Math.Abs(c.Value - (float)(8d / 12d)) < 1e-4f);
+        Assert.NotEqual(initialRangeText, vm.SpectrumRangeText);
+    }
+
+    [Fact]
+    public void Canvas_AudioReactInspector_QueriesResolvedWiredBandsAndForcesInput()
+    {
+        string clipPath = @"C:\media\clip.mp4";
+        var graph = SceneGraph.Create(
+            [
+                new SceneNode("n_file", NodeKind.Source, SceneRenderer.FileSourceId(clipPath), true, SceneNode.EmptyParams),
+                new SceneNode("c_react", NodeKind.ControlProcessor, ControlNodeCatalog.AudioReactId, true,
+                    new Dictionary<string, ParamValue> { ["sourceMode"] = ParamValue.Of(1f) },
+                    Assets: new Dictionary<string, string> { [AudioStreamKey.TargetAssetKey] = "spk-1" }),
+                new SceneNode("n_out", NodeKind.Output, OutputNodeCatalog.EffectId, true, SceneNode.EmptyParams),
+            ],
+            [new SceneEdge("n_file", "n_out", 0)],
+            [ControlEdge.ForPort("n_file", "spectrum", "c_react", "spectrum")]);
+
+        NodeCanvasViewModel canvas = new(_ => { });
+        canvas.SetCatalog(Catalog);
+        canvas.Load(graph);
+        string? capturedKey = null;
+        canvas.QueryAudioBands = (key, destination) =>
+        {
+            capturedKey = key;
+            Array.Clear(destination);
+            destination[0] = 0.5f;
+            return true;
+        };
+
+        canvas.OpenParams(canvas.Nodes.Single(n => n.InstanceId == "c_react"));
+        Assert.NotNull(canvas.Params);
+        canvas.Params!.Tick(0.1, 120);
+        Assert.Equal(AudioStreamKey.ForVideoFile(clipPath), capturedKey);
+        Assert.NotNull(canvas.Params.SpectrumBands);
+        Assert.Equal(0.5f, canvas.Params.SpectrumBands![0], 4);
+
+        ParamViewModel sourceMode = canvas.Params.Params.Single(p => p.Id == "sourceMode");
+        Assert.Equal(0, sourceMode.SelectedIndex);
+        Assert.False(sourceMode.CanEdit);
+        canvas.CloseParams();
+    }
+
+    [Fact]
+    public void SpectrumRangeControl_MapsPointerXAndClampsEndpoints()
+    {
+        const double width = 240;
+        double x = SpectrumRangeControl.ValueToX(0.25, width);
+        Assert.Equal(0.25, SpectrumRangeControl.XToValue(x, width), 6);
+        Assert.Equal(0d, SpectrumRangeControl.XToValue(-500, width));
+        Assert.Equal(1d, SpectrumRangeControl.XToValue(5000, width));
     }
 
     private sealed class FakeCatalog : IAudioCaptureCatalog

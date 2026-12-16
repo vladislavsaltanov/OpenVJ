@@ -1366,4 +1366,155 @@ public sealed class ControlGraphEvaluatorTests
         Assert.Equal(0.9f, ports["c_auto/confidence"], 4);
         Assert.DoesNotContain(ports.Keys, k => k.StartsWith("c_from/", StringComparison.Ordinal));
     }
+
+    [Fact]
+    public void AudioReact_RangeMode_RespondsToSelectedFrequencyWindowInsteadOfBandGroup()
+    {
+        FakeTimeProvider time = new();
+        using TransportClock clock = new(time);
+        FakeEffect effect = new("fx.a", parameters: [new EffectParam("amount", ParamType.Float, "Amount", 0f, 0f, 1f)]);
+        SceneGraph graph = SceneGraph.Create(
+            [
+                SceneFixtures.Source("s", "src.camera.1"),
+                new SceneNode("c_react", NodeKind.ControlProcessor, ControlNodeCatalog.AudioReactId, true,
+                    new Dictionary<string, ParamValue>
+                    {
+                        ["band"] = 2f,
+                        ["threshold"] = 0.1f,
+                        ["attackMs"] = 1f,
+                        ["releaseMs"] = 50f,
+                        ["rangeMode"] = 1f,
+                        ["freqLow"] = 7f / 12f,
+                        ["freqHigh"] = 8f / 12f,
+                    }),
+                SceneFixtures.Effect("e", "fx.a"),
+                SceneFixtures.Output("out"),
+            ],
+            [SceneFixtures.Edge("s", "e"), SceneFixtures.Edge("e", "out")],
+            [
+                ControlEdge.ForPort("s", "spectrum", "c_react", "spectrum"),
+            ]);
+
+        float[] bands = new float[12];
+        Array.Fill(bands, 0.1f);
+        bands[7] = 0.9f;
+        FakeProbe probe = new() { Bands = bands };
+        ControlGraphEvaluator evaluator = new(clock) { Input = probe };
+        evaluator.Compile(graph, [effect]);
+
+        evaluator.Evaluate(new FrameContext(1, 0.1));
+        Dictionary<string, float> ports = new();
+        evaluator.SnapshotPortOutputs(ports);
+        Assert.Equal(0.9f, ports["c_react/level"], 4);
+        Assert.Equal(1f, ports["c_react/gate"], 4);
+
+        // Move the window to band 0: the selected band 7 is ignored now.
+        bands[7] = 0.1f;
+        bands[0] = 0.75f;
+        SceneGraph moved = ReplaceNode(graph, graph.Nodes[1] with
+        {
+            Params = new Dictionary<string, ParamValue>
+            {
+                ["band"] = 2f,
+                ["threshold"] = 0.1f,
+                ["attackMs"] = 1f,
+                ["releaseMs"] = 50f,
+                ["rangeMode"] = 1f,
+                ["freqLow"] = 0f,
+                ["freqHigh"] = 1f / 12f,
+            },
+        });
+        Assert.True(evaluator.UpdateNodeParams(moved));
+        evaluator.Evaluate(new FrameContext(2, 0.2));
+        evaluator.SnapshotPortOutputs(ports);
+        Assert.Equal(0.75f, ports["c_react/level"], 4);
+    }
+
+    [Fact]
+    public void AudioReact_WiredSpectrumCable_OverridesSelectedOsSourceMode()
+    {
+        FakeTimeProvider time = new();
+        using TransportClock clock = new(time);
+        FakeEffect effect = new("fx.a", parameters: [new EffectParam("amount", ParamType.Float, "Amount", 0f, 0f, 1f)]);
+        string videoKey = AudioStreamKey.ForVideoFile("clip.mp4");
+        string loopbackKey = AudioStreamKey.ForLoopback("spk-1");
+        SceneGraph graph = SceneGraph.Create(
+            [
+                SceneFixtures.Source("s", "src.file:clip.mp4"),
+                new SceneNode("c_react", NodeKind.ControlProcessor, ControlNodeCatalog.AudioReactId, true,
+                    new Dictionary<string, ParamValue>
+                    {
+                        ["band"] = 2f,
+                        ["threshold"] = 0.1f,
+                        ["attackMs"] = 1f,
+                        ["releaseMs"] = 50f,
+                        ["sourceMode"] = 1f, // Loopback selected, but a cable is connected
+                    },
+                    Assets: new Dictionary<string, string>(StringComparer.Ordinal)
+                    {
+                        [AudioStreamKey.TargetAssetKey] = "spk-1",
+                    }),
+                SceneFixtures.Effect("e", "fx.a"),
+                SceneFixtures.Output("out"),
+            ],
+            [SceneFixtures.Edge("s", "e"), SceneFixtures.Edge("e", "out")],
+            [
+                ControlEdge.ForPort("s", "spectrum", "c_react", "spectrum"),
+                new ControlEdge("c_react", "envelope", "e", "amount", Amount: 1f, Bipolar: false),
+            ]);
+
+        FakeProbe probe = new() { StrictStreams = true };
+        probe.StreamBands[videoKey] = [0.1f, 0.1f, 0.8f, 0.8f, 0.8f];
+        probe.StreamBands[loopbackKey] = [0.02f, 0.02f, 0.02f, 0.02f, 0.02f];
+        ControlGraphEvaluator evaluator = new(clock) { Input = probe };
+        evaluator.Compile(graph, [effect]);
+        evaluator.Evaluate(new FrameContext(1, 0.1));
+
+        Dictionary<string, float> ports = new();
+        evaluator.SnapshotPortOutputs(ports);
+        Assert.Equal(0.8f, ports["c_react/level"], 4);
+        Assert.True(ports["c_react/envelope"] > 0.5f);
+    }
+
+    [Fact]
+    public void BeatReact_WiredSpectrumCable_OverridesSelectedOsSourceMode()
+    {
+        FakeTimeProvider time = new();
+        using TransportClock clock = new(time);
+        FakeEffect effect = new("fx.a", parameters: [new EffectParam("amount", ParamType.Float, "Amount", 0f, 0f, 1f)]);
+        string videoKey = AudioStreamKey.ForVideoFile("clip.mp4");
+        string loopbackKey = AudioStreamKey.ForLoopback("spk-1");
+        SceneGraph graph = SceneGraph.Create(
+            [
+                SceneFixtures.Source("s", "src.file:clip.mp4"),
+                new SceneNode("c_beat", NodeKind.ControlProcessor, ControlNodeCatalog.BeatReactId, true,
+                    new Dictionary<string, ParamValue>
+                    {
+                        ["sourceMode"] = 1f, // Loopback selected, but a cable is connected
+                        ["sensitivity"] = 0.5f,
+                    },
+                    Assets: new Dictionary<string, string>(StringComparer.Ordinal)
+                    {
+                        [AudioStreamKey.TargetAssetKey] = "spk-1",
+                    }),
+                SceneFixtures.Effect("e", "fx.a"),
+                SceneFixtures.Output("out"),
+            ],
+            [SceneFixtures.Edge("s", "e"), SceneFixtures.Edge("e", "out")],
+            [
+                ControlEdge.ForPort("s", "spectrum", "c_beat", "spectrum"),
+            ]);
+
+        FakeProbe probe = new() { StrictStreams = true };
+        probe.StreamBeats[videoKey] = new BeatSnapshot(0.7f, 0.4f, 0.5f, 0.8f, BeatCount: 1, Strength: 0.8f);
+        probe.StreamBeats[loopbackKey] = new BeatSnapshot(0.1f, 0.9f, 0.1f, 0.1f, BeatCount: 1, Strength: 0.1f);
+        ControlGraphEvaluator evaluator = new(clock) { Input = probe };
+        evaluator.Compile(graph, [effect]);
+        evaluator.Evaluate(new FrameContext(1, 0.1));
+
+        Dictionary<string, float> ports = new();
+        evaluator.SnapshotPortOutputs(ports);
+        Assert.Equal(0.7f, ports["c_beat/pulse"], 4);
+        Assert.Equal(0.4f, ports["c_beat/phase"], 4);
+    }
 }

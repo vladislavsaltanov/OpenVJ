@@ -198,7 +198,7 @@ public sealed partial class NodeParamsPopup : UserControl
         {
             if (visual is TextBox or Button)
                 return false;
-            if (visual is ParamSlider or Slider or ColorPickerControl or GradientEditorControl)
+            if (visual is ParamSlider or Slider or ColorPickerControl or GradientEditorControl or SpectrumRangeControl)
                 return true;
             if (visual is NodeParamsPopup)
                 return false;

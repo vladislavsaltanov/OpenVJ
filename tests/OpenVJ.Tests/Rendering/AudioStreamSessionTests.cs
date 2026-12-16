@@ -309,6 +309,45 @@ public sealed class AudioStreamSessionTests
         Assert.Equal(AudioStreamKind.AudioFile, request.Kind);
     }
 
+    [Fact]
+    public void AudioStreamSession_WiredAudioReactAndBeatReact_IgnoreOsSourceModes()
+    {
+        var host = new FakeAudioStreamHost();
+        var session = new AudioStreamSession(
+            host,
+            readFilePlayback: _ => new AudioPlaybackState(0, IsPaused: true, HasVideo: false),
+            readVideoLoopPlayback: _ => new AudioPlaybackState(0, IsPaused: true, HasVideo: false));
+
+        const string clipPath = @"C:\media\clip.mp4";
+        string videoKey = AudioStreamKey.ForVideoFile(clipPath);
+        SceneGraph graph = SceneGraph.Create(
+            [
+                new SceneNode("n_file", NodeKind.Source, SceneRenderer.FileSourceId(clipPath), true, SceneNode.EmptyParams),
+                new SceneNode("c_react", NodeKind.ControlProcessor, ControlNodeCatalog.AudioReactId, true,
+                    new Dictionary<string, ParamValue>(StringComparer.Ordinal) { ["sourceMode"] = ParamValue.Of(1f) },
+                    Assets: new Dictionary<string, string>(StringComparer.Ordinal)
+                    {
+                        [AudioStreamKey.TargetAssetKey] = "spk-1",
+                    }),
+                new SceneNode("c_beat", NodeKind.ControlProcessor, ControlNodeCatalog.BeatReactId, true,
+                    new Dictionary<string, ParamValue>(StringComparer.Ordinal) { ["sourceMode"] = ParamValue.Of(2f) },
+                    Assets: new Dictionary<string, string>(StringComparer.Ordinal)
+                    {
+                        [AudioStreamKey.TargetAssetKey] = "chrome.exe",
+                    }),
+            ],
+            [],
+            [
+                ControlEdge.ForPort("n_file", "spectrum", "c_react", "spectrum"),
+                ControlEdge.ForPort("n_file", "spectrum", "c_beat", "spectrum"),
+            ]);
+
+        session.Reconcile((graph, null), string.Empty);
+        AudioStreamRequest request = Assert.Single(host.LastRequests);
+        Assert.Equal(videoKey, request.StreamKey);
+        Assert.Equal(AudioStreamKind.VideoFile, request.Kind);
+    }
+
     private static void PushTone(SpectrumAnalyzer analyzer, float hz)
     {
         float[] samples = new float[4096];

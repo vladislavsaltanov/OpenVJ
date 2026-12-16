@@ -40,7 +40,7 @@ public sealed class NodeDescriptionCoverageTests
             }
         }
 
-        Assert.Equal(74, total);
+        Assert.Equal(77, total);
     }
 
     [Fact]

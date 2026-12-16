@@ -360,13 +360,19 @@ public static class ControlNodeCatalog
                         Description: "Откуда брать звук: из входа (кабель), Loopback (ОС), Процесс, Микрофон / вход."),
                     new EffectParam("gain", ParamType.Float, "Усиление", 1f, 0f, 4f, 0.05f,
                         Description: "Дополнительное усиление сигнала перед порогом."),
+                    new EffectParam("rangeMode", ParamType.Toggle, "Диапазон частот", false,
+                        Description: "Использовать выбранный на спектре диапазон частот вместо полосы."),
+                    new EffectParam("freqLow", ParamType.Float, "Нижняя частота", 0f, 0f, 1f, 0.005f,
+                        Description: "Нижняя граница диапазона на лог-шкале 40 Гц – 16 кГц (0..1)."),
+                    new EffectParam("freqHigh", ParamType.Float, "Верхняя частота", 1f, 0f, 1f, 0.005f,
+                        Description: "Верхняя граница диапазона на лог-шкале 40 Гц – 16 кГц (0..1)."),
                 ],
                 enumLabels: new Dictionary<string, string[]>(StringComparer.Ordinal)
                 {
                     ["band"] = ["All", "Sub", "Bass", "Mid", "High"],
                     ["sourceMode"] = ["Из входа", "Loopback (ОС)", "Процесс", "Микрофон / вход"],
                 },
-                description: "Превращает звук в огибающую, импульс, уровень, гейт и триггер; источник можно выбрать прямо в ноде или подключить спектр кабелем."),
+                description: "Превращает звук в огибающую, импульс, уровень, гейт и триггер; при подключённом кабеле всегда берёт звук из входа, а диапазон частот выбирается на спектре."),
 
             new ControlNodeDescriptor(
                 BeatReactId,
@@ -393,9 +399,9 @@ public static class ControlNodeCatalog
                 ],
                 enumLabels: new Dictionary<string, string[]>(StringComparer.Ordinal)
                 {
-                    ["sourceMode"] = ["Авто (вход / ОС)", "Loopback (ОС)", "Процесс", "Микрофон / вход", "Только вход"],
+                    ["sourceMode"] = ["Авто (вход / ОС)", "Loopback (ОС)", "Процесс", "Микрофон / вход", "Из входа"],
                 },
-                description: "Находит бит в звуке по спектральному потоку: триггер на каждый бит, затухающий импульс, фазу, нормализованный темп (60..200 BPM → 0..1) и уверенность."),
+                description: "Находит бит в звуке по спектральному потоку: триггер на каждый бит, затухающий импульс, фазу, нормализованный темп (60..200 BPM → 0..1) и уверенность; при подключённом кабеле всегда берёт звук из входа."),
 
             new ControlNodeDescriptor(
                 SineId,

@@ -520,6 +520,7 @@ public sealed partial class MainWindow : Window
         };
         _shell.Nodes.QueryAudioCatalog = () => _session?.AudioStreams?.Catalog;
         _shell.Nodes.QueryAudioStreamStatus = key => _session?.AudioStreams?.DescribeStatus(key) ?? string.Empty;
+        _shell.Nodes.QueryAudioBands = (key, destination) => _session?.TryCopyAudioBands(key, destination) ?? false;
         _session.ControlRouter.LearnCompleted += (target, binding) => Dispatcher.UIThread.Post(() =>
         {
             _shell.Nodes.NotifyLearnState(null);

@@ -279,6 +279,29 @@
                      TextWrapping="Wrap" />
         </StackPanel>
 
+        <!-- Live spectrum curve and draggable frequency-range window for ctrl.audio_react. -->
+        <StackPanel IsVisible="{Binding HasSpectrumRange}" Margin="12,6,12,10" Spacing="4">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Text="ДИАПАЗОН ЧАСТОТ"
+                       Foreground="#6E6E6E"
+                       FontSize="10"
+                       VerticalAlignment="Center" />
+            <TextBlock Grid.Column="1"
+                       Text="{Binding SpectrumRangeText}"
+                       Foreground="#E2B74F"
+                       FontFamily="Consolas"
+                       FontSize="10"
+                       VerticalAlignment="Center" />
+          </Grid>
+          <ui:SpectrumRangeControl Low="{Binding SpectrumLow, Mode=TwoWay}"
+                                   High="{Binding SpectrumHigh, Mode=TwoWay}"
+                                   Bands="{Binding SpectrumBands}" />
+          <Grid ColumnDefinitions="*,*">
+            <TextBlock Text="40 Гц" Foreground="#56615F" FontSize="9" FontFamily="Consolas" />
+            <TextBlock Grid.Column="1" Text="16 кГц" Foreground="#56615F" FontSize="9" FontFamily="Consolas" HorizontalAlignment="Right" />
+          </Grid>
+        </StackPanel>
+
         <!-- Dynamic operation stack for ctrl.combine ("Комбайн сигналов"). -->
         <StackPanel IsVisible="{Binding IsCombineNode}" Margin="12,4,12,8">
           <StackPanel DataContext="{Binding CombineRack}"
@@ -575,6 +598,7 @@
 
                   <ComboBox ItemsSource="{Binding Options}"
                             SelectedIndex="{Binding SelectedIndex, Mode=TwoWay}"
+                            IsEnabled="{Binding CanEdit}"
                             IsVisible="{Binding ShowEnum}"
                             HorizontalAlignment="Stretch"
                             Margin="0,4,0,0"

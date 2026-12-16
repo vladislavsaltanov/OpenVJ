@@ -117,9 +117,10 @@ public sealed class ControlGraphEvaluator
         bool inherit = step.Op switch
         {
             ControlNodeOp.AudioIn => false,
-            ControlNodeOp.AudioExtract or ControlNodeOp.AudioReact => mode == AudioSourceMode.FromNode,
-            ControlNodeOp.BeatReact => mode == AudioSourceMode.FromNode
-                || (mode == AudioSourceMode.Auto && step.SpectrumSourceStep >= 0),
+            ControlNodeOp.AudioExtract => mode == AudioSourceMode.FromNode,
+            // A wired spectrum cable always wins over the stored sourceMode for AudioReact/BeatReact.
+            ControlNodeOp.AudioReact or ControlNodeOp.BeatReact =>
+                step.SpectrumSourceStep >= 0 || mode == AudioSourceMode.FromNode,
             _ => false,
         };
         step.StreamKey = inherit
@@ -614,9 +615,9 @@ public sealed class ControlGraphEvaluator
 
     private static void EvalAudioReact(CompiledControlPlan plan, ref StepState step, float dt, IModulationInput? input)
     {
-        // Strict isolation: FromNode is silent unless a spectrum cable is wired; OS modes read only their own stream.
+        // A wired spectrum cable always selects the input source; unwired FromNode stays silent, OS modes read own stream.
         int sourceIndex = step.EvalParamBuffer.Length > 4 ? (int)MathF.Round(step.EvalParamBuffer[4].X) : 0;
-        bool fromNode = sourceIndex == 0;
+        bool fromNode = step.SpectrumSourceStep >= 0 || sourceIndex == 0;
         float upstreamGain = 1f;
         if (fromNode)
         {
@@ -645,8 +646,12 @@ public sealed class ControlGraphEvaluator
         float attackSec = Math.Max(0.001f, step.EvalParamBuffer[2].X * 0.001f);
         float releaseSec = Math.Max(0.005f, step.EvalParamBuffer[3].X * 0.001f);
         float gain = step.EvalParamBuffer.Length > 5 ? Math.Clamp(step.EvalParamBuffer[5].X, 0f, 4f) : 1f;
+        bool useRange = step.EvalParamBuffer.Length > 8 && step.EvalParamBuffer[6].X >= 0.5f;
 
-        float raw = Math.Clamp(SampleBandGroup(bands, bandGroup) * upstreamGain * gain, 0f, 1f);
+        float bandValue = useRange
+            ? SampleBandRange(bands, step.EvalParamBuffer[7].X, step.EvalParamBuffer[8].X)
+            : SampleBandGroup(bands, bandGroup);
+        float raw = Math.Clamp(bandValue * upstreamGain * gain, 0f, 1f);
         float previous = step.StateB;
         step.StateB = raw;
 
@@ -1312,6 +1317,43 @@ public sealed class ControlGraphEvaluator
         return total / (end - start);
     }
 
+    // Weighted average of bands overlapping a normalized frequency window [lowNorm, highNorm] over the
+    // log-spaced band layout; partial edge overlap keeps the response smooth while dragging the range handles.
+    private static float SampleBandRange(ReadOnlySpan<float> bands, float lowNorm, float highNorm)
+    {
+        int count = bands.Length;
+        if (count == 0)
+            return 0f;
+
+        float low = float.IsFinite(lowNorm) ? Math.Clamp(lowNorm, 0f, 1f) : 0f;
+        float high = float.IsFinite(highNorm) ? Math.Clamp(highNorm, 0f, 1f) : 1f;
+        if (low > high)
+            (low, high) = (high, low);
+
+        float lo = low * count;
+        float hi = high * count;
+        if (hi - lo <= 1e-4f)
+        {
+            int index = Math.Clamp((int)lo, 0, count - 1);
+            return Unit(bands[index]);
+        }
+
+        int first = Math.Max(0, (int)MathF.Floor(lo));
+        int last = Math.Min(count - 1, (int)MathF.Ceiling(hi) - 1);
+        float sum = 0f;
+        float weightSum = 0f;
+        for (int i = first; i <= last; i++)
+        {
+            float overlap = MathF.Min(hi, i + 1) - MathF.Max(lo, i);
+            if (overlap <= 0f)
+                continue;
+            sum += Unit(bands[i]) * overlap;
+            weightSum += overlap;
+        }
+
+        return weightSum > 0f ? sum / weightSum : 0f;
+    }
+
     private static float Remap(float value, float inMin, float inMax, float outMin, float outMax)
     {
         float span = inMax - inMin;
@@ -1760,9 +1802,10 @@ public sealed class ControlGraphEvaluator
                     bool inherit = steps[s].Op switch
                     {
                         ControlNodeOp.AudioIn => false,
-                        ControlNodeOp.AudioExtract or ControlNodeOp.AudioReact => mode == AudioSourceMode.FromNode,
-                        ControlNodeOp.BeatReact => mode == AudioSourceMode.FromNode
-                            || (mode == AudioSourceMode.Auto && steps[s].SpectrumSourceStep >= 0),
+                        ControlNodeOp.AudioExtract => mode == AudioSourceMode.FromNode,
+                        // Wired spectrum cable always wins for AudioReact/BeatReact; unwired FromNode stays silent.
+                        ControlNodeOp.AudioReact or ControlNodeOp.BeatReact =>
+                            steps[s].SpectrumSourceStep >= 0 || mode == AudioSourceMode.FromNode,
                         _ => false,
                     };
                     steps[s].StreamKey = inherit

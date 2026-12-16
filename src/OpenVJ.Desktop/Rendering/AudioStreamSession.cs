@@ -234,8 +234,9 @@ internal sealed class AudioStreamSession
                 || string.Equals(node.EffectId, ControlNodeCatalog.BeatReactId, StringComparison.Ordinal))
             {
                 AudioSourceMode mode = AudioStreamKey.ResolveMode(node);
+                bool cableOverridesMode = node.EffectId is ControlNodeCatalog.AudioReactId or ControlNodeCatalog.BeatReactId;
                 bool followUpstream = mode == AudioSourceMode.FromNode
-                    || (mode == AudioSourceMode.Auto && HasSpectrumInput(graph, node.InstanceId));
+                    || (cableOverridesMode && HasSpectrumInput(graph, node.InstanceId));
                 if (followUpstream)
                     TryAddUpstreamNodeRequest(deckTag, graph, nodeIndex, node);
                 else

@@ -204,8 +204,9 @@ public sealed class AudioOutputRouter
             {
                 string? upstreamId = FindSpectrumProducerId(edges, node.InstanceId);
                 AudioSourceMode mode = AudioStreamKey.ResolveMode(node);
+                bool cableOverridesMode = node.EffectId is ControlNodeCatalog.AudioReactId or ControlNodeCatalog.BeatReactId;
                 bool followUpstream = mode == AudioSourceMode.FromNode
-                    || (mode == AudioSourceMode.Auto && upstreamId is not null);
+                    || (cableOverridesMode ? upstreamId is not null : mode == AudioSourceMode.Auto && upstreamId is not null);
                 if (!followUpstream)
                 {
                     string key = AudioStreamKey.ResolveOwnStreamKey(deckTag, node);

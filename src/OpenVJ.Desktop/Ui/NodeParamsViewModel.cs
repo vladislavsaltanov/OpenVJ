@@ -6,6 +6,7 @@ using Avalonia.Threading;
 using MediaBrush = Avalonia.Media.IBrush;
 using MediaColor = Avalonia.Media.Color;
 using MediaSolidColorBrush = Avalonia.Media.SolidColorBrush;
+using OpenVJ.Audio;
 using OpenVJ.Control.Modulation;
 using OpenVJ.Control.Commands;
 using OpenVJ.Core.Midi;
@@ -45,6 +46,24 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
     private readonly string _deckTag;
     private readonly string? _assetSourceKey;
     private readonly ParamViewModel? _sourceModeParam;
+    private readonly bool _isAudioReactNode;
+    private readonly Func<string, string?>? _resolveAudioStreamKey;
+    private readonly Func<string, float[], bool>? _readSpectrumBands;
+    private ParamViewModel? _bandParam;
+    private ParamViewModel? _rangeModeParam;
+    private ParamViewModel? _freqLowParam;
+    private ParamViewModel? _freqHighParam;
+    private readonly float[][] _spectrumFrames =
+    [
+        new float[SpectrumAnalyzer.BandCount],
+        new float[SpectrumAnalyzer.BandCount],
+    ];
+    private int _spectrumFrameIndex;
+    private IReadOnlyList<float>? _spectrumBands;
+    private double _spectrumLow;
+    private double _spectrumHigh;
+    private string _spectrumRangeText = string.Empty;
+    private bool _spectrumRangeInitialized;
     private string? _assetPath;
     private string? _audioTarget;
     private string _customProcessText = string.Empty;
@@ -90,7 +109,9 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
         Action<string?>? commitGesture = null,
         Action? cancelGesture = null,
         Action<string, GradientValue>? onGradientChanged = null,
-        Action<CustomNodeData>? onCustomChanged = null)
+        Action<CustomNodeData>? onCustomChanged = null,
+        Func<string, string?>? resolveAudioStreamKey = null,
+        Func<string, float[], bool>? readSpectrumBands = null)
     {
         ArgumentNullException.ThrowIfNull(node);
         _portLevels = null;
@@ -116,6 +137,9 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
         _incomingControlEdges = incomingControlEdges;
         _sources = sources;
         _deckTag = string.IsNullOrEmpty(deckTag) ? "A" : deckTag;
+        _isAudioReactNode = string.Equals(node.EffectId, ControlNodeCatalog.AudioReactId, StringComparison.Ordinal);
+        _resolveAudioStreamKey = resolveAudioStreamKey;
+        _readSpectrumBands = readSpectrumBands;
 
         bool isAudioFileNode = string.Equals(node.EffectId, ControlNodeCatalog.AudioFileId, StringComparison.Ordinal);
         HasAudioTargetPicker = node.EffectId is ControlNodeCatalog.AudioInId or ControlNodeCatalog.AudioExtractId
@@ -282,19 +306,46 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
                         labels, incomingControlEdges, resolveNodeTitle, onControlEdgeChanged, onControlEdgeDeleted,
                         sources, canPin, isPinned, onTogglePin is null ? null : pinned => onTogglePin(declaration.Id, pinned),
                         initialGrad, onGradientChanged);
-                    parameters.Add(row);
                     if (HasAudioTargetPicker && string.Equals(declaration.Id, "sourceMode", StringComparison.Ordinal))
                         _sourceModeParam = row;
+
+                    // AudioReact hides the legacy band enum and internal range params; the spectrum curve edits them.
+                    if (_isAudioReactNode && declaration.Id is "band" or "rangeMode" or "freqLow" or "freqHigh")
+                    {
+                        switch (declaration.Id)
+                        {
+                            case "band":
+                                _bandParam = row;
+                                break;
+                            case "rangeMode":
+                                _rangeModeParam = row;
+                                break;
+                            case "freqLow":
+                                _freqLowParam = row;
+                                break;
+                            case "freqHigh":
+                                _freqHighParam = row;
+                                break;
+                        }
+                    }
+                    else
+                    {
+                        parameters.Add(row);
+                    }
                 }
 
                 slot += width; // auto-driven slots stay addressable even though they have no control
             }
         }
 
+        if (_isAudioReactNode)
+            InitializeSpectrumRange();
+
         if (HasAudioTargetPicker)
         {
             if (_sourceModeParam is not null)
                 _sourceModeParam.PropertyChanged += OnSourceModePropertyChanged;
+            ApplyForcedInputSourceMode();
             RefreshAudioTargetPicker();
         }
 
@@ -393,6 +444,8 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
             Params[i].Tick(timeSeconds, bpm, _portLevels);
         for (int i = 0; i < DirectEdges.Count; i++)
             DirectEdges[i].Tick(timeSeconds, bpm, _portLevels);
+        if (_isAudioReactNode)
+            UpdateSpectrumBands();
     }
 
     /// <summary>[Command] Latest per-port control telemetry, read by the next tick.</summary>
@@ -405,6 +458,51 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
     }
 
     public bool HasAudioTargetPicker { get; }
+
+    /// <summary>[Query] True for <c>ctrl.audio_react</c>: shows the live spectrum curve and frequency-range window.</summary>
+    public bool HasSpectrumRange => _isAudioReactNode;
+
+    /// <summary>[Query] Live 12-band spectrum snapshot for the curve, updated on the inspector timer.</summary>
+    public IReadOnlyList<float>? SpectrumBands
+    {
+        get => _spectrumBands;
+        private set => SetProperty(ref _spectrumBands, value);
+    }
+
+    /// <summary>[Query] Selected frequency window formatted in hertz/kilohertz.</summary>
+    public string SpectrumRangeText
+    {
+        get => _spectrumRangeText;
+        private set => SetProperty(ref _spectrumRangeText, value);
+    }
+
+    /// <summary>[Command] Normalized lower frequency bound (0 = 40 Hz, 1 = 16 kHz) selected on the spectrum curve.</summary>
+    public double SpectrumLow
+    {
+        get => _spectrumLow;
+        set
+        {
+            if (!_spectrumRangeInitialized || !double.IsFinite(value))
+                return;
+            double high = Math.Clamp(_spectrumHigh, SpectrumRangeControl.MinSpan, 1d);
+            double low = Math.Clamp(value, 0d, Math.Max(0d, high - SpectrumRangeControl.MinSpan));
+            ApplySpectrumRange(low, high);
+        }
+    }
+
+    /// <summary>[Command] Normalized upper frequency bound (0 = 40 Hz, 1 = 16 kHz) selected on the spectrum curve.</summary>
+    public double SpectrumHigh
+    {
+        get => _spectrumHigh;
+        set
+        {
+            if (!_spectrumRangeInitialized || !double.IsFinite(value))
+                return;
+            double low = Math.Clamp(_spectrumLow, 0d, 1d - SpectrumRangeControl.MinSpan);
+            double high = Math.Clamp(value, low + SpectrumRangeControl.MinSpan, 1d);
+            ApplySpectrumRange(low, high);
+        }
+    }
 
     public ObservableCollection<AudioTargetChoice> AudioTargetOptions { get; } = new();
 
@@ -798,6 +896,126 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
             _ => string.Empty,
         };
     }
+
+    private void ApplyForcedInputSourceMode()
+    {
+        if (_sourceModeParam is null)
+            return;
+
+        bool wired = HasIncomingSpectrumWire();
+        if (wired)
+        {
+            int inputIndex = string.Equals(Node.EffectId, ControlNodeCatalog.BeatReactId, StringComparison.Ordinal) ? 4 : 0;
+            _sourceModeParam.SetSelectedIndexVisual(inputIndex);
+        }
+
+        _sourceModeParam.SetLocked(wired);
+    }
+
+    private void InitializeSpectrumRange()
+    {
+        int band = _bandParam?.SelectedIndex ?? 2;
+        (double low, double high) = BandGroupRange(band);
+        if (_rangeModeParam?.IsChecked == true && _freqLowParam is not null && _freqHighParam is not null)
+        {
+            low = _freqLowParam.Value;
+            high = _freqHighParam.Value;
+            if (low > high)
+                (low, high) = (high, low);
+        }
+
+        low = Math.Clamp(low, 0d, 1d - SpectrumRangeControl.MinSpan);
+        high = Math.Clamp(high, low + SpectrumRangeControl.MinSpan, 1d);
+        _spectrumLow = low;
+        _spectrumHigh = high;
+        _spectrumRangeText = FormatFrequencyRange(low, high);
+        _spectrumBands = null;
+        _spectrumRangeInitialized = true;
+    }
+
+    private static (double Low, double High) BandGroupRange(int band) => band switch
+    {
+        0 => (0d, 1d),
+        1 => (0d, 2d / BandLayout.BandCount),
+        2 => (2d / BandLayout.BandCount, 5d / BandLayout.BandCount),
+        3 => (5d / BandLayout.BandCount, 9d / BandLayout.BandCount),
+        4 => (9d / BandLayout.BandCount, 1d),
+        _ => (2d / BandLayout.BandCount, 5d / BandLayout.BandCount),
+    };
+
+    private void ApplySpectrumRange(double low, double high)
+    {
+        if (!double.IsFinite(low) || !double.IsFinite(high))
+            return;
+        low = Math.Clamp(low, 0d, 1d - SpectrumRangeControl.MinSpan);
+        high = Math.Clamp(high, low + SpectrumRangeControl.MinSpan, 1d);
+        bool changed = Math.Abs(low - _spectrumLow) >= 1e-5 || Math.Abs(high - _spectrumHigh) >= 1e-5;
+        _spectrumLow = low;
+        _spectrumHigh = high;
+        // Always notify the two-way control binding so a clamped drag snaps the handle back to the valid bound.
+        OnPropertyChanged(nameof(SpectrumLow));
+        OnPropertyChanged(nameof(SpectrumHigh));
+        if (!changed)
+            return;
+
+        SpectrumRangeText = FormatFrequencyRange(low, high);
+
+        if (_rangeModeParam is { IsChecked: false } mode)
+            mode.IsChecked = true;
+        if (_freqLowParam is { } lowParam && Math.Abs(lowParam.Value - low) > 1e-4)
+            lowParam.Value = low;
+        if (_freqHighParam is { } highParam && Math.Abs(highParam.Value - high) > 1e-4)
+            highParam.Value = high;
+    }
+
+    private void UpdateSpectrumBands()
+    {
+        float[] frame = _spectrumFrames[_spectrumFrameIndex];
+        _spectrumFrameIndex ^= 1;
+        Array.Clear(frame);
+        string? key = ResolveInspectedSpectrumStreamKey();
+        if (!string.IsNullOrEmpty(key) && _readSpectrumBands is not null)
+            _readSpectrumBands(key, frame);
+        SpectrumBands = frame;
+    }
+
+    private string? ResolveInspectedSpectrumStreamKey()
+    {
+        if (!_isAudioReactNode || Node is null)
+            return null;
+
+        if (_incomingControlEdges is not null)
+        {
+            for (int i = 0; i < _incomingControlEdges.Count; i++)
+            {
+                ControlEdge edge = _incomingControlEdges[i];
+                if (!edge.Bypass && string.Equals(edge.ToTargetId, "spectrum", StringComparison.Ordinal))
+                    return _resolveAudioStreamKey?.Invoke(edge.FromInstanceId);
+            }
+        }
+
+        return CurrentAudioMode switch
+        {
+            AudioSourceMode.Loopback => AudioStreamKey.ForLoopback(_audioTarget),
+            AudioSourceMode.Capture => AudioStreamKey.ForCapture(_audioTarget),
+            AudioSourceMode.Process => AudioStreamKey.ForProcess(_audioTarget),
+            AudioSourceMode.Auto => AudioStreamKey.ForLoopback(_audioTarget),
+            _ => null,
+        };
+    }
+
+    private static string FormatFrequencyRange(double low, double high)
+    {
+        double ratio = BandLayout.HighestFrequency / BandLayout.LowestFrequency;
+        double lowHz = BandLayout.LowestFrequency * Math.Pow(ratio, low);
+        double highHz = BandLayout.LowestFrequency * Math.Pow(ratio, high);
+        return FormatFrequency(lowHz) + " – " + FormatFrequency(highHz);
+    }
+
+    private static string FormatFrequency(double hz)
+        => hz >= 1000d
+            ? (hz / 1000d).ToString("0.0", CultureInfo.InvariantCulture) + " кГц"
+            : hz.ToString("0", CultureInfo.InvariantCulture) + " Гц";
 
     private bool HasIncomingSpectrumWire()
     {
@@ -1349,6 +1567,7 @@ public sealed class ParamViewModel : ObservableObject
     private double _value;
     private int _selectedIndex;
     private bool _isChecked;
+    private bool _locked;
     private bool _isLearning;
     private bool _hasBinding;
     private string _learnText = "MIDI";
@@ -1853,6 +2072,27 @@ public sealed class ParamViewModel : ObservableObject
             _onParamChanged?.Invoke(_paramId, _currentValue);
             _send(new FrameCommand(CommandKind.SetParam, _nodeSlot, _slot, encoded, float.NaN));
         }
+    }
+
+    /// <summary>[Query] False when an external override (for example a wired spectrum cable) locks this control.</summary>
+    public bool CanEdit => !_locked;
+
+    /// <summary>[Command] Updates the visible enum index without emitting a graph command (external override display).</summary>
+    internal void SetSelectedIndexVisual(int index)
+    {
+        int clamped = Math.Clamp(index, 0, Math.Max(0, Options.Count - 1));
+        if (_selectedIndex == clamped)
+            return;
+        _selectedIndex = clamped;
+        OnPropertyChanged(nameof(SelectedIndex));
+    }
+
+    internal void SetLocked(bool locked)
+    {
+        if (_locked == locked)
+            return;
+        _locked = locked;
+        OnPropertyChanged(nameof(CanEdit));
     }
 
     public bool IsChecked
