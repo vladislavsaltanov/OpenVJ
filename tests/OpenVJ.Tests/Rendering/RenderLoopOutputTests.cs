@@ -117,6 +117,17 @@ public sealed class RenderLoopOutputTests
     }
 
     [Fact]
+    public void Recording_DisablesAutoDegradeFrameSkipAndHalfResTarget()
+    {
+        Assert.False(RenderLoop.ShouldSkipDegradedFrame(recording: true, frameDivisor: 2, frameNumber: 1, hasInput: true));
+        Assert.False(RenderLoop.UseHalfResTarget(forceFullRes: false, recording: true, resolutionScale: 0.5f, halfFrameValid: true));
+
+        Assert.True(RenderLoop.ShouldSkipDegradedFrame(recording: false, frameDivisor: 2, frameNumber: 1, hasInput: true));
+        Assert.False(RenderLoop.ShouldSkipDegradedFrame(recording: false, frameDivisor: 2, frameNumber: 2, hasInput: true));
+        Assert.True(RenderLoop.UseHalfResTarget(forceFullRes: false, recording: false, resolutionScale: 0.5f, halfFrameValid: true));
+    }
+
+    [Fact]
     public async Task DisarmRecordingAsync_And_RunGpuCleanupAsync_ExecuteOnRenderThreadAndDrainWhilePaused()
     {
         int callerThread = Environment.CurrentManagedThreadId;

@@ -665,7 +665,7 @@ internal sealed class RenderLoop : IDisposable
                         if (_scene is not null)
                             _assets.PullVideoFrames(_setSceneSource);
 
-                        skipRender = _degrade.FrameDivisor > 1 && (frameNumber % _degrade.FrameDivisor) != 0 && _hasInput;
+                        skipRender = ShouldSkipDegradedFrame(_recording, _degrade.FrameDivisor, frameNumber, _hasInput);
                         if (!skipRender)
                         {
                             RenderScene(ctx, render);
@@ -777,6 +777,14 @@ internal sealed class RenderLoop : IDisposable
         }
     }
 
+    /// <summary>[Query] Auto-degrade may thin the preview, but a live take must receive every full-res frame.</summary>
+    internal static bool ShouldSkipDegradedFrame(bool recording, int frameDivisor, long frameNumber, bool hasInput)
+        => !recording && frameDivisor > 1 && (frameNumber % frameDivisor) != 0 && hasInput;
+
+    /// <summary>[Query] Half-res rendering is a preview-only degrade; recording always captures the full graph.</summary>
+    internal static bool UseHalfResTarget(bool forceFullRes, bool recording, float resolutionScale, bool halfFrameValid)
+        => !forceFullRes && !recording && resolutionScale < 1f && halfFrameValid;
+
     /// <summary>
     /// Scene first, generator as the fallback (spec §6.1). The graph output is copied into the frame texture so the
     /// mask readback, the stress chain and Present keep reading one presentation target instead of three call
@@ -791,7 +799,8 @@ internal sealed class RenderLoop : IDisposable
             try
             {
                 // Spec §15.2: half-res degradation renders the graph into a half-size slot and upscales via Blit.
-                if (!forceFullRes && _degrade.ResolutionScale < 1f && _halfFrameTexture.IsValid)
+                // Recording keeps the full-res target: an encoder cannot recover detail lost to a preview degrade.
+                if (UseHalfResTarget(forceFullRes, _recording, _degrade.ResolutionScale, _halfFrameTexture.IsValid))
                 {
                     drawn = _scene.Render(in ctx, render, _halfFrameTexture);
                     if (drawn)
