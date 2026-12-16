@@ -279,6 +279,123 @@ public sealed class WindowsAudioTests : IClassFixture<WindowsAudioTests.Syntheti
         Assert.Equal(0f, mixer.OutputPeakLinear, 5);
     }
 
+    [Fact]
+    public void LiveAudioFileAnalyzer_PlaysClipSupportsVolumePauseLoopAndStartOffset()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        string clip = _media.AudioClipPath;
+        var analyzer = new SpectrumAnalyzer();
+        var mixer = new AudioOutputMixer();
+        const string streamKey = "audio.file:A:c_file:test";
+        mixer.SyncRoutes([new AudioOutputSlotSpec(streamKey, OutputGain: 1f, ViewportGain: 1f)]);
+        mixer.SetMaster(1f, muted: false);
+
+        AudioFileOptions options = new(Play: true, Loop: true, Volume: 1f, StartSeconds: 0f);
+        using var source = new LiveAudioFileAnalyzer(
+            clip, analyzer, () => options, outputMixer: mixer, streamKey: streamKey);
+        source.Start();
+        Assert.True(SpinWait.SpinUntil(() => source.HasAudioTrack, TimeSpan.FromSeconds(3)),
+            $"Expected audio track to open, status='{source.Status}'");
+
+        float[] spk = new float[480 * 2];
+        float maxOutputPeak = 0f;
+        bool producedAudio = SpinWait.SpinUntil(() =>
+        {
+            mixer.RenderMix(spk, 480);
+            maxOutputPeak = MathF.Max(maxOutputPeak, mixer.OutputPeakLinear);
+            return analyzer.Frames > 0 && MaxBand(analyzer.Bands) > 0.01f && maxOutputPeak > 0.02f;
+        }, TimeSpan.FromSeconds(4));
+        Assert.True(producedAudio, $"Expected audio output and spectrum; frames={analyzer.Frames}, peak={maxOutputPeak}, status='{source.Status}'");
+
+        // Volume 0 silences output and analysis while decoding keeps advancing.
+        options = options with { Volume = 0f };
+        long framesAtMute = analyzer.Frames;
+        Thread.Sleep(120);
+        bool mutedDecay = SpinWait.SpinUntil(() =>
+        {
+            mixer.RenderMix(spk, 480);
+            return MaxBand(analyzer.Bands) < 0.05f;
+        }, TimeSpan.FromSeconds(2));
+        Assert.True(mutedDecay, $"Expected spectrum decay at volume 0, got {MaxBand(analyzer.Bands):F3}");
+        Assert.True(analyzer.Frames > framesAtMute, "Expected decoding to continue while volume is 0.");
+
+        // Restore volume, then jump near the end with loop enabled: playback must wrap and keep producing frames.
+        options = options with { Volume = 1f, StartSeconds = 1.8f };
+        Thread.Sleep(50);
+        long framesAtWrapStart = analyzer.Frames;
+        bool wrapped = SpinWait.SpinUntil(() => analyzer.Frames > framesAtWrapStart + 80, TimeSpan.FromSeconds(3));
+        Assert.True(wrapped, $"Expected looped playback to continue after end; frames {framesAtWrapStart} -> {analyzer.Frames}");
+        bool audibleAfterLoop = SpinWait.SpinUntil(() => MaxBand(analyzer.Bands) > 0.01f, TimeSpan.FromSeconds(2));
+        Assert.True(audibleAfterLoop, "Expected audible spectrum after looping back to the start offset.");
+
+        // Pause flushes the mixer ring and lets the analyzer decay to silence.
+        options = options with { Play = false };
+        Thread.Sleep(80);
+        for (int i = 0; i < 20; i++)
+            mixer.RenderMix(spk, 480);
+        Assert.Equal(0f, mixer.OutputPeakLinear, 5);
+        bool decayed = SpinWait.SpinUntil(() =>
+        {
+            mixer.RenderMix(spk, 480);
+            return MaxBand(analyzer.Bands) < 0.05f;
+        }, TimeSpan.FromSeconds(2));
+        Assert.True(decayed, $"Expected paused spectrum to decay, got {MaxBand(analyzer.Bands):F3}");
+    }
+
+    [Fact]
+    public void LiveAudioFileAnalyzer_VideoOnlyClip_ReportsMissingAudioTrack()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        var analyzer = new SpectrumAnalyzer();
+        using var source = new LiveAudioFileAnalyzer(
+            _media.VideoOnlyClipPath, analyzer, () => AudioFileOptions.Default);
+        source.Start();
+
+        bool reported = SpinWait.SpinUntil(() => !string.IsNullOrEmpty(source.Status), TimeSpan.FromSeconds(3));
+        Assert.True(reported);
+        Assert.False(source.HasAudioTrack);
+        Assert.Equal("Нет аудиодорожки", source.Status);
+        Assert.Equal(0, analyzer.Frames);
+    }
+
+    [Fact]
+    public void StreamHost_AudioFile_SyncStreamsKeepsRunningAnalyzerAndRemovesOnClear()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        var registry = new AudioStreamRegistry();
+        using var host = new WindowsAudioStreamHost(registry);
+        string clip = _media.AudioClipPath;
+        const string key = "audio.file:A:c_file:test";
+        AudioFileOptions options = AudioFileOptions.Default;
+
+        host.SyncStreams(
+        [
+            new AudioStreamRequest(key, AudioStreamKind.AudioFile, clip,
+                ReadAudioFileOptions: () => options),
+        ]);
+
+        Assert.True(registry.TryGet(key, out SpectrumAnalyzer? initialAnalyzer));
+        Assert.True(SpinWait.SpinUntil(() => initialAnalyzer!.Frames > 0, TimeSpan.FromSeconds(3)));
+
+        // Fresh delegate instances with the same target must keep the running player/analyzer.
+        host.SyncStreams(
+        [
+            new AudioStreamRequest(key, AudioStreamKind.AudioFile, clip,
+                ReadAudioFileOptions: () => options),
+        ]);
+        Assert.True(registry.TryGet(key, out SpectrumAnalyzer? afterResync));
+        Assert.Same(initialAnalyzer, afterResync);
+
+        host.SyncStreams([]);
+        Assert.False(registry.TryGet(key, out _));
+    }
+
     private static float MaxBand(ReadOnlySpan<float> bands)
     {
         float max = 0f;

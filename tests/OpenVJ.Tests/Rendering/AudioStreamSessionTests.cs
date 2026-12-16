@@ -187,6 +187,128 @@ public sealed class AudioStreamSessionTests
         Assert.Same(firstDelegate, host.LastRequests[0].ReadPlayback);
     }
 
+    [Fact]
+    public void AudioStreamSession_AudioFileOptionsUpdateLive_AndOsReactBeatStartOwnStreams()
+    {
+        var host = new FakeAudioStreamHost();
+        var mixer = new AudioOutputMixer();
+        var session = new AudioStreamSession(
+            host,
+            readFilePlayback: _ => new AudioPlaybackState(0, IsPaused: true, HasVideo: false),
+            readVideoLoopPlayback: _ => new AudioPlaybackState(0, IsPaused: true, HasVideo: false),
+            outputMixer: mixer);
+
+        const string audioPath = @"C:\media\track.mp3";
+        string canonicalPath = AssetPathKey.Canonicalize(audioPath);
+        string fileKey = AudioStreamKey.ForAudioFile("A", "c_file", canonicalPath);
+        string reactKey = AudioStreamKey.ForLoopback("spk-1");
+        string beatKey = AudioStreamKey.DefaultLoopback;
+
+        SceneGraph MakeGraph(float play, float volume, float startSec)
+            => SceneGraph.Create(
+                [
+                    new SceneNode("c_file", NodeKind.ControlSource, ControlNodeCatalog.AudioFileId, true,
+                        new Dictionary<string, ParamValue>(StringComparer.Ordinal)
+                        {
+                            ["play"] = ParamValue.Of(play),
+                            ["loop"] = ParamValue.Of(0f),
+                            ["volume"] = ParamValue.Of(volume),
+                            ["startSec"] = ParamValue.Of(startSec),
+                        },
+                        Assets: new Dictionary<string, string>(StringComparer.Ordinal)
+                        {
+                            [AssetPathKey.PathParamId] = audioPath,
+                        }),
+                    new SceneNode("c_react", NodeKind.ControlProcessor, ControlNodeCatalog.AudioReactId, true,
+                        new Dictionary<string, ParamValue>(StringComparer.Ordinal) { ["sourceMode"] = ParamValue.Of(1f) },
+                        Assets: new Dictionary<string, string>(StringComparer.Ordinal)
+                        {
+                            [AudioStreamKey.TargetAssetKey] = "spk-1",
+                        }),
+                    new SceneNode("c_beat", NodeKind.ControlProcessor, ControlNodeCatalog.BeatReactId, true,
+                        SceneNode.EmptyParams),
+                    new SceneNode("n_out", NodeKind.Output, OutputNodeCatalog.EffectId, true, SceneNode.EmptyParams),
+                ],
+                [],
+                [
+                    ControlEdge.ForPort("c_file", "spectrum", "n_out", "spectrum"),
+                ]);
+
+        SceneGraph first = MakeGraph(play: 1f, volume: 0.8f, startSec: 1.5f);
+        session.Reconcile((first, null), string.Empty);
+
+        Assert.Equal(1, host.SyncCount);
+        Assert.Equal(3, host.LastRequests.Count);
+
+        AudioStreamRequest fileReq = Assert.Single(host.LastRequests, r => r.StreamKey == fileKey);
+        Assert.Equal(AudioStreamKind.AudioFile, fileReq.Kind);
+        Assert.Equal(canonicalPath, fileReq.Target);
+        Assert.NotNull(fileReq.ReadAudioFileOptions);
+        AudioFileOptions options = fileReq.ReadAudioFileOptions!();
+        Assert.True(options.Play);
+        Assert.False(options.Loop);
+        Assert.Equal(0.8f, options.Volume, 4);
+        Assert.Equal(1.5f, options.StartSeconds, 4);
+
+        AudioStreamRequest reactReq = Assert.Single(host.LastRequests, r => r.StreamKey == reactKey);
+        Assert.Equal(AudioStreamKind.SystemLoopback, reactReq.Kind);
+        Assert.Equal("spk-1", reactReq.Target);
+
+        AudioStreamRequest beatReq = Assert.Single(host.LastRequests, r => r.StreamKey == beatKey);
+        Assert.Equal(AudioStreamKind.SystemLoopback, beatReq.Kind);
+
+        // AudioFile wired to Output also feeds the mixer route once, without duplicating its stream request.
+        float[] tone = new float[480 * 2];
+        Array.Fill(tone, 0.5f);
+        mixer.PushPcm(fileKey, tone);
+        float[] spk = new float[480 * 2];
+        mixer.RenderMix(spk, 480);
+        Assert.True(mixer.OutputPeakLinear > 0.25f);
+
+        // Editing playback options updates the running callback in place without restarting capture.
+        SceneGraph second = MakeGraph(play: 0f, volume: 0.25f, startSec: 2.0f);
+        session.Reconcile((second, null), string.Empty);
+        Assert.Equal(1, host.SyncCount);
+        AudioFileOptions updated = fileReq.ReadAudioFileOptions!();
+        Assert.False(updated.Play);
+        Assert.Equal(0.25f, updated.Volume, 4);
+        Assert.Equal(2.0f, updated.StartSeconds, 4);
+
+        session.ClearStreams();
+        Assert.Equal(2, host.SyncCount);
+        Assert.Empty(host.LastRequests);
+    }
+
+    [Fact]
+    public void AudioStreamSession_BeatReactAutoWiredToAudioFile_UsesAudioFileStreamNotLoopback()
+    {
+        var host = new FakeAudioStreamHost();
+        var session = new AudioStreamSession(
+            host,
+            readFilePlayback: _ => new AudioPlaybackState(0, IsPaused: true, HasVideo: false),
+            readVideoLoopPlayback: _ => new AudioPlaybackState(0, IsPaused: true, HasVideo: false));
+
+        const string audioPath = @"C:\media\loop.wav";
+        string canonicalPath = AssetPathKey.Canonicalize(audioPath);
+        string fileKey = AudioStreamKey.ForAudioFile("A", "c_file", canonicalPath);
+        SceneGraph graph = SceneGraph.Create(
+            [
+                new SceneNode("c_file", NodeKind.ControlSource, ControlNodeCatalog.AudioFileId, true, SceneNode.EmptyParams,
+                    Assets: new Dictionary<string, string>(StringComparer.Ordinal) { [AssetPathKey.PathParamId] = audioPath }),
+                new SceneNode("c_beat", NodeKind.ControlProcessor, ControlNodeCatalog.BeatReactId, true,
+                    new Dictionary<string, ParamValue>(StringComparer.Ordinal) { ["sourceMode"] = ParamValue.Of(0f) }),
+            ],
+            [],
+            [
+                ControlEdge.ForPort("c_file", "spectrum", "c_beat", "spectrum"),
+            ]);
+
+        session.Reconcile((graph, null), string.Empty);
+        AudioStreamRequest request = Assert.Single(host.LastRequests);
+        Assert.Equal(fileKey, request.StreamKey);
+        Assert.Equal(AudioStreamKind.AudioFile, request.Kind);
+    }
+
     private static void PushTone(SpectrumAnalyzer analyzer, float hz)
     {
         float[] samples = new float[4096];

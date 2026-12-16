@@ -7,9 +7,13 @@ internal sealed class FakeProbe : IModulationInput
 {
     public float[] Bands { get; set; } = [];
     public Dictionary<string, float[]> StreamBands { get; } = new(StringComparer.Ordinal);
+    public Dictionary<string, BeatSnapshot> StreamBeats { get; } = new(StringComparer.Ordinal);
     public bool StrictStreams { get; set; }
     public float Controller { get; set; }
     public float Gate { get; set; }
+
+    public bool TryGetBeat(string streamKey, out BeatSnapshot beat)
+        => StreamBeats.TryGetValue(streamKey, out beat);
 
     public bool TryGetBands(out ReadOnlySpan<float> bands)
     {

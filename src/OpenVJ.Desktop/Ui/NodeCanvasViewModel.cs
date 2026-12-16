@@ -2006,6 +2006,7 @@ public sealed class NodeCanvasViewModel : ObservableObject
 
         if (pending.SignalKind == PortKind.Spectrum
             && (to.EffectId is ControlNodeCatalog.AudioReactId or ControlNodeCatalog.AudioExtractId
+                or ControlNodeCatalog.BeatReactId
                 || to.Kind == NodeKind.Output))
         {
             return CommitControlEdge(ControlEdge.ForPort(

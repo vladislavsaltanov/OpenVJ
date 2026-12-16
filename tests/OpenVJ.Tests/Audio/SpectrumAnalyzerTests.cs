@@ -192,6 +192,15 @@ public sealed class SpectrumAnalyzerTests
 
         Assert.Equal(0L, allocated);
         Assert.True(analyzer.Bands[hotBand] < 0.05f, $"expected idle decay near zero, got {analyzer.Bands[hotBand]}");
+        analyzer.AdvanceIdle(0.25); // once decayed the analyzer snaps its envelopes to exact silence
+        foreach (float band in analyzer.Bands)
+            Assert.Equal(0f, band);
+
+        // Once settled, further idle calls cost nothing and do not keep publishing silent FFT frames.
+        long settledFrames = analyzer.Frames;
+        for (int step = 0; step < 100; step++)
+            analyzer.AdvanceIdle(0.25);
+        Assert.Equal(settledFrames, analyzer.Frames);
     }
 
     [Fact]

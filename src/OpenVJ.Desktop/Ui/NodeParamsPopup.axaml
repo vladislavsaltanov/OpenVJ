@@ -209,9 +209,9 @@
           </Border>
         </StackPanel>
 
-        <!-- Asset file picker & status readout for gen.image / gen.video_loop nodes. -->
+        <!-- Asset file picker & status readout for gen.image / gen.video_loop and ctrl.audio_file nodes. -->
         <StackPanel IsVisible="{Binding HasAssetPicker}" Margin="12,4,12,10" Spacing="6">
-          <TextBlock Text="ФАЙЛ АССЕТА"
+          <TextBlock Text="{Binding AssetPickerHeader}"
                      Foreground="#6E6E6E"
                      FontSize="10" />
           <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">

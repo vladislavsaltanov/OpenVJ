@@ -220,6 +220,99 @@ public sealed class AudioNodeUiTests
         Assert.Contains(nameof(NodeViewModel.LiveMeterWidth), changed);
     }
 
+    [Fact]
+    public void Inspector_AudioReactAndBeatReact_ExposeSourceModeAndTargetSelectorCleanly()
+    {
+        var catalog = new FakeCatalog();
+        string? savedTarget = null;
+
+        SceneNode reactNode = new("c_react", NodeKind.ControlProcessor, ControlNodeCatalog.AudioReactId, true, SceneNode.EmptyParams);
+        using var reactVm = new NodeParamsViewModel(
+            new NodeViewModel(0, reactNode, "Аудио реакция", true, _ => { }, _ => { }),
+            effect: null,
+            send: _ => { },
+            close: () => { },
+            dispatchToUi: action => action(),
+            audioCatalog: catalog,
+            queryAudioStatus: _ => string.Empty,
+            setAudioTarget: target => savedTarget = target);
+
+        Assert.True(reactVm.HasAudioTargetPicker);
+        Assert.False(reactVm.ShowAudioTargetSelector); // default FromNode waits for a cable
+        Assert.Contains(reactVm.Params, p => p.Id == "sourceMode");
+        Assert.Contains(reactVm.Params, p => p.Id == "gain");
+        Assert.Contains("не подключён", reactVm.AudioStreamStatusText);
+
+        ParamViewModel reactMode = reactVm.Params.Single(p => p.Id == "sourceMode");
+        reactMode.SelectedIndex = 1; // Loopback
+        Assert.True(reactVm.ShowAudioTargetSelector);
+        Assert.Contains(reactVm.AudioTargetOptions, o => o.TargetId == "spk-1");
+
+        reactVm.SelectedAudioTargetIndex = reactVm.AudioTargetOptions.ToList().FindIndex(o => o.TargetId == "spk-1");
+        Assert.Equal("spk-1", savedTarget);
+
+        SceneNode beatNode = new("c_beat", NodeKind.ControlProcessor, ControlNodeCatalog.BeatReactId, true, SceneNode.EmptyParams);
+        using var beatVm = new NodeParamsViewModel(
+            new NodeViewModel(0, beatNode, "Бит-детект", true, _ => { }, _ => { }),
+            effect: null,
+            send: _ => { },
+            close: () => { },
+            dispatchToUi: action => action(),
+            audioCatalog: catalog,
+            queryAudioStatus: _ => string.Empty,
+            setAudioTarget: target => savedTarget = target);
+
+        Assert.True(beatVm.HasAudioTargetPicker);
+        Assert.False(beatVm.ShowAudioTargetSelector); // Auto hides the device picker
+        Assert.Contains("Авто", beatVm.AudioStreamStatusText);
+        ParamViewModel sourceMode = beatVm.Params.Single(p => p.Id == "sourceMode");
+        Assert.Equal(5, sourceMode.Options.Count);
+        Assert.Contains(beatVm.Params, p => p.Id == "sensitivity");
+
+        sourceMode.SelectedIndex = 1; // Loopback
+        Assert.True(beatVm.ShowAudioTargetSelector);
+        Assert.Contains(beatVm.AudioTargetOptions, o => o.TargetId == "spk-1");
+    }
+
+    [Fact]
+    public async Task Inspector_AudioFileNode_UsesAudioAssetPickerAndShowsPlaybackSettings()
+    {
+        SceneNode fileNode = new("c_file", NodeKind.ControlSource, ControlNodeCatalog.AudioFileId, true, SceneNode.EmptyParams);
+        string? pickedEffectId = null;
+        string? savedPath = null;
+        TaskCompletionSource<bool> picked = new();
+
+        using var vm = new NodeParamsViewModel(
+            new NodeViewModel(0, fileNode, "Аудиофайл", true, _ => { }, _ => { }),
+            effect: null,
+            send: _ => { },
+            close: () => { },
+            dispatchToUi: action => action(),
+            pickAsset: effectId =>
+            {
+                pickedEffectId = effectId;
+                return Task.FromResult<string?>(@"C:\media\song.mp3");
+            },
+            setNodeAsset: path =>
+            {
+                savedPath = path;
+                picked.TrySetResult(true);
+            });
+
+        Assert.True(vm.HasAssetPicker);
+        Assert.True(vm.IsAudioAsset);
+        Assert.Contains(vm.Params, p => p.Id == "play");
+        Assert.Contains(vm.Params, p => p.Id == "loop");
+        Assert.Contains(vm.Params, p => p.Id == "volume");
+        Assert.Contains(vm.Params, p => p.Id == "startSec");
+
+        vm.PickAssetCommand.Execute(null);
+        await picked.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+        Assert.Equal(ControlNodeCatalog.AudioFileId, pickedEffectId);
+        Assert.Equal(@"C:\media\song.mp3", savedPath);
+    }
+
     private sealed class FakeCatalog : IAudioCaptureCatalog
     {
         public IReadOnlyList<AudioEndpointInfo> EnumerateEndpoints(bool capture)

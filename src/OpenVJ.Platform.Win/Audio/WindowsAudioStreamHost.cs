@@ -113,7 +113,8 @@ public sealed class WindowsAudioStreamHost : IAudioStreamHost
     private static bool Matches(AudioStreamRequest a, AudioStreamRequest b)
         => a.Kind == b.Kind
            && string.Equals(a.Target, b.Target, StringComparison.OrdinalIgnoreCase)
-           && (a.ReadPlayback is not null) == (b.ReadPlayback is not null);
+           && (a.ReadPlayback is not null) == (b.ReadPlayback is not null)
+           && (a.ReadAudioFileOptions is not null) == (b.ReadAudioFileOptions is not null);
 
     private static ManagedStream? StartStream(
         AudioStreamRequest request, SpectrumAnalyzer analyzer, TimeProvider time, AudioOutputMixer? outputMixer)
@@ -153,6 +154,17 @@ public sealed class WindowsAudioStreamHost : IAudioStreamHost
                     return null;
 
                 var source = new LiveVideoAudioAnalyzer(request.Target, analyzer, request.ReadPlayback, time,
+                    outputMixer, request.StreamKey);
+                source.Start();
+                return new ManagedStream(request, () => source.Status, source);
+            }
+
+            case AudioStreamKind.AudioFile:
+            {
+                if (string.IsNullOrWhiteSpace(request.Target) || request.ReadAudioFileOptions is null)
+                    return null;
+
+                var source = new LiveAudioFileAnalyzer(request.Target, analyzer, request.ReadAudioFileOptions, time,
                     outputMixer, request.StreamKey);
                 source.Start();
                 return new ManagedStream(request, () => source.Status, source);

@@ -98,22 +98,40 @@ public sealed class ControlGraphEvaluator
             ApplyCustomArgDefaults(node, step.CustomData, step.ParamLayout, step.BaseParamBuffer);
 
             // Recompute stream keys in topological order so changing sourceMode via SetParam updates downstream consumers.
-            if (step.Op is ControlNodeOp.AudioIn or ControlNodeOp.AudioExtract)
-            {
-                AudioSourceMode mode = AudioStreamKey.ResolveMode(node, step.BaseParamBuffer[0].X);
-                step.StreamKey = mode == AudioSourceMode.FromNode
-                    ? (step.SpectrumSourceStep >= 0 ? plan.Steps[step.SpectrumSourceStep].StreamKey : string.Empty)
-                    : AudioStreamKey.ResolveOwnStreamKey(_deckTag, node, step.BaseParamBuffer[0].X);
-            }
-            else if (step.Op == ControlNodeOp.AudioReact)
-            {
-                step.StreamKey = step.SpectrumSourceStep >= 0
-                    ? plan.Steps[step.SpectrumSourceStep].StreamKey
-                    : string.Empty;
-            }
+            RefreshStreamKey(plan, ref step, node);
         }
 
         return true;
+    }
+
+    private void RefreshStreamKey(CompiledControlPlan plan, ref StepState step, SceneNode node)
+    {
+        if (step.Op is not (ControlNodeOp.AudioIn or ControlNodeOp.AudioExtract
+            or ControlNodeOp.AudioReact or ControlNodeOp.BeatReact))
+        {
+            return;
+        }
+
+        float sourceModeValue = SourceModeValue(step.Op, step.BaseParamBuffer);
+        AudioSourceMode mode = AudioStreamKey.ResolveMode(node, sourceModeValue);
+        bool inherit = step.Op switch
+        {
+            ControlNodeOp.AudioIn => false,
+            ControlNodeOp.AudioExtract or ControlNodeOp.AudioReact => mode == AudioSourceMode.FromNode,
+            ControlNodeOp.BeatReact => mode == AudioSourceMode.FromNode
+                || (mode == AudioSourceMode.Auto && step.SpectrumSourceStep >= 0),
+            _ => false,
+        };
+        step.StreamKey = inherit
+            ? (step.SpectrumSourceStep >= 0 ? plan.Steps[step.SpectrumSourceStep].StreamKey : string.Empty)
+            : AudioStreamKey.ResolveOwnStreamKey(_deckTag, node, sourceModeValue);
+    }
+
+    private static float SourceModeValue(ControlNodeOp op, ParamValue[] buffer)
+    {
+        if (op == ControlNodeOp.AudioReact)
+            return buffer.Length > 4 ? buffer[4].X : 0f;
+        return buffer.Length > 0 ? buffer[0].X : 0f;
     }
 
     /// <summary>
@@ -235,7 +253,7 @@ public sealed class ControlGraphEvaluator
         for (int s = 0; s < plan.Steps.Length; s++)
         {
             ref StepState step = ref plan.Steps[s];
-            int count = Math.Min(step.OutputCount, step.OutputPortIds.Length);
+            int count = Math.Min(step.OutputCount, step.OutputPortKeys.Length);
             for (int port = 0; port < count; port++)
             {
                 int slot = step.OutputStart + port;
@@ -243,7 +261,7 @@ public sealed class ControlGraphEvaluator
                     continue;
 
                 float value = Volatile.Read(ref plan.SlotValues[slot]);
-                destination[step.InstanceId + "/" + step.OutputPortIds[port]] = float.IsFinite(value) ? value : 0f;
+                destination[step.OutputPortKeys[port]] = float.IsFinite(value) ? value : 0f;
             }
         }
     }
@@ -269,8 +287,10 @@ public sealed class ControlGraphEvaluator
             EvaluateStep(plan, ref step, in ctx, dt, input);
             if ((uint)s < (uint)telemetry.Length && step.OutputCount > 0)
             {
-                // AudioIn/AudioExtract/SourceAudio put spectrum gain marker at slot 0 and smoothed level at slot 1.
-                int slotOffset = step.Op is ControlNodeOp.AudioIn or ControlNodeOp.AudioExtract or ControlNodeOp.SourceAudio
+                // AudioIn/AudioExtract/AudioFile/SourceAudio put spectrum gain marker at slot 0 and smoothed level at slot 1;
+                // BeatReact puts collapsing pulse at slot 1 instead of the one-frame beat trigger at slot 0.
+                int slotOffset = step.Op is ControlNodeOp.AudioIn or ControlNodeOp.AudioExtract
+                    or ControlNodeOp.AudioFile or ControlNodeOp.SourceAudio or ControlNodeOp.BeatReact
                     && step.OutputCount > 1
                     ? 1
                     : 0;
@@ -339,6 +359,12 @@ public sealed class ControlGraphEvaluator
                 break;
             case ControlNodeOp.AudioReact:
                 EvalAudioReact(plan, ref step, dt, input);
+                break;
+            case ControlNodeOp.AudioFile:
+                EvalAudioBands(plan, ref step, dt, input, step.StreamKey, gain: 1f, smooth: 0.25f);
+                break;
+            case ControlNodeOp.BeatReact:
+                EvalBeatReact(plan, ref step, input);
                 break;
             case ControlNodeOp.Sine:
                 EvalSine(plan, ref step, in ctx, dt);
@@ -486,7 +512,8 @@ public sealed class ControlGraphEvaluator
 
     private static void EvalCustom(CompiledControlPlan plan, ref StepState step)
     {
-        if (step.CustomExpression is null)
+        CustomExpression? expression = step.CustomExpression;
+        if (expression is null)
         {
             SetOutput(plan, ref step, 0, 0f, false);
             return;
@@ -498,7 +525,7 @@ public sealed class ControlGraphEvaluator
         for (int i = 0; i < count; i++)
             args[i] = step.EvalParamBuffer[i].X;
 
-        float result = step.CustomExpression.Evaluate(hasInput ? input : 0f, args);
+        float result = expression.Evaluate(hasInput ? input : 0f, args);
         SetOutput(plan, ref step, 0, result, true);
     }
 
@@ -587,20 +614,29 @@ public sealed class ControlGraphEvaluator
 
     private static void EvalAudioReact(CompiledControlPlan plan, ref StepState step, float dt, IModulationInput? input)
     {
-        // Strict isolation: an unwired AudioReact stays silent and never pulls global loopback implicitly.
-        if (step.InputSlots[0] < 0
-            || string.IsNullOrEmpty(step.StreamKey)
-            || !TryReadInput(plan, ref step, 0, out float gain))
+        // Strict isolation: FromNode is silent unless a spectrum cable is wired; OS modes read only their own stream.
+        int sourceIndex = step.EvalParamBuffer.Length > 4 ? (int)MathF.Round(step.EvalParamBuffer[4].X) : 0;
+        bool fromNode = sourceIndex == 0;
+        float upstreamGain = 1f;
+        if (fromNode)
         {
-            SetOutput(plan, ref step, 0, 0f, false);
-            SetOutput(plan, ref step, 1, 0f, false);
+            if (step.InputSlots[0] < 0
+                || string.IsNullOrEmpty(step.StreamKey)
+                || !TryReadInput(plan, ref step, 0, out upstreamGain))
+            {
+                SetAudioReactOutputs(plan, ref step, 0f, 0f, 0f, 0f, valid: false);
+                return;
+            }
+        }
+        else if (string.IsNullOrEmpty(step.StreamKey))
+        {
+            SetAudioReactOutputs(plan, ref step, 0f, 0f, 0f, 0f, valid: false);
             return;
         }
 
         if (input is null || !input.TryGetBands(step.StreamKey, out ReadOnlySpan<float> bands) || bands.Length == 0)
         {
-            SetOutput(plan, ref step, 0, 0f, false);
-            SetOutput(plan, ref step, 1, 0f, false);
+            SetAudioReactOutputs(plan, ref step, 0f, 0f, 0f, 0f, valid: false);
             return;
         }
 
@@ -608,8 +644,9 @@ public sealed class ControlGraphEvaluator
         float threshold = Math.Clamp(step.EvalParamBuffer[1].X, 0f, 0.95f);
         float attackSec = Math.Max(0.001f, step.EvalParamBuffer[2].X * 0.001f);
         float releaseSec = Math.Max(0.005f, step.EvalParamBuffer[3].X * 0.001f);
+        float gain = step.EvalParamBuffer.Length > 5 ? Math.Clamp(step.EvalParamBuffer[5].X, 0f, 4f) : 1f;
 
-        float raw = Math.Clamp(SampleBandGroup(bands, bandGroup) * gain, 0f, 1f);
+        float raw = Math.Clamp(SampleBandGroup(bands, bandGroup) * upstreamGain * gain, 0f, 1f);
         float previous = step.StateB;
         step.StateB = raw;
 
@@ -619,8 +656,62 @@ public sealed class ControlGraphEvaluator
         step.StateA += (gated - step.StateA) * coeff;
 
         float trigger = raw >= threshold && previous < threshold ? 1f : 0f;
-        SetOutput(plan, ref step, 0, Math.Clamp(step.StateA, 0f, 1f), true);
-        SetOutput(plan, ref step, 1, trigger, true);
+        // Hysteresis gate: latch on above threshold, release only below 85% of it to stop chatter near the edge.
+        float gate;
+        if (threshold >= 1f)
+            gate = 0f;
+        else if (raw >= threshold)
+            gate = 1f;
+        else
+            gate = step.StateC >= 0.5f && raw >= threshold * 0.85f ? 1f : 0f;
+        step.StateC = gate;
+
+        SetAudioReactOutputs(plan, ref step, Math.Clamp(step.StateA, 0f, 1f), trigger, raw, gate, valid: true);
+    }
+
+    private static void SetAudioReactOutputs(CompiledControlPlan plan, ref StepState step,
+        float envelope, float trigger, float level, float gate, bool valid)
+    {
+        SetOutput(plan, ref step, 0, envelope, valid);
+        SetOutput(plan, ref step, 1, trigger, valid);
+        SetOutput(plan, ref step, 2, level, valid);
+        SetOutput(plan, ref step, 3, gate, valid);
+    }
+
+    private static void EvalBeatReact(CompiledControlPlan plan, ref StepState step, IModulationInput? input)
+    {
+        if (string.IsNullOrEmpty(step.StreamKey)
+            || input is null
+            || !input.TryGetBeat(step.StreamKey, out BeatSnapshot beat))
+        {
+            for (int o = 0; o < step.OutputCount; o++)
+                SetOutput(plan, ref step, o, 0f, false);
+            return;
+        }
+
+        float sensitivity = step.EvalParamBuffer.Length > 1 ? Math.Clamp(step.EvalParamBuffer[1].X, 0f, 1f) : 0.6f;
+        bool newBeat = false;
+        if (!step.HasBeatBaseline)
+        {
+            step.HasBeatBaseline = true;
+            step.LastBeatCount = beat.BeatCount;
+        }
+        else if (beat.BeatCount > step.LastBeatCount)
+        {
+            newBeat = true;
+            step.LastBeatCount = beat.BeatCount;
+        }
+
+        float minStrength = (1f - sensitivity) * 0.6f;
+        bool strongEnough = beat.Strength >= minStrength;
+        float pulse = strongEnough ? Unit(beat.Pulse) : 0f;
+        float trigger = newBeat && strongEnough ? 1f : 0f;
+
+        SetOutput(plan, ref step, 0, trigger, true);
+        SetOutput(plan, ref step, 1, pulse, true);
+        SetOutput(plan, ref step, 2, Unit(beat.Phase), true);
+        SetOutput(plan, ref step, 3, Unit(beat.Tempo), true);
+        SetOutput(plan, ref step, 4, Unit(beat.Confidence), true);
     }
 
     private void EvalSine(CompiledControlPlan plan, ref StepState step, in FrameContext ctx, float dt)
@@ -1262,6 +1353,8 @@ public sealed class ControlGraphEvaluator
         AudioIn,
         AudioExtract,
         AudioReact,
+        AudioFile,
+        BeatReact,
         Sine,
         Random,
         MidiIn,
@@ -1336,6 +1429,7 @@ public sealed class ControlGraphEvaluator
         public int[] InputSlots;
         public ControlInputScale[] InputScales;
         public string[] OutputPortIds;
+        public string[] OutputPortKeys;
         public int OutputStart;
         public int OutputCount;
         public int ParamModStart;
@@ -1344,6 +1438,9 @@ public sealed class ControlGraphEvaluator
         // Preallocated per-node state (envelope, previous sample, phase accumulator, clock counter).
         public float StateA;
         public float StateB;
+        public float StateC;
+        public bool HasBeatBaseline;
+        public long LastBeatCount;
         public double PhaseAccumulator;
         public bool HasAccumulator;
         public bool TakeoverInitialized;
@@ -1525,8 +1622,12 @@ public sealed class ControlGraphEvaluator
                 ControlInputScale[] inputScales = new ControlInputScale[desc.Inputs.Count];
                 Array.Fill(inputScales, new ControlInputScale(true, 1f, 0f, 0f, 1f, ModCurve.Linear, false, false));
                 string[] outputPortIds = new string[desc.Outputs.Count];
+                string[] outputPortKeys = new string[desc.Outputs.Count];
                 for (int p = 0; p < outputPortIds.Length; p++)
+                {
                     outputPortIds[p] = desc.Outputs[p].Id;
+                    outputPortKeys[p] = node.InstanceId + "/" + desc.Outputs[p].Id;
+                }
 
                 steps[s] = new StepState
                 {
@@ -1544,6 +1645,7 @@ public sealed class ControlGraphEvaluator
                     InputSlots = inputSlots,
                     InputScales = inputScales,
                     OutputPortIds = outputPortIds,
+                    OutputPortKeys = outputPortKeys,
                     OutputStart = totalSlots,
                     OutputCount = desc.Outputs.Count,
                     CustomData = node.Custom,
@@ -1648,19 +1750,26 @@ public sealed class ControlGraphEvaluator
             List<ControlParamEdge> flatParamEdges = new();
             for (int s = 0; s < ctrlCount; s++)
             {
-                // Propagate StreamKey in topological order from wired sources through FromNode extractors into AudioReact.
-                if (steps[s].Op == ControlNodeOp.AudioExtract
-                    && AudioStreamKey.ResolveMode(nodes[steps[s].NodeIndex]) == AudioSourceMode.FromNode)
+                // Propagate StreamKey in topological order from wired sources through FromNode/Auto consumers.
+                if (steps[s].Op is ControlNodeOp.AudioIn or ControlNodeOp.AudioExtract
+                    or ControlNodeOp.AudioReact or ControlNodeOp.BeatReact)
                 {
-                    steps[s].StreamKey = steps[s].SpectrumSourceStep >= 0
-                        ? steps[steps[s].SpectrumSourceStep].StreamKey
-                        : string.Empty;
-                }
-                else if (steps[s].Op == ControlNodeOp.AudioReact)
-                {
-                    steps[s].StreamKey = steps[s].SpectrumSourceStep >= 0
-                        ? steps[steps[s].SpectrumSourceStep].StreamKey
-                        : string.Empty;
+                    SceneNode stepNode = nodes[steps[s].NodeIndex];
+                    float sourceModeValue = SourceModeValue(steps[s].Op, steps[s].BaseParamBuffer);
+                    AudioSourceMode mode = AudioStreamKey.ResolveMode(stepNode, sourceModeValue);
+                    bool inherit = steps[s].Op switch
+                    {
+                        ControlNodeOp.AudioIn => false,
+                        ControlNodeOp.AudioExtract or ControlNodeOp.AudioReact => mode == AudioSourceMode.FromNode,
+                        ControlNodeOp.BeatReact => mode == AudioSourceMode.FromNode
+                            || (mode == AudioSourceMode.Auto && steps[s].SpectrumSourceStep >= 0),
+                        _ => false,
+                    };
+                    steps[s].StreamKey = inherit
+                        ? (steps[s].SpectrumSourceStep >= 0
+                            ? steps[steps[s].SpectrumSourceStep].StreamKey
+                            : string.Empty)
+                        : AudioStreamKey.ResolveOwnStreamKey(deckTag, stepNode, sourceModeValue);
                 }
 
                 if (paramModsPerStep[s] is not { Count: > 0 } list)
@@ -1724,7 +1833,9 @@ public sealed class ControlGraphEvaluator
         {
             ControlNodeCatalog.AudioInId => ControlNodeOp.AudioIn,
             ControlNodeCatalog.AudioExtractId => ControlNodeOp.AudioExtract,
+            ControlNodeCatalog.AudioFileId => ControlNodeOp.AudioFile,
             ControlNodeCatalog.AudioReactId => ControlNodeOp.AudioReact,
+            ControlNodeCatalog.BeatReactId => ControlNodeOp.BeatReact,
             ControlNodeCatalog.SineId => ControlNodeOp.Sine,
             ControlNodeCatalog.RandomId => ControlNodeOp.Random,
             ControlNodeCatalog.MidiInId => ControlNodeOp.MidiIn,

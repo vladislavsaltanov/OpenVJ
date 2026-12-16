@@ -49,6 +49,18 @@ internal sealed class CompositeModulationInput : IModulationInput
         return _audio.TryGetBands(streamKey, out bands);
     }
 
+    /// <summary>[Query] Strictly keyed beat snapshot forwarded to the audio half.</summary>
+    public bool TryGetBeat(string streamKey, out BeatSnapshot beat)
+    {
+        if (_audio is null)
+        {
+            beat = default;
+            return false;
+        }
+
+        return _audio.TryGetBeat(streamKey, out beat);
+    }
+
     /// <summary>[Query] Controller values from the MIDI half; false when no controller is open or it never moved that control.</summary>
     public bool TryGetController(int channel, int controller, out float value)
     {

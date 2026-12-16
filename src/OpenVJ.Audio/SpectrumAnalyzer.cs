@@ -60,6 +60,7 @@ public sealed class SpectrumAnalyzer
     private readonly float[] _bandEnergy = new float[BandCount];
     private readonly float[] _envelope = new float[BandCount];
     private readonly float[] _bands = new float[BandCount];
+    private readonly BeatDetector _beatDetector;
     private readonly float _attackCoefficient;
     private readonly float _releaseCoefficient;
     private readonly float _peakDecay;
@@ -73,6 +74,8 @@ public sealed class SpectrumAnalyzer
     private int _write;
     private int _sinceHop;
     private int _warmup;
+    private int _silentSamples;
+    private bool _idleDecayed;
     private long _frames;
 
     /// <param name="sampleRate">Input rate in hertz; every pushed block is assumed to be at this rate.</param>
@@ -122,6 +125,7 @@ public sealed class SpectrumAnalyzer
         _attackCoefficient = SmoothingCoefficient(attackMilliseconds / 1000f, frameSeconds);
         _releaseCoefficient = SmoothingCoefficient(releaseMilliseconds / 1000f, frameSeconds);
         _peakDecay = MathF.Exp(-frameSeconds / (peakReleaseMilliseconds / 1000f));
+        _beatDetector = new BeatDetector(frameSeconds);
     }
 
     /// <summary>[Query] Input rate the band edges and windows were derived for.</summary>
@@ -151,6 +155,27 @@ public sealed class SpectrumAnalyzer
     /// <summary>[Query] Analysis frames produced since construction or the last <see cref="Reset"/>.</summary>
     public long Frames => Volatile.Read(ref _frames);
 
+    /// <summary>[Query] Decaying beat pulse in [0, 1], refreshed on every detected beat (beat tracker output).</summary>
+    public float BeatPulse => _beatDetector.Pulse;
+
+    /// <summary>[Query] Beat phase in [0, 1): 0 on a detected beat, advancing toward the next one.</summary>
+    public float BeatPhase => _beatDetector.Phase;
+
+    /// <summary>[Query] Detected tempo in BPM, or 0 until the beat tracker locks.</summary>
+    public float BeatBpm => _beatDetector.Bpm;
+
+    /// <summary>[Query] Detected tempo mapped linearly from 60..200 BPM into 0..1 for direct modulation.</summary>
+    public float BeatTempoNormalized => _beatDetector.NormalizedTempo;
+
+    /// <summary>[Query] Confidence of the current tempo estimate in [0, 1].</summary>
+    public float BeatConfidence => _beatDetector.Confidence;
+
+    /// <summary>[Query] Strength of the most recent detected beat in [0, 1].</summary>
+    public float BeatStrength => _beatDetector.Strength;
+
+    /// <summary>[Query] Count of detected beats since construction or the last <see cref="Reset"/>.</summary>
+    public long BeatCount => _beatDetector.BeatCount;
+
     /// <summary>
     /// [Command] Consumes any block length: samples land in a ring, and a frame is analysed every
     /// <see cref="HopSize"/> samples once a full window exists. Non-finite samples are dropped to silence so one
@@ -168,11 +193,22 @@ public sealed class SpectrumAnalyzer
         int write = _write;
         int sinceHop = _sinceHop;
         int warmup = _warmup;
+        int silent = _silentSamples;
 
         for (int index = 0; index < samples.Length; index++)
         {
             float sample = samples[index];
-            ring[write] = float.IsFinite(sample) ? sample : 0f;
+            float clean = float.IsFinite(sample) ? sample : 0f;
+            ring[write] = clean;
+            if (clean == 0f)
+            {
+                if (silent < windowSize)
+                    silent++;
+            }
+            else
+            {
+                silent = 0;
+            }
             write = (write + 1) & mask;
 
             // The first window is gated: a freshly reset ring is zero-padded, and publishing that window would
@@ -194,6 +230,8 @@ public sealed class SpectrumAnalyzer
         _write = write;
         _sinceHop = sinceHop;
         _warmup = warmup;
+        _silentSamples = silent;
+        _idleDecayed = false;
     }
 
     /// <summary>
@@ -215,10 +253,13 @@ public sealed class SpectrumAnalyzer
         int write = _write;
         int sinceHop = _sinceHop;
         int warmup = _warmup;
+        int silent = _silentSamples;
 
         for (int index = 0; index < capped; index++)
         {
             ring[write] = 0f;
+            if (silent < windowSize)
+                silent++;
             write = (write + 1) & mask;
 
             if (warmup < windowSize)
@@ -238,19 +279,55 @@ public sealed class SpectrumAnalyzer
         _write = write;
         _sinceHop = sinceHop;
         _warmup = warmup;
+        _silentSamples = silent;
+        _idleDecayed = false;
     }
 
     /// <summary>
     /// [Command] Advances silent decay by <paramref name="elapsedSeconds"/> when no audio packets arrive
-    /// (idle WASAPI loopback or paused video file). No-op until at least one analysis frame was produced.
+    /// (idle WASAPI loopback or paused video file). No-op until at least one analysis frame was produced,
+    /// and O(1) once the decayed signal has settled to silence (avoids running FFTs on silence forever).
     /// </summary>
     public void AdvanceIdle(double elapsedSeconds)
     {
-        if (Frames <= 0 || !double.IsFinite(elapsedSeconds) || elapsedSeconds <= 0d)
+        if (Frames <= 0 || !double.IsFinite(elapsedSeconds) || elapsedSeconds <= 0d || _idleDecayed)
             return;
+
+        if (CanSettleToSilence())
+        {
+            SnapToSilence();
+            return;
+        }
 
         int samples = (int)Math.Clamp(Math.Round(elapsedSeconds * _sampleRate), 0d, _sampleRate * 0.5);
         PushSilence(samples);
+    }
+
+    private bool CanSettleToSilence()
+    {
+        if (_silentSamples < _windowSize || _beatDetector.Pulse > 1e-3f)
+            return false;
+        if (Volatile.Read(ref _peak) > 1e-3f)
+            return false;
+        for (int i = 0; i < _bands.Length; i++)
+        {
+            if (_bands[i] > 1e-3f)
+                return false;
+        }
+
+        return true;
+    }
+
+    private void SnapToSilence()
+    {
+        Array.Clear(_bandEnergy);
+        Array.Clear(_envelope);
+        Array.Clear(_bands);
+        _spectrumPeakHold = 0f;
+        _broadbandEnvelope = 0f;
+        _broadbandPeakHold = 0f;
+        Volatile.Write(ref _peak, 0f);
+        _idleDecayed = true;
     }
 
     /// <summary>
@@ -271,6 +348,9 @@ public sealed class SpectrumAnalyzer
         _write = 0;
         _sinceHop = 0;
         _warmup = 0;
+        _silentSamples = 0;
+        _idleDecayed = false;
+        _beatDetector.Reset();
         Interlocked.Exchange(ref _frames, 0);
     }
 
@@ -293,6 +373,7 @@ public sealed class SpectrumAnalyzer
 
         _fft.Forward(real, imaginary);
         Fold(real, imaginary);
+        _beatDetector.Process(_bandEnergy);
         Advance();
         Interlocked.Increment(ref _frames);
     }

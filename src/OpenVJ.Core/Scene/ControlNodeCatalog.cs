@@ -99,7 +99,9 @@ public static class ControlNodeCatalog
 {
     public const string AudioInId = "ctrl.audio_in";
     public const string AudioExtractId = "ctrl.audio_extract";
+    public const string AudioFileId = "ctrl.audio_file";
     public const string AudioReactId = "ctrl.audio_react";
+    public const string BeatReactId = "ctrl.beat_react";
     public const string SineId = "ctrl.sine";
     public const string RandomId = "ctrl.random";
     public const string MidiInId = "ctrl.midi_in";
@@ -306,6 +308,30 @@ public static class ControlNodeCatalog
                 description: "Берёт звук из подключённой ноды или напрямую из системы."),
 
             new ControlNodeDescriptor(
+                AudioFileId,
+                "Аудиофайл",
+                NodeKind.ControlSource,
+                inputs: [],
+                outputs:
+                [
+                    new ControlPortDescriptor("spectrum", "Спектр", PortKind.Spectrum),
+                    new ControlPortDescriptor("level", "Уровень", PortKind.Scalar),
+                ],
+                parameters:
+                [
+                    new EffectParam("play", ParamType.Toggle, "Воспроизведение", true,
+                        Description: "Проигрывать файл; выкл — пауза."),
+                    new EffectParam("loop", ParamType.Toggle, "Повтор", true,
+                        Description: "Повторять файл с начала после конца."),
+                    new EffectParam("volume", ParamType.Float, "Громкость", 1f, 0f, 2f, 0.05f,
+                        Description: "Громкость файла для выхода и анализа (0 — тишина)."),
+                    new EffectParam("startSec", ParamType.Float, "Смещение (с)", 0f, 0f, 3600f, 0.1f,
+                        Description: "С какой секунды начинать и куда возвращаться при повторе."),
+                ],
+                enumLabels: new Dictionary<string, string[]>(0),
+                description: "Импортирует аудиофайл (mp3/wav/m4a/flac), проигрывает его с повтором, громкостью и смещением и отдаёт спектр и уровень; подключите спектр к Output для звука на выход."),
+
+            new ControlNodeDescriptor(
                 AudioReactId,
                 "Аудио реакция",
                 NodeKind.ControlProcessor,
@@ -317,6 +343,8 @@ public static class ControlNodeCatalog
                 [
                     new ControlPortDescriptor("envelope", "Огибающая", PortKind.Scalar),
                     new ControlPortDescriptor("trigger", "Бит", PortKind.Trigger),
+                    new ControlPortDescriptor("level", "Уровень", PortKind.Scalar),
+                    new ControlPortDescriptor("gate", "Гейт", PortKind.Scalar),
                 ],
                 parameters:
                 [
@@ -328,12 +356,46 @@ public static class ControlNodeCatalog
                         Description: "Как быстро растёт огибающая (мс)."),
                     new EffectParam("releaseMs", ParamType.Float, "Спад (мс)", 180f, 20f, 1000f, 5f,
                         Description: "Как быстро спадает огибающая (мс)."),
+                    new EffectParam("sourceMode", ParamType.Enum, "Источник", 0, 0f, 3f, 1f,
+                        Description: "Откуда брать звук: из входа (кабель), Loopback (ОС), Процесс, Микрофон / вход."),
+                    new EffectParam("gain", ParamType.Float, "Усиление", 1f, 0f, 4f, 0.05f,
+                        Description: "Дополнительное усиление сигнала перед порогом."),
                 ],
                 enumLabels: new Dictionary<string, string[]>(StringComparer.Ordinal)
                 {
                     ["band"] = ["All", "Sub", "Bass", "Mid", "High"],
+                    ["sourceMode"] = ["Из входа", "Loopback (ОС)", "Процесс", "Микрофон / вход"],
                 },
-                description: "Превращает спектр в огибающую и триггер бита."),
+                description: "Превращает звук в огибающую, импульс, уровень, гейт и триггер; источник можно выбрать прямо в ноде или подключить спектр кабелем."),
+
+            new ControlNodeDescriptor(
+                BeatReactId,
+                "Бит-детект",
+                NodeKind.ControlProcessor,
+                inputs:
+                [
+                    new ControlPortDescriptor("spectrum", "Спектр", PortKind.Spectrum),
+                ],
+                outputs:
+                [
+                    new ControlPortDescriptor("beat", "Бит", PortKind.Trigger),
+                    new ControlPortDescriptor("pulse", "Импульс", PortKind.Scalar),
+                    new ControlPortDescriptor("phase", "Фаза бита", PortKind.Scalar),
+                    new ControlPortDescriptor("tempo", "Темп (0..1)", PortKind.Scalar),
+                    new ControlPortDescriptor("confidence", "Уверенность", PortKind.Scalar),
+                ],
+                parameters:
+                [
+                    new EffectParam("sourceMode", ParamType.Enum, "Источник", 0, 0f, 4f, 1f,
+                        Description: "Откуда брать звук: авто (вход или системный звук), Loopback, Процесс, Микрофон / вход, только вход."),
+                    new EffectParam("sensitivity", ParamType.Float, "Чувствительность", 0.6f, 0f, 1f, 0.01f,
+                        Description: "Порог силы удара: ниже — реагирует на более слабые биты."),
+                ],
+                enumLabels: new Dictionary<string, string[]>(StringComparer.Ordinal)
+                {
+                    ["sourceMode"] = ["Авто (вход / ОС)", "Loopback (ОС)", "Процесс", "Микрофон / вход", "Только вход"],
+                },
+                description: "Находит бит в звуке по спектральному потоку: триггер на каждый бит, затухающий импульс, фазу, нормализованный темп (60..200 BPM → 0..1) и уверенность."),
 
             new ControlNodeDescriptor(
                 SineId,

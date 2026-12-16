@@ -21,9 +21,25 @@ public interface IModulationInput
     /// </summary>
     bool TryGetBands(string streamKey, out ReadOnlySpan<float> bands) => TryGetBands(out bands);
 
+    /// <summary>[Query] Beat tracker readouts for a specific stream; false when no analyzer is running for it.</summary>
+    bool TryGetBeat(string streamKey, out BeatSnapshot beat)
+    {
+        beat = default;
+        return false;
+    }
+
     /// <summary>[Query] Normalized 0..1 controller value; false when no such controller is bound or seen.</summary>
     bool TryGetController(int channel, int controller, out float value);
 
     /// <summary>[Query] 0..1 gate (held note) and 0..1 decaying pulse (last note-on) for a channel.</summary>
     bool TryGetTrigger(int channel, out float gate, out float velocity);
 }
+
+/// <summary>Lock-free snapshot of the beat tracker state for one audio stream.</summary>
+public readonly record struct BeatSnapshot(
+    float Pulse,
+    float Phase,
+    float Tempo,
+    float Confidence,
+    long BeatCount,
+    float Strength);

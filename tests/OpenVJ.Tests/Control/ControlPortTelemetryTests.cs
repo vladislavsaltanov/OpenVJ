@@ -59,7 +59,19 @@ public sealed class ControlPortTelemetryTests
         Assert.True(ports.ContainsKey("c_in/level"));
         Assert.True(ports.ContainsKey("c_react/envelope"));
         Assert.True(ports.ContainsKey("c_react/trigger"));
+        Assert.True(ports.ContainsKey("c_react/level"));
+        Assert.True(ports.ContainsKey("c_react/gate"));
         Assert.InRange(ports["c_react/envelope"], 0f, 1f);
-        Assert.Equal(4, ports.Count);
+        Assert.Equal(6, ports.Count);
+
+        // Precomputed port keys keep repeated UI telemetry snapshots allocation-free.
+        evaluator.Evaluate(new FrameContext(2, 0.3));
+        Dictionary<string, float> warm = new(16, StringComparer.Ordinal);
+        evaluator.SnapshotPortOutputs(warm);
+        long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 20; i++)
+            evaluator.SnapshotPortOutputs(warm);
+        long allocAfter = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Equal(0, allocAfter - allocBefore);
     }
 }

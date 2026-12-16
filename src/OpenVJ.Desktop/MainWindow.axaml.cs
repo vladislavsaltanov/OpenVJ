@@ -51,6 +51,13 @@ public sealed partial class MainWindow : Window
     private string _autosaveMode = "separate";
     private readonly DispatcherTimer _autosaveTimer = new();
 
+    /// <summary>Runtime-XAML constructor: resolves the rig factory installed by <c>OpenVJDesktop.Run</c>.</summary>
+    public MainWindow()
+        : this(App.PlatformFactory
+            ?? throw new InvalidOperationException("OpenVJDesktop.Run must install a platform rig factory."))
+    {
+    }
+
     public MainWindow(IPlatformRigFactory factory)
     {
         ArgumentNullException.ThrowIfNull(factory);
@@ -553,6 +560,11 @@ public sealed partial class MainWindow : Window
         Patterns = ["*.png", "*.jpg", "*.jpeg", "*.webp"],
     };
 
+    private static readonly FilePickerFileType AudioFileType = new("Audio Files")
+    {
+        Patterns = ["*.mp3", "*.wav", "*.m4a", "*.flac", "*.aac", "*.ogg", "*.wma", "*.mp4"],
+    };
+
     private static readonly FilePickerFileType MidiMapFileType = new("OpenVJ MIDI Map (OpenVJ.map/1)")
     {
         Patterns = ["*.map.json", "*.json"],
@@ -654,11 +666,12 @@ public sealed partial class MainWindow : Window
     private async Task<string?> PickAssetFileAsync(string effectId)
     {
         bool isImage = string.Equals(effectId, OpenVJ.Core.Scene.AssetPathKey.ImageEffectId, StringComparison.Ordinal);
+        bool isAudio = string.Equals(effectId, OpenVJ.Core.Scene.ControlNodeCatalog.AudioFileId, StringComparison.Ordinal);
         IReadOnlyList<IStorageFile> files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
-            Title = isImage ? "Выбрать изображение" : "Выбрать видео для цикла",
+            Title = isImage ? "Выбрать изображение" : isAudio ? "Выбрать аудиофайл" : "Выбрать видео для цикла",
             AllowMultiple = false,
-            FileTypeFilter = [isImage ? ImageFileType : VideoFileType],
+            FileTypeFilter = [isImage ? ImageFileType : isAudio ? AudioFileType : VideoFileType],
         }).ConfigureAwait(true);
 
         return files.Count == 0 ? null : LocalPathOf(files[0]);

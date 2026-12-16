@@ -117,7 +117,9 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
         _sources = sources;
         _deckTag = string.IsNullOrEmpty(deckTag) ? "A" : deckTag;
 
-        HasAudioTargetPicker = node.EffectId is ControlNodeCatalog.AudioInId or ControlNodeCatalog.AudioExtractId;
+        bool isAudioFileNode = string.Equals(node.EffectId, ControlNodeCatalog.AudioFileId, StringComparison.Ordinal);
+        HasAudioTargetPicker = node.EffectId is ControlNodeCatalog.AudioInId or ControlNodeCatalog.AudioExtractId
+            or ControlNodeCatalog.AudioReactId or ControlNodeCatalog.BeatReactId;
         _audioTarget = node.AssetOf(AudioStreamKey.TargetAssetKey);
         _customProcessText = _audioTarget ?? string.Empty;
         ApplyCustomProcessCommand = new RelayCommand(ApplyCustomProcessTarget);
@@ -129,8 +131,9 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
 
         IsSourceNode = node.Kind == NodeKind.Source && changeSource is not null;
         SourceDetailsText = FormatSourceDetails(node.EffectId);
-        HasAssetPicker = HasTextureAssetParam(node, effect);
+        HasAssetPicker = HasTextureAssetParam(node, effect) || isAudioFileNode;
         IsImageAsset = string.Equals(node.EffectId, AssetPathKey.ImageEffectId, StringComparison.Ordinal);
+        IsAudioAsset = isAudioFileNode;
         _assetPath = node.AssetOf(AssetPathKey.PathParamId);
         if (HasAssetPicker && !string.IsNullOrWhiteSpace(_assetPath))
         {
@@ -152,12 +155,20 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
 
         if (HasAssetPicker)
         {
-            AssetStatus? current = _assetSourceKey is not null ? queryAssetStatus?.Invoke(_assetSourceKey) : null;
-            ApplyAssetStatus(current);
-            if (_assetSourceKey is not null && subscribeAssetStatus is not null)
+            if (IsAudioAsset)
             {
-                _assetStatusHandler = OnRenderAssetStatusChanged;
-                subscribeAssetStatus(_assetStatusHandler);
+                IsAssetError = false;
+                _assetStatusText = HasAssetSelected ? "Аудиофайл готов" : string.Empty;
+            }
+            else
+            {
+                AssetStatus? current = _assetSourceKey is not null ? queryAssetStatus?.Invoke(_assetSourceKey) : null;
+                ApplyAssetStatus(current);
+                if (_assetSourceKey is not null && subscribeAssetStatus is not null)
+                {
+                    _assetStatusHandler = OnRenderAssetStatusChanged;
+                    subscribeAssetStatus(_assetStatusHandler);
+                }
             }
         }
         else
@@ -487,13 +498,21 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
 
     public bool IsImageAsset { get; }
 
+    public bool IsAudioAsset { get; }
+
+    public string AssetPickerHeader => IsAudioAsset ? "Аудиофайл" : "Файл ассета";
+
     public bool HasAssetSelected => !string.IsNullOrWhiteSpace(_assetPath);
 
     public string AssetFileName => string.IsNullOrWhiteSpace(_assetPath) ? "Файл не выбран" : Path.GetFileName(_assetPath);
 
-    public string AssetFileToolTip => string.IsNullOrWhiteSpace(_assetPath) ? "Выберите файл для генератора" : _assetPath;
+    public string AssetFileToolTip => string.IsNullOrWhiteSpace(_assetPath)
+        ? (IsAudioAsset ? "Выберите аудиофайл" : "Выберите файл для генератора")
+        : _assetPath;
 
-    public string AssetPickerButtonText => IsImageAsset ? "Выбрать изображение..." : "Выбрать видео...";
+    public string AssetPickerButtonText => IsImageAsset
+        ? "Выбрать изображение..."
+        : IsAudioAsset ? "Выбрать аудио..." : "Выбрать видео...";
 
     public string AssetStatusText
     {
@@ -734,6 +753,22 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
             return;
         }
 
+        if (mode == AudioSourceMode.Auto)
+        {
+            if (HasIncomingSpectrumWire())
+            {
+                AudioStreamStatusText = ResolveFromNodeStatus();
+                return;
+            }
+
+            const string autoKey = AudioStreamKey.DefaultLoopback;
+            string autoHostStatus = _queryAudioStatus?.Invoke(autoKey) ?? string.Empty;
+            AudioStreamStatusText = !string.IsNullOrEmpty(autoHostStatus)
+                ? autoHostStatus
+                : "Авто: системный звук (ОС)";
+            return;
+        }
+
         if (mode == AudioSourceMode.Process && string.IsNullOrWhiteSpace(_audioTarget))
         {
             AudioStreamStatusText = "Выберите процесс или введите имя .exe";
@@ -764,6 +799,21 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
         };
     }
 
+    private bool HasIncomingSpectrumWire()
+    {
+        if (_incomingControlEdges is null)
+            return false;
+
+        for (int i = 0; i < _incomingControlEdges.Count; i++)
+        {
+            ControlEdge edge = _incomingControlEdges[i];
+            if (!edge.Bypass && string.Equals(edge.ToTargetId, "spectrum", StringComparison.Ordinal))
+                return true;
+        }
+
+        return false;
+    }
+
     private string ResolveFromNodeStatus()
     {
         ControlEdge? spectrumWire = null;
@@ -772,7 +822,7 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
             for (int i = 0; i < _incomingControlEdges.Count; i++)
             {
                 ControlEdge edge = _incomingControlEdges[i];
-                if (string.Equals(edge.ToTargetId, "spectrum", StringComparison.Ordinal))
+                if (!edge.Bypass && string.Equals(edge.ToTargetId, "spectrum", StringComparison.Ordinal))
                 {
                     spectrumWire = edge;
                     break;
@@ -793,6 +843,9 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
                     ? status
                     : $"Видеопоток: {Path.GetFileName(path)}";
             }
+
+            if (string.Equals(src.EffectId, ControlNodeCatalog.AudioFileId, StringComparison.Ordinal))
+                return "Источник: аудиофайл";
 
             if (string.Equals(src.EffectId, AssetPathKey.VideoLoopEffectId, StringComparison.Ordinal))
                 return "Источник: Видео луп";

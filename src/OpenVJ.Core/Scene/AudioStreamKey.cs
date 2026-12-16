@@ -9,6 +9,8 @@ public enum AudioSourceMode
     Loopback = 1,
     Process = 2,
     Capture = 3,
+    /// <summary>Use the wired spectrum input when present, otherwise the default OS loopback stream.</summary>
+    Auto = 4,
 }
 
 /// <summary>
@@ -73,6 +75,17 @@ public static class AudioStreamKey
         return $"src.loop:{tag}:{instanceId}:{canonical}";
     }
 
+    /// <summary>[Query] Canonical stream key for a standalone <c>ctrl.audio_file</c> import node on a deck.</summary>
+    public static string ForAudioFile(string deckTag, string instanceId, string? path)
+    {
+        string canonical = AssetPathKey.Canonicalize(path);
+        if (canonical.Length == 0 || string.IsNullOrEmpty(instanceId))
+            return string.Empty;
+
+        string tag = string.IsNullOrEmpty(deckTag) ? "A" : deckTag;
+        return $"audio.file:{tag}:{instanceId}:{canonical}";
+    }
+
     /// <summary>[Query] Canonical stream key for a camera capture node (<c>src.camera.*</c>).</summary>
     public static string ForCamera(string effectId, string? linkedCaptureDeviceId = null)
     {
@@ -100,7 +113,8 @@ public static class AudioStreamKey
             };
         }
 
-        if (string.Equals(node.EffectId, ControlNodeCatalog.AudioExtractId, StringComparison.Ordinal))
+        if (string.Equals(node.EffectId, ControlNodeCatalog.AudioExtractId, StringComparison.Ordinal)
+            || string.Equals(node.EffectId, ControlNodeCatalog.AudioReactId, StringComparison.Ordinal))
         {
             return idx switch
             {
@@ -108,6 +122,18 @@ public static class AudioStreamKey
                 2 => AudioSourceMode.Process,
                 3 => AudioSourceMode.Capture,
                 _ => AudioSourceMode.FromNode,
+            };
+        }
+
+        if (string.Equals(node.EffectId, ControlNodeCatalog.BeatReactId, StringComparison.Ordinal))
+        {
+            return idx switch
+            {
+                1 => AudioSourceMode.Loopback,
+                2 => AudioSourceMode.Process,
+                3 => AudioSourceMode.Capture,
+                4 => AudioSourceMode.FromNode,
+                _ => AudioSourceMode.Auto,
             };
         }
 
@@ -137,13 +163,19 @@ public static class AudioStreamKey
             return ForVideoLoop(deckTag, node.InstanceId, node.AssetOf(AssetPathKey.PathParamId));
         }
 
+        if (string.Equals(node.EffectId, ControlNodeCatalog.AudioFileId, StringComparison.Ordinal))
+            return ForAudioFile(deckTag, node.InstanceId, node.AssetOf(AssetPathKey.PathParamId));
+
         if (string.Equals(node.EffectId, ControlNodeCatalog.AudioInId, StringComparison.Ordinal)
-            || string.Equals(node.EffectId, ControlNodeCatalog.AudioExtractId, StringComparison.Ordinal))
+            || string.Equals(node.EffectId, ControlNodeCatalog.AudioExtractId, StringComparison.Ordinal)
+            || string.Equals(node.EffectId, ControlNodeCatalog.AudioReactId, StringComparison.Ordinal)
+            || string.Equals(node.EffectId, ControlNodeCatalog.BeatReactId, StringComparison.Ordinal))
         {
             AudioSourceMode mode = ResolveMode(node, evaluatedSourceMode);
             string? target = node.AssetOf(TargetAssetKey);
             return mode switch
             {
+                AudioSourceMode.Auto => ForLoopback(target),
                 AudioSourceMode.Loopback => ForLoopback(target),
                 AudioSourceMode.Process => ForProcess(target),
                 AudioSourceMode.Capture => ForCapture(target),

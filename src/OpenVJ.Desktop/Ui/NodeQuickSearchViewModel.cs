@@ -146,7 +146,9 @@ public sealed class NodeQuickSearchViewModel : ObservableObject
             {
                 ControlNodeCatalog.AudioExtractId => "ctrl audio extract video camera process mic loopback sound извлечь аудио звук видео камера процесс микрофон",
                 ControlNodeCatalog.AudioInId => "ctrl audio in os system loopback process mic звук система вход процесс микрофон",
+                ControlNodeCatalog.AudioFileId => "ctrl audio file import music track mp3 wav m4a flac аудиофайл музыка трек импорт плеер",
                 ControlNodeCatalog.AudioReactId => "ctrl audio react spectrum band реактор спектр звук",
+                ControlNodeCatalog.BeatReactId => "ctrl beat react tempo bpm pulse phase detector бит детект темп пульс",
                 _ => descriptor.Id.Replace('.', ' '),
             };
             entries.Add(new NodePaletteEntry(

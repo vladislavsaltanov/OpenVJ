@@ -7,6 +7,7 @@ public enum AudioRouteSourceKind
     CaptureDevice,
     ProcessLoopback,
     SystemLoopback,
+    AudioFile,
 }
 
 /// <summary>
@@ -183,11 +184,29 @@ public sealed class AudioOutputRouter
                 return;
             }
 
-            if (string.Equals(node.EffectId, ControlNodeCatalog.AudioInId, StringComparison.Ordinal)
-                || string.Equals(node.EffectId, ControlNodeCatalog.AudioExtractId, StringComparison.Ordinal))
+            if (string.Equals(node.EffectId, ControlNodeCatalog.AudioFileId, StringComparison.Ordinal))
             {
+                string? audioRaw = node.AssetOf(AssetPathKey.PathParamId);
+                string audioPath = AssetPathKey.Canonicalize(audioRaw);
+                if (audioPath.Length == 0)
+                    return;
+
+                string fileKey = AudioStreamKey.ForAudioFile(deckTag, node.InstanceId, audioPath);
+                float viewportGain = muted ? 0f : deckWeight;
+                MergeRoute(fileKey, AudioRouteSourceKind.AudioFile, audioPath, deckTag, deckWeight, viewportGain, destination);
+                return;
+            }
+
+            if (string.Equals(node.EffectId, ControlNodeCatalog.AudioInId, StringComparison.Ordinal)
+                || string.Equals(node.EffectId, ControlNodeCatalog.AudioExtractId, StringComparison.Ordinal)
+                || string.Equals(node.EffectId, ControlNodeCatalog.AudioReactId, StringComparison.Ordinal)
+                || string.Equals(node.EffectId, ControlNodeCatalog.BeatReactId, StringComparison.Ordinal))
+            {
+                string? upstreamId = FindSpectrumProducerId(edges, node.InstanceId);
                 AudioSourceMode mode = AudioStreamKey.ResolveMode(node);
-                if (mode != AudioSourceMode.FromNode)
+                bool followUpstream = mode == AudioSourceMode.FromNode
+                    || (mode == AudioSourceMode.Auto && upstreamId is not null);
+                if (!followUpstream)
                 {
                     string key = AudioStreamKey.ResolveOwnStreamKey(deckTag, node);
                     if (string.IsNullOrEmpty(key))
@@ -207,20 +226,6 @@ public sealed class AudioOutputRouter
                     return;
                 }
 
-                // AudioExtract in FromNode mode follows incoming spectrum wire(s).
-                string? upstreamId = null;
-                for (int e = 0; e < edges.Count; e++)
-                {
-                    ControlEdge edge = edges[e];
-                    if (!edge.Bypass
-                        && string.Equals(edge.ToInstanceId, node.InstanceId, StringComparison.Ordinal)
-                        && string.Equals(edge.ToTargetId, "spectrum", StringComparison.Ordinal))
-                    {
-                        upstreamId = edge.FromInstanceId;
-                        break;
-                    }
-                }
-
                 if (upstreamId is null)
                     return;
                 currentId = upstreamId;
@@ -229,6 +234,22 @@ public sealed class AudioOutputRouter
 
             return;
         }
+    }
+
+    private static string? FindSpectrumProducerId(IReadOnlyList<ControlEdge> edges, string targetNodeId)
+    {
+        for (int e = 0; e < edges.Count; e++)
+        {
+            ControlEdge edge = edges[e];
+            if (!edge.Bypass
+                && string.Equals(edge.ToInstanceId, targetNodeId, StringComparison.Ordinal)
+                && string.Equals(edge.ToTargetId, "spectrum", StringComparison.Ordinal))
+            {
+                return edge.FromInstanceId;
+            }
+        }
+
+        return null;
     }
 
     private static bool TryResolveVideoNodeAudio(

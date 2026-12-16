@@ -121,6 +121,45 @@ public sealed class AudioOutputRouterTests
     }
 
     [Fact]
+    public void Resolve_AudioFileNodeWiredToOutput_ProducesAudioFileRouteWithViewportMute()
+    {
+        var router = new AudioOutputRouter();
+        var routes = new List<AudioOutputRoute>();
+        const string path = @"C:\media\music.mp3";
+
+        var graph = SceneGraph.Create(
+            [
+                new SceneNode("c_file", NodeKind.ControlSource, ControlNodeCatalog.AudioFileId, true, SceneNode.EmptyParams,
+                    Assets: new Dictionary<string, string>(StringComparer.Ordinal) { [AssetPathKey.PathParamId] = path }),
+                new SceneNode("c_muted", NodeKind.ControlSource, ControlNodeCatalog.AudioFileId, true, SceneNode.EmptyParams,
+                    Assets: new Dictionary<string, string>(StringComparer.Ordinal)
+                    {
+                        [AssetPathKey.PathParamId] = @"C:\media\muted.mp3",
+                        [AudioStreamKey.ViewportMuteAssetKey] = "1",
+                    }),
+                new SceneNode("n_out", NodeKind.Output, OutputNodeCatalog.EffectId, true, SceneNode.EmptyParams),
+            ],
+            [],
+            [
+                ControlEdge.ForPort("c_file", "spectrum", "n_out", "spectrum"),
+                ControlEdge.ForPort("c_muted", "spectrum", "n_out", "spectrum"),
+            ]);
+
+        router.Resolve((graph, null), crossfader: 0f, routes);
+
+        string canonical = AssetPathKey.Canonicalize(path);
+        AudioOutputRoute route = Assert.Single(routes, r => r.StreamKey == AudioStreamKey.ForAudioFile("A", "c_file", canonical));
+        Assert.Equal(AudioRouteSourceKind.AudioFile, route.SourceKind);
+        Assert.Equal(canonical, route.Target);
+        Assert.Equal(1f, route.OutputGain, 4);
+        Assert.Equal(1f, route.ViewportGain, 4);
+
+        AudioOutputRoute muted = Assert.Single(routes, r => r.SourceKind == AudioRouteSourceKind.AudioFile && r.StreamKey.Contains("c_muted"));
+        Assert.Equal(1f, muted.OutputGain, 4);
+        Assert.Equal(0f, muted.ViewportGain, 4);
+    }
+
+    [Fact]
     public void OutputNodeCatalog_LegacyPresetWithoutAudioParam_DefaultsAudioEnabledToTrue()
     {
         SceneNode legacyOutput = new("n_out", NodeKind.Output, OutputNodeCatalog.EffectId, true, SceneNode.EmptyParams);

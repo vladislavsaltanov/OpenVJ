@@ -9,6 +9,7 @@ public enum AudioStreamKind
     CaptureDevice,
     ProcessLoopback,
     VideoFile,
+    AudioFile,
 }
 
 /// <summary>Active Windows/macOS render or capture endpoint presented to the user in node pickers.</summary>
@@ -20,12 +21,19 @@ public sealed record AudioProcessInfo(string ProcessName, string DisplayTitle, i
 /// <summary>Live playback clock snapshot from a video source so its audio analyzer stays frame-locked.</summary>
 public readonly record struct AudioPlaybackState(double PositionSeconds, bool IsPaused, bool HasVideo, float Speed = 1f);
 
+/// <summary>Live transport controls for a standalone audio-file import node; read lock-free on each decode poll.</summary>
+public readonly record struct AudioFileOptions(bool Play, bool Loop, float Volume, float StartSeconds)
+{
+    public static AudioFileOptions Default => new(true, true, 1f, 0f);
+}
+
 /// <summary>Declarative request for one active stream managed by <see cref="IAudioStreamHost"/>.</summary>
 public sealed record AudioStreamRequest(
     string StreamKey,
     AudioStreamKind Kind,
     string? Target,
-    Func<AudioPlaybackState>? ReadPlayback = null);
+    Func<AudioPlaybackState>? ReadPlayback = null,
+    Func<AudioFileOptions>? ReadAudioFileOptions = null);
 
 /// <summary>Platform discovery seam for OS audio endpoints (render loopback / mic) and running processes.</summary>
 public interface IAudioCaptureCatalog

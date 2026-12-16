@@ -299,7 +299,9 @@ public sealed class NodeViewModel : ObservableObject
         return true;
     }
 
-    public bool IsAudioControl => IsControlNode && EffectId.StartsWith("ctrl.audio", StringComparison.Ordinal);
+    public bool IsAudioControl => IsControlNode
+        && (EffectId.StartsWith("ctrl.audio", StringComparison.Ordinal)
+            || string.Equals(EffectId, ControlNodeCatalog.BeatReactId, StringComparison.Ordinal));
 
     public bool ShowAudioBar => IsControlNode || Kind == NodeKind.Output;
 

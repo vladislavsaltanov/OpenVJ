@@ -42,6 +42,25 @@ internal sealed class AudioModulationInput : IModulationInput
     public bool TryGetBands(string streamKey, out ReadOnlySpan<float> bands)
         => _registry.TryGetBands(streamKey, out bands);
 
+    /// <summary>[Query] Zero-alloc beat snapshot scoped strictly to <paramref name="streamKey"/>.</summary>
+    public bool TryGetBeat(string streamKey, out BeatSnapshot beat)
+    {
+        if (!_registry.TryGet(streamKey, out SpectrumAnalyzer? analyzer) || analyzer is null || analyzer.Frames <= 0)
+        {
+            beat = default;
+            return false;
+        }
+
+        beat = new BeatSnapshot(
+            analyzer.BeatPulse,
+            analyzer.BeatPhase,
+            analyzer.BeatTempoNormalized,
+            analyzer.BeatConfidence,
+            analyzer.BeatCount,
+            analyzer.BeatStrength);
+        return true;
+    }
+
     /// <summary>[Query] No MIDI adapter here; controller values arrive through <see cref="CompositeModulationInput"/>.</summary>
     public bool TryGetController(int channel, int controller, out float value)
     {
