@@ -40,6 +40,12 @@ public sealed class NodeCanvasViewModel : ObservableObject
 
     public const double Padding = 8;
 
+    /// <summary>Screen-pixel band at a viewport edge where a held drag auto-pans the canvas.</summary>
+    public const double EdgePanMargin = 40d;
+
+    /// <summary>Maximum screen-pixel pan per timer tick at the very edge of the viewport.</summary>
+    public const double EdgePanMaxStep = 12d;
+
     /// <summary>Narrowest canvas; wider ranks stretch it instead of clipping the cards.</summary>
     public const double MinimumWidth = 310;
 
@@ -1399,6 +1405,64 @@ public sealed class NodeCanvasViewModel : ObservableObject
         _hasUserViewport = true;
         PanX += deltaScreenX;
         PanY += deltaScreenY;
+    }
+
+    /// <summary>[Query] True while a card drag is in flight (edge auto-pan keeps the card under the pointer).</summary>
+    public bool IsDraggingNode => _dragging is not null;
+
+    /// <summary>
+    /// [Command] One auto-pan tick for a cable drag: pans when the pointer sits in the viewport edge band and keeps
+    /// the cable head on that same screen point. Returns true when the viewport moved.
+    /// </summary>
+    public bool PanCableAtEdge(double screenX, double screenY, double viewportWidth, double viewportHeight)
+    {
+        if (PendingEdge is null || !TryEdgePanDelta(screenX, screenY, viewportWidth, viewportHeight, out double dx, out double dy))
+            return false;
+
+        PanBy(dx, dy);
+        (double x, double y) = ScreenToScene(screenX, screenY);
+        DragCable(x, y, NodeAt(x, y), null);
+        return true;
+    }
+
+    /// <summary>
+    /// [Command] One auto-pan tick for a card drag: pans when the pointer sits in the viewport edge band and drags
+    /// the card to the same screen point. Returns true when the viewport moved.
+    /// </summary>
+    public bool PanNodeAtEdge(double screenX, double screenY, double viewportWidth, double viewportHeight)
+    {
+        if (_dragging is null || !TryEdgePanDelta(screenX, screenY, viewportWidth, viewportHeight, out double dx, out double dy))
+            return false;
+
+        PanBy(dx, dy);
+        (double x, double y) = ScreenToScene(screenX, screenY);
+        DragTo(x, y);
+        return true;
+    }
+
+    private static bool TryEdgePanDelta(
+        double screenX, double screenY, double viewportWidth, double viewportHeight, out double dx, out double dy)
+    {
+        dx = 0d;
+        dy = 0d;
+        if (!double.IsFinite(screenX) || !double.IsFinite(screenY) || viewportWidth <= 1d || viewportHeight <= 1d)
+            return false;
+
+        dx = EdgePanVelocity(screenX, viewportWidth);
+        dy = EdgePanVelocity(screenY, viewportHeight);
+        return dx != 0d || dy != 0d;
+    }
+
+    // Positive pans content away from the near edge: left/top edge reveals lower coordinates, right/bottom edge
+    // reveals higher coordinates. Linear acceleration from zero at the band edge to EdgePanMaxStep at the border.
+    private static double EdgePanVelocity(double position, double size)
+    {
+        if (position < EdgePanMargin)
+            return EdgePanMaxStep * Math.Clamp((EdgePanMargin - position) / EdgePanMargin, 0d, 1d);
+        double farSide = size - position;
+        if (farSide < EdgePanMargin)
+            return -EdgePanMaxStep * Math.Clamp((EdgePanMargin - farSide) / EdgePanMargin, 0d, 1d);
+        return 0d;
     }
 
     /// <summary>[Query] Converts viewport screen pixels to scene canvas coordinates.</summary>

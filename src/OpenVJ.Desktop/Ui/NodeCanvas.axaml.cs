@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Threading;
 using Avalonia.VisualTree;
 using OpenVJ.Core.Scene;
 using OpenVJ.Plugin.Contract;
@@ -50,6 +51,7 @@ public sealed partial class NodeCanvas : UserControl
     private readonly NodeQuickSearchViewModel _quickSearch = new();
     private NodeCanvasViewModel? _attachedModel;
     private MenuFlyout? _controlTargetPickerFlyout;
+    private DispatcherTimer? _edgePanTimer;
     private IPointer? _panPointer;
     private MouseButton _panButton;
     private Point _panLastScreen;
@@ -67,6 +69,7 @@ public sealed partial class NodeCanvas : UserControl
         Loaded += (_, _) => TryFitInitialViewport();
         DetachedFromVisualTree += (_, _) =>
         {
+            StopEdgePanTimer();
             CancelPan();
             CloseQuickSearch();
             DetachModel();
@@ -259,12 +262,17 @@ public sealed partial class NodeCanvas : UserControl
             if (!e.GetCurrentPoint(Viewport).Properties.IsLeftButtonPressed)
             {
                 model.CancelCable();
+                StopEdgePanTimer();
                 return;
             }
 
             model.DragCable(x, y, CardOf(e.Source)?.DataContext as NodeViewModel, NodeCard.ControlInputPinOf(e.Source));
+            EnsureEdgePanTimer();
             return;
         }
+
+        if (!model.IsDraggingNode)
+            StopEdgePanTimer();
 
         if (model.IsPaletteDragOver)
             return; // the palette preview owns HoveredEdge until the drop: the pointer hover must not fight it.
@@ -278,6 +286,8 @@ public sealed partial class NodeCanvas : UserControl
     /// <summary>[Command] Finishes pan (selecting clicked edge or clearing selection) or completes a cable drag.</summary>
     private void OnViewportReleased(object? sender, PointerReleasedEventArgs e)
     {
+        StopEdgePanTimer();
+
         if (_panning && ReferenceEquals(e.Pointer, _panPointer))
         {
             bool selectBackground = !_panMoved && e.InitialPressMouseButton == MouseButton.Left;
@@ -419,11 +429,65 @@ public sealed partial class NodeCanvas : UserControl
 
         if (Model?.PendingEdge is not null)
         {
+            StopEdgePanTimer();
             Model.CancelCable();
             return true;
         }
 
         return false;
+    }
+
+    /// <summary>[Command] Card drag moved: remember its screen pointer so edge panning can keep panning while stationary.</summary>
+    internal void TrackCardDragPointer(PointerEventArgs e)
+    {
+        _lastPointerScreen = e.GetPosition(Viewport);
+        _hasPointerScreen = true;
+        EnsureEdgePanTimer();
+    }
+
+    private void EnsureEdgePanTimer()
+    {
+        if (_edgePanTimer is not null)
+            return;
+
+        _edgePanTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+        _edgePanTimer.Tick += OnEdgePanTick;
+        _edgePanTimer.Start();
+    }
+
+    private void StopEdgePanTimer()
+    {
+        if (_edgePanTimer is null)
+            return;
+
+        _edgePanTimer.Stop();
+        _edgePanTimer.Tick -= OnEdgePanTick;
+        _edgePanTimer = null;
+    }
+
+    private void OnEdgePanTick(object? sender, EventArgs e)
+    {
+        NodeCanvasViewModel? model = Model;
+        if (model is null || !_hasPointerScreen || (model.PendingEdge is null && !model.IsDraggingNode))
+        {
+            StopEdgePanTimer();
+            return;
+        }
+
+        double width = Viewport.Bounds.Width;
+        double height = Viewport.Bounds.Height;
+        if (width <= 1d || height <= 1d)
+            return;
+
+        Point pointer = _lastPointerScreen;
+        if (model.PendingEdge is not null)
+        {
+            model.PanCableAtEdge(pointer.X, pointer.Y, width, height);
+            return;
+        }
+
+        if (model.IsDraggingNode)
+            model.PanNodeAtEdge(pointer.X, pointer.Y, width, height);
     }
 
     private void OnViewportCaptureLost(object? sender, PointerCaptureLostEventArgs e)

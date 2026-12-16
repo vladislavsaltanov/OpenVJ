@@ -1264,4 +1264,63 @@ public sealed class NodeCanvasViewModelTests
         Assert.Equal(GradientPresets.Plasma, emitted!.Nodes.Single(n => n.InstanceId == node.InstanceId).Gradients?["gradient"]);
         Assert.Equal(GradientPresets.Plasma, canvas.Nodes.Single(n => n.InstanceId == node.InstanceId).Gradients?["gradient"]);
     }
+
+    [Fact]
+    public void CableAndNodeDragAtViewportEdge_AutoPanAndKeepPointerPinned()
+    {
+        const double width = 800d;
+        const double height = 600d;
+        NodeCanvasViewModel canvas = Loaded();
+        NodeViewModel bare = canvas.Nodes[0];
+
+        // No drag in flight: edge calls are no-ops.
+        Assert.False(canvas.PanCableAtEdge(width - 1, height / 2, width, height));
+        Assert.False(canvas.PanNodeAtEdge(width - 1, height / 2, width, height));
+
+        canvas.AddControlNode(ControlNodeCatalog.SineId, 40, 40);
+        NodeViewModel sine = canvas.Nodes.Single(n => n.EffectId == ControlNodeCatalog.SineId);
+        canvas.BeginControlCable(sine, "value", PortKind.Scalar);
+
+        // Interior pointer leaves the view and the cable head where the caller dragged it.
+        canvas.DragCable(400, 300, null);
+        double panX = canvas.PanX;
+        double panY = canvas.PanY;
+        Assert.False(canvas.PanCableAtEdge(width / 2, height / 2, width, height));
+        Assert.Equal(panX, canvas.PanX);
+        Assert.Equal(panY, canvas.PanY);
+
+        // Right edge pans content left; the head follows the same screen point in the moved scene.
+        Assert.True(canvas.PanCableAtEdge(width - 2, height / 2, width, height));
+        Assert.True(canvas.PanX < panX);
+        (double sceneX, double sceneY) = canvas.ScreenToScene(width - 2, height / 2);
+        Assert.Equal(sceneX, canvas.PendingEdge!.X2, 4);
+        Assert.Equal(sceneY, canvas.PendingEdge.Y2, 4);
+
+        // Left edge pans the other way; top edge does the same vertically.
+        panX = canvas.PanX;
+        panY = canvas.PanY;
+        Assert.True(canvas.PanCableAtEdge(2, 2, width, height));
+        Assert.True(canvas.PanX > panX);
+        Assert.True(canvas.PanY > panY);
+
+        // Bottom edge pans down (content up) and clamps the pointer scene coords.
+        panX = canvas.PanX;
+        panY = canvas.PanY;
+        Assert.True(canvas.PanCableAtEdge(width / 2, height - 1, width, height));
+        Assert.Equal(panX, canvas.PanX);
+        Assert.True(canvas.PanY < panY);
+        canvas.CancelCable();
+        Assert.False(canvas.PanCableAtEdge(width - 1, height / 2, width, height));
+
+        // Dragging a card near the edge pans too and keeps the card under the same offset.
+        canvas.BeginDrag(bare, bare.X + 8, bare.Y + 8);
+        Assert.True(canvas.IsDraggingNode);
+        double nodeX = bare.X;
+        panX = canvas.PanX;
+        Assert.True(canvas.PanNodeAtEdge(1, height / 2, width, height));
+        Assert.True(canvas.PanX > panX);
+        Assert.True(bare.X < nodeX);
+        canvas.CancelDrag();
+        Assert.False(canvas.IsDraggingNode);
+    }
 }

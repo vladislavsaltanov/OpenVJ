@@ -172,6 +172,7 @@ public sealed partial class NodeCard : UserControl
         }
 
         canvas.DragTo(scenePos.X, scenePos.Y);
+        canvasControl.TrackCardDragPointer(e);
         e.Handled = true;
     }
 
