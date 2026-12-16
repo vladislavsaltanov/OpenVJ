@@ -37,16 +37,16 @@ public sealed record FfmpegVideoOptions
     /// <summary>Output pixel format ("yuv420p" default); empty omits the argument.</summary>
     public string PixelFormat { get; init; } = "yuv420p";
 
-    /// <summary>Audio codec for the mux step: aac, opus, flac or pcm_s16le.</summary>
+    /// <summary>Audio codec written into the file: aac, opus, flac or pcm_s16le.</summary>
     public string AudioCodec { get; init; } = "aac";
 
     /// <summary>Audio bitrate (kbps); ignored for pcm.</summary>
     public int AudioBitrateKbps { get; init; } = 192;
 
-    /// <summary>Resample rate (Hz) for the mux step; 0 keeps the captured rate.</summary>
+    /// <summary>Output audio resample rate (Hz); 0 keeps the captured rate.</summary>
     public int AudioSampleRate { get; init; }
 
-    /// <summary>Channel count for the mux step; 0 keeps the captured layout.</summary>
+    /// <summary>Output audio channel count; 0 keeps the captured layout.</summary>
     public int AudioChannels { get; init; }
 
     /// <summary>Free-form extra ffmpeg arguments appended to the video encode command (space-split).</summary>

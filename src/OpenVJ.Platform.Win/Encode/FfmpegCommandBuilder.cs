@@ -3,20 +3,30 @@ using OpenVJ.Platform.Contract;
 namespace OpenVJ.Platform.Win.Encode;
 
 /// <summary>
-/// Pure ffmpeg argument construction for the record backend: raw NV12 frames arrive on stdin, the
-/// video-only intermediate is always Matroska (crash-survivable), and the final mux copies video
-/// while transcoding the sidecar WAV audio. Split out so the mapping is unit-testable without a GPU.
+/// Pure ffmpeg argument construction for the record backend: raw NV12 frames arrive on stdin and live PCM
+/// audio on a named pipe, muxed directly into the final container in one ffmpeg process (no intermediate
+/// Matroska/WAV, no post-take transcode). <see cref="BuildMuxArgs"/> remains for recovering legacy temp takes.
+/// Split out so the mapping is unit-testable without a GPU.
 /// </summary>
 internal static class FfmpegCommandBuilder
 {
-    /// <summary>[Query] Arguments for the streaming video encode: stdin NV12 → temporary Matroska file.</summary>
-    public static string[] BuildVideoArgs(FfmpegVideoOptions options, int width, int height, int fps, string tempVideoPath)
+    /// <summary>
+    /// [Query] Arguments for the live encode: stdin NV12 (+ optional named-pipe PCM audio) → the final
+    /// <paramref name="outputPath"/> container, written directly.
+    /// </summary>
+    public static string[] BuildVideoArgs(
+        FfmpegVideoOptions options, int width, int height, int fps, string outputPath,
+        AudioTrackOptions? audio = null, string? audioPipePath = null)
     {
         ArgumentNullException.ThrowIfNull(options);
+        if (audio is not null && string.IsNullOrWhiteSpace(audioPipePath))
+            throw new ArgumentException("An audio track needs a live PCM pipe path.", nameof(audioPipePath));
+
         List<string> args = new()
         {
             "-hide_banner", "-loglevel", "warning",
             "-y",
+            "-thread_queue_size", "512",
             "-f", "rawvideo",
             "-pixel_format", "nv12",
             "-video_size", $"{width}x{height}",
@@ -30,11 +40,26 @@ internal static class FfmpegCommandBuilder
         else
             args.AddRange(["-framerate", fps.ToString(), "-use_wallclock_as_timestamps", "1"]);
 
-        args.AddRange([
-            "-i", "pipe:0",
-            "-an",
-            "-c:v", options.VideoCodec,
-        ]);
+        args.AddRange(["-i", "pipe:0"]);
+
+        if (audio is { } audioFormat)
+        {
+            string pcmFormat = audioFormat.BitsPerSample == 32 ? "f32le" : "s16le";
+            args.AddRange([
+                "-thread_queue_size", "512",
+                "-f", pcmFormat,
+                "-ar", audioFormat.SampleRate.ToString(),
+                "-ac", audioFormat.Channels.ToString(),
+                "-i", audioPipePath!,
+            ]);
+        }
+
+        if (audio is null)
+            args.AddRange(["-map", "0:v:0", "-an"]);
+        else
+            args.AddRange(["-map", "0:v:0", "-map", "1:a:0"]);
+
+        args.AddRange(["-c:v", options.VideoCodec]);
 
         string codec = options.VideoCodec.ToLowerInvariant();
         bool bitrateMode = string.Equals(options.QualityMode, "bitrate", StringComparison.OrdinalIgnoreCase);
@@ -115,8 +140,26 @@ internal static class FfmpegCommandBuilder
         else
             args.AddRange(["-vsync", "vfr"]);
 
+        if (audio is not null)
+        {
+            args.AddRange(["-c:a", options.AudioCodec]);
+            if (!string.Equals(options.AudioCodec, "pcm_s16le", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(options.AudioCodec, "flac", StringComparison.OrdinalIgnoreCase))
+            {
+                args.AddRange(["-b:a", $"{options.AudioBitrateKbps}k"]);
+            }
+
+            if (options.AudioSampleRate > 0)
+                args.AddRange(["-ar", options.AudioSampleRate.ToString()]);
+            if (options.AudioChannels > 0)
+                args.AddRange(["-ac", options.AudioChannels.ToString()]);
+        }
+
         args.AddRange(SplitExtra(options.ExtraArgs));
-        args.AddRange(["-f", "matroska", tempVideoPath]);
+        string extension = Path.GetExtension(outputPath).TrimStart('.').ToLowerInvariant();
+        if (extension is "mp4" or "mov")
+            args.AddRange(["-movflags", "+faststart"]);
+        args.Add(outputPath);
         return [.. args];
     }
 

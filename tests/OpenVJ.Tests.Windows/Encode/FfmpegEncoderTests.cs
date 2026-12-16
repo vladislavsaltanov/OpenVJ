@@ -35,40 +35,11 @@ public sealed class FfmpegEncoderTests
     }
 
     [Fact]
-    public void EstimateDeviceRateHz_ClampsAndGatesShortTakes()
-    {
-        // 62 ppm slow device over 120 s of arrivals: estimate tracks it.
-        long elapsed120 = Stopwatch.Frequency * 120;
-        Assert.Equal(47997, FfmpegVideoEncoder.EstimateDeviceRateHz((long)(47997f * 120), elapsed120, 48_000));
-
-        // Under a minute of arrivals: no correction, whatever the skew.
-        Assert.Equal(0, FfmpegVideoEncoder.EstimateDeviceRateHz(48_000 * 45, Stopwatch.Frequency * 45, 48_000));
-
-        // Wildly off device (1000 ppm): correction clamps to the ±200 ppm bound.
-        Assert.Equal(47990, FfmpegVideoEncoder.EstimateDeviceRateHz(47_952L * 120, elapsed120, 48_000));
-
-        // Ragged synthetic arrivals (jitter + dropped chunks): the accumulated ratio stays honest.
-        long samples = 0;
-        long lastArrivalTick = 0;
-        Random rng = new(42);
-        for (int chunk = 0; chunk < 12_000; chunk++)
-        {
-            if (chunk % 97 == 0)
-                continue; // dropped chunk: samples never arrive, wall time still passes
-            samples += 480;
-            lastArrivalTick = (long)(chunk * 0.01 * (1.0 + (rng.NextDouble() - 0.5) * 0.004) * Stopwatch.Frequency);
-        }
-
-        int estimated = FfmpegVideoEncoder.EstimateDeviceRateHz(samples, lastArrivalTick, 48_000);
-        Assert.InRange(estimated, 47_990, 48_010);
-    }
-
-    [Fact]
     public void BuildVideoArgs_NvencCrfMapsQualityAndPreset()
     {
         FfmpegVideoOptions options = new() { FfmpegPath = "ffmpeg", VideoCodec = "h264_nvenc", Crf = 20, Preset = "p3", FrameTiming = "vfr" };
 
-        string[] args = FfmpegCommandBuilder.BuildVideoArgs(options, Width, Height, Fps, "take.video.mkv");
+        string[] args = FfmpegCommandBuilder.BuildVideoArgs(options, Width, Height, Fps, "take.mp4");
 
         Assert.Contains("-use_wallclock_as_timestamps", args);
         Assert.Contains("-cq", args);
@@ -76,7 +47,31 @@ public sealed class FfmpegEncoderTests
         Assert.Equal("p3", args[Array.IndexOf(args, "-preset") + 1]);
         Assert.Equal("nv12", args[Array.IndexOf(args, "-pixel_format") + 1]);
         Assert.Equal("pipe:0", args[Array.IndexOf(args, "-i") + 1]);
-        Assert.Equal("take.video.mkv", args[^1]);
+        Assert.Equal("+faststart", args[Array.IndexOf(args, "-movflags") + 1]);
+        Assert.Equal("take.mp4", args[^1]);
+        Assert.DoesNotContain("matroska", args);
+        Assert.Contains("-an", args);
+    }
+
+    [Fact]
+    public void BuildVideoArgs_WithAudioAddsLivePcmPipeInputAndDirectMp4Mux()
+    {
+        FfmpegVideoOptions options = new() { FfmpegPath = "ffmpeg", VideoCodec = "h264_nvenc", Crf = 20 };
+        const string pipePath = @"\\.\pipe\OpenVJ-audio-test";
+
+        string[] args = FfmpegCommandBuilder.BuildVideoArgs(
+            options, Width, Height, Fps, "take.mp4", AudioTrackOptions.Default, pipePath);
+
+        int pipeInput = Array.FindIndex(args, arg => arg == pipePath);
+        Assert.True(pipeInput > 0);
+        Assert.Equal("-i", args[pipeInput - 1]);
+        Assert.Equal("48000", args[Array.IndexOf(args, "-ar") + 1]);
+        Assert.Equal("aac", args[Array.IndexOf(args, "-c:a") + 1]);
+        Assert.Equal("192k", args[Array.IndexOf(args, "-b:a") + 1]);
+        Assert.Contains("+faststart", args);
+        Assert.Equal("take.mp4", args[^1]);
+        Assert.DoesNotContain("matroska", args);
+        Assert.DoesNotContain("-an", args);
     }
 
     [Fact]
@@ -84,7 +79,7 @@ public sealed class FfmpegEncoderTests
     {
         FfmpegVideoOptions options = new() { FfmpegPath = "ffmpeg", VideoCodec = "h264_nvenc", FrameTiming = "cfr" };
 
-        string[] args = FfmpegCommandBuilder.BuildVideoArgs(options, Width, Height, 60, "take.video.mkv");
+        string[] args = FfmpegCommandBuilder.BuildVideoArgs(options, Width, Height, 60, "take.mp4");
 
         Assert.DoesNotContain("-use_wallclock_as_timestamps", args);
         Assert.Equal("60", args[Array.IndexOf(args, "-framerate") + 1]);
@@ -101,7 +96,7 @@ public sealed class FfmpegEncoderTests
             BitrateKbps = 8000, RateControl = "cbr", Preset = "veryfast", ExtraArgs = "-tune zerolatency",
         };
 
-        string[] args = FfmpegCommandBuilder.BuildVideoArgs(options, Width, Height, Fps, "take.video.mkv");
+        string[] args = FfmpegCommandBuilder.BuildVideoArgs(options, Width, Height, Fps, "take.mp4");
 
         Assert.Equal("8000k", args[Array.IndexOf(args, "-b:v") + 1]);
         Assert.Equal("8000k", args[Array.IndexOf(args, "-maxrate") + 1]);
@@ -189,6 +184,8 @@ public sealed class FfmpegEncoderTests
         try
         {
             encoder.Start(path, Width, Height, Fps, AudioTrackOptions.Default);
+            Assert.False(File.Exists(path + ".video.mkv"));
+            Assert.False(File.Exists(path + ".audio.wav"));
             GpuTextureRef composite = new(4242, Width, Height, TexturePixelFormat.Rgba8);
             byte[] pcm = new byte[48_000 / 50 * 4];
             for (int frame = 0; frame < Frames; frame++)
@@ -202,9 +199,13 @@ public sealed class FfmpegEncoderTests
 
             Assert.Null(encoder.FinalizeFailure);
             Assert.True(encoder.FramesWritten > 0, $"no frames reached ffmpeg: {encoder.FirstFailure}");
+            Assert.True(encoder.AudioSamplesWritten > 0, "no audio chunks reached ffmpeg");
             Assert.True(new FileInfo(path).Length > 0, "empty mp4");
             double duration = ReadMp4DurationSeconds(path);
             Assert.InRange(duration, 1.0, 2.5); // 60 frames at 30 fps = 2 s of stamps, drops may shave it
+            Assert.Contains("soun", System.Text.Encoding.Latin1.GetString(File.ReadAllBytes(path)));
+            Assert.False(File.Exists(path + ".video.mkv"));
+            Assert.False(File.Exists(path + ".audio.wav"));
         }
         finally
         {

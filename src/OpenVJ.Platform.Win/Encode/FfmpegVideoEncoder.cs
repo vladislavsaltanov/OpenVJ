@@ -1,5 +1,3 @@
-using System.Buffers;
-using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
@@ -16,11 +14,11 @@ namespace OpenVJ.Platform.Win.Encode;
 /// <summary>
 /// ffmpeg-backed record path: the composite is converted BGRA→NV12 on the render adapter through the
 /// shared NV12 surface pool, read back on a worker thread and streamed as rawvideo to an ffmpeg child
-/// process; audio accumulates as a sidecar WAV and is muxed on stop (video copy). The render thread
-/// only hands pool slots to the worker — when every slot is in flight the recording frame is dropped,
-/// never the render. The intermediate is always Matroska, so a crash mid-take leaves a playable file.
-/// Threading: Encode runs on the render thread, conversion/readback/stdin on the worker, EncodeAudio
-/// writes the WAV under a lock from the render thread (small PCM chunks, page-cache bound).
+/// process; live PCM audio travels to the same ffmpeg process through a named pipe and both are muxed
+/// directly into the final container (no Matroska/WAV intermediates, no post-take transcode). The render
+/// thread only hands pool slots to the worker — when every slot is in flight the recording frame is
+/// dropped, never the render. Threading: Encode runs on the render thread, conversion/readback/stdin on
+/// the worker, and EncodeAudio copies into the audio pipe pump's bounded ring from the render thread.
 /// </summary>
 public sealed class FfmpegVideoEncoder : IVideoEncoder
 {
@@ -44,7 +42,6 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
     private readonly BlockingCollection<(int Slot, long EnqueuedTick)> _readySlots = new();
     private readonly List<string> _stderrTail = [];
     private readonly object _stderrGate = new();
-    private readonly object _wavGate = new();
 
     private ID3D11Device? _encoderDevice;
     private ID3D11DeviceContext? _encoderContext;
@@ -57,15 +54,9 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
     private int _height;
     private int _fps;
     private string _finalPath = string.Empty;
-    private string _tempVideoPath = string.Empty;
-    private string? _tempAudioPath;
-    private FileStream? _wavStream;
     private AudioTrackOptions? _audioFormat;
-    private long _wavDataBytes;
-    private long _audioFirstStamp;
-    private long _audioSamplesTotal;
+    private AudioPipePump? _audioPipePump;
     private nint _jobHandle;
-    private Action? _pendingRenderCleanup;
 
     private long _framesWritten;
     private long _framesDropped;
@@ -121,8 +112,6 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
         _height = height;
         _fps = fps;
         _finalPath = path;
-        _tempVideoPath = path + ".video.mkv";
-        _tempAudioPath = audio is null ? null : path + ".audio.wav";
         _audioFormat = audio;
         _framesWritten = 0;
         _framesDropped = 0;
@@ -131,9 +120,6 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
         _audioChunksWritten = 0;
         _firstFailure = null;
         _finalizeFailure = null;
-        _wavDataBytes = 0;
-        _audioFirstStamp = 0;
-        _audioSamplesTotal = 0;
         _nv12Buffer = new byte[width * height * 3 / 2];
 
         // Encoder-side D3D11 device on the render adapter (NV12 conversion targets live there).
@@ -154,16 +140,16 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
 
         try
         {
+            if (audio is { } audioFormat)
+                _audioPipePump = new AudioPipePump(audioFormat);
             StartVideoProcess(path, width, height, fps);
         }
         catch
         {
+            CleanupAudioPipe();
             CleanupEncoderSide();
             throw;
         }
-
-        if (audio is { } audioFormat)
-            OpenAudioWav(audioFormat);
 
         _recording = true;
         _worker = new Thread(WorkerLoop) { IsBackground = true, Name = "OpenVJ ffmpeg feeder" };
@@ -172,7 +158,8 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
 
     private void StartVideoProcess(string path, int width, int height, int fps)
     {
-        string[] args = FfmpegCommandBuilder.BuildVideoArgs(_options, width, height, fps, _tempVideoPath);
+        string[] args = FfmpegCommandBuilder.BuildVideoArgs(
+            _options, width, height, fps, _finalPath, _audioFormat, _audioPipePump?.PipePath);
         ProcessStartInfo startInfo = new(_options.FfmpegPath)
         {
             UseShellExecute = false,
@@ -192,6 +179,9 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
         AssignToKillOnCloseJob(_process);
         _stderrThread = new Thread(ReadStderr) { IsBackground = true, Name = "OpenVJ ffmpeg stderr" };
         _stderrThread.Start();
+        // Start the pipe pump before the early-exit wait: ffmpeg opens every input (including the audio pipe)
+        // during startup and blocks until our waiter connects.
+        _audioPipePump?.Start();
         ThreadPool.QueueUserWorkItem(_ => DrainStdout());
 
         // Early-exit detection: a refused encoder (bad codec/profile args) must fail Start so the
@@ -235,7 +225,11 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
 
                     long readBack = Stopwatch.GetTimestamp();
                     _workerReadbackTicks += readBack - converted;
-                    _stdin!.Write(_nv12Buffer, 0, _nv12Buffer.Length);
+                    Stream? stdin = _stdin;
+                    byte[]? nv12 = _nv12Buffer;
+                    if (stdin is null || nv12 is null)
+                        throw new InvalidOperationException("ffmpeg stdin is closed.");
+                    stdin.Write(nv12, 0, nv12.Length);
                     long finished = Stopwatch.GetTimestamp();
                     _workerWriteTicks += finished - readBack;
                     _turnaroundTicks += finished - enqueuedTick;
@@ -317,51 +311,19 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
 
     public void EncodeAudio(ReadOnlySpan<byte> pcm, long timestampHns)
     {
-        if (pcm.IsEmpty || _wavStream is null || _audioFormat is not { } format)
+        if (pcm.IsEmpty || _audioPipePump is not { } pump || _audioFormat is not { } format)
+            return;
+        if (format.BitsPerSample is not (16 or 32))
             return;
 
-        if (_audioFirstStamp == 0)
-            _audioFirstStamp = Stopwatch.GetTimestamp();
-        _audioSamplesTotal += pcm.Length / Math.Max(1, format.Channels * (format.BitsPerSample / 8));
-
-        lock (_wavGate)
+        try
         {
-            try
-            {
-                if (format.BitsPerSample == 16)
-                {
-                    _wavStream.Write(pcm);
-                    _wavDataBytes += pcm.Length;
-                }
-                else if (format.BitsPerSample == 32)
-                {
-                    // WASAPI loopback delivers float32 for a 32-bit mix format; WAV here is PCM16.
-                    ReadOnlySpan<float> samples = MemoryMarshal.Cast<byte, float>(pcm);
-                    byte[] converted = ArrayPool<byte>.Shared.Rent(samples.Length * 2);
-                    try
-                    {
-                        Span<short> shorts = MemoryMarshal.Cast<byte, short>(converted.AsSpan(0, samples.Length * 2));
-                        for (int i = 0; i < samples.Length; i++)
-                            shorts[i] = (short)Math.Clamp(samples[i] * short.MaxValue, short.MinValue, short.MaxValue);
-                        _wavStream.Write(converted.AsSpan(0, samples.Length * 2));
-                        _wavDataBytes += samples.Length * 2;
-                    }
-                    finally
-                    {
-                        ArrayPool<byte>.Shared.Return(converted);
-                    }
-                }
-                else
-                {
-                    return;
-                }
-
-                Interlocked.Increment(ref _audioChunksWritten);
-            }
-            catch (Exception failure)
-            {
-                NoteFailure($"audio WAV write failed: {failure.Message}");
-            }
+            pump.Enqueue(pcm);
+            Interlocked.Increment(ref _audioChunksWritten);
+        }
+        catch (Exception failure)
+        {
+            NoteFailure($"audio pipe write failed: {failure.Message}");
         }
     }
 
@@ -397,91 +359,49 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
                 + $"turnaroundAvg={(_turnaroundSamples > 0 ? _turnaroundTicks / freq * 1000.0 / _turnaroundSamples : 0):F2}ms");
         }
 
-        CloseAudioWav();
         try
         {
             _stdin?.Dispose();
             _stdin = null;
+        }
+        catch (Exception failure)
+        {
+            NoteFailure($"ffmpeg stdin close failed: {failure.Message}");
+        }
+
+        AudioPipePump? audioPump = _audioPipePump;
+        _audioPipePump = null;
+        try
+        {
+            audioPump?.Complete();
+            audioPump?.Dispose();
+        }
+        catch (Exception failure)
+        {
+            NoteFailure($"ffmpeg audio pipe close failed: {failure.Message}");
+        }
+
+        try
+        {
             if (_process is not null && !_process.WaitForExit(FinalizeTimeoutMilliseconds))
             {
                 NoteFailure("ffmpeg did not exit after stdin close; killing it.");
                 KillProcessTree();
                 _process.WaitForExit(5_000);
             }
+            if (_process is not null && _process.HasExited && _process.ExitCode != 0)
+                _finalizeFailure = $"ffmpeg exited with code {_process.ExitCode}: {StderrTailText()}";
         }
         catch (Exception failure)
         {
             NoteFailure($"ffmpeg shutdown failed: {failure.Message}");
         }
 
-        try
-        {
-            FinalizeTake();
-        }
-        catch (Exception failure)
-        {
-            _finalizeFailure = $"{failure.GetType().Name}: {failure.Message}";
-        }
-
+        CleanupAudioPipe();
         CleanupEncoderSide();
         _process?.Dispose();
         _process = null;
         _worker = null;
-    }
-
-    private void FinalizeTake()
-    {
-        bool hasAudio = _tempAudioPath is not null && _wavDataBytes > 0;
-        string extension = Path.GetExtension(_finalPath).TrimStart('.').ToLowerInvariant();
-        if (!hasAudio && extension == "mkv")
-        {
-            File.Move(_tempVideoPath, _finalPath, overwrite: true);
-            return;
-        }
-
-        int measuredRate = MeasureAudioRateHz();
-        if (!TryMuxTake(
-                _options, _tempVideoPath, hasAudio ? _tempAudioPath : null, _finalPath,
-                measuredRate, _audioFormat?.SampleRate ?? 0, out string? muxError))
-        {
-            throw new InvalidOperationException(muxError);
-        }
-
-        TryDelete(_tempVideoPath);
-        if (_tempAudioPath is not null)
-            TryDelete(_tempAudioPath);
-    }
-
-    /// <summary>
-    /// [Command] Runs the final mux (video copy + audio transcode) synchronously with the finalize
-    /// timeout; shared by take finalization and crash recovery. Temps are deleted by the caller.
-    /// </summary>
-    /// <summary>
-    /// [Query] Capture-device rate measured from chunk arrivals (samples / wall seconds) for mux
-    /// compensation; 0 when the take is too short to trust the estimate.
-    /// </summary>
-    private int MeasureAudioRateHz()
-        => _audioFormat is { } format
-            ? EstimateDeviceRateHz(_audioSamplesTotal, Stopwatch.GetTimestamp() - _audioFirstStamp, format.SampleRate)
-            : 0;
-
-    /// <summary>
-    /// [Query] Device-rate estimate from accumulated chunk arrivals, clamped to ±200 ppm of nominal and
-    /// only trusted once at least 60 s of arrivals back it (short takes keep the nominal rate).
-    /// </summary>
-    internal static int EstimateDeviceRateHz(long samples, long elapsedTicks, int nominalHz)
-    {
-        if (samples <= 0 || elapsedTicks <= 0 || nominalHz <= 0)
-            return 0;
-
-        double elapsedSeconds = elapsedTicks / (double)Stopwatch.Frequency;
-        if (elapsedSeconds < 60.0)
-            return 0;
-
-        double actual = samples / elapsedSeconds;
-        double corrected = Math.Clamp(actual, nominalHz * 0.9998, nominalHz * 1.0002);
-        int rounded = (int)Math.Round(corrected);
-        return rounded != nominalHz ? rounded : 0;
     }
 
     internal static bool TryMuxTake(
@@ -543,62 +463,11 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
         return true;
     }
 
-    private void OpenAudioWav(AudioTrackOptions format)
+    private void CleanupAudioPipe()
     {
-        _tempAudioPath ??= _finalPath + ".audio.wav";
-        _wavStream = new FileStream(_tempAudioPath, FileMode.Create, FileAccess.ReadWrite, FileShare.None, 64 * 1024);
-        Span<byte> header = stackalloc byte[44];
-        WriteWavHeader(header, format, dataBytes: 0);
-        _wavStream.Write(header);
-    }
-
-    private void CloseAudioWav()
-    {
-        lock (_wavGate)
-        {
-            if (_wavStream is null || _audioFormat is not { } format)
-            {
-                _wavStream?.Dispose();
-                _wavStream = null;
-                return;
-            }
-
-            try
-            {
-                Span<byte> header = stackalloc byte[44];
-                WriteWavHeader(header, format, dataBytes: (uint)_wavDataBytes);
-                _wavStream.Seek(0, SeekOrigin.Begin);
-                _wavStream.Write(header);
-            }
-            catch (Exception failure)
-            {
-                NoteFailure($"WAV finalize failed: {failure.Message}");
-            }
-            finally
-            {
-                _wavStream.Dispose();
-                _wavStream = null;
-            }
-        }
-    }
-
-    private static void WriteWavHeader(Span<byte> header, AudioTrackOptions format, uint dataBytes)
-    {
-        header.Clear();
-        "RIFF"u8.CopyTo(header);
-        BinaryPrimitives.WriteUInt32LittleEndian(header[4..], 36 + dataBytes);
-        "WAVE"u8.CopyTo(header[8..]);
-        "fmt "u8.CopyTo(header[12..]);
-        BinaryPrimitives.WriteUInt32LittleEndian(header[16..], 16);
-        BinaryPrimitives.WriteUInt16LittleEndian(header[20..], 1); // PCM
-        BinaryPrimitives.WriteUInt16LittleEndian(header[22..], (ushort)format.Channels);
-        BinaryPrimitives.WriteUInt32LittleEndian(header[24..], (uint)format.SampleRate);
-        uint byteRate = (uint)(format.SampleRate * format.Channels * 2);
-        BinaryPrimitives.WriteUInt32LittleEndian(header[28..], byteRate);
-        BinaryPrimitives.WriteUInt16LittleEndian(header[32..], (ushort)(format.Channels * 2));
-        BinaryPrimitives.WriteUInt16LittleEndian(header[34..], 16);
-        "data"u8.CopyTo(header[36..]);
-        BinaryPrimitives.WriteUInt32LittleEndian(header[40..], dataBytes);
+        AudioPipePump? pump = _audioPipePump;
+        _audioPipePump = null;
+        pump?.Dispose();
     }
 
     private void CleanupEncoderSide()
@@ -642,6 +511,7 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
         _disposed = true;
         if (_recording)
             Stop();
+        CleanupAudioPipe();
         TakeRenderCleanup()?.Invoke();
         CleanupEncoderSide();
         CloseJobHandle();
@@ -816,16 +686,4 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
         }
     }
 
-    private static void TryDelete(string path)
-    {
-        try
-        {
-            if (File.Exists(path))
-                File.Delete(path);
-        }
-        catch
-        {
-            // Temp cleanup is best-effort.
-        }
-    }
 }

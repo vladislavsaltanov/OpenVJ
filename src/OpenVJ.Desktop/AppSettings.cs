@@ -69,15 +69,15 @@ public sealed class FfmpegSettings
     /// <summary>Record frame rate; 0 = output frame rate.</summary>
     public int RecordFps { get; set; }
 
-    /// <summary>Audio codec for the mux: aac, opus, flac or pcm_s16le.</summary>
+    /// <summary>Audio codec written into the file: aac, opus, flac or pcm_s16le.</summary>
     public string AudioCodec { get; set; } = "aac";
 
     public int AudioBitrateKbps { get; set; } = 192;
 
-    /// <summary>Mux resample rate; 0 keeps the captured rate.</summary>
+    /// <summary>Output audio resample rate; 0 keeps the captured rate.</summary>
     public int AudioSampleRate { get; set; }
 
-    /// <summary>Mux channel count; 0 keeps the captured layout.</summary>
+    /// <summary>Output audio channel count; 0 keeps the captured layout.</summary>
     public int AudioChannels { get; set; }
 
     /// <summary>Extra ffmpeg arguments appended to the video encode command.</summary>
