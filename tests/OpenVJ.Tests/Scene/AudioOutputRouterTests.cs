@@ -160,6 +160,32 @@ public sealed class AudioOutputRouterTests
     }
 
     [Fact]
+    public void Resolve_AudioInOsLoopbackWiredToOutput_RoutesSystemAudioOnlyWhenConnected()
+    {
+        var router = new AudioOutputRouter();
+        var routes = new List<AudioOutputRoute>();
+
+        SceneNode audioIn = new("c_in", NodeKind.ControlSource, ControlNodeCatalog.AudioInId, true, SceneNode.EmptyParams);
+        SceneNode output = new("n_out", NodeKind.Output, OutputNodeCatalog.EffectId, true, SceneNode.EmptyParams);
+
+        // An unconnected Audio In (OS) node analyses sound for control cables but does not feed the recording.
+        SceneGraph bare = SceneGraph.Create([audioIn, output], [], []);
+        router.Resolve((bare, null), crossfader: 0f, routes);
+        Assert.Empty(routes);
+
+        SceneGraph wired = SceneGraph.Create(
+            [audioIn, output], [],
+            [ControlEdge.ForPort("c_in", "spectrum", "n_out", "spectrum")]);
+        router.Resolve((wired, null), crossfader: 0f, routes);
+
+        AudioOutputRoute route = Assert.Single(routes);
+        Assert.Equal(AudioStreamKey.DefaultLoopback, route.StreamKey);
+        Assert.Equal(AudioRouteSourceKind.SystemLoopback, route.SourceKind);
+        Assert.Equal(1f, route.OutputGain, 4);
+        Assert.Equal(0f, route.ViewportGain, 4); // OS loopback already reaches speakers; avoid echo
+    }
+
+    [Fact]
     public void OutputNodeCatalog_LegacyPresetWithoutAudioParam_DefaultsAudioEnabledToTrue()
     {
         SceneNode legacyOutput = new("n_out", NodeKind.Output, OutputNodeCatalog.EffectId, true, SceneNode.EmptyParams);

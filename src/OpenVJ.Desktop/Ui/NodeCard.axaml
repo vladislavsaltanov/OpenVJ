@@ -420,12 +420,24 @@
       </ItemsControl.ItemsPanel>
       <ItemsControl.ItemTemplate>
         <DataTemplate x:DataType="ui:ControlPortPin">
-          <Border Classes="ctrlSocket"
-                  Classes.spectrum="{Binding IsSpectrum}"
-                  Tag="{Binding}"
-                  ToolTip.Tip="{Binding ToolTip}">
-            <Ellipse Classes="ctrlDot" Classes.spectrum="{Binding IsSpectrum}" />
-          </Border>
+          <Canvas Width="22" Height="22" ClipToBounds="False">
+            <Border Classes="ctrlSocket"
+                    Canvas.Left="0"
+                    Canvas.Top="0"
+                    Classes.spectrum="{Binding IsSpectrum}"
+                    Tag="{Binding}"
+                    ToolTip.Tip="{Binding ToolTip}">
+              <Ellipse Classes="ctrlDot" Classes.spectrum="{Binding IsSpectrum}" />
+            </Border>
+            <TextBlock IsVisible="{Binding ShowLabel}"
+                       Text="{Binding Title}"
+                       Canvas.Left="16"
+                       Canvas.Top="-6"
+                       Foreground="#E2B74F"
+                       FontSize="9"
+                       FontFamily="Consolas"
+                       IsHitTestVisible="False" />
+          </Canvas>
         </DataTemplate>
       </ItemsControl.ItemTemplate>
     </ItemsControl>

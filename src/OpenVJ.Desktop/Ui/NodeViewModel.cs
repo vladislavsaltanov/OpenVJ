@@ -53,7 +53,7 @@ public sealed class ControlPortPin
     public const double HitRadius = 11d;
 
     public ControlPortPin(string portId, string title, PortKind kind, double centerY, double centerX = 0d,
-        bool isExposedParam = false)
+        bool isExposedParam = false, bool showLabel = false)
     {
         PortId = portId;
         Title = title;
@@ -62,6 +62,7 @@ public sealed class ControlPortPin
         CanvasLeft = centerX - HitRadius;
         CanvasTop = centerY - HitRadius;
         IsExposedParam = isExposedParam;
+        ShowLabel = showLabel;
         ToolTip = isExposedParam ? $"Параметр: {title}" : $"{title} ({kind})";
     }
 
@@ -82,6 +83,9 @@ public sealed class ControlPortPin
     public bool IsExposedParam { get; }
 
     public bool IsSpectrum => Kind == PortKind.Spectrum;
+
+    /// <summary>[Query] True when the pin paints its title next to the socket (the Output audio input).</summary>
+    public bool ShowLabel { get; }
 }
 
 /// <summary>Descriptor for one parameter pin displayed on a video node card.</summary>
@@ -638,13 +642,13 @@ public sealed class NodeViewModel : ObservableObject
         if (!ControlNodeCatalog.TryGetForNode(node, out ControlNodeDescriptor? desc))
             return (Array.Empty<ControlPortPin>(), Array.Empty<ControlPortPin>());
 
-        ControlPortPin[] inputs = DistributePins(desc.Inputs, cardHeight, centerX: 0d);
+        ControlPortPin[] inputs = DistributePins(desc.Inputs, cardHeight, centerX: 0d, showLabel: node.Kind == NodeKind.Output);
         ControlPortPin[] outputs = DistributePins(desc.Outputs, cardHeight, centerX: cardWidth);
         return (inputs, outputs);
     }
 
     private static ControlPortPin[] DistributePins(
-        IReadOnlyList<ControlPortDescriptor> ports, double cardHeight, double centerX)
+        IReadOnlyList<ControlPortDescriptor> ports, double cardHeight, double centerX, bool showLabel = false)
     {
         if (ports.Count == 0)
             return Array.Empty<ControlPortPin>();
@@ -653,7 +657,7 @@ public sealed class NodeViewModel : ObservableObject
         for (int i = 0; i < ports.Count; i++)
         {
             double y = (i + 1.0) / (ports.Count + 1.0) * cardHeight;
-            result[i] = new ControlPortPin(ports[i].Id, ports[i].Title, ports[i].Kind, y, centerX);
+            result[i] = new ControlPortPin(ports[i].Id, ports[i].Title, ports[i].Kind, y, centerX, showLabel: showLabel);
         }
         return result;
     }

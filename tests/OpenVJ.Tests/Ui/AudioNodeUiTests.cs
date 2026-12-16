@@ -162,9 +162,12 @@ public sealed class AudioNodeUiTests
         NodeViewModel sineVm = canvas.Nodes.Single(n => n.InstanceId == "c_sine");
         NodeViewModel outVm = canvas.Nodes.Single(n => n.InstanceId == "n_out");
 
-        // Output exposes its spectrum audio input pin and rejects scalar control modulation.
+        // Output exposes its labelled spectrum audio input pin and rejects scalar control modulation.
         Assert.Single(outVm.ControlInputs);
         Assert.Equal("spectrum", outVm.ControlInputs[0].PortId);
+        Assert.Equal("Аудио", outVm.ControlInputs[0].Title);
+        Assert.True(outVm.ControlInputs[0].ShowLabel);
+        Assert.False(extVm.ControlInputs[0].ShowLabel);
 
         canvas.BeginControlCable(sineVm, sineVm.ControlOutputs[0].PortId, PortKind.Scalar);
         NodeViewModel? scalarTarget = canvas.FindNearestControlDropTarget(

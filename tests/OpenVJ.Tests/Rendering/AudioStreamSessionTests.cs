@@ -280,6 +280,47 @@ public sealed class AudioStreamSessionTests
     }
 
     [Fact]
+    public void AudioStreamSession_AudioInOsLoopbackWiredToOutput_StartsStreamAndRecordsOutputPcm()
+    {
+        var host = new FakeAudioStreamHost();
+        var mixer = new AudioOutputMixer();
+        var session = new AudioStreamSession(
+            host,
+            readFilePlayback: _ => new AudioPlaybackState(0, IsPaused: true, HasVideo: false),
+            readVideoLoopPlayback: _ => new AudioPlaybackState(0, IsPaused: true, HasVideo: false),
+            outputMixer: mixer);
+
+        SceneGraph graph = SceneGraph.Create(
+            [
+                new SceneNode("c_in", NodeKind.ControlSource, ControlNodeCatalog.AudioInId, true, SceneNode.EmptyParams),
+                new SceneNode("n_out", NodeKind.Output, OutputNodeCatalog.EffectId, true, SceneNode.EmptyParams),
+            ],
+            [],
+            [ControlEdge.ForPort("c_in", "spectrum", "n_out", "spectrum")]);
+
+        session.Reconcile((graph, null), string.Empty);
+
+        AudioStreamRequest request = Assert.Single(host.LastRequests);
+        Assert.Equal(AudioStreamKey.DefaultLoopback, request.StreamKey);
+        Assert.Equal(AudioStreamKind.SystemLoopback, request.Kind);
+        Assert.True(mixer.HasOutputRoutes);
+
+        float[] tone = new float[480 * 2];
+        Array.Fill(tone, 0.5f);
+        mixer.PushPcm(AudioStreamKey.DefaultLoopback, tone);
+        mixer.StartOutputTap();
+        float[] mix = new float[480 * 2];
+        mixer.RenderMix(mix, 480);
+        Assert.True(mixer.OutputPeakLinear > 0.25f, $"Output peak {mixer.OutputPeakLinear:0.000}");
+
+        byte[] pcm = new byte[8192];
+        int read = mixer.ReadOutputPcm(pcm);
+        Assert.True(read >= 480 * 2 * 2, $"Output tap returned {read} bytes");
+        short lastSample = BitConverter.ToInt16(pcm, ((480 * 2) - 1) * 2);
+        Assert.NotEqual((short)0, lastSample);
+    }
+
+    [Fact]
     public void AudioStreamSession_BeatReactAutoWiredToAudioFile_UsesAudioFileStreamNotLoopback()
     {
         var host = new FakeAudioStreamHost();

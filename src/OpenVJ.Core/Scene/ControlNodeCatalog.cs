@@ -277,7 +277,7 @@ public static class ControlNodeCatalog
                 {
                     ["sourceMode"] = ["Loopback (ОС)", "Процесс", "Микрофон / вход"],
                 },
-                description: "Захватывает звук системы или устройства и отдаёт спектр и уровень."),
+                description: "Захватывает звук системы или устройства и отдаёт спектр и уровень; подключите «Спектр» к входу «Аудио» у «Выхода», чтобы звук шёл в запись и на выход."),
 
             new ControlNodeDescriptor(
                 AudioExtractId,
