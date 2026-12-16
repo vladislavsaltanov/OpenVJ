@@ -80,4 +80,41 @@ public sealed class FrameMetricsTrackerTests
         Assert.Equal("AUTO (запись: full-res)", metrics.DegradeLabel);
         Assert.True(metrics.Recording);
     }
+
+    [Fact]
+    public void RecordFrame_DoesNotFeedAutoDegradeWhileRecording()
+    {
+        FakeTimeProvider time = new();
+        AutoDegradeController degrade = new(time, budgetMs: 16.67);
+        FrameMetricsTracker tracker = new(time, degrade, "SYN 1080p", _ => { });
+        tracker.Initialize(0);
+
+        FrameMetricsSnapshotInput Snapshot(bool recording) => new(
+            Scene: null, MaskHertz: null, MaskProvider: string.Empty, StressMs: null,
+            Bpm: 120d, DeckText: "A", AudioPeak: null, HasVideo: false, VideoPaused: false,
+            VideoPositionSeconds: 0d, VideoDurationSeconds: 0d, MonitorIndex: 0, MonitorActive: false,
+            MaskAgeMs: null, MaskAgeFrames: null, CaptureDroppedFrames: 0, FileDroppedFrames: 0,
+            MaskDroppedFrames: 0, EventToPixelMs: null, OutputAudioLevel: 0f, OutputAudioDb: -48f,
+            Recording: recording);
+
+        // Four heavy work windows while recording must not escalate auto-degrade.
+        for (int i = 0; i < 4; i++)
+        {
+            long start = time.GetTimestamp();
+            time.Advance(TimeSpan.FromMilliseconds(30));
+            long end = time.GetTimestamp();
+            tracker.RecordFrame(start, end, (i + 1) * 0.6, hasFastTelemetry: false, () => Snapshot(recording: true));
+        }
+        Assert.Equal(DegradeLevel.Full, degrade.Level);
+
+        // Once not recording, the same over-budget work escalates after 3 windows.
+        for (int i = 0; i < 3; i++)
+        {
+            long start = time.GetTimestamp();
+            time.Advance(TimeSpan.FromMilliseconds(30));
+            long end = time.GetTimestamp();
+            tracker.RecordFrame(start, end, (i + 6) * 0.6, hasFastTelemetry: false, () => Snapshot(recording: false));
+        }
+        Assert.Equal(DegradeLevel.HalfRes, degrade.Level);
+    }
 }

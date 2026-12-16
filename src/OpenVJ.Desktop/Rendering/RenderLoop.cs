@@ -293,6 +293,7 @@ internal sealed class RenderLoop : IDisposable
         Volatile.Write(ref _recordFrames, 0);
         _recordSink = sink;
         _recording = true;
+        _degrade.Reset(); // a take renders full-res; do not leave stale half-res state after it ends
     }
 
     /// <summary>[Command] UI thread: disarms the recorder immediately; call <see cref="DisarmRecordingAsync"/> to await render-thread quiescence.</summary>

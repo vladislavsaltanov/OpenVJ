@@ -104,7 +104,10 @@ internal sealed class FrameMetricsTracker
         double p95 = ComputePercentile95(_frameTimesMs, _sortScratch, _ringCount);
         double workP95 = ComputePercentile95(_workTimesMs, _sortScratch, _ringCount);
         double workAvg = _ringCount == 0 ? 0 : workTotalMs / _ringCount;
-        _degrade.Observe(workP95);
+        // Recording bypasses auto-degrade (full-res take); feeding its encoder-heavy workP95 into the
+        // controller would leave the preview stuck in half-res/half-rate after the take ends.
+        if (!input.Recording)
+            _degrade.Observe(workP95);
 
         Dictionary<string, float>? controlLevels = null;
         Dictionary<string, float>? portLevels = null;
