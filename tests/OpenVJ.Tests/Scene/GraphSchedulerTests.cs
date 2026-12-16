@@ -553,7 +553,7 @@ public sealed class GraphSchedulerTests
         Assert.Throws<SceneValidationException>(() => { scheduler.Apply(broken); });
 
         Assert.Equal(steps, scheduler.Plan.Steps.Count);
-        Assert.Equal(1, effect.Instances.Count); // the old instances were not torn down
+        Assert.Single(effect.Instances); // the old instances were not torn down
     }
 
     [Fact]

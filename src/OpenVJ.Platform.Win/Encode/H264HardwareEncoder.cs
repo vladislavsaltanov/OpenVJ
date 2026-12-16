@@ -133,6 +133,11 @@ public sealed partial class H264HardwareEncoder : IDisposable
             reason = "no D3D adapter/device";
             return null;
         }
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0))
+        {
+            reason = "Windows 10 or newer is required";
+            return null;
+        }
 
         // The UI thread is STA; Media Foundation hardware MFTs are MTA objects and must be created there.
         if (Thread.CurrentThread.GetApartmentState() == ApartmentState.STA)
@@ -771,6 +776,8 @@ public sealed partial class H264HardwareEncoder : IDisposable
 
     private IMFSample CreateTextureSample(ID3D11Texture2D texture, long timestampHns)
     {
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0))
+            throw new PlatformNotSupportedException("OpenVJ requires Windows 10 or newer.");
         object surface = Marshal.GetObjectForIUnknown(texture.NativePointer);
         IMFMediaBuffer? buffer = null;
         try

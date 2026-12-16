@@ -338,6 +338,8 @@ public sealed partial class MfCameraSource : IVideoSource
 
     private static IMFSourceReader CreateReader(IMFMediaSource mediaSource, D3D11On12Bridge bridge)
     {
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0))
+            throw new PlatformNotSupportedException("OpenVJ requires Windows 10 or newer.");
         PInvoke.MFCreateAttributes(out IMFAttributes attributes, 2);
         try
         {

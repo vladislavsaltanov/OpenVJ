@@ -63,7 +63,7 @@
 
   <Grid RowDefinitions="Auto,Auto,Auto,*">
     <TextBox Grid.Row="0"
-             Watermark="Поиск..."
+             PlaceholderText="Поиск..."
              Text="{Binding SearchText, Mode=TwoWay}"
              Margin="12,12,12,8"
              Padding="2,4"

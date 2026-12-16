@@ -612,6 +612,8 @@ public sealed class MfVideoFileSource : IVideoSource, IMediaPlayback, IVideoLoop
 
     private static IMFSourceReader CreateReader(string path, D3D11On12Bridge bridge, bool useHardwareDecode)
     {
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0))
+            throw new PlatformNotSupportedException("OpenVJ requires Windows 10 or newer.");
         PInvoke.MFCreateAttributes(out IMFAttributes attributes, 2);
         IMFDXGIDeviceManager? manager = null;
         try
