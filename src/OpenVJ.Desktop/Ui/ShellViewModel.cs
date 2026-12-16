@@ -1031,7 +1031,7 @@ public sealed class ShellViewModel : ObservableObject
 
     /// <summary>Explains the timing mode consequence next to the picker.</summary>
     public string FfmpegFrameTimingNote => _selectedFfmpegFrameTimingIndex == 1
-        ? "CFR: при дропах кадры дублируются/пропадают под постоянный fps, длительность пишется по fps."
+        ? "CFR: wall-clock метки, дропы заполняются дублями под постоянный fps, длительность = время записи."
         : "VFR: честные wall-clock метки, дропы остаются гэпами, длительность = время записи.";
 
     private string _recordingDropsText = string.Empty;

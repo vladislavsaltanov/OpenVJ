@@ -257,24 +257,34 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
 
     private long _nextFeedDueHns;
 
+    // [Query] Fixed-rate feed gate: accepts the first frame at or up to half a slot before the next due
+    // grid slot, then advances the grid by one interval (resetting it when more than a full slot late).
+    internal static bool ShouldFeedFrame(ref long nextDueHns, long timestampHns, long intervalHns)
+    {
+        if (timestampHns + intervalHns / 2 < nextDueHns)
+            return false;
+
+        nextDueHns = timestampHns - intervalHns < nextDueHns
+            ? nextDueHns + intervalHns
+            : timestampHns + intervalHns;
+        return true;
+    }
+
     public void Encode(GpuTextureRef composite, long timestampHns)
     {
         long encodeStarted = Stopwatch.GetTimestamp();
         if (!IsRecording || _pool is null)
             return;
 
-        // Thin the (faster) render cadence to the record rate on a fixed due-grid: advancing the due
-        // from the last accepted stamp instead would quantize to the render grid (48 fps from 144).
+        // Thin the (faster) render cadence to the record rate on a fixed due-grid. A frame up to half a
+        // slot early still counts (144 Hz vsync quantises 60 fps ticks into 14/21 ms stretches; exact
+        // wall-clock checks dropped every other frame during the early half of each jitter cycle).
         long interval = HnsPerSecond / Math.Max(1, _fps);
-        if (timestampHns < _nextFeedDueHns)
+        if (!ShouldFeedFrame(ref _nextFeedDueHns, timestampHns, interval))
         {
             Interlocked.Increment(ref _framesDropped);
             return;
         }
-
-        _nextFeedDueHns = timestampHns - interval < _nextFeedDueHns
-            ? _nextFeedDueHns + interval
-            : timestampHns + interval;
 
         if (!_pool.TryAcquireRenderSlot(out int slot, out var sharedTarget))
         {
@@ -333,6 +343,22 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
             return;
 
         _recording = false;
+
+        // Close the audio pipe before waiting for the video feeder: when a video packet is stamped
+        // past the last available audio packet, ffmpeg's interleaver stops reading stdin until the
+        // audio input ends, deadlocking the feeder's final write against a pump closed only after it.
+        AudioPipePump? audioPump = _audioPipePump;
+        _audioPipePump = null;
+        try
+        {
+            audioPump?.Complete();
+            audioPump?.Dispose();
+        }
+        catch (Exception failure)
+        {
+            NoteFailure($"ffmpeg audio pipe close failed: {failure.Message}");
+        }
+
         try
         {
             _readySlots.CompleteAdding();
@@ -367,18 +393,6 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
         catch (Exception failure)
         {
             NoteFailure($"ffmpeg stdin close failed: {failure.Message}");
-        }
-
-        AudioPipePump? audioPump = _audioPipePump;
-        _audioPipePump = null;
-        try
-        {
-            audioPump?.Complete();
-            audioPump?.Dispose();
-        }
-        catch (Exception failure)
-        {
-            NoteFailure($"ffmpeg audio pipe close failed: {failure.Message}");
         }
 
         try

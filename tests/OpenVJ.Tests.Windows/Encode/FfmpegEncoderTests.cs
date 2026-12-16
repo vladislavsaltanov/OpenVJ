@@ -75,16 +75,53 @@ public sealed class FfmpegEncoderTests
     }
 
     [Fact]
-    public void BuildVideoArgs_CfrUsesConstantRateInputAndSync()
+    public void BuildVideoArgs_CfrUsesWallclockInputAndConstantRateSync()
     {
         FfmpegVideoOptions options = new() { FfmpegPath = "ffmpeg", VideoCodec = "h264_nvenc", FrameTiming = "cfr" };
 
         string[] args = FfmpegCommandBuilder.BuildVideoArgs(options, Width, Height, 60, "take.mp4");
 
-        Assert.DoesNotContain("-use_wallclock_as_timestamps", args);
+        // Wall-clock stamps keep real duration when frames are missed; cfr fills gaps by duplicating.
+        Assert.Contains("-use_wallclock_as_timestamps", args);
         Assert.Equal("60", args[Array.IndexOf(args, "-framerate") + 1]);
         Assert.Equal("cfr", args[Array.IndexOf(args, "-vsync") + 1]);
         Assert.Equal("60", args[Array.IndexOf(args, "-r") + 1]);
+    }
+
+    [Fact]
+    public void FeedGate_AlternatingVsyncJitter_KeepsSixtyFps()
+    {
+        // 144 Hz vsync quantises a 60 fps cadence into alternating 14/21 ms stretches; the old exact
+        // grid check dropped every other frame on a +1.5/-2 ms jitter pattern.
+        long intervalHns = 10_000_000L / 60;
+        long nextDueHns = 0;
+        int accepted = 0;
+        for (int frame = 0; frame < 600; frame++)
+        {
+            long jitterHns = frame % 2 == 0 ? 15_000 : -20_000;
+            long timestampHns = 500_000 + (long)(frame * 10_000_000.0 / 60.0) + jitterHns;
+            if (FfmpegVideoEncoder.ShouldFeedFrame(ref nextDueHns, timestampHns, intervalHns))
+                accepted++;
+        }
+
+        Assert.Equal(600, accepted);
+    }
+
+    [Fact]
+    public void FeedGate_FastRenderCadence_CapsNearTargetRate()
+    {
+        long intervalHns = 10_000_000L / 60;
+        long nextDueHns = 0;
+        int accepted = 0;
+        long durationHns = 10_000_000L * 10;
+        for (long timestampHns = 0; timestampHns < durationHns; timestampHns += 10_000_000L / 144)
+        {
+            if (FfmpegVideoEncoder.ShouldFeedFrame(ref nextDueHns, timestampHns, intervalHns))
+                accepted++;
+        }
+
+        // A 144 Hz render loop feeds the 60 fps encoder at ~60 frames/s, never at the full 144.
+        Assert.InRange(accepted, 592, 608);
     }
 
     [Fact]
@@ -177,6 +214,7 @@ public sealed class FfmpegEncoderTests
             Crf = 20,
             Preset = codec.Contains("nvenc") ? "p1" : "ultrafast",
             AudioCodec = "aac",
+            FrameTiming = "cfr",
         };
 
         string path = Path.Combine(Path.GetTempPath(), $"openvj-ffmpeg-{codec}-{Guid.NewGuid():N}.mp4");
@@ -187,12 +225,22 @@ public sealed class FfmpegEncoderTests
             Assert.False(File.Exists(path + ".video.mkv"));
             Assert.False(File.Exists(path + ".audio.wav"));
             GpuTextureRef composite = new(4242, Width, Height, TexturePixelFormat.Rgba8);
-            byte[] pcm = new byte[48_000 / 50 * 4];
+            // Same wall-clock span as one 30 fps video frame, like the live Output tap provides.
+            byte[] pcm = new byte[(48_000 / Fps) * AudioTrackOptions.Default.BlockAlign];
+            Stopwatch clock = Stopwatch.StartNew();
             for (int frame = 0; frame < Frames; frame++)
             {
-                long ts = frame * 333_333L;
+                // Live capture is real-time paced; wall-clock stamps on a burst of frames would collapse
+                // the whole take into a few milliseconds.
+                long dueTicks = (long)(frame * (double)Stopwatch.Frequency / Fps);
+                while (clock.ElapsedTicks < dueTicks)
+                    Thread.Sleep(1);
+                long ts = (long)(clock.Elapsed.TotalSeconds * 10_000_000.0);
                 encoder.EncodeAudio(pcm, ts);
-                encoder.Encode(composite, ts);
+                // Drop one frame in ten like a missed render slot: wall-clock CFR must duplicate it
+                // instead of shortening the video timeline relative to the 2 s audio track.
+                if (frame % 10 != 9)
+                    encoder.Encode(composite, ts);
             }
 
             encoder.Stop();
@@ -202,7 +250,7 @@ public sealed class FfmpegEncoderTests
             Assert.True(encoder.AudioSamplesWritten > 0, "no audio chunks reached ffmpeg");
             Assert.True(new FileInfo(path).Length > 0, "empty mp4");
             double duration = ReadMp4DurationSeconds(path);
-            Assert.InRange(duration, 1.0, 2.5); // 60 frames at 30 fps = 2 s of stamps, drops may shave it
+            Assert.InRange(duration, 1.9, 2.2); // both streams cover ~2 s of real time despite missed frames
             Assert.Contains("soun", System.Text.Encoding.Latin1.GetString(File.ReadAllBytes(path)));
             Assert.False(File.Exists(path + ".video.mkv"));
             Assert.False(File.Exists(path + ".audio.wav"));

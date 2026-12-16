@@ -32,15 +32,12 @@ internal static class FfmpegCommandBuilder
             "-video_size", $"{width}x{height}",
         };
 
-        // VFR stamps by arrival wall clock (drops leave gaps, duration stays real time) on the record
-        // rate's timebase — without -framerate the rawvideo demuxer defaults tbr to 25 and ffmpeg
-        // silently drops most frames onto that grid (measured). CFR stamps by frame index instead.
-        if (string.Equals(options.FrameTiming, "cfr", StringComparison.OrdinalIgnoreCase))
-            args.AddRange(["-framerate", fps.ToString()]);
-        else
-            args.AddRange(["-framerate", fps.ToString(), "-use_wallclock_as_timestamps", "1"]);
-
-        args.AddRange(["-i", "pipe:0"]);
+        // Always stamp by arrival wall clock: without it the rawvideo demuxer defaults tbr to 25 and
+        // ffmpeg silently drops most frames onto that grid (measured), and CFR by frame index turns
+        // every missed render slot into permanent A/V drift (measured 0.59 s over a 28 s take). With
+        // wall-clock stamps, -vsync cfr fills gaps by duplicating the last frame on the fixed-rate grid
+        // so the file duration stays real time; VFR keeps the gaps as variable frame times.
+        args.AddRange(["-framerate", fps.ToString(), "-use_wallclock_as_timestamps", "1", "-i", "pipe:0"]);
 
         if (audio is { } audioFormat)
         {

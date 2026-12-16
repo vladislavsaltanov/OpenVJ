@@ -485,9 +485,6 @@ internal sealed class ViewportSession : IDisposable
         _encoder = encoder;
         _target = target;
         _lastRecordingNote = fallbackNote ?? encoder.EncoderName;
-        // A live take starts at the current wall clock: Output PCM buffered before Start belongs to the previous one.
-        if (audio is not null && !offlineTimestamps)
-            _outputMixer.StartOutputTap();
 
         // One PCM buffer per take and one pending offline block: the sink must not allocate per frame.
         long audioFrames = 0;
@@ -495,6 +492,7 @@ internal sealed class ViewportSession : IDisposable
         ReadOnlyMemory<byte> pending = default;
         long pendingTs = 0;
         bool hasPending = false;
+        bool outputTapArmed = false;
         long offlineFrame = 0;
 
         // Timestamps come from the monotonic clock, not the declared 60 fps: the loop runs faster than the encoder's
@@ -526,6 +524,15 @@ internal sealed class ViewportSession : IDisposable
 
                 if (!offlineTimestamps && audio is { } live)
                 {
+                    // Arm the Output tap on the first recorded frame, not before it: PCM mixed between the
+                    // UI's StartRecording call and this frame would otherwise be prepended to the track and
+                    // put the audio slightly ahead of frame 0.
+                    if (!outputTapArmed)
+                    {
+                        _outputMixer.StartOutputTap();
+                        outputTapArmed = true;
+                    }
+
                     // The cursor advances by whole frames, so every chunk lands at the time it was captured.
                     int read;
                     while ((read = _outputMixer.ReadOutputPcm(pcmBuffer)) > 0)

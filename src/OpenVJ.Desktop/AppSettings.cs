@@ -83,7 +83,7 @@ public sealed class FfmpegSettings
     /// <summary>Extra ffmpeg arguments appended to the video encode command.</summary>
     public string ExtraArgs { get; set; } = string.Empty;
 
-    /// <summary>Constant-rate input by default: measured worker drops are ~0 at target rates, and CFR files edit cleaner.</summary>
+    /// <summary>Constant-rate output by default; wall-clock stamps keep duration real time while CFR edits cleaner.</summary>
     public string FrameTiming { get; set; } = "cfr";
 
     /// <summary>User-saved recording presets (name + full settings snapshot).</summary>
