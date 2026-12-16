@@ -16,10 +16,10 @@ public sealed record FfmpegVideoOptions
     /// <summary>ffmpeg video encoder name (h264_nvenc, hevc_nvenc, libx264, …), from the probed-working list.</summary>
     public string VideoCodec { get; init; } = "h264_nvenc";
 
-    /// <summary>"crf" for CRF/CQ quality, "bitrate" for VBR/CBR target bitrate.</summary>
+    /// <summary>"crf" for constant quality (NVENC: constant QP), "bitrate" for VBR/CBR target bitrate.</summary>
     public string QualityMode { get; init; } = "crf";
 
-    /// <summary>CRF/CQ value when <see cref="QualityMode"/> is "crf".</summary>
+    /// <summary>CRF/CQ/QP value (0–51, lower = better) when <see cref="QualityMode"/> is "crf".</summary>
     public int Crf { get; init; } = 18;
 
     /// <summary>Target video bitrate (kbps) when <see cref="QualityMode"/> is "bitrate".</summary>

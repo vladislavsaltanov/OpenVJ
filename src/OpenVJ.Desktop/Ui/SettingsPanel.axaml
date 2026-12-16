@@ -98,17 +98,17 @@
               <ComboBox Grid.Column="1" ItemsSource="{Binding FfmpegQualityModeOptions}"
                         SelectedIndex="{Binding SelectedFfmpegQualityModeIndex, Mode=TwoWay}"
                         HorizontalAlignment="Stretch" FontSize="11"
-                        ToolTip.Tip="crf — постоянное качество (CQ у NVENC/AMF/QSV); bitrate — целевой битрейт VBR/CBR." />
+                        ToolTip.Tip="crf — постоянное качество (NVENC: const QP, AMF/QSV: CQP/CQ); bitrate — целевой битрейт VBR/CBR." />
             </Grid>
             <Grid ColumnDefinitions="*,Auto,*" ColumnSpacing="4">
               <TextBox Text="{Binding FfmpegQualityValueText, Mode=TwoWay}" FontSize="11"
-                       ToolTip.Tip="CRF/CQ: 0–51, меньше = лучше. Битрейт: кбит/с." />
+                       ToolTip.Tip="CRF/QP: 0–51, меньше = лучше. У NVENC это QP — 12 и ниже почти без потерь и очень большой файл; разумно 18–22. Битрейт: кбит/с." />
               <ComboBox Grid.Column="1" ItemsSource="{Binding FfmpegRateControlOptions}"
                         SelectedIndex="{Binding SelectedFfmpegRateControlIndex, Mode=TwoWay}"
                         FontSize="11"
                         ToolTip.Tip="Режим управления битрейтом (только для режима bitrate)." />
               <TextBox Grid.Column="2" Text="{Binding FfmpegPresetText, Mode=TwoWay}" FontSize="11" PlaceholderText="пресет (p4/medium…)"
-                       ToolTip.Tip="Скорость/качество энкодера: p1–p7 (NVENC), ultrafast…slow (libx264), speed/balanced/quality (AMF)." />
+                       ToolTip.Tip="Скорость/качество энкодера: p1–p7 (NVENC, p5 — баланс), ultrafast…slow (libx264), speed/balanced/quality (AMF)." />
             </Grid>
             <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
               <TextBox Text="{Binding FfmpegProfileText, Mode=TwoWay}" FontSize="11" PlaceholderText="профиль (пусто = авто)"

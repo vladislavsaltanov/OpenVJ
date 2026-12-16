@@ -751,7 +751,7 @@ public sealed class ShellViewModel : ObservableObject
         ("Fast 1080p60", new FfmpegSettings
         {
             Backend = "ffmpeg", Container = "mp4", VideoCodec = "h264_nvenc", QualityMode = "crf", Crf = 20,
-            Preset = "p3", RecordWidth = 1920, RecordHeight = 1080, RecordFps = 60,
+            Preset = "p5", RecordWidth = 1920, RecordHeight = 1080, RecordFps = 60,
             AudioCodec = "aac", AudioBitrateKbps = 192,
         }),
         ("High quality 4K60", new FfmpegSettings
@@ -768,7 +768,7 @@ public sealed class ShellViewModel : ObservableObject
         ("Lossless-ish NVENC", new FfmpegSettings
         {
             Backend = "ffmpeg", Container = "mkv", VideoCodec = "h264_nvenc", QualityMode = "crf", Crf = 12,
-            Preset = "p7", PixelFormat = "yuv444p", AudioCodec = "flac",
+            Preset = "p5", PixelFormat = "yuv444p", AudioCodec = "flac",
         }),
     ];
 

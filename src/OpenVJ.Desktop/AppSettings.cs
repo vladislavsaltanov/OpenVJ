@@ -41,9 +41,10 @@ public sealed class FfmpegSettings
     /// <summary>Video encoder name from the probed-working list.</summary>
     public string VideoCodec { get; set; } = "h264_nvenc";
 
-    /// <summary>"crf" or "bitrate".</summary>
+    /// <summary>"crf" or "bitrate". "crf" is constant QP for NVENC (constqp) and CQP/CQ for AMF/QSV.</summary>
     public string QualityMode { get; set; } = "crf";
 
+    /// <summary>CRF/CQ/QP value (0–51, lower = better; NVENC maps it to constant QP).</summary>
     public int Crf { get; set; } = 18;
 
     /// <summary>"vbr" or "cbr" (bitrate mode).</summary>

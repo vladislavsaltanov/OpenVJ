@@ -93,7 +93,10 @@ internal static class FfmpegCommandBuilder
             }
             else
             {
-                args.AddRange(["-cq", options.Crf.ToString()]);
+                // NVENC's -cq is a VBR target that saturates and softens fine detail well before the requested
+                // level (measured: cq 5 and cq 12 produce byte-identical soft encodes). Constant QP delivers the
+                // requested quality; the range is 0..51.
+                args.AddRange(["-rc", "constqp", "-qp", Math.Clamp(options.Crf, 0, 51).ToString()]);
             }
 
             if (!string.IsNullOrWhiteSpace(options.Preset))

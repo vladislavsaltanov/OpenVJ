@@ -42,8 +42,9 @@ public sealed class FfmpegEncoderTests
         string[] args = FfmpegCommandBuilder.BuildVideoArgs(options, Width, Height, Fps, "take.mp4");
 
         Assert.Contains("-use_wallclock_as_timestamps", args);
-        Assert.Contains("-cq", args);
-        Assert.Equal("20", args[Array.IndexOf(args, "-cq") + 1]);
+        Assert.DoesNotContain("-cq", args);
+        Assert.Equal("constqp", args[Array.IndexOf(args, "-rc") + 1]);
+        Assert.Equal("20", args[Array.IndexOf(args, "-qp") + 1]);
         Assert.Equal("p3", args[Array.IndexOf(args, "-preset") + 1]);
         Assert.Equal("nv12", args[Array.IndexOf(args, "-pixel_format") + 1]);
         Assert.Equal("pipe:0", args[Array.IndexOf(args, "-i") + 1]);
@@ -51,6 +52,17 @@ public sealed class FfmpegEncoderTests
         Assert.Equal("take.mp4", args[^1]);
         Assert.DoesNotContain("matroska", args);
         Assert.Contains("-an", args);
+    }
+
+    [Fact]
+    public void BuildVideoArgs_NvencConstQpClampsToCodecRange()
+    {
+        FfmpegVideoOptions options = new() { FfmpegPath = "ffmpeg", VideoCodec = "hevc_nvenc", Crf = 63, FrameTiming = "vfr" };
+
+        string[] args = FfmpegCommandBuilder.BuildVideoArgs(options, Width, Height, Fps, "take.mkv");
+
+        Assert.Equal("constqp", args[Array.IndexOf(args, "-rc") + 1]);
+        Assert.Equal("51", args[Array.IndexOf(args, "-qp") + 1]);
     }
 
     [Fact]
