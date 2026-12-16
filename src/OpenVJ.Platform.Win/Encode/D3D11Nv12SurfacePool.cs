@@ -108,7 +108,7 @@ internal sealed class D3D11Nv12SurfacePool
             {
                 Usage = 0,
                 RGB_Range = 0,
-                YCbCr_Matrix = 0, // BT.601, the H.264 default the encoder expects
+                YCbCr_Matrix = 1, // BT.709: the HD matrix players assume for untagged/HD H.264
                 YCbCr_xvYCC = 0,
                 Nominal_Range = 1, // limited-range YCbCr out
             });

@@ -145,6 +145,19 @@ public sealed class FfmpegEncoderTests
     }
 
     [Fact]
+    public void BuildVideoArgs_DefaultsH264ToHighProfileAndTagsBt709()
+    {
+        FfmpegVideoOptions options = new() { FfmpegPath = "ffmpeg", VideoCodec = "h264_nvenc" };
+
+        string[] args = FfmpegCommandBuilder.BuildVideoArgs(options, Width, Height, Fps, "take.mp4");
+
+        Assert.Equal("high", args[Array.IndexOf(args, "-profile:v") + 1]);
+        Assert.Equal("bt709", args[Array.IndexOf(args, "-colorspace") + 1]);
+        Assert.Equal("bt709", args[Array.IndexOf(args, "-color_primaries") + 1]);
+        Assert.Equal("tv", args[Array.IndexOf(args, "-color_range") + 1]);
+    }
+
+    [Fact]
     public void BuildVideoArgs_Libx264CbrAddsMaxrateAndBufsize()
     {
         FfmpegVideoOptions options = new()

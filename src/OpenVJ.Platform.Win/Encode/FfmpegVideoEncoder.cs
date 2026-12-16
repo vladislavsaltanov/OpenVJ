@@ -23,7 +23,8 @@ namespace OpenVJ.Platform.Win.Encode;
 public sealed class FfmpegVideoEncoder : IVideoEncoder
 {
     private const long HnsPerSecond = 10_000_000;
-    private const int PoolSlotCount = 3;
+    // Absorb render bursts (144 Hz vsync tick jitter + encoder startup) before frames start dropping.
+    private const int PoolSlotCount = 6;
     private const int StderrTailLines = 50;
     private const int FinalizeTimeoutMilliseconds = 30_000;
 
@@ -284,10 +285,7 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
         {
             long interval = HnsPerSecond / Math.Max(1, _fps);
             if (!ShouldFeedFrame(ref _nextFeedDueHns, timestampHns, interval))
-            {
-                Interlocked.Increment(ref _framesDropped);
-                return;
-            }
+                return; // normal cadence thinning from a faster render loop, not a lost frame
         }
 
         int slot;

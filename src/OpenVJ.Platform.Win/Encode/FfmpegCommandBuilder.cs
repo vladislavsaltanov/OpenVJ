@@ -129,7 +129,18 @@ internal static class FfmpegCommandBuilder
         }
 
         if (!string.IsNullOrWhiteSpace(options.Profile))
+        {
             args.AddRange(["-profile:v", options.Profile]);
+        }
+        else if (codec.Contains("h264", StringComparison.OrdinalIgnoreCase) || codec.StartsWith("libx264", StringComparison.OrdinalIgnoreCase))
+        {
+            // ffmpeg's h264_nvenc default is Main; High adds 8x8 transforms and better quality per bit.
+            args.AddRange(["-profile:v", "high"]);
+        }
+
+        // The converter emits limited-range BT.709 (D3D11Nv12SurfacePool); tag it so players do not
+        // decode HD as the wrong matrix or range.
+        args.AddRange(["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv"]);
 
         // Hardware encoders take NV12 directly; forcing yuv420p only invites a CPU scaler in between.
         bool hardwareEncoder = codec.Contains("nvenc") || codec.Contains("amf") || codec.Contains("qsv");
