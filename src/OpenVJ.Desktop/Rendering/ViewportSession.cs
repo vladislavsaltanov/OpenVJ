@@ -334,6 +334,31 @@ internal sealed class ViewportSession : IDisposable
         set => _loop.AutoDegradeEnabled = value;
     }
 
+    /// <summary>[Command] While recording, present the preview/monitor every 4th frame to spare Present/vsync time.</summary>
+    public bool ThrottlePreviewOnRecord
+    {
+        get => _loop.ThrottlePreviewOnRecord;
+        set => _loop.ThrottlePreviewOnRecord = value;
+    }
+
+    /// <summary>[Query] Label describing the actually applied degrade path (recording bypasses half-res).</summary>
+    public string EffectiveDegradeLabel => _loop.EffectiveDegradeLabel;
+
+    /// <summary>[Query] Recording frames written by the active encoder (0 when idle).</summary>
+    public long RecordingWrittenFrames => _encoder?.FramesWritten ?? 0;
+
+    /// <summary>[Query] Recording write failures reported by the active encoder.</summary>
+    public long RecordingWriteFailures => _encoder?.WriteFailures ?? 0;
+
+    /// <summary>[Query] Active encoder's live pipeline timing summary, or null on the built-in path.</summary>
+    public string? RecordingPipelineStats => _encoder?.PipelineStats;
+
+    /// <summary>[Query] Active encoder name, or null before a take.</summary>
+    public string? RecordingEncoderName => _encoder?.EncoderName;
+
+    /// <summary>[Query] Active encoder configuration summary, or null before a take.</summary>
+    public string? RecordingCodecConfiguration => _encoder?.CodecConfiguration;
+
     /// <summary>[Query] Hardware render adapters the rig enumerated for the Settings picker.</summary>
     public IReadOnlyList<RenderAdapterInfo> RenderAdapters => _rig.RenderAdapters;
 
@@ -355,7 +380,7 @@ internal sealed class ViewportSession : IDisposable
         string midi = _midi is { IsRunning: true } adapter
             ? $"{adapter.Describe()} ({_controlRouter.Bindings.Count} привязок)"
             : "Не подключен";
-        string quality = _loop.DegradeLabel.Length == 0 ? "Полное качество" : _loop.DegradeLabel;
+        string quality = _loop.EffectiveDegradeLabel.Length == 0 ? "Полное качество" : _loop.EffectiveDegradeLabel;
         string file = _filePath is null ? "Нет" : Path.GetFileName(_filePath);
         return new SessionDiagnostics(capture, mask, audio, midi, quality, file);
     }

@@ -1,3 +1,4 @@
+using System.Text;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -30,6 +31,7 @@ public sealed partial class MainWindow : Window
     private ViewportSession? _session;
     private InspectorWindow? _inspector;
     private SettingsWindow? _settingsWindow;
+    private MetricsWindow? _metricsWindow;
     private IDisplayStateMonitor? _displayMonitor;
     private bool _isMinimized;
     private bool _displaySuspended;
@@ -119,6 +121,7 @@ public sealed partial class MainWindow : Window
             else
                 _ = CloseOutputWindowAsync();
         };
+        _shell.ToggleMetricsWindowRequested = ToggleMetricsWindow;
 
         KeyDown += OnKeyDown;
         _autosaveTimer.Tick += OnAutosaveTick;
@@ -259,6 +262,7 @@ public sealed partial class MainWindow : Window
 
         _session.SetDisplaySuspended(Volatile.Read(ref _displaySuspended));
         _session.SetAudioMonitor((float)_shell.AudioVolume, _shell.IsAudioMuted);
+        _session.ThrottlePreviewOnRecord = startupSettings.ThrottlePreviewOnRecord;
         // The palette lists what the engine actually registered: titles, params and categories come from there.
         _shell.LoadCatalog(_session.Effects);
 
@@ -349,6 +353,21 @@ public sealed partial class MainWindow : Window
         };
         ApplyAutosaveSettings(startupSettings.AutosaveMinutes, startupSettings.AutosaveMode);
         _shell.LoadFfmpegSettings(startupSettings.Ffmpeg);
+        _shell.ThrottlePreviewOnRecord = startupSettings.ThrottlePreviewOnRecord;
+        _shell.ThrottlePreviewOnRecordChanged = enabled =>
+        {
+            _session?.ThrottlePreviewOnRecord = enabled;
+            try
+            {
+                AppSettings settings = AppSettingsStore.Load();
+                settings.ThrottlePreviewOnRecord = enabled;
+                AppSettingsStore.Save(settings);
+            }
+            catch (Exception exception)
+            {
+                System.Diagnostics.Trace.WriteLine($"[record] saving preview throttle failed: {exception.Message}");
+            }
+        };
         _shell.SetRecordingRecovery(session.PendingRecordingRecovery.Count);
         _shell.RecoverRecordingRequested = () =>
         {
@@ -1042,6 +1061,13 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        if (e.Key == Key.F10)
+        {
+            ToggleMetricsWindow();
+            e.Handled = true;
+            return;
+        }
+
         if (e.Key == Key.S && e.KeyModifiers.HasFlag(KeyModifiers.Control)
             && !e.KeyModifiers.HasFlag(KeyModifiers.Alt | KeyModifiers.Shift))
         {
@@ -1275,8 +1301,58 @@ public sealed partial class MainWindow : Window
             _shell.RecordingDropsText = _session.IsRecording && _session.RecordingDroppedFrames > 0
                 ? $"пропущено кадров записи: {_session.RecordingDroppedFrames}"
                 : string.Empty;
+            if (_metricsWindow is { IsVisible: true })
+                _metricsWindow.Update(BuildMetricsReport(metrics));
             ReconcileMonitor(metrics.MonitorIndex);
         });
+    }
+
+    private void ToggleMetricsWindow()
+    {
+        if (_metricsWindow is { IsVisible: true })
+        {
+            _metricsWindow.HideMetrics();
+            return;
+        }
+
+        if (_metricsWindow is null)
+            _metricsWindow = new MetricsWindow(this);
+        _metricsWindow.ShowMetrics();
+    }
+
+    private string BuildMetricsReport(FrameMetrics m)
+    {
+        ViewportSession? session = _session;
+        var text = new StringBuilder(640);
+        text.AppendLine("OpenVJ — метрики");
+        text.AppendLine(FormattableString.Invariant(
+            $"fps {m.Fps:0.0}   frame avg {m.MsAvg:0.00} ms   p95 {m.MsP95:0.00} ms   alloc {m.AllocBytesPerFrame} B/frame"));
+        text.AppendLine(FormattableString.Invariant(
+            $"work avg {m.WorkMsAvg:0.00} ms   p95 {m.WorkMsP95:0.00} ms   (авто-деградация смотрит на work p95)"));
+        text.AppendLine(FormattableString.Invariant(
+            $"pacer miss {m.PacerMisses}/{m.PacerFrames}   late p50 {m.PacerLateP50Ms:0.00} ms   p95 {m.PacerLateP95Ms:0.00} ms   p99 {m.PacerLateP99Ms:0.00} ms"));
+        text.AppendLine(FormattableString.Invariant(
+            $"acquire {m.AcquireWaitAvgMs:0.00} ms   present {m.PresentCallAvgMs:0.00} ms   e2p {(m.EventToPixelMs is { } e2p ? $"{e2p:0.0} ms" : "—")}"));
+        text.AppendLine($"source: {(m.SourceSuffix.Length > 0 ? m.SourceSuffix : "—")}   deck: {m.DeckText}   bpm: {m.Bpm:0.##}");
+        string degrade = m.DegradeLabel.Length > 0 ? m.DegradeLabel : "полное качество";
+        text.AppendLine($"quality: {degrade}   half-res: {(m.HalfResActive ? "да" : "нет")}   frame-skip: {(m.FrameSkipActive ? "да" : "нет")}");
+        text.AppendLine($"recording: {(m.Recording ? "да" : "нет")}   preview throttle: {(_shell.ThrottlePreviewOnRecord ? "вкл" : "выкл")}");
+        text.AppendLine(FormattableString.Invariant(
+            $"mask: {(m.MaskProvider.Length > 0 && m.MaskHertz is { } mhz ? $"{m.MaskProvider} {mhz:0} Hz" : "не активна")}   audio: {(m.AudioPeak is { } peak ? $"{peak:0.00}" : "—")} / {m.OutputAudioDb:0.#} dB"));
+        text.AppendLine($"drops: capture {m.CaptureDroppedFrames}   file {m.FileDroppedFrames}   mask {m.MaskDroppedFrames}");
+        if (m.StressMs is { } stress)
+            text.AppendLine(FormattableString.Invariant($"stress: {stress:0.00} ms"));
+        if (m.MonitorActive)
+            text.AppendLine($"monitor: {m.MonitorIndex}");
+        if (session is not null)
+        {
+            text.AppendLine(FormattableString.Invariant(
+                $"record frames: captured {session.RecordedFrames}   written {session.RecordingWrittenFrames}   dropped {session.RecordingDroppedFrames}   failures {session.RecordingWriteFailures}"));
+            text.AppendLine($"encoder: {session.RecordingEncoderName ?? "—"}   {session.RecordingCodecConfiguration ?? "—"}");
+            text.AppendLine($"pipeline: {session.RecordingPipelineStats ?? "—"}");
+        }
+
+        return text.ToString();
     }
 
     private static bool HasAnyVideoFileNode(SceneGraph graph)
@@ -1297,6 +1373,8 @@ public sealed partial class MainWindow : Window
         string line = string.Format(
             "{0:0.0} fps   {1:0.00} ms avg   {2:0.00} ms p95   {3} B/frame",
             metrics.Fps, metrics.MsAvg, metrics.MsP95, metrics.AllocBytesPerFrame);
+        if (metrics.DegradeLabel is { Length: > 0 } degrade)
+            line = degrade + " | " + line;
 
         // Source label travels on the metrics snapshot (spec §5): the HUD never queries the capture source.
         if (metrics.SourceSuffix.Length > 0)
@@ -1324,8 +1402,6 @@ public sealed partial class MainWindow : Window
         }
         if (metrics.AudioPeak is { } audio)
             line += string.Format(" | aud {0:0.00}", audio);
-        if (metrics.DegradeLabel is { Length: > 0 } degrade)
-            line += " | " + degrade;
         if (metrics.MonitorActive)
             line += string.Format(" | monitor {0}", metrics.MonitorIndex);
 
@@ -1626,6 +1702,8 @@ public sealed partial class MainWindow : Window
         _inspector?.Close();      // a hidden tool window must not outlive the main window
         _settingsWindow?.AllowClose();
         _settingsWindow?.Close();
+        _metricsWindow?.AllowClose();
+        _metricsWindow?.Close();
         _shell.PropertyChanged -= OnShellPropertyChanged;
         if (_displayMonitor is { } monitor)
         {

@@ -128,6 +128,18 @@ public sealed class RenderLoopOutputTests
     }
 
     [Fact]
+    public void PreviewThrottle_OnlySkipsNonFourthFramesWhileRecording()
+    {
+        Assert.True(RenderLoop.ShouldPresentFrame(recording: false, throttlePreview: true, frameNumber: 1));
+        Assert.True(RenderLoop.ShouldPresentFrame(recording: true, throttlePreview: false, frameNumber: 1));
+        Assert.False(RenderLoop.ShouldPresentFrame(recording: true, throttlePreview: true, frameNumber: 1));
+        Assert.False(RenderLoop.ShouldPresentFrame(recording: true, throttlePreview: true, frameNumber: 2));
+        Assert.False(RenderLoop.ShouldPresentFrame(recording: true, throttlePreview: true, frameNumber: 3));
+        Assert.True(RenderLoop.ShouldPresentFrame(recording: true, throttlePreview: true, frameNumber: 4));
+        Assert.True(RenderLoop.ShouldPresentFrame(recording: true, throttlePreview: true, frameNumber: 0));
+    }
+
+    [Fact]
     public async Task DisarmRecordingAsync_And_RunGpuCleanupAsync_ExecuteOnRenderThreadAndDrainWhilePaused()
     {
         int callerThread = Environment.CurrentManagedThreadId;

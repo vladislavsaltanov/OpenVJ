@@ -21,12 +21,17 @@
                       Foreground="#E6E6E6"
                       FontSize="12"
                       ToolTip.Tip="При перегрузке GPU граф рендерится в полразрешения и/или через кадр." />
+            <CheckBox Content="При записи обновлять превью реже (каждый 4-й кадр)"
+                      IsChecked="{Binding ThrottlePreviewOnRecord, Mode=TwoWay}"
+                      Foreground="#E6E6E6"
+                      FontSize="12"
+                      ToolTip.Tip="Экономит копирование кадра в окно/монитор и vsync-ожидание во время записи: файл записи остаётся полным и без прореживания, превью обновляется ~15 раз/с. Применяется сразу." />
             <StackPanel Spacing="4">
-              <TextBlock Text="Render adapter" Foreground="#D8D8D8" FontSize="11" />
+              <TextBlock Text="Устройство рендера (GPU)" Foreground="#D8D8D8" FontSize="11" />
               <ComboBox ItemsSource="{Binding RenderAdapterOptions}"
                         SelectedIndex="{Binding SelectedRenderAdapterIndex, Mode=TwoWay}"
                         HorizontalAlignment="Stretch" FontSize="11"
-                        ToolTip.Tip="GPU для всего рендера: устройство, Skia, захват и энкодер. Auto — первый аппаратный адаптер. Монитор может быть на другом адаптере — презентацию доставит Windows." />
+                        ToolTip.Tip="GPU для всего рендера: устройство, Skia, захват, энкодер и маска. Auto — первый аппаратный адаптер. Монитор может остаться на другом адаптере (например, рендер на NVIDIA при мониторе на встройке): презентацию доставит Windows с задержкой ~1–2.5 мс." />
               <TextBlock Text="Применится после перезапуска приложения"
                          IsVisible="{Binding RenderAdapterRestartVisible}"
                          Foreground="#E8B33C" FontSize="11" TextWrapping="Wrap" />
@@ -167,6 +172,10 @@
                 <TextBlock Text="{Binding DiagFile, StringFormat='Файл: {0}'}" Foreground="#B0B0B0" FontSize="11" TextWrapping="Wrap" />
               </StackPanel>
             </Border>
+
+            <Button Classes="pill" Content="Окно метрик (F10)" Command="{Binding ToggleMetricsWindowCommand}"
+                    HorizontalAlignment="Stretch"
+                    ToolTip.Tip="Отдельное окно поверх всех окон: fps, frame/work avg и p95, pacer, e2p, качество/half-res, дропы, стадии записи и энкодер." />
 
             <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
               <Button Classes="pill" Content="Открыть видео..." Command="{Binding OpenVideoFileCommand}" HorizontalAlignment="Stretch" />

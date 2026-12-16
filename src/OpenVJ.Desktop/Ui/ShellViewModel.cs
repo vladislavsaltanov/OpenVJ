@@ -142,6 +142,7 @@ public sealed class ShellViewModel : ObservableObject
         LoadMidiMapCommand = new RelayCommand(LoadMidiMapNow);
         MultiviewCommand = new RelayCommand(() => Status.Hint = "Вид мультивхода: фаза 2 (PGM/PST)");
         TogglePaletteCommand = new RelayCommand(() => IsPaletteCollapsed = !IsPaletteCollapsed);
+        ToggleMetricsWindowCommand = new RelayCommand(() => ToggleMetricsWindowRequested?.Invoke());
 
         Effects.AddRequested += effect => Nodes.AddEffect(effect);
         Nodes.GestureStarted += label => ActiveHistory.BeginGesture(Nodes.Graph, label);
@@ -292,6 +293,11 @@ public sealed class ShellViewModel : ObservableObject
     public ICommand LoadPresetCommand { get; }
 
     public ICommand SettingsCommand { get; }
+
+    public ICommand ToggleMetricsWindowCommand { get; }
+
+    /// <summary>Invoked by the metrics button (Settings > Diagnostics) to show/hide the separate metrics window.</summary>
+    public Action? ToggleMetricsWindowRequested { get; set; }
 
     public ICommand CloseSettingsCommand { get; }
 
@@ -674,9 +680,24 @@ public sealed class ShellViewModel : ObservableObject
     }
 
     private bool _renderTearingEnabled;
+    private bool _throttlePreviewOnRecord;
 
     /// <summary>Invoked when the tearing choice changes (persisted; applies on restart).</summary>
     public Action<bool>? RenderTearingChanged { get; set; }
+
+    /// <summary>Invoked when the recording-preview sacrifice toggle changes (persisted; applies live).</summary>
+    public Action<bool>? ThrottlePreviewOnRecordChanged { get; set; }
+
+    /// <summary>Present every 4th preview frame while recording; the recorded file stays full-rate/full-res.</summary>
+    public bool ThrottlePreviewOnRecord
+    {
+        get => _throttlePreviewOnRecord;
+        set
+        {
+            if (SetProperty(ref _throttlePreviewOnRecord, value))
+                ThrottlePreviewOnRecordChanged?.Invoke(value);
+        }
+    }
 
     /// <summary>Present without vsync (tearing) when supported; the FPS pacer owns the rate. Applies on restart.</summary>
     public bool RenderTearingEnabled

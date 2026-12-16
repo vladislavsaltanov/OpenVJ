@@ -94,11 +94,16 @@ internal sealed class FrameMetricsTracker
     {
         int frames = _framesInWindow;
         double totalMs = 0;
+        double workTotalMs = 0;
         for (int i = 0; i < _ringCount; i++)
+        {
             totalMs += _frameTimesMs[i];
+            workTotalMs += _workTimesMs[i];
+        }
 
         double p95 = ComputePercentile95(_frameTimesMs, _sortScratch, _ringCount);
         double workP95 = ComputePercentile95(_workTimesMs, _sortScratch, _ringCount);
+        double workAvg = _ringCount == 0 ? 0 : workTotalMs / _ringCount;
         _degrade.Observe(workP95);
 
         Dictionary<string, float>? controlLevels = null;
@@ -131,7 +136,7 @@ internal sealed class FrameMetricsTracker
             input.Bpm,
             input.DeckText,
             input.AudioPeak,
-            _degrade.Label,
+            input.DegradeLabel ?? _degrade.Label,
             input.HasVideo,
             input.VideoPaused,
             input.VideoPositionSeconds,
@@ -154,7 +159,12 @@ internal sealed class FrameMetricsTracker
             input.PresentCallAvgMs,
             input.PacerLateP50Ms,
             input.PacerLateP95Ms,
-            input.PacerLateP99Ms);
+            input.PacerLateP99Ms,
+            workAvg,
+            workP95,
+            input.HalfResActive,
+            input.FrameSkipActive,
+            input.Recording);
 
         _framesInWindow = 0;
         _allocBytesInWindow = 0;
@@ -192,4 +202,8 @@ internal readonly record struct FrameMetricsSnapshotInput(
     double PresentCallAvgMs = 0,
     double PacerLateP50Ms = 0,
     double PacerLateP95Ms = 0,
-    double PacerLateP99Ms = 0);
+    double PacerLateP99Ms = 0,
+    string? DegradeLabel = null,
+    bool HalfResActive = false,
+    bool FrameSkipActive = false,
+    bool Recording = false);

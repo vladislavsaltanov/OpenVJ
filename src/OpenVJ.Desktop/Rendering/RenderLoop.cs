@@ -32,7 +32,12 @@ internal readonly record struct FrameMetrics(double Fps, double MsAvg, double Ms
     double PresentCallAvgMs = 0,
     double PacerLateP50Ms = 0,
     double PacerLateP95Ms = 0,
-    double PacerLateP99Ms = 0);
+    double PacerLateP99Ms = 0,
+    double WorkMsAvg = 0,
+    double WorkMsP95 = 0,
+    bool HalfResActive = false,
+    bool FrameSkipActive = false,
+    bool Recording = false);
 
 /// <summary>
 /// Frame loop on its own MTA thread: BeginFrame -> scene DAG (or capture CONV) -> Present -> EndFrame.
@@ -81,6 +86,7 @@ internal sealed class RenderLoop : IDisposable
     private volatile bool _recording;
     private volatile int _recordCaptureWidth;
     private volatile int _recordCaptureHeight;
+    private volatile bool _throttlePreviewOnRecord;
 
     private readonly OutputSurfaceCoordinator _outputs;
     private readonly FrameMetricsTracker _metrics;
@@ -252,6 +258,24 @@ internal sealed class RenderLoop : IDisposable
     }
 
     public string DegradeLabel => _degrade.Label;
+
+    /// <summary>
+    /// [Query] Label for the status row: during recording auto-degrade is bypassed for the graph, so the raw
+    /// controller label alone would claim a half-res render that is not actually happening.
+    /// </summary>
+    public string EffectiveDegradeLabel => _recording && _degrade.Level != OpenVJ.Control.Transport.DegradeLevel.Full
+        ? $"{_degrade.Label} (запись: full-res)"
+        : _degrade.Label;
+
+    /// <summary>
+    /// [Command] UI thread: while recording, present the preview/monitor only every 4th rendered frame
+    /// (15 fps at 60) to keep Present/vsync work off the graph. The recorded file is unaffected.
+    /// </summary>
+    public bool ThrottlePreviewOnRecord
+    {
+        get => _throttlePreviewOnRecord;
+        set => _throttlePreviewOnRecord = value;
+    }
 
     /// <summary>
     /// [Command] UI thread: arms the recorder. The sink runs on the render thread after the scene has drawn into the
@@ -641,7 +665,13 @@ internal sealed class RenderLoop : IDisposable
                     try
                     {
                         // Camera and video file decode onto independent bridges so both can stay live together.
-                        acquired = _source is not null && _source.TryAcquireLatestFrame(out frame);
+                        // Generator-only and file-only scenes skip the live source entirely: with a 1080p
+                        // synthetic capture that was a CPU upload + GPU convert every frame with no consumer.
+                        bool liveSourceWanted = _scene is null
+                            || _scene.RequiresLiveCamera
+                            || _scene.RequiresPersonMask
+                            || _stress.Enabled;
+                        acquired = liveSourceWanted && _source is not null && _source.TryAcquireLatestFrame(out frame);
                         if (acquired && frame.IsValid)
                         {
                             ConvertFrame(frame);
@@ -689,11 +719,20 @@ internal sealed class RenderLoop : IDisposable
                         RecordFrameIfArmed(_frameTexture, frameNumber);
 
                         renderEndTimestamp = _time.GetTimestamp();
-                        _backend.Present(_frameTexture, OutputTargets.Preview);
-                        _outputs.Present(_frameTexture);
-
-                        if (earliestCommandTimestamp != 0)
-                            _lastEventToPixelMs = Math.Max(0d, _time.GetElapsedTime(earliestCommandTimestamp).TotalMilliseconds);
+                        // Optional preview sacrifice while recording: the graph and encoder stay full-rate,
+                        // only the window/monitor Present is throttled to every 4th frame.
+                        if (ShouldPresentFrame(_recording, _throttlePreviewOnRecord, frameNumber))
+                        {
+                            _backend.Present(_frameTexture, OutputTargets.Preview);
+                            _outputs.Present(_frameTexture);
+                            if (earliestCommandTimestamp != 0)
+                                _lastEventToPixelMs = Math.Max(0d, _time.GetElapsedTime(earliestCommandTimestamp).TotalMilliseconds);
+                        }
+                        else
+                        {
+                            // Flush the frame's GPU work without touching the swapchain.
+                            _backend.Present(_frameTexture, OutputTargets.None);
+                        }
                     }
                     finally
                     {
@@ -784,6 +823,10 @@ internal sealed class RenderLoop : IDisposable
     /// <summary>[Query] Half-res rendering is a preview-only degrade; recording always captures the full graph.</summary>
     internal static bool UseHalfResTarget(bool forceFullRes, bool recording, float resolutionScale, bool halfFrameValid)
         => !forceFullRes && !recording && resolutionScale < 1f && halfFrameValid;
+
+    /// <summary>[Query] Preview sacrifice toggle: while recording, present every 4th frame only.</summary>
+    internal static bool ShouldPresentFrame(bool recording, bool throttlePreview, long frameNumber)
+        => !recording || !throttlePreview || (frameNumber % 4) == 0;
 
     /// <summary>
     /// Scene first, generator as the fallback (spec §6.1). The graph output is copied into the frame texture so the
@@ -1515,7 +1558,11 @@ internal sealed class RenderLoop : IDisposable
             _backend.SwapchainPresentAvgMs,
             pacerP50,
             pacerP95,
-            pacerP99);
+            pacerP99,
+            EffectiveDegradeLabel,
+            HalfResActive: !_recording && _degrade.ResolutionScale < 1f && _halfFrameTexture.IsValid,
+            FrameSkipActive: !_recording && _degrade.FrameDivisor > 1 && _hasInput,
+            Recording: _recording);
     }
 
     /// <summary>[Query] Which deck is on air for the HUD: "A", "B" or "A+B" while the fader is in between.</summary>
@@ -1533,8 +1580,10 @@ internal sealed class RenderLoop : IDisposable
     }
 
     // Provider label and throughput come from the mask service; both are fixed once StartAsync selected one.
-    private double? MaskHertz()    {
-        if (_mask is null)
+    // Idle scenes (no person-mask consumer and no stress chain) report no active mask.
+    private double? MaskHertz()
+    {
+        if (_mask is null || (_scene is not null && !_scene.RequiresPersonMask && !_stress.Enabled))
             return null;
 
         MaskBackendInfo info = _mask.Backend;
@@ -1543,7 +1592,7 @@ internal sealed class RenderLoop : IDisposable
 
     private string MaskProvider()
     {
-        if (_mask is null)
+        if (_mask is null || (_scene is not null && !_scene.RequiresPersonMask && !_stress.Enabled))
             return string.Empty;
 
         MaskBackendInfo info = _mask.Backend;

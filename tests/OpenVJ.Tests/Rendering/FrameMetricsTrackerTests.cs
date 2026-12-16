@@ -51,7 +51,9 @@ public sealed class FrameMetricsTrackerTests
             MaskDroppedFrames: 3,
             EventToPixelMs: 4.5,
             OutputAudioLevel: 0.25f,
-            OutputAudioDb: -12f);
+            OutputAudioDb: -12f,
+            DegradeLabel: "AUTO (запись: full-res)",
+            Recording: true);
 
         long start1 = time.GetTimestamp();
         time.Advance(TimeSpan.FromMilliseconds(10));
@@ -73,5 +75,9 @@ public sealed class FrameMetricsTrackerTests
         Assert.Equal(3, metrics.MaskDroppedFrames);
         Assert.Equal(4.5, metrics.EventToPixelMs);
         Assert.InRange(metrics.MsAvg, 9.9, 10.1);
+        Assert.InRange(metrics.WorkMsAvg, 9.9, 10.1);
+        Assert.InRange(metrics.WorkMsP95, 9.9, 10.1);
+        Assert.Equal("AUTO (запись: full-res)", metrics.DegradeLabel);
+        Assert.True(metrics.Recording);
     }
 }

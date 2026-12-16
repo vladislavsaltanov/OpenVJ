@@ -94,6 +94,23 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
     public string? CodecConfiguration => $"ffmpeg {_options.VideoCodec}, container {_options.Container}, "
         + $"{_options.QualityMode}={(_options.QualityMode == "bitrate" ? $"{_options.BitrateKbps}k" : _options.Crf.ToString())}";
 
+    public string? PipelineStats
+    {
+        get
+        {
+            double freq = Stopwatch.Frequency;
+            long written = FramesWritten;
+            long calls = _encodeCalls;
+            double perFrame = written > 0 ? 1000.0 / freq / written : 0;
+            double convert = _workerConvertTicks * perFrame;
+            double readback = _workerReadbackTicks * perFrame;
+            double write = _workerWriteTicks * perFrame;
+            double encodeAvg = calls > 0 ? _encodeTicks / freq * 1000.0 / calls : 0;
+            double turnaround = _turnaroundSamples > 0 ? _turnaroundTicks / freq * 1000.0 / _turnaroundSamples : 0;
+            return string.Create(System.Globalization.CultureInfo.InvariantCulture, $"worker: convert {convert:0.00} ms, readback {readback:0.00} ms, write {write:0.00} ms, encode {encodeAvg:0.00} ms, turnaround {turnaround:0.00} ms, slots {_pool?.SlotCount ?? 0}");
+        }
+    }
+
     public void Start(string path, int width, int height, int fps, AudioTrackOptions? audio = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);

@@ -100,6 +100,36 @@ public sealed class RenderAdapterSettingsTests
     }
 
     [Fact]
+    public void SettingsStore_RoundTripsPreviewThrottleChoice()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"openvj-settings-{Guid.NewGuid():N}.json");
+        try
+        {
+            Assert.False(AppSettingsStore.Load(path).ThrottlePreviewOnRecord);
+            AppSettingsStore.Save(new AppSettings { ThrottlePreviewOnRecord = true }, path);
+            Assert.True(AppSettingsStore.Load(path).ThrottlePreviewOnRecord);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void ShellThrottleToggle_SeedsWithoutCallbackAndFiresOnChange()
+    {
+        ShellViewModel shell = new();
+        shell.ThrottlePreviewOnRecord = true;
+        bool? observed = null;
+        shell.ThrottlePreviewOnRecordChanged = enabled => observed = enabled;
+
+        Assert.True(shell.ThrottlePreviewOnRecord);
+        shell.ThrottlePreviewOnRecord = false;
+        Assert.False(shell.ThrottlePreviewOnRecord);
+        Assert.Equal(false, observed);
+    }
+
+    [Fact]
     public void SettingsStore_RoundTripsAutosaveSettings()
     {
         string path = Path.Combine(Path.GetTempPath(), $"openvj-settings-{Guid.NewGuid():N}.json");

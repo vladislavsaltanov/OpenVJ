@@ -36,6 +36,9 @@ public interface IVideoEncoder : IDisposable
     /// <summary>PCM chunks accepted for the AAC track; readable after <see cref="Stop"/> like <see cref="FramesWritten"/>.</summary>
     long AudioSamplesWritten { get; }
 
+    /// <summary>Optional live pipeline timing summary (worker stages, frame/drop counts); null when unavailable.</summary>
+    string? PipelineStats => null;
+
     /// <summary>
     /// Opens the take: encoder surface, hardware MFT or pinned-readback fallback. Throws when neither starts.
     /// <paramref name="audio"/> adds an AAC track in that format; null records video only.

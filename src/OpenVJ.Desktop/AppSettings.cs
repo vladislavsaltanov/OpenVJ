@@ -21,6 +21,12 @@ public sealed class AppSettings
     /// <summary>Autosave target: "separate" (sibling .autosave file), "project" (the project file itself) or
     /// "appdata" (single file under %LocalAppData%/OpenVJ). Unknown values degrade to "separate".</summary>
     public string AutosaveMode { get; set; } = "separate";
+
+    /// <summary>
+    /// Preview sacrifice during recording: present the preview/monitor only every 4th frame so Present/vsync
+    /// work leaves GPU headroom for the full-res graph and encoder. The recorded file is unaffected.
+    /// </summary>
+    public bool ThrottlePreviewOnRecord { get; set; }
 }
 
 /// <summary>ffmpeg backend choices as edited in Settings; built-in Media Foundation recording stays the default.</summary>
@@ -155,6 +161,12 @@ public static class AppSettingsStore
                     settings.AutosaveMode = mode;
             }
 
+            if (root.TryGetProperty("throttlePreviewOnRecord", out JsonElement throttlePreview)
+                && throttlePreview.ValueKind is JsonValueKind.True or JsonValueKind.False)
+            {
+                settings.ThrottlePreviewOnRecord = throttlePreview.GetBoolean();
+            }
+
             return settings;
         }
         catch (Exception exception) when (exception is IOException or JsonException or InvalidOperationException or NotSupportedException)
@@ -201,6 +213,7 @@ public static class AppSettingsStore
             ["ffmpeg"] = JsonSerializer.SerializeToElement(settings.Ffmpeg, JsonOptions),
             ["autosaveMinutes"] = Math.Clamp(settings.AutosaveMinutes, 0, 60),
             ["autosaveMode"] = settings.AutosaveMode is "project" or "appdata" ? settings.AutosaveMode : "separate",
+            ["throttlePreviewOnRecord"] = settings.ThrottlePreviewOnRecord,
         };
         File.WriteAllText(file, JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = true }));
     }

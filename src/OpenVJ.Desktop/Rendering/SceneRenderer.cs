@@ -169,6 +169,38 @@ internal sealed class SceneRenderer : ISourceFrameProvider, IDisposable
     /// <summary>True when an awake deck asks for the person mask (fx.cutout, fx.bg_replace).</summary>
     public bool RequiresPersonMask => _decks.RequiresPersonMask;
 
+    /// <summary>
+    /// [Query] True when an awake deck contains an enabled camera source node. Generator-only and
+    /// file-only scenes skip capturing/converting the live source every frame.
+    /// </summary>
+    public bool RequiresLiveCamera
+    {
+        get
+        {
+            (SceneGraph? deckA, SceneGraph? deckB) = _decks.AwakeGraphs;
+            return ContainsLiveCameraNode(deckA) || ContainsLiveCameraNode(deckB);
+        }
+    }
+
+    internal static bool ContainsLiveCameraNode(SceneGraph? graph)
+    {
+        if (graph is null)
+            return false;
+
+        for (int i = 0; i < graph.Nodes.Count; i++)
+        {
+            SceneNode node = graph.Nodes[i];
+            if (node.Kind == NodeKind.Source && node.Enabled
+                && (string.Equals(node.EffectId, CameraSourceId, StringComparison.Ordinal)
+                    || string.Equals(node.EffectId, BackgroundCameraSourceId, StringComparison.Ordinal)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /// <summary>[Query] True when the edited deck holds any control node or control cable needing fast UI meters.</summary>
     public bool HasControlNodes => ContainsControlNodes(Graph);
 
