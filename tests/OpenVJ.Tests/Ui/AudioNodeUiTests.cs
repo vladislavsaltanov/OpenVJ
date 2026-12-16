@@ -478,6 +478,18 @@ public sealed class AudioNodeUiTests
         Assert.Equal(1d, SpectrumRangeControl.XToValue(5000, width));
     }
 
+    [Fact]
+    public void SpectrumRangeControl_DisplayScale_ShowsQuietHighBandsAboveBaseline()
+    {
+        Assert.Equal(0d, SpectrumRangeControl.ToDisplayLevel(0f), 6);
+        Assert.Equal(1d, SpectrumRangeControl.ToDisplayLevel(1f), 6);
+        // A band 34 dB below the loudest band must still read visibly above the baseline.
+        Assert.True(SpectrumRangeControl.ToDisplayLevel(0.02f) > 0.2d,
+            $"0.02 linear mapped to {SpectrumRangeControl.ToDisplayLevel(0.02f):0.000}");
+        Assert.True(SpectrumRangeControl.ToDisplayLevel(0.2f) > SpectrumRangeControl.ToDisplayLevel(0.02f));
+        Assert.True(SpectrumRangeControl.ToDisplayLevel(0.02f) > SpectrumRangeControl.ToDisplayLevel(0.002f));
+    }
+
     private sealed class FakeCatalog : IAudioCaptureCatalog
     {
         public IReadOnlyList<AudioEndpointInfo> EnumerateEndpoints(bool capture)
