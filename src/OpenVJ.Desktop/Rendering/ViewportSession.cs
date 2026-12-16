@@ -25,6 +25,7 @@ internal sealed class ViewportSession : IDisposable
 
     private readonly IPlatformRig _rig;
     private readonly TimeProvider _time;
+    private readonly Func<AppSettings> _settingsLoader;
     private readonly IRenderHost _host;
     private readonly IEngineRenderBackend _backend;
     private readonly ICaptureRig _capture;
@@ -57,9 +58,16 @@ internal sealed class ViewportSession : IDisposable
     private string _target = string.Empty;
     private string _lastRecordingSummary = string.Empty;
     private string? _lastRecordingNote;
+    private long _finalWrittenFrames;
+    private long _finalDroppedFrames;
+    private long _finalWriteFailures;
+    private string? _finalEncoderName;
+    private string? _finalCodecConfiguration;
+    private string? _finalPipelineStats;
     private bool _disposed;
 
-    public ViewportSession(IPlatformRig rig, Action<FrameMetrics> onMetrics, TimeProvider? timeProvider = null)
+    public ViewportSession(IPlatformRig rig, Action<FrameMetrics> onMetrics, TimeProvider? timeProvider = null,
+        Func<AppSettings>? settingsLoader = null)
     {
         ArgumentNullException.ThrowIfNull(rig);
         ArgumentNullException.ThrowIfNull(onMetrics);
@@ -68,6 +76,7 @@ internal sealed class ViewportSession : IDisposable
         // only drives them and disposes the rig last.
         _rig = rig;
         _time = timeProvider ?? TimeProvider.System;
+        _settingsLoader = settingsLoader ?? (() => AppSettingsStore.Load());
         Commands = new CommandQueue(_time);
         _host = rig.Host;
         _backend = rig.Backend;
@@ -257,7 +266,7 @@ internal sealed class ViewportSession : IDisposable
             });
         }
 
-        string configuredFolder = RecordingFolderFor(AppSettingsStore.Load().Ffmpeg.RecordDirectory);
+        string configuredFolder = RecordingFolderFor(_settingsLoader().Ffmpeg.RecordDirectory);
         _pendingRecovery.AddRange(RecordingRecovery.Scan(configuredFolder));
         string videosFolder = RecordingFolderFor(null);
         if (!string.Equals(configuredFolder, videosFolder, StringComparison.OrdinalIgnoreCase))
@@ -344,20 +353,23 @@ internal sealed class ViewportSession : IDisposable
     /// <summary>[Query] Label describing the actually applied degrade path (recording bypasses half-res).</summary>
     public string EffectiveDegradeLabel => _loop.EffectiveDegradeLabel;
 
-    /// <summary>[Query] Recording frames written by the active encoder (0 when idle).</summary>
-    public long RecordingWrittenFrames => _encoder?.FramesWritten ?? 0;
+    /// <summary>[Query] Recording frames written by the active encoder (falls back to the last take after stop).</summary>
+    public long RecordingWrittenFrames => _encoder?.FramesWritten ?? _finalWrittenFrames;
 
-    /// <summary>[Query] Recording write failures reported by the active encoder.</summary>
-    public long RecordingWriteFailures => _encoder?.WriteFailures ?? 0;
+    /// <summary>[Query] Recording frames dropped by the active encoder (falls back to the last take after stop).</summary>
+    public long RecordingDroppedFrames => _encoder?.FramesDropped ?? _finalDroppedFrames;
 
-    /// <summary>[Query] Active encoder's live pipeline timing summary, or null on the built-in path.</summary>
-    public string? RecordingPipelineStats => _encoder?.PipelineStats;
+    /// <summary>[Query] Recording write failures reported by the active encoder (last take after stop).</summary>
+    public long RecordingWriteFailures => _encoder?.WriteFailures ?? _finalWriteFailures;
 
-    /// <summary>[Query] Active encoder name, or null before a take.</summary>
-    public string? RecordingEncoderName => _encoder?.EncoderName;
+    /// <summary>[Query] Active encoder's live pipeline timing summary, or last take's snapshot after stop.</summary>
+    public string? RecordingPipelineStats => _encoder?.PipelineStats ?? _finalPipelineStats;
 
-    /// <summary>[Query] Active encoder configuration summary, or null before a take.</summary>
-    public string? RecordingCodecConfiguration => _encoder?.CodecConfiguration;
+    /// <summary>[Query] Active encoder name, or last take's encoder after stop.</summary>
+    public string? RecordingEncoderName => _encoder?.EncoderName ?? _finalEncoderName;
+
+    /// <summary>[Query] Active encoder configuration summary, or last take's after stop.</summary>
+    public string? RecordingCodecConfiguration => _encoder?.CodecConfiguration ?? _finalCodecConfiguration;
 
     /// <summary>[Query] Hardware render adapters the rig enumerated for the Settings picker.</summary>
     public IReadOnlyList<RenderAdapterInfo> RenderAdapters => _rig.RenderAdapters;
@@ -399,7 +411,7 @@ internal sealed class ViewportSession : IDisposable
         if (_encoder is { IsRecording: true })
             return _target;
 
-        AppSettings settings = AppSettingsStore.Load();
+        AppSettings settings = _settingsLoader();
         bool ffmpegEngaged = string.Equals(settings.Ffmpeg.Backend, "ffmpeg", StringComparison.OrdinalIgnoreCase);
         string target = path ?? DefaultRecordingPath(
             ffmpegEngaged ? "." + NormalizeContainer(settings.Ffmpeg.Container) : ".mp4",
@@ -432,9 +444,12 @@ internal sealed class ViewportSession : IDisposable
                 ? new AudioTrackOptions(AudioOutputMixer.SampleRate, AudioOutputMixer.Channels, 16)
                 : null;
 
+        int builtinBitrateKbps = settings.Ffmpeg.BitrateKbps > 0
+            ? Math.Clamp(settings.Ffmpeg.BitrateKbps, 500, 200_000)
+            : 12_000;
         IVideoEncoder CreateBuiltin()
         {
-            IVideoEncoder builtin = _rig.CreateVideoEncoder(preferHardware: !offlineTimestamps);
+            IVideoEncoder builtin = _rig.CreateVideoEncoder(preferHardware: !offlineTimestamps, builtinBitrateKbps);
             try
             {
                 builtin.Start(target, width, height, nominalFps, audio);
@@ -515,6 +530,12 @@ internal sealed class ViewportSession : IDisposable
         _encoder = encoder;
         _target = target;
         _lastRecordingNote = fallbackNote ?? encoder.EncoderName;
+        _finalWrittenFrames = 0;
+        _finalDroppedFrames = 0;
+        _finalWriteFailures = 0;
+        _finalEncoderName = null;
+        _finalCodecConfiguration = null;
+        _finalPipelineStats = null;
 
         // One PCM buffer per take and one pending offline block: the sink must not allocate per frame.
         long audioFrames = 0;
@@ -597,9 +618,6 @@ internal sealed class ViewportSession : IDisposable
     /// <summary>[Query] Encoder actually engaged for the current/last take (codec and rate after any fallback ladder).</summary>
     public string? LastRecordingNote => _lastRecordingNote;
 
-    /// <summary>[Query] Frames the live encoder dropped so far (slow producer path drops, never stalls render).</summary>
-    public long RecordingDroppedFrames => _encoder?.FramesDropped ?? 0;
-
     /// <summary>
     /// [Command] Three-step non-blocking stop: (1) disarm RenderLoop and await frame-boundary quiescence,
     /// (2) drain worker/MFT and finalize MP4 off the UI thread, (3) release Skia/D3D12/11on12 GPU surfaces on the
@@ -618,6 +636,9 @@ internal sealed class ViewportSession : IDisposable
             _outputMixer.StopOutputTap();
 
             string path = _target;
+            string? pipelineStats = encoder.PipelineStats;
+            string? encoderName = encoder.EncoderName;
+            string? codecConfiguration = encoder.CodecConfiguration;
             await Task.Run(() =>
             {
                 lock (_recordGate)
@@ -629,6 +650,13 @@ internal sealed class ViewportSession : IDisposable
             string? failure = encoder.FinalizeFailure ?? encoder.FirstFailure;
             long written = encoder.FramesWritten;
             long dropped = encoder.FramesDropped;
+            long writeFailures = encoder.WriteFailures;
+            _finalWrittenFrames = written;
+            _finalDroppedFrames = dropped;
+            _finalWriteFailures = writeFailures;
+            _finalEncoderName = encoderName;
+            _finalCodecConfiguration = codecConfiguration;
+            _finalPipelineStats = pipelineStats;
 
             Action? renderCleanup = encoder.TakeRenderCleanup();
             if (renderCleanup is not null)
@@ -658,9 +686,18 @@ internal sealed class ViewportSession : IDisposable
             return;
 
         _loop.StopRecording();
+        string? pipelineStats = encoder.PipelineStats;
+        string? encoderName = encoder.EncoderName;
+        string? codecConfiguration = encoder.CodecConfiguration;
         lock (_recordGate)
         {
             encoder.Stop();
+            _finalWrittenFrames = encoder.FramesWritten;
+            _finalDroppedFrames = encoder.FramesDropped;
+            _finalWriteFailures = encoder.WriteFailures;
+            _finalEncoderName = encoderName;
+            _finalCodecConfiguration = codecConfiguration;
+            _finalPipelineStats = pipelineStats;
             encoder.TakeRenderCleanup()?.Invoke();
             encoder.Dispose();
         }

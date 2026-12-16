@@ -21,12 +21,13 @@ namespace OpenVJ.Platform.Win.Encode;
 /// </summary>
 public sealed class WindowsVideoEncoder : IVideoEncoder
 {
-    private const int Bitrate = 12_000_000;
+    private const int DefaultBitrate = 12_000_000;
 
     private readonly D3D11On12Bridge _bridge;
     private readonly IEngineRenderBackend _backend;
     private readonly nint _adapter;
     private readonly bool _preferHardware;
+    private readonly int _bitrate;
     private MfH264SinkWriter? _writer;
     private H264HardwareEncoder? _hardware;
     private D3D11On12Bridge.EncoderSurface _surface;
@@ -49,7 +50,9 @@ public sealed class WindowsVideoEncoder : IVideoEncoder
     /// <param name="adapter">Render adapter the hardware MFT is enumerated on.</param>
     /// <param name="preferHardware">False for an offline pass: the async hardware MFT can reorder or buffered-drop the
     /// head of a paced pass, so the frame-exact CPU writer records instead.</param>
-    public WindowsVideoEncoder(D3D11On12Bridge bridge, IEngineRenderBackend backend, nint adapter, bool preferHardware = true)
+    /// <param name="bitrateKbps">Video bitrate in kbps; 0 keeps the 12 Mbps default.</param>
+    public WindowsVideoEncoder(D3D11On12Bridge bridge, IEngineRenderBackend backend, nint adapter,
+        bool preferHardware = true, int bitrateKbps = 0)
     {
         ArgumentNullException.ThrowIfNull(bridge);
         ArgumentNullException.ThrowIfNull(backend);
@@ -57,6 +60,7 @@ public sealed class WindowsVideoEncoder : IVideoEncoder
         _backend = backend;
         _adapter = adapter;
         _preferHardware = preferHardware;
+        _bitrate = bitrateKbps > 0 ? Math.Clamp(bitrateKbps, 500, 200_000) * 1000 : DefaultBitrate;
     }
 
     public bool IsRecording => _writer is not null || _hardware is not null;
@@ -98,7 +102,7 @@ public sealed class WindowsVideoEncoder : IVideoEncoder
         if (_preferHardware)
         {
             hardware = H264HardwareEncoder.TryCreate(
-                _adapter, _bridge.Device11Pointer, path, width, height, fps, Bitrate, audio, out string? reason);
+                _adapter, _bridge.Device11Pointer, path, width, height, fps, _bitrate, audio, out string? reason);
             if (hardware is null)
             {
                 Trace.WriteLine($"[record] zero-copy hardware encode unavailable, recording via CPU readback: {reason}");
@@ -113,7 +117,7 @@ public sealed class WindowsVideoEncoder : IVideoEncoder
         MfH264SinkWriter? writer = null;
         if (hardware is null)
         {
-            writer = new MfH264SinkWriter(path, width, height, fps, Bitrate, audio);
+            writer = new MfH264SinkWriter(path, width, height, fps, _bitrate, audio);
             try
             {
                 writer.Start();

@@ -544,6 +544,8 @@ internal sealed class RenderLoop : IDisposable
         _paletteCooldown = 4;
 
         GpuTextureRef input = CurrentInputTexture;
+        if (_fileSource is null && _scene is not null && !WantsLiveSource() && _frameTexture.IsValid)
+            input = _frameTexture; // generator-only scene: the skipped live source texture is not initialized
         if (input.IsValid && (input.Width != PalettePreviewWidth || input.Height != PalettePreviewHeight))
         {
             GpuTextureRef small = render.RentTempTexture(PalettePreviewWidth, PalettePreviewHeight);
@@ -668,11 +670,7 @@ internal sealed class RenderLoop : IDisposable
                         // Camera and video file decode onto independent bridges so both can stay live together.
                         // Generator-only and file-only scenes skip the live source entirely: with a 1080p
                         // synthetic capture that was a CPU upload + GPU convert every frame with no consumer.
-                        bool liveSourceWanted = _scene is null
-                            || _scene.RequiresLiveCamera
-                            || _scene.RequiresPersonMask
-                            || _stress.Enabled;
-                        acquired = liveSourceWanted && _source is not null && _source.TryAcquireLatestFrame(out frame);
+                        acquired = WantsLiveSource() && _source is not null && _source.TryAcquireLatestFrame(out frame);
                         if (acquired && frame.IsValid)
                         {
                             ConvertFrame(frame);
@@ -825,9 +823,16 @@ internal sealed class RenderLoop : IDisposable
     internal static bool UseHalfResTarget(bool forceFullRes, bool recording, float resolutionScale, bool halfFrameValid)
         => !forceFullRes && !recording && resolutionScale < 1f && halfFrameValid;
 
-    /// <summary>[Query] Preview sacrifice toggle: while recording, present every 4th frame only.</summary>
+    /// <summary>[Query] Preview throttle toggle: while recording, present every 4th frame only.</summary>
     internal static bool ShouldPresentFrame(bool recording, bool throttlePreview, long frameNumber)
         => !recording || !throttlePreview || (frameNumber % 4) == 0;
+
+    /// <summary>
+    /// [Query] Output FPS cap for pacing. With Output fps=Auto (0) the blocking vsync Present is the only
+    /// pacer; when recording throttle skips 3 of 4 Presents, fall back to a 60 Hz grid so frames don't burst.
+    /// </summary>
+    internal static int EffectivePacingFps(int outputFps, bool recording, bool throttlePreview)
+        => outputFps > 0 ? outputFps : recording && throttlePreview ? 60 : 0;
 
     /// <summary>
     /// Scene first, generator as the fallback (spec §6.1). The graph output is copied into the frame texture so the
@@ -952,6 +957,10 @@ internal sealed class RenderLoop : IDisposable
 
     /// <summary>[Query] The texture the mask bus and history 0 sample: the decoder while a file plays, the camera otherwise.</summary>
     private GpuTextureRef CurrentInputTexture => _fileSource is null ? _sourceTexture : _fileTexture;
+
+    /// <summary>[Query] True while an awake graph references a camera source, a mask consumer or the stress chain needs the live source.</summary>
+    private bool WantsLiveSource()
+        => _scene is null || _scene.RequiresLiveCamera || _scene.RequiresPersonMask || _stress.Enabled;
 
     /// <summary>[Command] Retires a swapped-out decoder off the render thread; MF blocks while it joins its thread.</summary>
     private static void DisposeDetached(IVideoSource source)
@@ -1317,10 +1326,11 @@ internal sealed class RenderLoop : IDisposable
     /// </summary>
     private void ApplyOutputPacing()
     {
-        if (_outputFps <= 0)
+        int pacingFps = EffectivePacingFps(_outputFps, _recording, _throttlePreviewOnRecord);
+        if (pacingFps <= 0)
             return;
 
-        long period = Math.Max(1, _time.TimestampFrequency / _outputFps);
+        long period = Math.Max(1, _time.TimestampFrequency / pacingFps);
         long now = _time.GetTimestamp();
         if (_nextFrameDue == 0 || now - _nextFrameDue > period * 4)
             _nextFrameDue = now;
@@ -1493,7 +1503,7 @@ internal sealed class RenderLoop : IDisposable
         bool hasFastTelemetry = _fileSource is not null
             || (_scene is not null && _scene.HasControlNodes)
             || _outputMixer is { OutputMeterLevel: > 0.005f };
-        _metrics.RecordFrame(frameStart, renderEnd, LoopElapsedSeconds(), hasFastTelemetry, _captureMetricsSnapshot);
+        _metrics.RecordFrame(frameStart, renderEnd, LoopElapsedSeconds(), hasFastTelemetry, _captureMetricsSnapshot, _recording);
     }
 
     private void PacerLatenessPercentiles(out double p50, out double p95, out double p99)

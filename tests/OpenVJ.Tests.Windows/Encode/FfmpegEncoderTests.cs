@@ -66,6 +66,19 @@ public sealed class FfmpegEncoderTests
     }
 
     [Fact]
+    public void BuildVideoArgs_AmfAndQsvClampQualityToCodecRange()
+    {
+        FfmpegVideoOptions amf = new() { FfmpegPath = "ffmpeg", VideoCodec = "h264_amf", Crf = 63, FrameTiming = "vfr" };
+        string[] amfArgs = FfmpegCommandBuilder.BuildVideoArgs(amf, Width, Height, Fps, "take.mp4");
+        Assert.Equal("51", amfArgs[Array.IndexOf(amfArgs, "-qp_i") + 1]);
+        Assert.Equal("51", amfArgs[Array.IndexOf(amfArgs, "-qp_p") + 1]);
+
+        FfmpegVideoOptions qsv = new() { FfmpegPath = "ffmpeg", VideoCodec = "hevc_qsv", Crf = 0, FrameTiming = "vfr" };
+        string[] qsvArgs = FfmpegCommandBuilder.BuildVideoArgs(qsv, Width, Height, Fps, "take.mp4");
+        Assert.Equal("1", qsvArgs[Array.IndexOf(qsvArgs, "-global_quality") + 1]);
+    }
+
+    [Fact]
     public void BuildVideoArgs_WithAudioAddsLivePcmPipeInputAndDirectMp4Mux()
     {
         FfmpegVideoOptions options = new() { FfmpegPath = "ffmpeg", VideoCodec = "h264_nvenc", Crf = 20 };

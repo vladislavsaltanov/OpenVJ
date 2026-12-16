@@ -77,7 +77,8 @@ internal static class FfmpegCommandBuilder
             }
             else
             {
-                args.AddRange(["-rc", "cqp", "-qp_i", options.Crf.ToString(), "-qp_p", options.Crf.ToString()]);
+                int qp = Math.Clamp(options.Crf, 0, 51);
+                args.AddRange(["-rc", "cqp", "-qp_i", qp.ToString(), "-qp_p", qp.ToString()]);
             }
 
             if (!string.IsNullOrWhiteSpace(options.Preset))
@@ -107,7 +108,7 @@ internal static class FfmpegCommandBuilder
             if (bitrateMode)
                 args.AddRange(["-b:v", $"{options.BitrateKbps}k"]);
             else
-                args.AddRange(["-global_quality", options.Crf.ToString()]);
+                args.AddRange(["-global_quality", Math.Clamp(options.Crf, 1, 51).ToString()]);
 
             if (!string.IsNullOrWhiteSpace(options.Preset))
                 args.AddRange(["-preset", options.Preset]);

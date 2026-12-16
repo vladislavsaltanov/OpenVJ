@@ -1288,6 +1288,7 @@ public sealed partial class MainWindow : Window
             Console.WriteLine(line);
 
         // One dispatcher hop for both readouts: the status row and the transport drawer share the metrics tick.
+        ViewportSession? session = _session;
         Dispatcher.UIThread.Post(() =>
         {
             _shell.Status.HudText = line;
@@ -1298,11 +1299,11 @@ public sealed partial class MainWindow : Window
             _shell.Nodes.UpdateControlPortLevels(metrics.ControlPortLevels);
             _shell.UpdateOutputAudio(metrics.OutputAudioLevel, metrics.OutputAudioDb);
             _shell.Nodes.UpdateOutputAudioLevel(metrics.OutputAudioLevel, metrics.OutputAudioDb);
-            _shell.RecordingDropsText = _session.IsRecording && _session.RecordingDroppedFrames > 0
-                ? $"пропущено кадров записи: {_session.RecordingDroppedFrames}"
+            _shell.RecordingDropsText = session is { IsRecording: true } && session.RecordingDroppedFrames > 0
+                ? $"пропущено кадров записи: {session.RecordingDroppedFrames}"
                 : string.Empty;
             if (_metricsWindow is { IsVisible: true })
-                _metricsWindow.Update(BuildMetricsReport(metrics));
+                _metricsWindow.Update(BuildMetricsReport(metrics, session, _shell.ThrottlePreviewOnRecord));
             ReconcileMonitor(metrics.MonitorIndex);
         });
     }
@@ -1320,9 +1321,8 @@ public sealed partial class MainWindow : Window
         _metricsWindow.ShowMetrics();
     }
 
-    private string BuildMetricsReport(FrameMetrics m)
+    private static string BuildMetricsReport(FrameMetrics m, ViewportSession? session, bool throttlePreview)
     {
-        ViewportSession? session = _session;
         var text = new StringBuilder(640);
         text.AppendLine("OpenVJ — метрики");
         text.AppendLine(FormattableString.Invariant(
@@ -1333,10 +1333,11 @@ public sealed partial class MainWindow : Window
             $"pacer miss {m.PacerMisses}/{m.PacerFrames}   late p50 {m.PacerLateP50Ms:0.00} ms   p95 {m.PacerLateP95Ms:0.00} ms   p99 {m.PacerLateP99Ms:0.00} ms"));
         text.AppendLine(FormattableString.Invariant(
             $"acquire {m.AcquireWaitAvgMs:0.00} ms   present {m.PresentCallAvgMs:0.00} ms   e2p {(m.EventToPixelMs is { } e2p ? $"{e2p:0.0} ms" : "—")}"));
-        text.AppendLine($"source: {(m.SourceSuffix.Length > 0 ? m.SourceSuffix : "—")}   deck: {m.DeckText}   bpm: {m.Bpm:0.##}");
+        text.AppendLine(FormattableString.Invariant(
+            $"source: {(m.SourceSuffix.Length > 0 ? m.SourceSuffix : "-")}   deck: {m.DeckText}   bpm: {m.Bpm:0.##}"));
         string degrade = m.DegradeLabel.Length > 0 ? m.DegradeLabel : "полное качество";
         text.AppendLine($"quality: {degrade}   half-res: {(m.HalfResActive ? "да" : "нет")}   frame-skip: {(m.FrameSkipActive ? "да" : "нет")}");
-        text.AppendLine($"recording: {(m.Recording ? "да" : "нет")}   preview throttle: {(_shell.ThrottlePreviewOnRecord ? "вкл" : "выкл")}");
+        text.AppendLine($"recording: {(m.Recording ? "да" : "нет")}   preview throttle: {(throttlePreview ? "вкл" : "выкл")}");
         text.AppendLine(FormattableString.Invariant(
             $"mask: {(m.MaskProvider.Length > 0 && m.MaskHertz is { } mhz ? $"{m.MaskProvider} {mhz:0} Hz" : "не активна")}   audio: {(m.AudioPeak is { } peak ? $"{peak:0.00}" : "—")} / {m.OutputAudioDb:0.#} dB"));
         text.AppendLine($"drops: capture {m.CaptureDroppedFrames}   file {m.FileDroppedFrames}   mask {m.MaskDroppedFrames}");

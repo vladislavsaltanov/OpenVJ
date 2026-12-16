@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using OpenVJ.Core.Capture;
 using OpenVJ.Desktop.Rendering;
 using OpenVJ.Platform.Contract;
@@ -137,6 +138,48 @@ public sealed class RenderLoopOutputTests
         Assert.False(RenderLoop.ShouldPresentFrame(recording: true, throttlePreview: true, frameNumber: 3));
         Assert.True(RenderLoop.ShouldPresentFrame(recording: true, throttlePreview: true, frameNumber: 4));
         Assert.True(RenderLoop.ShouldPresentFrame(recording: true, throttlePreview: true, frameNumber: 0));
+    }
+
+    [Fact]
+    public void EffectivePacingFps_ThrottledAutoFpsFallsBackTo60()
+    {
+        Assert.Equal(60, RenderLoop.EffectivePacingFps(60, recording: true, throttlePreview: true));
+        Assert.Equal(30, RenderLoop.EffectivePacingFps(30, recording: true, throttlePreview: true));
+        Assert.Equal(60, RenderLoop.EffectivePacingFps(0, recording: true, throttlePreview: true));
+        Assert.Equal(0, RenderLoop.EffectivePacingFps(0, recording: true, throttlePreview: false));
+        Assert.Equal(0, RenderLoop.EffectivePacingFps(0, recording: false, throttlePreview: true));
+    }
+
+    [Fact]
+    public async Task RecordingPreviewThrottle_AutoFpsPacesSinkFrames()
+    {
+        FakeRenderHost host = new(1280, 720);
+        FakeBackend backend = new();
+        List<long> ticks = [];
+        using RenderLoop loop = new(host, backend, _ => { });
+        loop.ThrottlePreviewOnRecord = true;
+        loop.Start();
+        loop.StartRecording((_, _) =>
+        {
+            lock (ticks)
+                ticks.Add(Stopwatch.GetTimestamp());
+        });
+
+        await WaitUntilAsync(() =>
+        {
+            lock (ticks)
+                return ticks.Count >= 6;
+        });
+        long[] captured;
+        lock (ticks)
+            captured = [.. ticks];
+        await loop.DisarmRecordingAsync().WaitAsync(TimeSpan.FromSeconds(2));
+
+        double spanMs = (captured[^1] - captured[0]) * 1000.0 / Stopwatch.Frequency;
+        // With Output fps=Auto and Present throttled, an unpaced loop would burst 6+ frames in a few ms;
+        // the 60 Hz fallback keeps roughly 16.7 ms between frames.
+        Assert.True(spanMs >= (captured.Length - 1) * 10.0, $"sink frames bursted in {spanMs:0.0} ms");
+        Assert.True(loop.Stop());
     }
 
     [Fact]

@@ -189,8 +189,7 @@ public sealed partial class MfCameraSource : IVideoSource
                 {
                     (int width, int height) = NegotiateNv12(reader, mode.Width, mode.Height);
                     if (width != bridge.Width || height != bridge.Height)
-                        throw new NoCameraException(
-                            $"Camera NV12 mode {width}x{height} does not match the {bridge.Width}x{bridge.Height} capture pool; degrading to the synthetic NV12 source.");
+                        throw new CameraModeMismatchException(width, height);
                     ApplyNv12(reader, width, height, mode.Fps);
 
                     _info = new SourceInfo("CAM", width, height, mode.Fps);
@@ -215,9 +214,12 @@ public sealed partial class MfCameraSource : IVideoSource
             // Startup failures degrade: the session falls back to the synthetic source (spec §4,
             // "degrade, never fail"). Failures after the first published frame surface as-is.
             Trace.WriteLine($"[capture] start failed: {failure.GetType().Name}: {failure.Message}");
-            ready.TrySetException(started
+            Exception startupError = started
                 ? failure
-                : new NoCameraException("No usable camera; degrading to the synthetic NV12 source.", failure));
+                : failure is CameraModeMismatchException mismatch
+                    ? mismatch
+                    : new NoCameraException("No usable camera; degrading to the synthetic NV12 source.", failure);
+            ready.TrySetException(startupError);
         }
         finally
         {
@@ -506,6 +508,10 @@ public sealed partial class MfCameraSource : IVideoSource
                 {
                     modes.Add((width, height));
                 }
+            }
+            catch (COMException)
+            {
+                // A native type without the attributes we need must not abort the whole enumeration.
             }
             finally
             {

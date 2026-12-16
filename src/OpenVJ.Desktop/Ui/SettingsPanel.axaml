@@ -84,6 +84,8 @@
                       ToolTip.Tip="Открыть страницу LGPL-сборок gyan.dev. Сборка не встраивается в приложение." />
             </Grid>
             <TextBlock Text="{Binding FfmpegStatusText}" Foreground="#9A9A9A" FontSize="10" TextWrapping="Wrap" />
+            <TextBlock Text="Built-in пишет H.264 с битрейтом из поля «Битрейт» (кбит/с); кодек, контейнер, пресет, профиль и разрешение записи действуют только при выборе ffmpeg."
+                       Foreground="#8A8A8A" FontSize="10" TextWrapping="Wrap" />
             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
               <TextBox Text="{Binding RecordDirectoryText, Mode=TwoWay}" FontSize="11" PlaceholderText="папка записи (пусто = Видео)"
                        ToolTip.Tip="Куда пишутся записи: имя файла генерируется по времени. Пусто — папка «Видео». Не входит в пресеты записи." />

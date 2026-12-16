@@ -33,6 +33,7 @@ internal sealed class FrameMetricsTracker
     private int _ringIndex;
     private int _ringCount;
     private double _windowStart;
+    private bool _wasRecording;
 
     public FrameMetricsTracker(
         TimeProvider time,
@@ -57,8 +58,15 @@ internal sealed class FrameMetricsTracker
         long renderEnd,
         double loopElapsedSeconds,
         bool hasFastTelemetry,
-        Func<FrameMetricsSnapshotInput> captureSnapshot)
+        Func<FrameMetricsSnapshotInput> captureSnapshot,
+        bool recording = false)
     {
+        // Recording renders full-res and bypasses auto-degrade; its work timings must not leak into the
+        // preview ring when the take ends (otherwise the first post-take p95 re-enables half-res).
+        if (recording != _wasRecording)
+            ResetCore(loopElapsedSeconds);
+        _wasRecording = recording;
+
         long now = _time.GetTimestamp();
         _frameTimesMs[_ringIndex] = _time.GetElapsedTime(frameStart, now).TotalMilliseconds;
         _workTimesMs[_ringIndex] = _time.GetElapsedTime(frameStart, renderEnd).TotalMilliseconds;
@@ -75,6 +83,16 @@ internal sealed class FrameMetricsTracker
         double reportInterval = hasFastTelemetry ? VideoReportIntervalSeconds : ReportIntervalSeconds;
         if (elapsed >= reportInterval)
             Report(elapsed, loopElapsedSeconds, captureSnapshot());
+    }
+
+    private void ResetCore(double loopElapsedSeconds)
+    {
+        _ringIndex = 0;
+        _ringCount = 0;
+        _framesInWindow = 0;
+        _allocBytesInWindow = 0;
+        _windowStart = loopElapsedSeconds;
+        _lastAllocBytes = GC.GetAllocatedBytesForCurrentThread();
     }
 
     internal static double ComputePercentile95(double[] ring, double[] scratch, int count)

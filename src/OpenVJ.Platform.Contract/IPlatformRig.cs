@@ -27,6 +27,12 @@ public interface IPlatformRig : IDisposable
     IVideoEncoder CreateVideoEncoder(bool preferHardware = true);
 
     /// <summary>
+    /// As <see cref="CreateVideoEncoder"/> with an explicit video bitrate in kbps (0 = platform default). Rigs that
+    /// do not support a rate override ignore it.
+    /// </summary>
+    IVideoEncoder CreateVideoEncoder(bool preferHardware, int bitrateKbps) => CreateVideoEncoder(preferHardware);
+
+    /// <summary>
     /// Creates the ffmpeg-backed record path for <paramref name="options"/>, or null when this rig has no
     /// ffmpeg support (the shell then records through <see cref="CreateVideoEncoder"/>).
     /// </summary>

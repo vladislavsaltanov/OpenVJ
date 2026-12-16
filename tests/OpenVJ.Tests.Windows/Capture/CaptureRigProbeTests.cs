@@ -23,9 +23,11 @@ public sealed class CaptureRigProbeTests
     public void ResolveCaptureSize_DefaultsTo1080pAndClampsEvenPendingSize()
     {
         Assert.Equal((1920, 1080), WindowsCaptureRig.ResolveCaptureSize(0, 0));
+        Assert.Equal((1920, 1080), WindowsCaptureRig.ResolveCaptureSize(0, 2160));
         Assert.Equal((3840, 2160), WindowsCaptureRig.ResolveCaptureSize(3840, 2160));
         Assert.Equal((1920, 1080), WindowsCaptureRig.ResolveCaptureSize(1921, 1081));
         Assert.Equal((1920, 1080), WindowsCaptureRig.ResolveCaptureSize(8, 0));
+        Assert.Equal((7680, 4320), WindowsCaptureRig.ResolveCaptureSize(9999, 9999));
     }
 
     [Fact]

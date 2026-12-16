@@ -99,15 +99,23 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
         get
         {
             double freq = Stopwatch.Frequency;
-            long written = FramesWritten;
-            long calls = _encodeCalls;
+            // Snapshot volatile counters first; written last so the averages never divide by a newer count.
+            long convertTicks = Interlocked.Read(ref _workerConvertTicks);
+            long readbackTicks = Interlocked.Read(ref _workerReadbackTicks);
+            long writeTicks = Interlocked.Read(ref _workerWriteTicks);
+            long encodeTicks = Interlocked.Read(ref _encodeTicks);
+            long calls = Interlocked.Read(ref _encodeCalls);
+            long turnaroundTicks = Interlocked.Read(ref _turnaroundTicks);
+            long turnaroundSamples = Interlocked.Read(ref _turnaroundSamples);
+            long written = Interlocked.Read(ref _framesWritten);
             double perFrame = written > 0 ? 1000.0 / freq / written : 0;
-            double convert = _workerConvertTicks * perFrame;
-            double readback = _workerReadbackTicks * perFrame;
-            double write = _workerWriteTicks * perFrame;
-            double encodeAvg = calls > 0 ? _encodeTicks / freq * 1000.0 / calls : 0;
-            double turnaround = _turnaroundSamples > 0 ? _turnaroundTicks / freq * 1000.0 / _turnaroundSamples : 0;
-            return string.Create(System.Globalization.CultureInfo.InvariantCulture, $"worker: convert {convert:0.00} ms, readback {readback:0.00} ms, write {write:0.00} ms, encode {encodeAvg:0.00} ms, turnaround {turnaround:0.00} ms, slots {_pool?.SlotCount ?? 0}");
+            double convert = convertTicks * perFrame;
+            double readback = readbackTicks * perFrame;
+            double write = writeTicks * perFrame;
+            double encodeAvg = calls > 0 ? encodeTicks / freq * 1000.0 / calls : 0;
+            double turnaround = turnaroundSamples > 0 ? turnaroundTicks / freq * 1000.0 / turnaroundSamples : 0;
+            int slots = _pool?.SlotCount ?? PoolSlotCount;
+            return string.Create(System.Globalization.CultureInfo.InvariantCulture, $"worker: convert {convert:0.00} ms, readback {readback:0.00} ms, write {write:0.00} ms, encode {encodeAvg:0.00} ms, turnaround {turnaround:0.00} ms, slots {slots}");
         }
     }
 
@@ -136,6 +144,13 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
         _nextFeedDueHns = 0;
         _writeFailures = 0;
         _audioChunksWritten = 0;
+        _workerConvertTicks = 0;
+        _workerReadbackTicks = 0;
+        _workerWriteTicks = 0;
+        _encodeTicks = 0;
+        _encodeCalls = 0;
+        _turnaroundTicks = 0;
+        _turnaroundSamples = 0;
         _firstFailure = null;
         _finalizeFailure = null;
         _nv12Buffer = new byte[width * height * 3 / 2];
@@ -233,7 +248,7 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
                     }
 
                     long converted = Stopwatch.GetTimestamp();
-                    _workerConvertTicks += converted - started;
+                    Interlocked.Add(ref _workerConvertTicks, converted - started);
                     if (!_pool.TryReadbackNv12(slot, _nv12Buffer!, out Exception? failure))
                     {
                         NoteFailure($"slot {slot} NV12 readback failed: {failure?.Message}");
@@ -242,16 +257,16 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
                     }
 
                     long readBack = Stopwatch.GetTimestamp();
-                    _workerReadbackTicks += readBack - converted;
+                    Interlocked.Add(ref _workerReadbackTicks, readBack - converted);
                     Stream? stdin = _stdin;
                     byte[]? nv12 = _nv12Buffer;
                     if (stdin is null || nv12 is null)
                         throw new InvalidOperationException("ffmpeg stdin is closed.");
                     stdin.Write(nv12, 0, nv12.Length);
                     long finished = Stopwatch.GetTimestamp();
-                    _workerWriteTicks += finished - readBack;
-                    _turnaroundTicks += finished - enqueuedTick;
-                    _turnaroundSamples++;
+                    Interlocked.Add(ref _workerWriteTicks, finished - readBack);
+                    Interlocked.Add(ref _turnaroundTicks, finished - enqueuedTick);
+                    Interlocked.Increment(ref _turnaroundSamples);
                     Interlocked.Increment(ref _framesWritten);
                 }
                 catch (Exception failure)
@@ -343,7 +358,7 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
         }
 
         _readySlots.Add((slot, Stopwatch.GetTimestamp()));
-        _encodeTicks += Stopwatch.GetTimestamp() - encodeStarted;
+        Interlocked.Add(ref _encodeTicks, Stopwatch.GetTimestamp() - encodeStarted);
         Interlocked.Increment(ref _encodeCalls);
     }
 

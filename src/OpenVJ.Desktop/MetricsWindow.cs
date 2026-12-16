@@ -64,8 +64,15 @@ internal sealed class MetricsWindow : Window
         };
         copy.Click += async (_, _) =>
         {
-            if (TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard)
-                await clipboard.SetTextAsync(_text.Text ?? string.Empty);
+            try
+            {
+                if (TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard)
+                    await clipboard.SetTextAsync(_text.Text ?? string.Empty);
+            }
+            catch (Exception exception)
+            {
+                System.Diagnostics.Trace.WriteLine($"[metrics] clipboard copy failed: {exception.Message}");
+            }
         };
 
         var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };

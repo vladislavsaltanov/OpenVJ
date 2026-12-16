@@ -42,14 +42,29 @@ public sealed class WindowsCaptureRig : ICaptureRig
         try
         {
             if (cameraMode is not null)
-                camera = TryStartCamera(bridge, width, height);
+            {
+                (camera, (int Width, int Height)? mismatch) = TryStartCamera(bridge, width, height);
+                if (mismatch is { } negotiated && (negotiated.Width != width || negotiated.Height != height))
+                {
+                    // Probe and the real DXGI-managed reader disagreed (or the device changed modes):
+                    // rebuild the pool at the negotiated geometry and retry the camera once.
+                    Trace.WriteLine($"[capture] camera negotiated {negotiated.Width}x{negotiated.Height} after probing {width}x{height}; rebuilding pool.");
+                    bridge.Dispose();
+                    width = negotiated.Width;
+                    height = negotiated.Height;
+                    bridge = new D3D11On12Bridge(adapter, device, queue, width, height);
+                    (camera, _) = TryStartCamera(bridge, width, height);
+                }
+            }
 
             // shortcut: the pool follows the saved record resolution at startup; changing to a larger
             // record size mid-session reuses this pool until the next app start (only affects >1080p).
             if (camera is null && (width != targetWidth || height != targetHeight))
             {
                 bridge.Dispose();
-                bridge = new D3D11On12Bridge(adapter, device, queue, targetWidth, targetHeight);
+                width = targetWidth;
+                height = targetHeight;
+                bridge = new D3D11On12Bridge(adapter, device, queue, width, height);
             }
 
             _bridge = bridge;
@@ -63,21 +78,26 @@ public sealed class WindowsCaptureRig : ICaptureRig
         }
     }
 
-    /// <summary>[Query] Resolves the capture pool target: even requested size, or 1080p when unset.</summary>
+    /// <summary>[Query] Resolves the capture pool target: even requested size, or 1080p when unset/invalid.</summary>
     internal static (int Width, int Height) ResolveCaptureSize(int captureWidth, int captureHeight)
     {
-        int width = captureWidth >= 16 ? captureWidth & ~1 : 1920;
-        int height = captureHeight >= 16 ? captureHeight & ~1 : 1080;
-        return (width, height);
+        const int defaultWidth = 1920;
+        const int defaultHeight = 1080;
+        const int maxWidth = 7680;
+        const int maxHeight = 4320;
+        if (captureWidth < 16 || captureHeight < 16)
+            return (defaultWidth, defaultHeight);
+
+        return (Math.Clamp(captureWidth & ~1, 16, maxWidth), Math.Clamp(captureHeight & ~1, 16, maxHeight));
     }
 
     public IVideoSource Source => _source;
 
     /// <summary>Creates the record path on this rig's 11on12 bridge; the platform rig is the only caller.</summary>
-    internal IVideoEncoder CreateVideoEncoder(IEngineRenderBackend backend, bool preferHardware = true)
+    internal IVideoEncoder CreateVideoEncoder(IEngineRenderBackend backend, bool preferHardware = true, int bitrateKbps = 0)
     {
         ArgumentNullException.ThrowIfNull(backend);
-        return new WindowsVideoEncoder(_bridge, backend, _adapter, preferHardware);
+        return new WindowsVideoEncoder(_bridge, backend, _adapter, preferHardware, bitrateKbps);
     }
 
     /// <summary>Creates the ffmpeg record path on this rig's bridge/adapter; the platform rig is the only caller.</summary>
@@ -263,19 +283,37 @@ public sealed class WindowsCaptureRig : ICaptureRig
     /// caller starts the synthetic pattern at the same size. Both sources write the identical pool, so the
     /// render path is blind to which one won.
     /// </summary>
-    private static IVideoSource? TryStartCamera(D3D11On12Bridge bridge, int width, int height)
+    private static (IVideoSource? Source, (int Width, int Height)? Mismatch) TryStartCamera(
+        D3D11On12Bridge bridge, int width, int height)
     {
         MfCameraSource camera = new(bridge);
         try
         {
             RunDetached(() => camera.StartAsync(new SourceSettings(width, height, 60), CancellationToken.None));
-            return camera;
+            return (camera, null);
         }
-        catch (NoCameraException)
+        catch (CameraModeMismatchException mismatch)
         {
-            Trace.WriteLine("[capture] camera unavailable; using the synthetic NV12 source at the capture size.");
+            DisposeCamera(camera);
+            return (null, (mismatch.Width, mismatch.Height));
+        }
+        catch (Exception failure)
+        {
+            Trace.WriteLine($"[capture] camera unavailable ({failure.GetType().Name}: {failure.Message}); using the synthetic NV12 source at the capture size.");
+            DisposeCamera(camera);
+            return (null, null);
+        }
+    }
+
+    private static void DisposeCamera(MfCameraSource camera)
+    {
+        try
+        {
             RunDetached(() => camera.DisposeAsync().AsTask());
-            return null;
+        }
+        catch (Exception exception)
+        {
+            Trace.WriteLine($"[capture] camera teardown after failed start failed: {exception.Message}");
         }
     }
 
