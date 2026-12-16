@@ -123,6 +123,7 @@ internal sealed class RenderLoop : IDisposable
     private long _pacerFrames;
     private long _pacerMisses;
     private readonly double[] _pacerLatenessMs = new double[600];
+    private readonly double[] _pacerLatenessScratch = new double[600];
     private int _pacerLatenessIndex;
     private int _pacerLatenessCount;
     private readonly OpenVJ.Control.Transport.AutoDegradeController _degrade;
@@ -530,6 +531,18 @@ internal sealed class RenderLoop : IDisposable
         }
     }
 
+    private void RunPalettePreviewSafe(in FrameContext ctx, IRenderContext render)
+    {
+        try
+        {
+            RunPalettePreview(in ctx, render);
+        }
+        catch (Exception exception)
+        {
+            TraceCleanupFailure("palettePreview.Run", exception);
+        }
+    }
+
     /// <summary>[Command] Render thread: disposes the palette preview scheduler when the hover ends or moves.</summary>
     private void DropPaletteScheduler()
     {
@@ -652,7 +665,7 @@ internal sealed class RenderLoop : IDisposable
 
                             // Palette hover preview: still inside the frame, an extra small one-effect pass
                             // over the current input when a palette row is hovered. Budgeted and best-effort.
-                            RunCleanupSafe(() => RunPalettePreview(in ctx, render), "palettePreview.Run");
+                            RunPalettePreviewSafe(in ctx, render);
                         }
 
                         // Mask bus runs before the stress chain, and off the RAW capture: the scene already applied the
@@ -678,12 +691,48 @@ internal sealed class RenderLoop : IDisposable
                     finally
                     {
                         // Isolate each cleanup call so a failing EndFrame never leaks acquired source or asset frames.
-                        RunCleanupSafe(() => _backend.EndFrame(render), "EndFrame");
-                        if (acquired && _source is not null)
-                            RunCleanupSafe(() => _source.ReleaseFrame(frame), "source.ReleaseFrame");
+                        // Direct try/catch keeps this per-frame path allocation-free (no delegate/closure per call).
+                        try
+                        {
+                            _backend.EndFrame(render);
+                        }
+                        catch (Exception exception)
+                        {
+                            TraceCleanupFailure("EndFrame", exception);
+                        }
+
+                        if (acquired && _source is { } source)
+                        {
+                            try
+                            {
+                                source.ReleaseFrame(frame);
+                            }
+                            catch (Exception exception)
+                            {
+                                TraceCleanupFailure("source.ReleaseFrame", exception);
+                            }
+                        }
+
                         if (fileAcquired && fileSource is not null)
-                            RunCleanupSafe(() => fileSource.ReleaseFrame(fileFrame), "file.ReleaseFrame");
-                        RunCleanupSafe(() => _assets.ReleasePulledVideoFrames(notifyConsumed: false), "assets.ReleasePulledVideoFrames");
+                        {
+                            try
+                            {
+                                fileSource.ReleaseFrame(fileFrame);
+                            }
+                            catch (Exception exception)
+                            {
+                                TraceCleanupFailure("file.ReleaseFrame", exception);
+                            }
+                        }
+
+                        try
+                        {
+                            _assets.ReleasePulledVideoFrames(notifyConsumed: false);
+                        }
+                        catch (Exception exception)
+                        {
+                            TraceCleanupFailure("assets.ReleasePulledVideoFrames", exception);
+                        }
                     }
 
                     RecordFrame(frameStart, renderEndTimestamp);
@@ -1374,21 +1423,33 @@ internal sealed class RenderLoop : IDisposable
         _metrics.RecordFrame(frameStart, renderEnd, LoopElapsedSeconds(), hasFastTelemetry, _captureMetricsSnapshot);
     }
 
-    private double PacerLatenessPercentile(int percentile)
+    private void PacerLatenessPercentiles(out double p50, out double p95, out double p99)
     {
         int count = _pacerLatenessCount;
         if (count == 0)
-            return 0;
+        {
+            p50 = 0;
+            p95 = 0;
+            p99 = 0;
+            return;
+        }
 
-        double[] sorted = new double[count];
-        Array.Copy(_pacerLatenessMs, sorted, count);
-        Array.Sort(sorted);
+        Array.Copy(_pacerLatenessMs, _pacerLatenessScratch, count);
+        Array.Sort(_pacerLatenessScratch, 0, count);
+        p50 = PercentileFromSorted(_pacerLatenessScratch, count, 50);
+        p95 = PercentileFromSorted(_pacerLatenessScratch, count, 95);
+        p99 = PercentileFromSorted(_pacerLatenessScratch, count, 99);
+    }
+
+    private static double PercentileFromSorted(double[] sorted, int count, double percentile)
+    {
         int index = Math.Min(count - 1, Math.Max(0, (int)Math.Ceiling(percentile / 100.0 * count) - 1));
         return sorted[index];
     }
 
     private FrameMetricsSnapshotInput CaptureMetricsSnapshot()
     {
+        PacerLatenessPercentiles(out double pacerP50, out double pacerP95, out double pacerP99);
         double? maskAgeMs = _hasAppliedMask && _mask is { Enabled: true }
             ? Math.Max(0d, (LoopElapsedSeconds() - _lastMaskTimestampSeconds) * 1000.0)
             : null;
@@ -1423,9 +1484,9 @@ internal sealed class RenderLoop : IDisposable
             _pacerFrames,
             _backend.SwapchainAcquireWaitAvgMs,
             _backend.SwapchainPresentAvgMs,
-            PacerLatenessPercentile(50),
-            PacerLatenessPercentile(95),
-            PacerLatenessPercentile(99));
+            pacerP50,
+            pacerP95,
+            pacerP99);
     }
 
     /// <summary>[Query] Which deck is on air for the HUD: "A", "B" or "A+B" while the fader is in between.</summary>
@@ -1564,10 +1625,43 @@ internal sealed class RenderLoop : IDisposable
         finally
         {
             if (render is not null)
-                RunCleanupSafe(() => _backend.EndFrame(render), "StepOffline.EndFrame");
-            RunCleanupSafe(() => source.ReleaseFrame(offlineFrame), "StepOffline.ReleaseFrame");
-            RunCleanupSafe(source.NotifyFrameConsumed, "StepOffline.NotifyFrameConsumed");
-            RunCleanupSafe(() => _assets.ReleasePulledVideoFrames(notifyConsumed: true), "StepOffline.ReleasePulledVideoFrames");
+            {
+                try
+                {
+                    _backend.EndFrame(render);
+                }
+                catch (Exception exception)
+                {
+                    TraceCleanupFailure("StepOffline.EndFrame", exception);
+                }
+            }
+
+            try
+            {
+                source.ReleaseFrame(offlineFrame);
+            }
+            catch (Exception exception)
+            {
+                TraceCleanupFailure("StepOffline.ReleaseFrame", exception);
+            }
+
+            try
+            {
+                source.NotifyFrameConsumed();
+            }
+            catch (Exception exception)
+            {
+                TraceCleanupFailure("StepOffline.NotifyFrameConsumed", exception);
+            }
+
+            try
+            {
+                _assets.ReleasePulledVideoFrames(notifyConsumed: true);
+            }
+            catch (Exception exception)
+            {
+                TraceCleanupFailure("StepOffline.ReleasePulledVideoFrames", exception);
+            }
         }
 
         double remainingMs = (due - pass.ElapsedSeconds) * 1000;
@@ -1603,6 +1697,9 @@ internal sealed class RenderLoop : IDisposable
         RunCleanupSafe(() => _backend.ReleaseTexture(owned), label);
     }
 
+    private static void TraceCleanupFailure(string label, Exception exception)
+        => Trace.WriteLine($"[render] {label} cleanup failed: {exception.GetType().Name}: {exception.Message}");
+
     private static void RunCleanupSafe(Action cleanup, string label)
     {
         try
@@ -1611,7 +1708,7 @@ internal sealed class RenderLoop : IDisposable
         }
         catch (Exception exception)
         {
-            Trace.WriteLine($"[render] {label} cleanup failed: {exception.GetType().Name}: {exception.Message}");
+            TraceCleanupFailure(label, exception);
         }
     }
 

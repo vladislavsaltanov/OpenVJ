@@ -38,7 +38,7 @@ internal sealed class NodePreviewPump
     public bool CaptureStep(string instanceId, GpuTextureRef texture)
     {
         LastPublished = 0;
-        if (!_store.IsRequested(instanceId))
+        if (_store.SlotCount == 0 || !_store.IsRequested(instanceId))
             return false;
 
         if (_cooldown > 0)
