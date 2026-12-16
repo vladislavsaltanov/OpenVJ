@@ -329,7 +329,7 @@ public static class ControlNodeCatalog
                         Description: "С какой секунды начинать и куда возвращаться при повторе."),
                 ],
                 enumLabels: new Dictionary<string, string[]>(0),
-                description: "Импортирует аудиофайл (mp3/wav/m4a/flac), проигрывает его с повтором, громкостью и смещением и отдаёт спектр и уровень; подключите спектр к Output для звука на выход."),
+                description: "Импортирует аудиофайл (mp3/wav/m4a/flac), проигрывает его с повтором, громкостью и смещением и отдаёт спектр и уровень; в инспекторе есть таймлайн с перемоткой и пауза/продолжить. Подключите спектр к Output для звука на выход."),
 
             new ControlNodeDescriptor(
                 AudioReactId,

@@ -285,8 +285,9 @@ public sealed partial class MainWindow : Window
             if (_session is null)
                 return;
 
-            (string path, long frames, long written, long failed, string? error) = await _session.RenderFileAsync(outputPath: null, onProgress)
-                .ConfigureAwait(true);
+            (string path, long frames, long written, long failed, string? error) = string.IsNullOrEmpty(_session.CurrentFile)
+                ? await _session.RenderCurrentSceneAsync(outputPath: null, onProgress).ConfigureAwait(true)
+                : await _session.RenderFileAsync(outputPath: null, onProgress).ConfigureAwait(true);
             _shell.Status.Hint = error is null
                 ? $"Рендер готов: {written}/{frames} кадров -> {path}"
                 : $"Рендер остановлен: {error} ({frames} кадров)";
@@ -521,6 +522,10 @@ public sealed partial class MainWindow : Window
         _shell.Nodes.QueryAudioCatalog = () => _session?.AudioStreams?.Catalog;
         _shell.Nodes.QueryAudioStreamStatus = key => _session?.AudioStreams?.DescribeStatus(key) ?? string.Empty;
         _shell.Nodes.QueryAudioBands = (key, destination) => _session?.TryCopyAudioBands(key, destination) ?? false;
+        _shell.Nodes.QueryAudioFileState = key =>
+            _session is not null && _session.TryGetAudioFileState(key, out AudioFileState audioFileState)
+                ? audioFileState
+                : null;
         _session.ControlRouter.LearnCompleted += (target, binding) => Dispatcher.UIThread.Post(() =>
         {
             _shell.Nodes.NotifyLearnState(null);

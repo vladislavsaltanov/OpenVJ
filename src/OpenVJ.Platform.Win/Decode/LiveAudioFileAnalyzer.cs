@@ -28,6 +28,7 @@ public sealed class LiveAudioFileAnalyzer : IDisposable
     private const int IdlePollMilliseconds = 8;
     private const int PlayingPollMilliseconds = 5;
     private const int ShutdownTimeoutMilliseconds = 2000;
+    private const uint MediaSourceStream = 0xFFFFFFFF;
     private const double LookaheadSeconds = 0.09;
     private const double StartSeekThresholdSeconds = 0.05;
 
@@ -43,6 +44,9 @@ public sealed class LiveAudioFileAnalyzer : IDisposable
     private Thread? _thread;
     private volatile bool _hasAudioTrack;
     private volatile string _status = string.Empty;
+    private double _durationSeconds;
+    private double _positionSeconds;
+    private bool _playbackActive;
     private bool _disposed;
 
     public LiveAudioFileAnalyzer(string path, SpectrumAnalyzer analyzer,
@@ -63,6 +67,22 @@ public sealed class LiveAudioFileAnalyzer : IDisposable
 
     /// <summary>[Query] Concise stream status (<c>""</c> while active, localized failure text otherwise).</summary>
     public string Status => _status;
+
+    /// <summary>[Query] Current transport snapshot: playback position, track duration and whether audio is playing.</summary>
+    public bool TryGetState(out AudioFileState state)
+    {
+        if (!_hasAudioTrack)
+        {
+            state = default;
+            return false;
+        }
+
+        state = new AudioFileState(
+            Volatile.Read(ref _positionSeconds),
+            Volatile.Read(ref _durationSeconds),
+            Volatile.Read(ref _playbackActive));
+        return true;
+    }
 
     /// <summary>[Command] Starts the background MTA decode thread and returns immediately.</summary>
     public void Start()
@@ -161,6 +181,9 @@ public sealed class LiveAudioFileAnalyzer : IDisposable
             }
 
             AudioTrackOptions pcmFormat = ConfigurePcmOutput(reader, native, _analyzer.SampleRate, out target);
+            Volatile.Write(ref _durationSeconds, ReadDurationSeconds(reader));
+            Volatile.Write(ref _positionSeconds, 0d);
+            Volatile.Write(ref _playbackActive, false);
             _hasAudioTrack = true;
             _status = string.Empty;
 
@@ -206,10 +229,12 @@ public sealed class LiveAudioFileAnalyzer : IDisposable
 
         double audioCursorSeconds = 0;
         double wallPositionSeconds = 0;
+        double pausePositionSeconds = 0;
         double lastStartSeconds = double.NaN;
         bool reachedEos = false;
         bool firstPass = true;
         bool wasPlaying = false;
+        bool resumeNeedsSeek = false;
         long lastStamp = _time.GetTimestamp();
 
         while (!cancellation.IsCancellationRequested)
@@ -226,11 +251,15 @@ public sealed class LiveAudioFileAnalyzer : IDisposable
                     SeekReader(reader, startSeconds);
                 audioCursorSeconds = startSeconds;
                 wallPositionSeconds = startSeconds;
+                pausePositionSeconds = startSeconds;
                 reachedEos = false;
+                resumeNeedsSeek = false;
                 ClearOutputRing();
                 _analyzer.Reset();
                 lastStartSeconds = startSeconds;
                 firstPass = false;
+                Volatile.Write(ref _positionSeconds, startSeconds);
+                Volatile.Write(ref _playbackActive, false);
             }
 
             long now = _time.GetTimestamp();
@@ -240,7 +269,13 @@ public sealed class LiveAudioFileAnalyzer : IDisposable
             if (!options.Play)
             {
                 if (wasPlaying)
+                {
+                    pausePositionSeconds = ClampPosition(wallPositionSeconds);
+                    resumeNeedsSeek = true;
                     ClearOutputRing();
+                    Volatile.Write(ref _positionSeconds, pausePositionSeconds);
+                    Volatile.Write(ref _playbackActive, false);
+                }
                 wasPlaying = false;
                 _analyzer.AdvanceIdle(elapsed);
                 if (cancellation.WaitHandle.WaitOne(IdlePollMilliseconds))
@@ -251,7 +286,21 @@ public sealed class LiveAudioFileAnalyzer : IDisposable
             if (!wasPlaying)
             {
                 wasPlaying = true;
-                wallPositionSeconds = audioCursorSeconds;
+                if (resumeNeedsSeek)
+                {
+                    // Resume from the audible pause point instead of the decoded lookahead cursor.
+                    SeekReader(reader, pausePositionSeconds);
+                    audioCursorSeconds = pausePositionSeconds;
+                    wallPositionSeconds = pausePositionSeconds;
+                    reachedEos = false;
+                    ClearOutputRing();
+                    _analyzer.Reset();
+                    resumeNeedsSeek = false;
+                }
+                else
+                {
+                    wallPositionSeconds = audioCursorSeconds;
+                }
                 lastStamp = now;
             }
             else
@@ -266,11 +315,14 @@ public sealed class LiveAudioFileAnalyzer : IDisposable
                     SeekReader(reader, startSeconds);
                     audioCursorSeconds = startSeconds;
                     wallPositionSeconds = startSeconds;
+                    pausePositionSeconds = startSeconds;
                     reachedEos = false;
                     ClearOutputRing();
                 }
                 else
                 {
+                    Volatile.Write(ref _positionSeconds, ClampPosition(wallPositionSeconds));
+                    Volatile.Write(ref _playbackActive, false);
                     _analyzer.AdvanceIdle(elapsed);
                     if (cancellation.WaitHandle.WaitOne(IdlePollMilliseconds))
                         return;
@@ -295,8 +347,39 @@ public sealed class LiveAudioFileAnalyzer : IDisposable
                 audioCursorSeconds += durationSeconds;
             }
 
+            Volatile.Write(ref _positionSeconds, ClampPosition(wallPositionSeconds));
+            Volatile.Write(ref _playbackActive, true);
+
             if (cancellation.WaitHandle.WaitOne(PlayingPollMilliseconds))
                 return;
+        }
+    }
+
+    private double ClampPosition(double seconds)
+    {
+        double duration = Volatile.Read(ref _durationSeconds);
+        if (!double.IsFinite(seconds) || seconds < 0d)
+            return 0d;
+        return duration > 0d ? Math.Clamp(seconds, 0d, duration) : seconds;
+    }
+
+    private static unsafe double ReadDurationSeconds(IMFSourceReader reader)
+    {
+        PROPVARIANT prop = default;
+        try
+        {
+            Guid key = PInvoke.MF_PD_DURATION;
+            reader.GetPresentationAttribute(MediaSourceStream, in key, out prop);
+            long hns = prop.vt == VARENUM.VT_UI8 ? (long)prop.uhVal : prop.vt == VARENUM.VT_I8 ? prop.hVal : 0L;
+            return hns > 0 ? hns / (double)TimeSpan.TicksPerSecond : 0d;
+        }
+        catch (COMException)
+        {
+            return 0d;
+        }
+        finally
+        {
+            PInvoke.PropVariantClear(ref prop);
         }
     }
 

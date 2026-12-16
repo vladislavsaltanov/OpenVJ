@@ -345,6 +345,51 @@ public sealed class WindowsAudioTests : IClassFixture<WindowsAudioTests.Syntheti
     }
 
     [Fact]
+    public void LiveAudioFileAnalyzer_ReportsTransportAndResumesFromPause()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        string clip = _media.AudioClipPath;
+        var analyzer = new SpectrumAnalyzer();
+        AudioFileOptions options = new(Play: true, Loop: true, Volume: 1f, StartSeconds: 0f);
+        using var source = new LiveAudioFileAnalyzer(clip, analyzer, () => options);
+        source.Start();
+
+        Assert.True(
+            SpinWait.SpinUntil(
+                () => source.HasAudioTrack && source.TryGetState(out AudioFileState s)
+                    && s.IsPlaying && s.PositionSeconds > 0.15d,
+                TimeSpan.FromSeconds(3)),
+            "Expected playback to start and advance.");
+        Assert.True(source.TryGetState(out AudioFileState playing));
+        Assert.InRange(playing.DurationSeconds, 1.5d, 3.0d);
+
+        options = options with { Play = false };
+        Assert.True(
+            SpinWait.SpinUntil(() => source.TryGetState(out AudioFileState s) && !s.IsPlaying, TimeSpan.FromSeconds(2)),
+            "Expected transport to report paused.");
+        Assert.True(source.TryGetState(out AudioFileState paused));
+        Thread.Sleep(180);
+        Assert.True(source.TryGetState(out AudioFileState stillPaused));
+        Assert.InRange(stillPaused.PositionSeconds, paused.PositionSeconds - 0.05d, paused.PositionSeconds + 0.05d);
+
+        options = options with { Play = true };
+        Assert.True(
+            SpinWait.SpinUntil(
+                () => source.TryGetState(out AudioFileState s) && s.IsPlaying && s.PositionSeconds > paused.PositionSeconds + 0.1d,
+                TimeSpan.FromSeconds(2)),
+            "Expected playback to resume from the paused position.");
+
+        options = options with { StartSeconds = 1.2f };
+        Assert.True(
+            SpinWait.SpinUntil(
+                () => source.TryGetState(out AudioFileState s) && s.PositionSeconds > 1.15d,
+                TimeSpan.FromSeconds(2)),
+            "Expected seek via StartSeconds to move the transport position.");
+    }
+
+    [Fact]
     public void LiveAudioFileAnalyzer_VideoOnlyClip_ReportsMissingAudioTrack()
     {
         if (!OperatingSystem.IsWindows())
@@ -382,6 +427,12 @@ public sealed class WindowsAudioTests : IClassFixture<WindowsAudioTests.Syntheti
 
         Assert.True(registry.TryGet(key, out SpectrumAnalyzer? initialAnalyzer));
         Assert.True(SpinWait.SpinUntil(() => initialAnalyzer!.Frames > 0, TimeSpan.FromSeconds(3)));
+        Assert.True(
+            SpinWait.SpinUntil(
+                () => host.TryGetAudioFileState(key, out AudioFileState state)
+                    && state.IsPlaying && state.DurationSeconds > 1.5d,
+                TimeSpan.FromSeconds(2)),
+            "Expected the host to expose the audio-file transport snapshot.");
 
         // Fresh delegate instances with the same target must keep the running player/analyzer.
         host.SyncStreams(

@@ -241,6 +241,36 @@
                      TextWrapping="Wrap" />
         </StackPanel>
 
+        <!-- Transport timeline and pause/resume for the standalone audio-file node. -->
+        <StackPanel IsVisible="{Binding ShowAudioTransport}" Margin="12,0,12,10" Spacing="4">
+          <TextBlock Text="ТАЙМЛАЙН АУДИОФАЙЛА"
+                     Foreground="#6E6E6E"
+                     FontSize="10" />
+          <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+            <Button Grid.Column="0"
+                    Content="{Binding AudioPlayPauseText}"
+                    Command="{Binding ToggleAudioPlayCommand}"
+                    FontSize="11"
+                    Padding="8,3"
+                    MinWidth="84"
+                    ToolTip.Tip="Пауза / продолжить воспроизведение" />
+            <TextBlock Grid.Column="1"
+                       Text="{Binding AudioTimeText}"
+                       Foreground="#D8D8D8"
+                       FontFamily="Consolas"
+                       FontSize="11"
+                       VerticalAlignment="Center"
+                       HorizontalAlignment="Right" />
+          </Grid>
+          <Slider Minimum="0"
+                  Maximum="{Binding AudioTimelineMaximum}"
+                  Value="{Binding AudioTimelineValue, Mode=TwoWay}"
+                  TickFrequency="0.1"
+                  IsSnapToTickEnabled="False"
+                  Margin="0,2,0,0"
+                  ToolTip.Tip="Позиция воспроизведения; перетащите, чтобы перейти по треку" />
+        </StackPanel>
+
         <!-- Audio target selector & stream status for ctrl.audio_in and ctrl.audio_extract nodes. -->
         <StackPanel IsVisible="{Binding HasAudioTargetPicker}" Margin="12,4,12,8" Spacing="6">
           <StackPanel IsVisible="{Binding ShowAudioTargetSelector}" Spacing="6">

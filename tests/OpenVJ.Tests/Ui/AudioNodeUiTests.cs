@@ -473,6 +473,68 @@ public sealed class AudioNodeUiTests
     }
 
     [Fact]
+    public void AudioFileInspector_ShowsTimelineAndPauseResumeAndSeeksThroughStartSeconds()
+    {
+        var graph = SceneGraph.Create(
+            [
+                new SceneNode("n_cam", NodeKind.Source, "src.camera.1", true, SceneNode.EmptyParams),
+                new SceneNode("c_file", NodeKind.ControlSource, ControlNodeCatalog.AudioFileId, true,
+                    new Dictionary<string, ParamValue>
+                    {
+                        ["play"] = ParamValue.Of(1f),
+                        ["loop"] = ParamValue.Of(1f),
+                        ["volume"] = ParamValue.Of(1f),
+                        ["startSec"] = ParamValue.Of(0f),
+                    },
+                    Assets: new Dictionary<string, string> { [AssetPathKey.PathParamId] = @"C:\music\track.mp3" }),
+                new SceneNode("n_out", NodeKind.Output, OutputNodeCatalog.EffectId, true, SceneNode.EmptyParams),
+            ],
+            [new SceneEdge("n_cam", "n_out", 0)],
+            []);
+        List<FrameCommand> commands = [];
+        NodeCanvasViewModel canvas = new(c => commands.Add(c));
+        canvas.SetCatalog(Catalog);
+        canvas.Load(graph);
+
+        string? queriedKey = null;
+        AudioFileState state = new(PositionSeconds: 12d, DurationSeconds: 120d, IsPlaying: true);
+        canvas.QueryAudioFileState = key =>
+        {
+            queriedKey = key;
+            return state;
+        };
+
+        canvas.OpenParams(canvas.Nodes.Single(n => n.InstanceId == "c_file"));
+        NodeParamsViewModel vm = Assert.IsType<NodeParamsViewModel>(canvas.Params);
+        Assert.True(vm.ShowAudioTransport);
+
+        vm.Tick(1.0, 120);
+        Assert.Contains("c_file", queriedKey);
+        Assert.Equal(120d, vm.AudioTimelineMaximum, 3);
+        Assert.Equal(12d, vm.AudioTimelineValue, 3);
+        Assert.Equal("0:12 / 2:00", vm.AudioTimeText);
+        Assert.Equal("Пауза", vm.AudioPlayPauseText);
+
+        ParamViewModel play = vm.Params.Single(p => p.Id == "play");
+        Assert.True(play.IsChecked);
+        vm.ToggleAudioPlayCommand.Execute(null);
+        Assert.False(play.IsChecked);
+
+        state = new AudioFileState(PositionSeconds: 45d, DurationSeconds: 120d, IsPlaying: false);
+        vm.Tick(2.0, 120);
+        Assert.Equal("Продолжить", vm.AudioPlayPauseText);
+        Assert.Equal("0:45 / 2:00", vm.AudioTimeText);
+
+        commands.Clear();
+        vm.AudioTimelineValue = 30d;
+        Assert.Contains(commands, c => c.Kind == CommandKind.SetParam && Math.Abs(c.Value - 30f) < 0.01f);
+        ParamViewModel startSec = vm.Params.Single(p => p.Id == "startSec");
+        Assert.Equal(30d, startSec.Value, 3);
+
+        canvas.CloseParams();
+    }
+
+    [Fact]
     public void SpectrumRangeControl_MapsPointerXAndClampsEndpoints()
     {
         const double width = 240;

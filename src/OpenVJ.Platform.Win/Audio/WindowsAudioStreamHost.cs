@@ -93,6 +93,26 @@ public sealed class WindowsAudioStreamHost : IAudioStreamHost
         }
     }
 
+    /// <summary>[Query] Transport snapshot for a live <c>ctrl.audio_file</c> stream.</summary>
+    public bool TryGetAudioFileState(string streamKey, out AudioFileState state)
+    {
+        if (string.IsNullOrEmpty(streamKey))
+        {
+            state = default;
+            return false;
+        }
+
+        lock (_gate)
+        {
+            if (!_disposed && _active.TryGetValue(streamKey, out ManagedStream? stream)
+                && stream.Inner is LiveAudioFileAnalyzer analyzer)
+                return analyzer.TryGetState(out state);
+        }
+
+        state = default;
+        return false;
+    }
+
     public void Dispose()
     {
         List<ManagedStream> all;
@@ -179,6 +199,7 @@ public sealed class WindowsAudioStreamHost : IAudioStreamHost
     {
         public AudioStreamRequest Request { get; } = request;
         public Func<string> ReadStatus { get; } = readStatus;
-        public void Dispose() => inner.Dispose();
+        public IDisposable Inner { get; } = inner;
+        public void Dispose() => Inner.Dispose();
     }
 }

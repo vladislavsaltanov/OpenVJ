@@ -336,7 +336,7 @@
                   Content="Рендер"
                   Width="200"
                   Command="{Binding RenderCommand}"
-                  ToolTip.Tip="Оффлайн-рендер открытого файла в MP4 (фиксированный шаг 1/fps)" />
+                  ToolTip.Tip="Рендер: открытый видеофайл — оффлайн покадрово 1/fps; без файла — текущая сцена (процедурный фон) с аудио" />
         </StackPanel>
       </Grid>
     </Grid>

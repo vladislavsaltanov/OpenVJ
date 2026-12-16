@@ -21,6 +21,9 @@ public sealed record AudioProcessInfo(string ProcessName, string DisplayTitle, i
 /// <summary>Live playback clock snapshot from a video source so its audio analyzer stays frame-locked.</summary>
 public readonly record struct AudioPlaybackState(double PositionSeconds, bool IsPaused, bool HasVideo, float Speed = 1f);
 
+/// <summary>Snapshot of one standalone audio-file stream for the inspector transport controls.</summary>
+public readonly record struct AudioFileState(double PositionSeconds, double DurationSeconds, bool IsPlaying);
+
 /// <summary>Live transport controls for a standalone audio-file import node; read lock-free on each decode poll.</summary>
 public readonly record struct AudioFileOptions(bool Play, bool Loop, float Volume, float StartSeconds)
 {
@@ -59,4 +62,11 @@ public interface IAudioStreamHost : IDisposable
 
     /// <summary>[Query] Human-readable stream state for inspector feedback, or null when unknown.</summary>
     string? DescribeStatus(string streamKey);
+
+    /// <summary>[Query] Transport snapshot of a live audio-file stream (position, duration, playing), or false when absent.</summary>
+    bool TryGetAudioFileState(string streamKey, out AudioFileState state)
+    {
+        state = default;
+        return false;
+    }
 }

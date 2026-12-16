@@ -4,6 +4,8 @@ using OpenVJ.Platform.Contract;
 using OpenVJ.Platform.Win.Encode;
 using Windows.Win32;
 using Windows.Win32.Media.MediaFoundation;
+using Windows.Win32.System.Com.StructuredStorage;
+using Windows.Win32.System.Variant;
 
 namespace OpenVJ.Platform.Win.Decode;
 
@@ -27,14 +29,20 @@ public sealed class MfAudioFileSource : IAudioFileSource
     private bool _failed;
     private int _disposed;
 
-    private MfAudioFileSource(IMFSourceReader reader, AudioTrackOptions format)
+    private MfAudioFileSource(IMFSourceReader reader, AudioTrackOptions format, double durationSeconds)
     {
         _reader = reader;
         Format = format;
+        DurationSeconds = durationSeconds;
     }
 
     /// <inheritdoc />
     public AudioTrackOptions Format { get; }
+
+    /// <inheritdoc />
+    public double DurationSeconds { get; }
+
+    private const uint MediaSourceStream = 0xFFFFFFFF;
 
     /// <summary>
     /// [Query] Opens the file's first audio stream as PCM 16-bit stereo; false when the file has no audio track or
@@ -156,7 +164,7 @@ public sealed class MfAudioFileSource : IAudioFileSource
                 reader.SetCurrentMediaType(AudioStream, native);
             }
 
-            MfAudioFileSource source = new(reader, format);
+            MfAudioFileSource source = new(reader, format, ReadDurationSeconds(reader));
             reader = null;   // the instance owns the reader now
             started = false; // and balances its MFStartup in Dispose
             return source;
@@ -173,6 +181,26 @@ public sealed class MfAudioFileSource : IAudioFileSource
             ReleaseCom(reader);
             if (started)
                 PInvoke.MFShutdown();
+        }
+    }
+
+    private static unsafe double ReadDurationSeconds(IMFSourceReader reader)
+    {
+        PROPVARIANT prop = default;
+        try
+        {
+            Guid key = PInvoke.MF_PD_DURATION;
+            reader.GetPresentationAttribute(MediaSourceStream, in key, out prop);
+            long hns = prop.vt == VARENUM.VT_UI8 ? (long)prop.uhVal : prop.vt == VARENUM.VT_I8 ? prop.hVal : 0L;
+            return hns > 0 ? hns / (double)TimeSpan.TicksPerSecond : 0d;
+        }
+        catch (COMException)
+        {
+            return 0d;
+        }
+        finally
+        {
+            PInvoke.PropVariantClear(ref prop);
         }
     }
 

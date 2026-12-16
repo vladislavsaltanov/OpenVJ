@@ -828,8 +828,7 @@ internal sealed class ViewportSession : IDisposable
     /// <summary>[Query] Per-stream audio catalog and host for control nodes, or null on headless platforms.</summary>
     public IAudioStreamHost? AudioStreams => _audioStreams;
 
-    /// <summary>
-    /// [Query] Copies the live analyzer band snapshot for <paramref name="streamKey"/> into <paramref name="destination"/>
+    /// <summary>[Query] Copies the live analyzer band snapshot for <paramref name="streamKey"/> into <paramref name="destination"/>
     /// for the inspector spectrum curve; returns false and zeroes the buffer when the stream has no frames yet.
     /// </summary>
     public bool TryCopyAudioBands(string streamKey, float[] destination)
@@ -847,6 +846,134 @@ internal sealed class ViewportSession : IDisposable
 
         Array.Clear(destination);
         return false;
+    }
+
+    /// <summary>[Query] Live transport state of an audio-file stream (position, duration, playing).</summary>
+    public bool TryGetAudioFileState(string streamKey, out AudioFileState state)
+    {
+        if (_audioStreams is not null)
+            return _audioStreams.TryGetAudioFileState(streamKey, out state);
+
+        state = default;
+        return false;
+    }
+
+    /// <summary>
+    /// [Command] Real-time capture of the current live scene for the Render button when no video file is open
+    /// (procedural/generator source, optionally with a routed audio-file track). Duration is the longest enabled
+    /// audio-file track, or 10 s when the scene has no audio file; the normal live encoder settings and Output-bus
+    /// audio tap apply.
+    /// </summary>
+    public async Task<(string Path, long Frames, long Written, long Failed, string? Error)> RenderCurrentSceneAsync(
+        string? outputPath = null, Action<string>? onProgress = null)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_host.Width < 16 || _host.Height < 16)
+            throw new InvalidOperationException("Виджет ещё не разложен: рендер можно начать после первого кадра.");
+        if (IsRecording || _recordingStopping)
+            throw new InvalidOperationException("Запись уже идёт: остановите её перед рендером сцены.");
+        if (_loop.Paused)
+            throw new InvalidOperationException("Снимите рендер с паузы перед запуском рендера сцены.");
+
+        double duration = FindSceneAudioDurationSeconds();
+        if (!(duration > 0.1d))
+            duration = DefaultProceduralRenderSeconds;
+
+        AppSettings settings = AppSettingsStore.Load();
+        bool ffmpeg = string.Equals(settings.Ffmpeg.Backend, "ffmpeg", StringComparison.OrdinalIgnoreCase);
+        string target = outputPath ?? DefaultRenderPath(
+            null, ffmpeg ? NormalizeContainer(settings.Ffmpeg.Container) : "mp4");
+        StartRecording(target);
+
+        long startTimestamp = _time.GetTimestamp();
+        long written = 0;
+        long failed = 0;
+        string? error = null;
+        try
+        {
+            while (true)
+            {
+                IVideoEncoder? active = _encoder;
+                if (active is null)
+                {
+                    error = "энкодер остановился";
+                    break;
+                }
+
+                double elapsed = _time.GetElapsedTime(startTimestamp).TotalSeconds;
+                written = active.FramesWritten;
+                failed = active.WriteFailures;
+                string? failure = active.FirstFailure ?? active.FinalizeFailure;
+                if (failure is not null)
+                {
+                    error = failure;
+                    break;
+                }
+
+                if (elapsed >= duration)
+                    break;
+
+                onProgress?.Invoke($"Рендер сцены: {elapsed:F1} / {duration:F1} с");
+                await Task.Delay(200).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            IVideoEncoder? active = _encoder;
+            written = Math.Max(written, active?.FramesWritten ?? 0);
+            failed = Math.Max(failed, active?.WriteFailures ?? 0);
+            string? failure = active?.FirstFailure ?? active?.FinalizeFailure;
+            if (error is null && failure is not null)
+                error = failure;
+            await StopRecordingAsync().ConfigureAwait(false);
+        }
+
+        if (error is null && _lastRecordingSummary.StartsWith("Ошибка записи:", StringComparison.Ordinal))
+            error = _lastRecordingSummary["Ошибка записи:".Length..].Trim();
+
+        return (target, written, written, failed, error);
+    }
+
+    private const double DefaultProceduralRenderSeconds = 10d;
+
+    private double FindSceneAudioDurationSeconds()
+    {
+        double longest = 0d;
+        (SceneGraph? DeckA, SceneGraph? DeckB) awake = _scene.AwakeGraphs;
+        CollectAudioDuration(awake.DeckA, ref longest);
+        CollectAudioDuration(awake.DeckB, ref longest);
+        return longest;
+    }
+
+    private void CollectAudioDuration(SceneGraph? graph, ref double longest)
+    {
+        if (graph is null)
+            return;
+
+        for (int i = 0; i < graph.Nodes.Count; i++)
+        {
+            SceneNode node = graph.Nodes[i];
+            if (!node.Enabled || !string.Equals(node.EffectId, ControlNodeCatalog.AudioFileId, StringComparison.Ordinal))
+                continue;
+
+            string? path = node.AssetOf(AssetPathKey.PathParamId);
+            if (string.IsNullOrWhiteSpace(path))
+                continue;
+
+            IAudioFileSource? probe = _capture.CreateFileAudioSource(AssetPathKey.Canonicalize(path));
+            if (probe is null)
+                continue;
+
+            try
+            {
+                if (probe.DurationSeconds > longest)
+                    longest = probe.DurationSeconds;
+            }
+            finally
+            {
+                probe.Dispose();
+            }
+        }
     }
 
     /// <summary>[Command] Sets master viewport speaker monitoring volume [0, 1] and Mute cleanly.</summary>

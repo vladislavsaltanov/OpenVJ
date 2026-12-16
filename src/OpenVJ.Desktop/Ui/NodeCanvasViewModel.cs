@@ -179,6 +179,9 @@ public sealed class NodeCanvasViewModel : ObservableObject
     /// <summary>Wired by the shell to copy the live analyzer bands for an audio stream key into a caller buffer.</summary>
     public Func<string, float[], bool>? QueryAudioBands { get; set; }
 
+    /// <summary>Wired by the shell to query the live transport state of an audio-file stream (position/duration/playing).</summary>
+    public Func<string, AudioFileState?>? QueryAudioFileState { get; set; }
+
     /// <summary>[Command] Updates active MIDI Learn badges inside an open parameter sheet.</summary>
     public void NotifyLearnState(ControlTarget? pending) => Params?.RefreshLearnState(pending, QueryLearnBinding);
 
@@ -537,7 +540,8 @@ public sealed class NodeCanvasViewModel : ObservableObject
             onGradientChanged: (paramId, grad) => SyncNodeGradient(node.InstanceId, paramId, grad),
             onCustomChanged: custom => SyncNodeCustom(node.InstanceId, custom),
             resolveAudioStreamKey: ResolveAudioStreamKeyForNode,
-            readSpectrumBands: QueryAudioBands);
+            readSpectrumBands: QueryAudioBands,
+            queryAudioFileState: QueryAudioFileState);
     }
 
     /// <summary>[Query] Effective analyzer stream key for a node, following wired spectrum cables with priority.</summary>

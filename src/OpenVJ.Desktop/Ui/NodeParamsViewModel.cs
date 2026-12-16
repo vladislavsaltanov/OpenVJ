@@ -49,10 +49,21 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
     private readonly bool _isAudioReactNode;
     private readonly Func<string, string?>? _resolveAudioStreamKey;
     private readonly Func<string, float[], bool>? _readSpectrumBands;
+    private readonly Func<string, AudioFileState?>? _queryAudioFileState;
     private ParamViewModel? _bandParam;
     private ParamViewModel? _rangeModeParam;
     private ParamViewModel? _freqLowParam;
     private ParamViewModel? _freqHighParam;
+    private ParamViewModel? _audioPlayParam;
+    private ParamViewModel? _audioStartParam;
+    private double _audioTimelineValue;
+    private double _audioTimelineMaximum = 1d;
+    private double _audioSeekTarget = double.NaN;
+    private double _audioSeekUntil;
+    private double _lastTickSeconds;
+    private string _audioTimeText = "0:00 / 0:00";
+    private string _audioPlayPauseText = "Пауза";
+    private bool _audioStateUpdating;
     private readonly float[][] _spectrumFrames =
     [
         new float[SpectrumAnalyzer.BandCount],
@@ -111,7 +122,8 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
         Action<string, GradientValue>? onGradientChanged = null,
         Action<CustomNodeData>? onCustomChanged = null,
         Func<string, string?>? resolveAudioStreamKey = null,
-        Func<string, float[], bool>? readSpectrumBands = null)
+        Func<string, float[], bool>? readSpectrumBands = null,
+        Func<string, AudioFileState?>? queryAudioFileState = null)
     {
         ArgumentNullException.ThrowIfNull(node);
         _portLevels = null;
@@ -140,6 +152,8 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
         _isAudioReactNode = string.Equals(node.EffectId, ControlNodeCatalog.AudioReactId, StringComparison.Ordinal);
         _resolveAudioStreamKey = resolveAudioStreamKey;
         _readSpectrumBands = readSpectrumBands;
+        _queryAudioFileState = queryAudioFileState;
+        ToggleAudioPlayCommand = new RelayCommand(ToggleAudioPlay);
 
         bool isAudioFileNode = string.Equals(node.EffectId, ControlNodeCatalog.AudioFileId, StringComparison.Ordinal);
         HasAudioTargetPicker = node.EffectId is ControlNodeCatalog.AudioInId or ControlNodeCatalog.AudioExtractId
@@ -159,6 +173,7 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
         IsImageAsset = string.Equals(node.EffectId, AssetPathKey.ImageEffectId, StringComparison.Ordinal);
         IsAudioAsset = isAudioFileNode;
         _assetPath = node.AssetOf(AssetPathKey.PathParamId);
+        ShowAudioTransport = isAudioFileNode && !string.IsNullOrWhiteSpace(_assetPath);
         if (HasAssetPicker && !string.IsNullOrWhiteSpace(_assetPath))
         {
             string canonical = AssetPathKey.Canonicalize(_assetPath);
@@ -308,6 +323,10 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
                         initialGrad, onGradientChanged);
                     if (HasAudioTargetPicker && string.Equals(declaration.Id, "sourceMode", StringComparison.Ordinal))
                         _sourceModeParam = row;
+                    if (isAudioFileNode && string.Equals(declaration.Id, "play", StringComparison.Ordinal))
+                        _audioPlayParam = row;
+                    if (isAudioFileNode && string.Equals(declaration.Id, "startSec", StringComparison.Ordinal))
+                        _audioStartParam = row;
 
                     // AudioReact hides the legacy band enum and internal range params; the spectrum curve edits them.
                     if (_isAudioReactNode && declaration.Id is "band" or "rangeMode" or "freqLow" or "freqHigh")
@@ -379,6 +398,7 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
         ClearAssetCommand = new RelayCommand(() => { });
         ApplyCustomProcessCommand = new RelayCommand(() => { });
         RefreshAudioCatalogCommand = new RelayCommand(() => { });
+        ToggleAudioPlayCommand = new RelayCommand(() => { });
         _deckTag = "A";
         _dispatchToUi = static action => action();
         DeleteNodeCommand = new RelayCommand(() => { });
@@ -439,6 +459,7 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
     /// <summary>[Command] UI tick: advance every route preview (called by the inspector window's timer).</summary>
     public void Tick(double timeSeconds, double bpm)
     {
+        _lastTickSeconds = timeSeconds;
         CombineRack?.Tick(_portLevels);
         for (int i = 0; i < Params.Count; i++)
             Params[i].Tick(timeSeconds, bpm, _portLevels);
@@ -446,6 +467,115 @@ public sealed class NodeParamsViewModel : ObservableObject, IDisposable
             DirectEdges[i].Tick(timeSeconds, bpm, _portLevels);
         if (_isAudioReactNode)
             UpdateSpectrumBands();
+        if (ShowAudioTransport)
+            UpdateAudioTransport(timeSeconds);
+    }
+
+    /// <summary>[Query] True for an audio-file node with a selected file; exposes the transport timeline in the inspector.</summary>
+    public bool ShowAudioTransport { get; }
+
+    public double AudioTimelineMaximum
+    {
+        get => _audioTimelineMaximum;
+        private set => SetProperty(ref _audioTimelineMaximum, value);
+    }
+
+    /// <summary>[Query/Command] Playback position in seconds; edits seek the file through its start-offset parameter.</summary>
+    public double AudioTimelineValue
+    {
+        get => _audioTimelineValue;
+        set
+        {
+            if (!double.IsFinite(value))
+                return;
+            double clamped = Math.Clamp(value, 0d, Math.Max(0.01d, _audioTimelineMaximum));
+            if (Math.Abs(clamped - _audioTimelineValue) < 1e-4)
+                return;
+
+            _audioTimelineValue = clamped;
+            OnPropertyChanged();
+            if (_audioStateUpdating)
+                return;
+
+            _audioSeekTarget = clamped;
+            _audioSeekUntil = _lastTickSeconds + 0.6d;
+            if (_audioStartParam is not null)
+                _audioStartParam.Value = clamped;
+        }
+    }
+
+    public string AudioTimeText
+    {
+        get => _audioTimeText;
+        private set => SetProperty(ref _audioTimeText, value);
+    }
+
+    public string AudioPlayPauseText
+    {
+        get => _audioPlayPauseText;
+        private set => SetProperty(ref _audioPlayPauseText, value);
+    }
+
+    public ICommand ToggleAudioPlayCommand { get; }
+
+    private void ToggleAudioPlay()
+    {
+        if (_audioPlayParam is not null)
+            _audioPlayParam.IsChecked = !_audioPlayParam.IsChecked;
+    }
+
+    private void UpdateAudioTransport(double timeSeconds)
+    {
+        if (Node is null || string.IsNullOrWhiteSpace(_assetPath))
+            return;
+
+        string canonical = AssetPathKey.Canonicalize(_assetPath);
+        string streamKey = AudioStreamKey.ForAudioFile(_deckTag, Node.InstanceId, canonical);
+        AudioFileState? snapshot = _queryAudioFileState?.Invoke(streamKey);
+        if (snapshot is not { } state)
+        {
+            AudioPlayPauseText = _audioPlayParam?.IsChecked == true ? "Пауза" : "Продолжить";
+            return;
+        }
+
+        double duration = state.DurationSeconds > 0.05d ? state.DurationSeconds : 0d;
+        bool seeking = timeSeconds < _audioSeekUntil
+            && double.IsFinite(_audioSeekTarget)
+            && Math.Abs(state.PositionSeconds - _audioSeekTarget) > 0.5d;
+        AudioPlayPauseText = state.IsPlaying ? "Пауза" : "Продолжить";
+
+        _audioStateUpdating = true;
+        try
+        {
+            if (duration > 0d && Math.Abs(duration - _audioTimelineMaximum) > 0.001d)
+                AudioTimelineMaximum = duration;
+
+            double position = seeking
+                ? _audioSeekTarget
+                : duration > 0d ? Math.Clamp(state.PositionSeconds, 0d, duration) : Math.Max(0d, state.PositionSeconds);
+            if (Math.Abs(position - _audioTimelineValue) > 0.02d)
+            {
+                _audioTimelineValue = position;
+                OnPropertyChanged(nameof(AudioTimelineValue));
+            }
+
+            AudioTimeText = duration > 0d
+                ? $"{FormatAudioTime(position)} / {FormatAudioTime(duration)}"
+                : FormatAudioTime(position);
+        }
+        finally
+        {
+            _audioStateUpdating = false;
+        }
+    }
+
+    private static string FormatAudioTime(double seconds)
+    {
+        int total = (int)Math.Floor(Math.Max(0d, seconds));
+        int hours = total / 3600;
+        int minutes = total % 3600 / 60;
+        int secs = total % 60;
+        return hours > 0 ? $"{hours}:{minutes:00}:{secs:00}" : $"{minutes}:{secs:00}";
     }
 
     /// <summary>[Command] Latest per-port control telemetry, read by the next tick.</summary>
