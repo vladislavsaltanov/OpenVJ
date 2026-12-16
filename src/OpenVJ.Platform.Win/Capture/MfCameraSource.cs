@@ -187,7 +187,10 @@ public sealed partial class MfCameraSource : IVideoSource
                 IMFSourceReader reader = CreateReader(mediaSource, bridge);
                 try
                 {
-                    (int width, int height) = NegotiateNv12(reader);
+                    (int width, int height) = NegotiateNv12(reader, mode.Width, mode.Height);
+                    if (width != bridge.Width || height != bridge.Height)
+                        throw new NoCameraException(
+                            $"Camera NV12 mode {width}x{height} does not match the {bridge.Width}x{bridge.Height} capture pool; degrading to the synthetic NV12 source.");
                     ApplyNv12(reader, width, height, mode.Fps);
 
                     _info = new SourceInfo("CAM", width, height, mode.Fps);
@@ -373,15 +376,103 @@ public sealed partial class MfCameraSource : IVideoSource
         }
     }
 
-    // [Query] First NV12 video mode the device natively offers; the reader converts nothing itself,
-    // so requesting a non-native subtype fails with MF_E_TOPO_CODEC_NOT_FOUND (spec §8).
-    private static unsafe (int Width, int Height) NegotiateNv12(IMFSourceReader reader)
+    /// <summary>
+    /// [Query] Best native NV12 mode for a target capture size; null when no camera or no NV12 mode is
+    /// available. Runs before the capture bridge exists so the pool is created at the camera's real
+    /// geometry instead of a fixed 720p ceiling. Never throws: a probe failure degrades to the synthetic source.
+    /// </summary>
+    internal static (int Width, int Height)? TryProbeBestNv12Mode(int targetWidth, int targetHeight)
+    {
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0))
+            return null;
+
+        bool mediaFoundationStarted = false;
+        try
+        {
+            PInvoke.MFStartup(MfVersion, 0);
+            mediaFoundationStarted = true;
+            IMFMediaSource mediaSource = CreateDeviceSource();
+            try
+            {
+                // The reader only needs the DXGI device manager to hand out GPU samples; plain native-type
+                // enumeration works without any capture device/bridge, so the probe touches no pool.
+                PInvoke.MFCreateSourceReaderFromMediaSource(mediaSource, null, out IMFSourceReader reader);
+                try
+                {
+                    List<(int Width, int Height)> modes = EnumerateNv12Modes(reader);
+                    return modes.Count == 0 ? null : SelectNv12Mode(modes, targetWidth, targetHeight);
+                }
+                finally
+                {
+                    ReleaseCom(reader);
+                }
+            }
+            finally
+            {
+                ReleaseCom(mediaSource);
+            }
+        }
+        catch (Exception exception)
+        {
+            Trace.WriteLine($"[capture] camera mode probe failed: {exception.Message}");
+            return null;
+        }
+        finally
+        {
+            if (mediaFoundationStarted)
+                PInvoke.MFShutdown();
+        }
+    }
+
+    /// <summary>
+    /// [Query] Chooses a native NV12 mode: exact target first, else the smallest mode at least as large as
+    /// the target (GPU downscale stays sharp), else the largest offered mode (least upscale).
+    /// </summary>
+    internal static (int Width, int Height) SelectNv12Mode(
+        IReadOnlyList<(int Width, int Height)> modes, int targetWidth, int targetHeight)
+    {
+        if (modes.Count == 0)
+            throw new NoCameraException("The capture device offers no NV12 mode; degrading to the synthetic NV12 source.");
+
+        foreach ((int width, int height) in modes)
+        {
+            if (width == targetWidth && height == targetHeight)
+                return (width, height);
+        }
+
+        (int Width, int Height)? above = null;
+        long aboveArea = long.MaxValue;
+        (int Width, int Height) largest = modes[0];
+        long largestArea = 0;
+        foreach ((int width, int height) in modes)
+        {
+            long area = (long)width * height;
+            if (area > largestArea)
+            {
+                largest = (width, height);
+                largestArea = area;
+            }
+
+            if (width >= targetWidth && height >= targetHeight && area < aboveArea)
+            {
+                above = (width, height);
+                aboveArea = area;
+            }
+        }
+
+        return above ?? largest;
+    }
+
+    // [Query] Native NV12 video modes; the reader converts nothing itself, so requesting a non-native
+    // subtype fails with MF_E_TOPO_CODEC_NOT_FOUND (spec §8).
+    private static unsafe List<(int Width, int Height)> EnumerateNv12Modes(IMFSourceReader reader)
     {
         Guid majorKey = PInvoke.MF_MT_MAJOR_TYPE;
         Guid videoId = PInvoke.MFMediaType_Video;
         Guid subKey = PInvoke.MF_MT_SUBTYPE;
         Guid nv12Id = PInvoke.MFVideoFormat_NV12;
         Guid sizeKey = PInvoke.MF_MT_FRAME_SIZE;
+        List<(int Width, int Height)> modes = [];
 
         for (uint index = 0; ; index++)
         {
@@ -408,7 +499,13 @@ public sealed partial class MfCameraSource : IVideoSource
                     continue;
 
                 native.GetUINT64(&sizeKey, out ulong packed);
-                return ((int)(packed >> 32), (int)(packed & 0xFFFF_FFFF));
+                int width = (int)(packed >> 32);
+                int height = (int)(packed & 0xFFFF_FFFF);
+                if (width >= 16 && height >= 16 && (width & 1) == 0 && (height & 1) == 0
+                    && !modes.Contains((width, height)))
+                {
+                    modes.Add((width, height));
+                }
             }
             finally
             {
@@ -416,8 +513,11 @@ public sealed partial class MfCameraSource : IVideoSource
             }
         }
 
-        throw new NoCameraException("The capture device offers no NV12 mode; degrading to the synthetic NV12 source.");
+        return modes;
     }
+
+    private static (int Width, int Height) NegotiateNv12(IMFSourceReader reader, int targetWidth, int targetHeight)
+        => SelectNv12Mode(EnumerateNv12Modes(reader), targetWidth, targetHeight);
 
     private static unsafe void ApplyNv12(IMFSourceReader reader, int width, int height, double fps)
     {

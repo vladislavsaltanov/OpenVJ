@@ -24,15 +24,51 @@ public sealed class WindowsCaptureRig : ICaptureRig
     private readonly IVideoSource _source;
     private bool _disposed;
 
-    public WindowsCaptureRig(nint adapter, nint device, nint queue)
+    public WindowsCaptureRig(nint adapter, nint device, nint queue, int captureWidth = 0, int captureHeight = 0)
     {
         _adapter = adapter;
         _device = device;
         _queue = queue;
+        (int targetWidth, int targetHeight) = ResolveCaptureSize(captureWidth, captureHeight);
+
         // One device universe (spec §1): Media Foundation writes the NV12 pool through the 11On12 bridge over the
         // same D3D12 adapter/device/queue Skia renders with, so a captured frame never crosses the CPU.
-        _bridge = new D3D11On12Bridge(adapter, device, queue);
-        _source = StartSource(_bridge);
+        // Pick the camera's native mode (or synthetic at the target) before sizing the pool: a fixed 720p pool
+        // forced every 1080p camera/synthetic frame through a bilinear upscale before effects and encoding.
+        (int Width, int Height)? cameraMode = MfCameraSource.TryProbeBestNv12Mode(targetWidth, targetHeight);
+        (int width, int height) = cameraMode ?? (targetWidth, targetHeight);
+        D3D11On12Bridge bridge = new(adapter, device, queue, width, height);
+        IVideoSource? camera = null;
+        try
+        {
+            if (cameraMode is not null)
+                camera = TryStartCamera(bridge, width, height);
+
+            // shortcut: the pool follows the saved record resolution at startup; changing to a larger
+            // record size mid-session reuses this pool until the next app start (only affects >1080p).
+            if (camera is null && (width != targetWidth || height != targetHeight))
+            {
+                bridge.Dispose();
+                bridge = new D3D11On12Bridge(adapter, device, queue, targetWidth, targetHeight);
+            }
+
+            _bridge = bridge;
+            _source = camera ?? StartSynthetic(bridge);
+        }
+        catch
+        {
+            camera?.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            bridge.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>[Query] Resolves the capture pool target: even requested size, or 1080p when unset.</summary>
+    internal static (int Width, int Height) ResolveCaptureSize(int captureWidth, int captureHeight)
+    {
+        int width = captureWidth >= 16 ? captureWidth & ~1 : 1920;
+        int height = captureHeight >= 16 ? captureHeight & ~1 : 1080;
+        return (width, height);
     }
 
     public IVideoSource Source => _source;
@@ -223,25 +259,31 @@ public sealed class WindowsCaptureRig : ICaptureRig
     }
 
     /// <summary>
-    /// Opens the camera path and degrades to the synthetic NV12 pattern when no device exists (spec §4).
-    /// Both sources write the identical pool, so the render path is blind to which one won.
+    /// Opens the camera at the pool's negotiated NV12 geometry; null when no device exists (spec §4), so the
+    /// caller starts the synthetic pattern at the same size. Both sources write the identical pool, so the
+    /// render path is blind to which one won.
     /// </summary>
-    private static IVideoSource StartSource(D3D11On12Bridge bridge)
+    private static IVideoSource? TryStartCamera(D3D11On12Bridge bridge, int width, int height)
     {
         MfCameraSource camera = new(bridge);
         try
         {
-            RunDetached(() => camera.StartAsync(SourceSettings.Default720p, CancellationToken.None));
+            RunDetached(() => camera.StartAsync(new SourceSettings(width, height, 60), CancellationToken.None));
             return camera;
         }
         catch (NoCameraException)
         {
-            Trace.WriteLine("[capture] no camera device; using the synthetic NV12 source.");
+            Trace.WriteLine("[capture] camera unavailable; using the synthetic NV12 source at the capture size.");
             RunDetached(() => camera.DisposeAsync().AsTask());
+            return null;
         }
+    }
 
+    private static IVideoSource StartSynthetic(D3D11On12Bridge bridge)
+    {
         SyntheticNv12Source synthetic = new(bridge);
-        RunDetached(() => synthetic.StartAsync(SourceSettings.Default720p, CancellationToken.None));
+        RunDetached(() => synthetic.StartAsync(
+            new SourceSettings(bridge.Width, bridge.Height, 60), CancellationToken.None));
         return synthetic;
     }
 

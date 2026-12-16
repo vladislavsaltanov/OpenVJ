@@ -217,7 +217,10 @@ public sealed partial class MainWindow : Window
                 RenderAdapterIdentity? preferred = ResolveStartupAdapter(startupSettings);
                 bool tearing = Environment.GetEnvironmentVariable("OPENVJ_TEARING") == "1"
                     || startupSettings.RenderTearing;
-                IPlatformRig rig = _factory.Create(childHwnd, width, height, preferred, tearing);
+                // The live capture pool is sized from the saved record resolution (0 = 1080p): a fixed 720p
+                // pool would upscale every camera/synthetic frame before effects and the encoder.
+                IPlatformRig rig = _factory.Create(childHwnd, width, height, preferred, tearing,
+                    startupSettings.Ffmpeg.RecordWidth, startupSettings.Ffmpeg.RecordHeight);
                 try
                 {
                     return new ViewportSession(rig, OnMetrics);

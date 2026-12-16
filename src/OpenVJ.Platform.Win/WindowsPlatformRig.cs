@@ -28,7 +28,7 @@ public sealed class WindowsPlatformRig : IPlatformRig
     private bool _disposed;
 
     public WindowsPlatformRig(nint childHandle, int width, int height, RenderAdapterIdentity? preferredAdapter = null,
-        bool allowTearing = false)
+        bool allowTearing = false, int captureWidth = 0, int captureHeight = 0)
     {
         // One GPU universe: every device below derives from this swapchain's adapter (bridge via its
         // D3D12 device, recorder via the adapter pointer), so choosing here chooses for the whole pipeline.
@@ -55,7 +55,8 @@ public sealed class WindowsPlatformRig : IPlatformRig
 
         // One device universe (spec §1): Media Foundation writes the NV12 pool through the 11On12 bridge over the
         // same D3D12 adapter/device/queue Skia renders with, so a captured frame never crosses the CPU.
-        _capture = new WindowsCaptureRig(_host.AdapterPointer, _host.DevicePointer, _host.QueuePointer);
+        _capture = new WindowsCaptureRig(_host.AdapterPointer, _host.DevicePointer, _host.QueuePointer,
+            captureWidth, captureHeight);
     }
 
     public IRenderHost Host => _host;
@@ -195,6 +196,10 @@ public sealed class WindowsPlatformRigFactory : IPlatformRigFactory
 
     public IPlatformRig Create(nint childHandle, int width, int height, RenderAdapterIdentity? preferred, bool allowTearing)
         => new WindowsPlatformRig(childHandle, width, height, preferred, allowTearing);
+
+    public IPlatformRig Create(nint childHandle, int width, int height, RenderAdapterIdentity? preferred, bool allowTearing,
+        int captureWidth, int captureHeight)
+        => new WindowsPlatformRig(childHandle, width, height, preferred, allowTearing, captureWidth, captureHeight);
 
     public IReadOnlyList<RenderAdapterInfo> EnumerateRenderAdapters()
         => DxgiAdapterCatalog.Enumerate();

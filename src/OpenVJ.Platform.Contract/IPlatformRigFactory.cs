@@ -23,6 +23,14 @@ public interface IPlatformRigFactory
     IPlatformRig Create(nint childHandle, int width, int height, RenderAdapterIdentity? preferred, bool allowTearing)
         => Create(childHandle, width, height, preferred);
 
+    /// <summary>
+    /// As <see cref="Create(nint,int,int,RenderAdapterIdentity?,bool)"/> with the target live-capture size from the
+    /// saved record resolution (0 = platform default 1080p). Rigs without a fixed capture pool ignore it.
+    /// </summary>
+    IPlatformRig Create(nint childHandle, int width, int height, RenderAdapterIdentity? preferred, bool allowTearing,
+        int captureWidth, int captureHeight)
+        => Create(childHandle, width, height, preferred, allowTearing);
+
     /// <summary>Enumerates hardware render adapters without creating a device; empty on fakes.</summary>
     IReadOnlyList<RenderAdapterInfo> EnumerateRenderAdapters() => [];
 }
