@@ -375,8 +375,7 @@ internal sealed class ViewportSession : IDisposable
             return _target;
 
         AppSettings settings = AppSettingsStore.Load();
-        bool ffmpegEngaged = !offlineTimestamps
-            && string.Equals(settings.Ffmpeg.Backend, "ffmpeg", StringComparison.OrdinalIgnoreCase);
+        bool ffmpegEngaged = string.Equals(settings.Ffmpeg.Backend, "ffmpeg", StringComparison.OrdinalIgnoreCase);
         string target = path ?? DefaultRecordingPath(
             ffmpegEngaged ? "." + NormalizeContainer(settings.Ffmpeg.Container) : ".mp4",
             settings.Ffmpeg.RecordDirectory);
@@ -450,8 +449,14 @@ internal sealed class ViewportSession : IDisposable
             FfmpegSettings ffmpeg = settings.Ffmpeg;
             int recordWidth = ffmpeg.RecordWidth > 0 ? ffmpeg.RecordWidth & ~1 : width;
             int recordHeight = ffmpeg.RecordHeight > 0 ? ffmpeg.RecordHeight & ~1 : height;
-            int recordFps = ffmpeg.RecordFps > 0 ? ffmpeg.RecordFps : nominalFps;
+            // The offline pass walks the source at its own frame rate, so the encoder rate must match it
+            // instead of the live RecordFps override.
+            int recordFps = offlineTimestamps
+                ? nominalFps
+                : ffmpeg.RecordFps > 0 ? ffmpeg.RecordFps : nominalFps;
             FfmpegVideoOptions options = ToFfmpegOptions(ffmpeg, ffmpegPath);
+            if (offlineTimestamps)
+                options = options with { Offline = true };
 
             IVideoEncoder? ffmpegEncoder = null;
             try
@@ -868,7 +873,10 @@ internal sealed class ViewportSession : IDisposable
         IVideoSource fresh = await _capture.CreateFileSourceAsync(path, offline: true, startPaused: false, CancellationToken.None)
             .ConfigureAwait(false);
         int fps = (int)Math.Round(fresh.Info.Fps > 0 ? fresh.Info.Fps : 30);
-        string target = outputPath ?? DefaultRenderPath(path);
+        AppSettings renderSettings = AppSettingsStore.Load();
+        bool ffmpegRender = string.Equals(renderSettings.Ffmpeg.Backend, "ffmpeg", StringComparison.OrdinalIgnoreCase);
+        string target = outputPath ?? DefaultRenderPath(
+            path, ffmpegRender ? NormalizeContainer(renderSettings.Ffmpeg.Container) : "mp4");
 
         // The pass muxes the source's own audio track; a file without one (or a rig without a decoder) is video only.
         IAudioFileSource? audioSource = _capture.CreateFileAudioSource(path);
@@ -926,14 +934,15 @@ internal sealed class ViewportSession : IDisposable
     }
 
     /// <summary>[Query] Where a render lands when the shell does not name a file: the source's name in Videos.</summary>
-    private string DefaultRenderPath(string? source)
+    private string DefaultRenderPath(string? source, string extension = "mp4")
     {
         string folder = Environment.GetFolderPath(Environment.SpecialFolder.MyVideos);
         if (folder.Length == 0)
             folder = Path.GetTempPath();
 
         string name = source is null ? "OpenVJ-render" : Path.GetFileNameWithoutExtension(source) + "-render";
-        return Path.Combine(folder, name + "-" + _time.GetLocalNow().ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + ".mp4");
+        return Path.Combine(folder, name + "-" + _time.GetLocalNow().ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture)
+            + "." + extension);
     }
 
     /// <summary>[Command] Stops the decoder and cancels any in-flight open; the camera (or generator) takes the viewport back.</summary>

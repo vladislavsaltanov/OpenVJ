@@ -52,6 +52,10 @@ public sealed record FfmpegVideoOptions
     /// <summary>Free-form extra ffmpeg arguments appended to the video encode command (space-split).</summary>
     public string ExtraArgs { get; init; } = string.Empty;
 
-    /// <summary>Wall-clock stamps are used in both modes; "cfr" duplicates/drops to a constant rate on the real-time grid.</summary>
+    /// <summary>Offline pass: stamp rawvideo by frame index (not wall-clock arrival), keep every frame, and wait for a free
+    /// encoder slot instead of dropping frames; used by the headless render pass.</summary>
+    public bool Offline { get; init; }
+
+    /// <summary>"vfr" (wall-clock stamps, drops leave gaps) or "cfr" (constant-rate output, frames dup/drop to the rate).</summary>
     public string FrameTiming { get; init; } = "vfr";
 }

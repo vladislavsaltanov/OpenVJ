@@ -22,28 +22,36 @@ internal static class FfmpegCommandBuilder
         if (audio is not null && string.IsNullOrWhiteSpace(audioPipePath))
             throw new ArgumentException("An audio track needs a live PCM pipe path.", nameof(audioPipePath));
 
+        // Live capture is capped with a generous queue because frames arrive steadily. Offline render runs as
+        // fast as the encoder accepts, so a huge queue just buffers raw NV12 (3 MB/frame) ahead of back-pressure.
+        string queueSize = options.Offline ? "16" : "512";
         List<string> args = new()
         {
             "-hide_banner", "-loglevel", "warning",
             "-y",
-            "-thread_queue_size", "512",
+            "-thread_queue_size", queueSize,
             "-f", "rawvideo",
             "-pixel_format", "nv12",
             "-video_size", $"{width}x{height}",
         };
 
-        // Always stamp by arrival wall clock: without it the rawvideo demuxer defaults tbr to 25 and
-        // ffmpeg silently drops most frames onto that grid (measured), and CFR by frame index turns
-        // every missed render slot into permanent A/V drift (measured 0.59 s over a 28 s take). With
-        // wall-clock stamps, -vsync cfr fills gaps by duplicating the last frame on the fixed-rate grid
-        // so the file duration stays real time; VFR keeps the gaps as variable frame times.
-        args.AddRange(["-framerate", fps.ToString(), "-use_wallclock_as_timestamps", "1", "-i", "pipe:0"]);
+        // Live: stamp by arrival wall clock. Without it the rawvideo demuxer defaults tbr to 25 and ffmpeg
+        // silently drops most frames onto that grid (measured), and CFR by frame index turns every missed
+        // render slot into permanent A/V drift (measured 0.59 s over a 28 s take). With wall-clock stamps,
+        // -vsync cfr fills gaps by duplicating the last frame on the fixed-rate grid so the file duration
+        // stays real time; VFR keeps the gaps as variable frame times.
+        // Offline: frames are fed faster than real time from a deterministic pass, so the demuxer must stamp
+        // by input frame index against the encoder fps instead of arrival wall clock.
+        if (options.Offline)
+            args.AddRange(["-framerate", fps.ToString(), "-i", "pipe:0"]);
+        else
+            args.AddRange(["-framerate", fps.ToString(), "-use_wallclock_as_timestamps", "1", "-i", "pipe:0"]);
 
         if (audio is { } audioFormat)
         {
             string pcmFormat = audioFormat.BitsPerSample == 32 ? "f32le" : "s16le";
             args.AddRange([
-                "-thread_queue_size", "512",
+                "-thread_queue_size", queueSize,
                 "-f", pcmFormat,
                 "-ar", audioFormat.SampleRate.ToString(),
                 "-ac", audioFormat.Channels.ToString(),

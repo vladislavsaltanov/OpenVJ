@@ -276,20 +276,33 @@ public sealed class FfmpegVideoEncoder : IVideoEncoder
         if (!IsRecording || _pool is null)
             return;
 
-        // Thin the (faster) render cadence to the record rate on a fixed due-grid. A frame up to half a
+        // Live: thin the (faster) render cadence to the record rate on a fixed due-grid. A frame up to half a
         // slot early still counts (144 Hz vsync quantises 60 fps ticks into 14/21 ms stretches; exact
         // wall-clock checks dropped every other frame during the early half of each jitter cycle).
-        long interval = HnsPerSecond / Math.Max(1, _fps);
-        if (!ShouldFeedFrame(ref _nextFeedDueHns, timestampHns, interval))
+        // Offline: every input frame carries a synthetic frame-index timestamp; never thin or reorder it.
+        if (!_options.Offline)
         {
-            Interlocked.Increment(ref _framesDropped);
-            return;
+            long interval = HnsPerSecond / Math.Max(1, _fps);
+            if (!ShouldFeedFrame(ref _nextFeedDueHns, timestampHns, interval))
+            {
+                Interlocked.Increment(ref _framesDropped);
+                return;
+            }
         }
 
-        if (!_pool.TryAcquireRenderSlot(out int slot, out var sharedTarget))
+        int slot;
+        ID3D11Texture2D sharedTarget;
+        while (!_pool.TryAcquireRenderSlot(out slot, out sharedTarget))
         {
-            Interlocked.Increment(ref _framesDropped);
-            return; // every staging slot is in flight: drop the recording frame, never stall render
+            if (!_options.Offline)
+            {
+                Interlocked.Increment(ref _framesDropped);
+                return; // every staging slot is in flight: drop the recording frame, never stall render
+            }
+
+            if (FirstFailure is not null || !IsRecording)
+                return; // ffmpeg failed/stopped mid-render: let the pass finish and report the failure
+            Thread.Sleep(1); // offline pass: wait for the encoder to finish a slot, never lose a frame
         }
 
         try

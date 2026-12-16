@@ -125,6 +125,26 @@ public sealed class FfmpegEncoderTests
     }
 
     [Fact]
+    public void BuildVideoArgs_OfflineUsesFrameIndexInputAndBoundedQueues()
+    {
+        FfmpegVideoOptions options = new()
+        {
+            FfmpegPath = "ffmpeg", VideoCodec = "libx264", FrameTiming = "cfr", Offline = true,
+        };
+
+        string[] args = FfmpegCommandBuilder.BuildVideoArgs(
+            options, Width, Height, Fps, "render.mp4", AudioTrackOptions.Default, @"\\.\pipe\OpenVJ-audio-test");
+
+        // Offline frames arrive faster than real time: frame-index stamps keep the file exact duration.
+        Assert.DoesNotContain("-use_wallclock_as_timestamps", args);
+        Assert.Equal("30", args[Array.IndexOf(args, "-framerate") + 1]);
+        Assert.Equal("cfr", args[Array.IndexOf(args, "-vsync") + 1]);
+        Assert.Equal("30", args[Array.IndexOf(args, "-r") + 1]);
+        Assert.Equal(2, args.Count(arg => arg == "16"));
+        Assert.DoesNotContain("512", args);
+    }
+
+    [Fact]
     public void BuildVideoArgs_Libx264CbrAddsMaxrateAndBufsize()
     {
         FfmpegVideoOptions options = new()
@@ -267,6 +287,88 @@ public sealed class FfmpegEncoderTests
             string tempAudio = path + ".audio.wav";
             if (File.Exists(tempAudio))
                 File.Delete(tempAudio);
+        }
+    }
+
+    [Fact]
+    public async Task RealEncode_OfflineFrameIndexFeed_KeepsEveryFrameAndDuration()
+    {
+        string? ffmpeg = FfmpegLocator.ResolvePath(null);
+        if (ffmpeg is null)
+            return;
+
+        FfmpegProbeResult probe = await FfmpegLocator.ProbeAsync(ffmpeg);
+        if (!probe.WorkingCodecs.Contains("libx264"))
+            return;
+
+        using IDXGIFactory1 factory = DXGI.CreateDXGIFactory1<IDXGIFactory1>();
+        IDXGIAdapter1? adapter = null;
+        for (uint i = 0; ; i++)
+        {
+            if (factory.EnumAdapters1(i, out IDXGIAdapter1 candidate).Failure)
+                break;
+            if (candidate.Description1.VendorId == 0x10DE)
+            {
+                adapter = candidate;
+                break;
+            }
+
+            candidate.Dispose();
+        }
+
+        if (adapter is null)
+            return;
+
+        using IDXGIAdapter1 adapterHandle = adapter;
+        using ID3D12Device device12 = Vortice.Direct3D12.D3D12.D3D12CreateDevice<ID3D12Device>(
+            adapter, FeatureLevel.Level_11_0);
+        using ID3D12CommandQueue queue = device12.CreateCommandQueue(
+            new CommandQueueDescription(CommandListType.Direct));
+        using D3D11On12Bridge bridge = new(adapter.NativePointer, device12.NativePointer, queue.NativePointer, Width, Height);
+
+        IEngineRenderBackend backend = DispatchProxy.Create<IEngineRenderBackend, RecordingBackendProxy>();
+        FfmpegVideoOptions options = new()
+        {
+            FfmpegPath = ffmpeg,
+            Container = "mp4",
+            VideoCodec = "libx264",
+            QualityMode = "crf",
+            Crf = 20,
+            Preset = "ultrafast",
+            AudioCodec = "aac",
+            FrameTiming = "cfr",
+            Offline = true,
+        };
+
+        string path = Path.Combine(Path.GetTempPath(), $"openvj-ffmpeg-offline-{Guid.NewGuid():N}.mp4");
+        FfmpegVideoEncoder encoder = new(bridge, backend, adapter.NativePointer, options);
+        try
+        {
+            encoder.Start(path, Width, Height, Fps, AudioTrackOptions.Default);
+            GpuTextureRef composite = new(4242, Width, Height, TexturePixelFormat.Rgba8);
+            byte[] pcm = new byte[(48_000 / Fps) * AudioTrackOptions.Default.BlockAlign];
+            // Headless offline pass feeds all frames as fast as the encoder back-pressure accepts them.
+            for (int frame = 0; frame < Frames; frame++)
+            {
+                long ts = frame * 10_000_000L / Fps;
+                encoder.EncodeAudio(pcm, ts);
+                encoder.Encode(composite, ts);
+            }
+
+            encoder.Stop();
+
+            Assert.Null(encoder.FinalizeFailure);
+            Assert.Equal(Frames, encoder.FramesWritten);
+            Assert.Equal(0, encoder.FramesDropped);
+            Assert.True(new FileInfo(path).Length > 0, "empty mp4");
+            Assert.InRange(ReadMp4DurationSeconds(path), 1.9, 2.1);
+        }
+        finally
+        {
+            encoder.TakeRenderCleanup()?.Invoke();
+            encoder.Dispose();
+            if (File.Exists(path))
+                File.Delete(path);
         }
     }
 
