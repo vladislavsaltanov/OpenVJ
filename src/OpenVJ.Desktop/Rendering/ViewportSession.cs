@@ -423,6 +423,8 @@ internal sealed class ViewportSession : IDisposable
             }
         }
 
+        int captureWidth = width;
+        int captureHeight = height;
         IVideoEncoder encoder;
         string? fallbackNote = null;
         string? ffmpegPath = ffmpegEngaged ? FfmpegLocator.ResolvePath(settings.Ffmpeg.PathOverride) : null;
@@ -463,6 +465,8 @@ internal sealed class ViewportSession : IDisposable
                 else
                 {
                     ffmpegEncoder.Start(target, recordWidth, recordHeight, recordFps, audio);
+                    captureWidth = recordWidth;
+                    captureHeight = recordHeight;
                     encoder = ffmpegEncoder;
                 }
             }
@@ -545,7 +549,7 @@ internal sealed class ViewportSession : IDisposable
                     }
                 }
             }
-        });
+        }, captureWidth, captureHeight);
 
         return target;
     }

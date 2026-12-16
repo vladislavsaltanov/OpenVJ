@@ -79,6 +79,8 @@ internal sealed class RenderLoop : IDisposable
     private volatile Action<GpuTextureRef, long>? _recordSink;
     private int _recordFrames;
     private volatile bool _recording;
+    private volatile int _recordCaptureWidth;
+    private volatile int _recordCaptureHeight;
 
     private readonly OutputSurfaceCoordinator _outputs;
     private readonly FrameMetricsTracker _metrics;
@@ -253,12 +255,17 @@ internal sealed class RenderLoop : IDisposable
 
     /// <summary>
     /// [Command] UI thread: arms the recorder. The sink runs on the render thread after the scene has drawn into the
-    /// frame texture and before it is presented, so it encodes exactly the frame that goes on screen.
+    /// frame texture and before it is presented, so it encodes exactly the frame that goes on screen. When
+    /// <paramref name="captureWidth"/> and <paramref name="captureHeight"/> are positive the graph renders at that
+    /// take size while recording (the preview scales it), so the encoder never upscales a viewport-sized frame.
     /// </summary>
-    public void StartRecording(Action<GpuTextureRef, long> sink)
+    public void StartRecording(Action<GpuTextureRef, long> sink, int captureWidth = 0, int captureHeight = 0)
     {
         ArgumentNullException.ThrowIfNull(sink);
 
+        int evenWidth = captureWidth > 1 && captureHeight > 1 ? captureWidth & ~1 : 0;
+        _recordCaptureWidth = evenWidth;
+        _recordCaptureHeight = evenWidth > 0 ? captureHeight & ~1 : 0;
         Volatile.Write(ref _recordFrames, 0);
         _recordSink = sink;
         _recording = true;
@@ -569,7 +576,7 @@ internal sealed class RenderLoop : IDisposable
         try
         {
             _loopStartTimestamp = _time.GetTimestamp();
-            CreateFrameTarget(_host.Width, _host.Height);
+            CreateFrameTarget();
             _metrics.Initialize(LoopElapsedSeconds());
 
             while (!_stopSignal.IsSet)
@@ -1136,14 +1143,27 @@ internal sealed class RenderLoop : IDisposable
         }
     }
 
-    private void CreateFrameTarget(int width, int height)
+    private (int Width, int Height) ResolveOutputSize()
+    {
+        if (_recording)
+        {
+            int captureWidth = _recordCaptureWidth;
+            int captureHeight = _recordCaptureHeight;
+            if (captureWidth > 1 && captureHeight > 1)
+                return (captureWidth, captureHeight);
+        }
+
+        return CurrentOutputSettings.Resolve(_host.Width, _host.Height);
+    }
+
+    private void CreateFrameTarget()
     {
         // Every target shares the graph geometry: the scene reads a source and writes into _frameTexture, so a frame
         // without a new capture can never feed the previous composite back in as the camera; the file decoder gets its
         // own slot so a camera frame and a file frame can never overwrite each other. All four are created at the
         // resolved output size because pass shaders sample srcTex in destination pixels: a viewport-sized source under
         // an output-sized target renders a corner picture with clamped edge smear. Present scales the frame later.
-        (int outputWidth, int outputHeight) = CurrentOutputSettings.Resolve(width, height);
+        (int outputWidth, int outputHeight) = ResolveOutputSize();
         _outputWidth = outputWidth;
         _outputHeight = outputHeight;
         _frameTexture = _backend.CreateTexture(outputWidth, outputHeight, TexturePixelFormat.Rgba8);
@@ -1176,7 +1196,7 @@ internal sealed class RenderLoop : IDisposable
 
         try
         {
-            CreateFrameTarget(_host.Width, _host.Height);
+            CreateFrameTarget();
 
             // Preserve live source/file pixels across the change and re-bind _scene before the next frame executes.
             if (oldSource.IsValid)
@@ -1231,7 +1251,7 @@ internal sealed class RenderLoop : IDisposable
             _nextFrameDue = 0;
         }
 
-        (int width, int height) = settings.Resolve(_host.Width, _host.Height);
+        (int width, int height) = ResolveOutputSize();
         if (width == _outputWidth && height == _outputHeight && _frameTexture.IsValid)
             return;
 

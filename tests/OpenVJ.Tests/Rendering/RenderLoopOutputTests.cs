@@ -92,6 +92,31 @@ public sealed class RenderLoopOutputTests
     }
 
     [Fact]
+    public async Task StartRecording_CaptureSize_RendersAtTakeResolutionAndRestoresAfterDisarm()
+    {
+        FakeRenderHost host = new(1166, 684);
+        FakeBackend backend = new();
+        int[] sinkSize = new int[2];
+
+        using RenderLoop loop = new(host, backend, _ => { });
+        loop.Start();
+        await WaitUntilAsync(() => loop.OutputSize == (1166, 684));
+
+        loop.StartRecording((frame, _) =>
+        {
+            Volatile.Write(ref sinkSize[0], frame.Width);
+            Volatile.Write(ref sinkSize[1], frame.Height);
+        }, 1920, 1080);
+
+        await WaitUntilAsync(() => Volatile.Read(ref sinkSize[0]) == 1920 && Volatile.Read(ref sinkSize[1]) == 1080);
+        Assert.Equal((1920, 1080), loop.OutputSize);
+
+        await loop.DisarmRecordingAsync().WaitAsync(TimeSpan.FromSeconds(2));
+        await WaitUntilAsync(() => loop.OutputSize == (1166, 684));
+        Assert.True(loop.Stop());
+    }
+
+    [Fact]
     public async Task DisarmRecordingAsync_And_RunGpuCleanupAsync_ExecuteOnRenderThreadAndDrainWhilePaused()
     {
         int callerThread = Environment.CurrentManagedThreadId;

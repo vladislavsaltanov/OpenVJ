@@ -1421,7 +1421,7 @@ public sealed class SkiaRenderBackend : IEngineRenderBackend
 
         canvas.Save();
         canvas.Scale((float)targetWidth / sourceWidth, (float)targetHeight / sourceHeight);
-        source.Draw(canvas, 0, 0, paint);
+        source.Draw(canvas, 0, 0, LinearSampling, paint);
         canvas.Restore();
     }
 
