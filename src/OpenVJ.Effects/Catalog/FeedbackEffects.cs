@@ -117,9 +117,14 @@ public static class FeedbackEffects
             float d = clamp(decay, 0.0, 0.99);
             float4 diff = src4 - history;
             float4 outColor = mix(src4, history, d);
-            float4 needsStep = step(float4(0.004), abs(diff)) * step(abs(outColor - history), float4(0.002));
+            // The 0.001 floor catches the final 1/255 residue that 0.004 missed and left stuck forever.
+            float4 needsStep = step(float4(0.001), abs(diff)) * step(abs(outColor - history), float4(0.002));
             float4 nudged = history + clamp(diff, float4(-0.0024), float4(0.0024));
             outColor = mix(outColor, nudged, needsStep);
+            // Feedback streaks live colour only: alpha follows the live matte so transparent pixels never keep
+            // stale feedback, and premultiplied RGB is clamped to that alpha for clean downstream keys/merges.
+            outColor.a = src4.a;
+            outColor.rgb = min(outColor.rgb, float3(src4.a, src4.a, src4.a));
             return half4(half3(outColor.r, outColor.g, outColor.b), outColor.a);
         }
         """;

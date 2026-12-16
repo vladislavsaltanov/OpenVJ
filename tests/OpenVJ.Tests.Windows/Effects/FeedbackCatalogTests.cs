@@ -334,6 +334,96 @@ public sealed class FeedbackCatalogTests
     }
 
     [Fact]
+    public void Trails_AlphaFollowsLiveMatteAndClearsStaleFeedback()
+    {
+        using EffectGoldenTests.CpuSkiaRenderHarness harness = new(32, 32);
+        harness.SetHistoryFrame(1, 255, 0, 0, 255);
+        GpuTextureRef semiLive = harness.CreateSolidSlot(128, 0, 0, 128);
+        GpuTextureRef dst = harness.CreateTexture(32, 32, TexturePixelFormat.Rgba8);
+        using IEffectInstance instance = Effect("fx.trails").Create(harness);
+        instance.Initialize(new FrameInfo(32, 32, 60, ColorMatrix.Bt709, ColorRange.Full));
+
+        ParamLayout layout = new(Effect("fx.trails").Params);
+        ParamValue[] values = layout.CreateBuffer();
+        FrameContext ctx = new(0, 0);
+        layout.Resolve(null, in ctx, values);
+        values[layout.IndexOf("decay")] = ParamValue.Of(0.95f);
+        values[layout.IndexOf("zoom")] = ParamValue.Of(1f);
+        values[layout.IndexOf("rotate")] = ParamValue.Of(0f);
+        values[layout.IndexOf("blend")] = ParamValue.Of(0f);
+        instance.SetParams(values);
+
+        harness.Clear(dst);
+        instance.Process(in ctx, harness, semiLive, dst);
+        byte[] semi = harness.ReadRgba(dst);
+        Assert.Equal(128, semi[3]); // old shader mixed history alpha 255 -> ~249
+        Assert.True(semi[0] <= semi[3] && semi[1] <= semi[3] && semi[2] <= semi[3], "premultiplied RGB must stay <= alpha");
+        Assert.Equal(0, semi[1]);
+        Assert.Equal(0, semi[2]);
+
+        GpuTextureRef transparentLive = harness.CreateSolidSlot(0, 0, 0, 0);
+        harness.Clear(dst);
+        instance.Process(in ctx, harness, transparentLive, dst);
+        byte[] transparent = harness.ReadRgba(dst);
+        Assert.All(transparent, value => Assert.Equal(0, value));
+    }
+
+    [Fact]
+    public void Trails_TransparentLiveClearsFeedbackAndOneLsbResidueDecaysToZero()
+    {
+        using EffectGoldenTests.CpuSkiaRenderHarness harness = new(32, 32);
+        EffectRegistry registry = new();
+        foreach (IEffect fx in FeedbackEffects.CreateAll(harness))
+            registry.Register(fx);
+        SceneCompiler compiler = new(registry, harness);
+
+        static SceneGraph TrailsGraph(float decay) => SceneGraph.Create(
+            [
+                new SceneNode("s", NodeKind.Source, "src.cam", true, SceneNode.EmptyParams),
+                new SceneNode("tr", NodeKind.Effect, "fx.trails", true, new Dictionary<string, ParamValue>
+                {
+                    ["decay"] = ParamValue.Of(decay),
+                    ["zoom"] = ParamValue.Of(1f),
+                    ["rotate"] = ParamValue.Of(0f),
+                    ["blend"] = ParamValue.Of(0f),
+                }),
+                new SceneNode("out", NodeKind.Output, "core.output", true, SceneNode.EmptyParams),
+            ],
+            [new SceneEdge("s", "tr", 0), new SceneEdge("tr", "out", 0)]);
+
+        DictionarySourceProvider sources = new();
+
+        // Transparent live input must clear alpha/colour immediately instead of carrying the opaque red history.
+        using (GraphScheduler scheduler = new(compiler))
+        {
+            scheduler.Apply(TrailsGraph(0.9f));
+            sources.Texture = harness.CreateSolidSlot(255, 0, 0, 255);
+            scheduler.Execute(new FrameContext(0, 0.0), harness, sources, 32, 32);
+            sources.Texture = harness.CreateSolidSlot(0, 0, 0, 0);
+            GpuTextureRef cleared = scheduler.Execute(new FrameContext(1, 1.0 / 60.0), harness, sources, 32, 32);
+            byte[] pixels = harness.ReadRgba(cleared);
+            Assert.All(pixels, value => Assert.Equal(0, value));
+        }
+
+        // 255 -> 0 at decay=0.8 must not freeze at the last 1/255 RGB residue.
+        using (GraphScheduler scheduler = new(compiler))
+        {
+            scheduler.Apply(TrailsGraph(0.8f));
+            sources.Texture = harness.CreateSolidSlot(255, 255, 255, 255);
+            scheduler.Execute(new FrameContext(0, 0.0), harness, sources, 32, 32);
+            sources.Texture = harness.CreateSolidSlot(0, 0, 0, 255);
+            GpuTextureRef output = default;
+            for (int frame = 1; frame <= 40; frame++)
+                output = scheduler.Execute(new FrameContext(frame, frame / 60.0), harness, sources, 32, 32);
+            byte[] pixels = harness.ReadRgba(output);
+            Assert.Equal(0, pixels[0]);
+            Assert.Equal(0, pixels[1]);
+            Assert.Equal(0, pixels[2]);
+            Assert.Equal(255, pixels[3]);
+        }
+    }
+
+    [Fact]
     public void SlitScan_MultiFrameThroughGraphScheduler_TracksLiveInputWithoutFreezing()
     {
         using EffectGoldenTests.CpuSkiaRenderHarness harness = new(64, 64);
