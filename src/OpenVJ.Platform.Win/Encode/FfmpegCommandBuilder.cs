@@ -175,8 +175,13 @@ internal static class FfmpegCommandBuilder
                 args.AddRange(["-ac", options.AudioChannels.ToString()]);
         }
 
-        args.AddRange(SplitExtra(options.ExtraArgs));
+        // Apple QuickTime/Safari/Finder reject HEVC MP4/MOV with the default 'hev1' sample entry; the hvc1
+        // tag (and +faststart below) makes hardware/software HEVC files play without re-encoding to libx264.
         string extension = Path.GetExtension(outputPath).TrimStart('.').ToLowerInvariant();
+        if (IsHevcCodec(codec) && extension is "mp4" or "mov")
+            args.AddRange(["-tag:v", "hvc1"]);
+
+        args.AddRange(SplitExtra(options.ExtraArgs));
         if (extension is "mp4" or "mov")
             args.AddRange(["-movflags", "+faststart"]);
         args.Add(outputPath);
@@ -227,12 +232,20 @@ internal static class FfmpegCommandBuilder
         args.AddRange(["-c:v", "copy"]);
 
         string extension = Path.GetExtension(finalPath).TrimStart('.').ToLowerInvariant();
+        if (IsHevcCodec(options.VideoCodec.ToLowerInvariant()) && extension is "mp4" or "mov")
+            args.AddRange(["-tag:v", "hvc1"]);
         if (extension is "mp4" or "mov")
             args.AddRange(["-movflags", "+faststart"]);
 
         args.Add(finalPath);
         return [.. args];
     }
+
+    /// <summary>[Query] True for HEVC encoders (NVENC/AMF/QSV/libx265) whose MP4/MOV needs the Apple 'hvc1' tag.</summary>
+    internal static bool IsHevcCodec(string codecLower)
+        => codecLower.Contains("hevc", StringComparison.Ordinal)
+            || codecLower.Contains("h265", StringComparison.Ordinal)
+            || codecLower.Contains("x265", StringComparison.Ordinal);
 
     /// <summary>[Query] Splits free-form extra args on whitespace (no quote handling, by design).</summary>
     internal static string[] SplitExtra(string? extra)

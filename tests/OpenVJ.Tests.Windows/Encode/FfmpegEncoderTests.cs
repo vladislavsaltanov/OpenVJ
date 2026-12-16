@@ -66,6 +66,28 @@ public sealed class FfmpegEncoderTests
     }
 
     [Fact]
+    public void BuildVideoArgs_HevcInMp4GetsAppleHvc1Tag_ButMkvAndH264DoNot()
+    {
+        FfmpegVideoOptions hevcNvenc = new() { FfmpegPath = "ffmpeg", VideoCodec = "hevc_nvenc" };
+        string[] mp4 = FfmpegCommandBuilder.BuildVideoArgs(hevcNvenc, Width, Height, Fps, "take.mp4");
+        Assert.Equal("hvc1", mp4[Array.IndexOf(mp4, "-tag:v") + 1]);
+
+        FfmpegVideoOptions libx265 = new() { FfmpegPath = "ffmpeg", VideoCodec = "libx265" };
+        string[] mov = FfmpegCommandBuilder.BuildVideoArgs(libx265, Width, Height, Fps, "take.mov");
+        Assert.Equal("hvc1", mov[Array.IndexOf(mov, "-tag:v") + 1]);
+
+        string[] mkv = FfmpegCommandBuilder.BuildVideoArgs(hevcNvenc, Width, Height, Fps, "take.mkv");
+        Assert.DoesNotContain("-tag:v", mkv);
+
+        FfmpegVideoOptions h264 = new() { FfmpegPath = "ffmpeg", VideoCodec = "h264_nvenc" };
+        string[] h264Mp4 = FfmpegCommandBuilder.BuildVideoArgs(h264, Width, Height, Fps, "take.mp4");
+        Assert.DoesNotContain("-tag:v", h264Mp4);
+
+        string[] mux = FfmpegCommandBuilder.BuildMuxArgs(hevcNvenc, "take.video.mkv", null, "final.mp4");
+        Assert.Equal("hvc1", mux[Array.IndexOf(mux, "-tag:v") + 1]);
+    }
+
+    [Fact]
     public void BuildVideoArgs_AmfAndQsvClampQualityToCodecRange()
     {
         FfmpegVideoOptions amf = new() { FfmpegPath = "ffmpeg", VideoCodec = "h264_amf", Crf = 63, FrameTiming = "vfr" };
