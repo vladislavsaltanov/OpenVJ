@@ -32,7 +32,7 @@ public sealed class FeedbackCatalogTests
     /// <summary>Spec §7.4 table ids, plus the engine-written <c>uTime</c>/<c>uResolution</c> slots.</summary>
     private static readonly Dictionary<string, string[]> ExpectedParams = new(StringComparer.Ordinal)
     {
-        ["fx.trails"] = ["decay", "zoom", "rotate", "blend", "uResolution"],
+        ["fx.trails"] = ["decay", "zoom", "rotate", "blend", "alphaCleanup", "alphaThreshold", "uResolution", "uDeltaTime"],
         ["fx.datamosh_lite"] = ["flow", "blockSize", "smear", "respawn", "uTime", "uResolution"],
         ["fx.frame_hold"] = ["holdSec", "release", "uTime", "uResolution"],
         ["fx.ghost"] = ["copies", "spread", "opacityCurve", "uResolution"],
@@ -334,11 +334,10 @@ public sealed class FeedbackCatalogTests
     }
 
     [Fact]
-    public void Trails_AlphaFollowsLiveMatteAndClearsStaleFeedback()
+    public void Trails_AlphaFeedbackRestoresFloatinessAndThresholdClearsOldResidue()
     {
         using EffectGoldenTests.CpuSkiaRenderHarness harness = new(32, 32);
-        harness.SetHistoryFrame(1, 255, 0, 0, 255);
-        GpuTextureRef semiLive = harness.CreateSolidSlot(128, 0, 0, 128);
+        GpuTextureRef transparentLive = harness.CreateSolidSlot(0, 0, 0, 0);
         GpuTextureRef dst = harness.CreateTexture(32, 32, TexturePixelFormat.Rgba8);
         using IEffectInstance instance = Effect("fx.trails").Create(harness);
         instance.Initialize(new FrameInfo(32, 32, 60, ColorMatrix.Bt709, ColorRange.Full));
@@ -347,29 +346,40 @@ public sealed class FeedbackCatalogTests
         ParamValue[] values = layout.CreateBuffer();
         FrameContext ctx = new(0, 0);
         layout.Resolve(null, in ctx, values);
-        values[layout.IndexOf("decay")] = ParamValue.Of(0.95f);
+        values[layout.IndexOf("decay")] = ParamValue.Of(0.9f);
         values[layout.IndexOf("zoom")] = ParamValue.Of(1f);
         values[layout.IndexOf("rotate")] = ParamValue.Of(0f);
         values[layout.IndexOf("blend")] = ParamValue.Of(0f);
+
+        // Defaults (cleanup/threshold 0) keep alpha feedback: opaque red history survives transparent live.
+        harness.SetHistoryFrame(1, 255, 0, 0, 255);
         instance.SetParams(values);
-
-        harness.Clear(dst);
-        instance.Process(in ctx, harness, semiLive, dst);
-        byte[] semi = harness.ReadRgba(dst);
-        Assert.Equal(128, semi[3]); // old shader mixed history alpha 255 -> ~249
-        Assert.True(semi[0] <= semi[3] && semi[1] <= semi[3] && semi[2] <= semi[3], "premultiplied RGB must stay <= alpha");
-        Assert.Equal(0, semi[1]);
-        Assert.Equal(0, semi[2]);
-
-        GpuTextureRef transparentLive = harness.CreateSolidSlot(0, 0, 0, 0);
         harness.Clear(dst);
         instance.Process(in ctx, harness, transparentLive, dst);
-        byte[] transparent = harness.ReadRgba(dst);
-        Assert.All(transparent, value => Assert.Equal(0, value));
+        byte[] ghost = harness.ReadRgba(dst);
+        Assert.True(ghost[3] >= 225, $"expected alpha trail near 230, got {ghost[3]}");
+        Assert.True(ghost[0] >= 225, $"expected red trail near 230, got {ghost[0]}");
+
+        // A high old-alpha threshold drops faint history instead of keeping low-alpha garbage.
+        harness.SetHistoryFrame(1, 0, 0, 0, 64);
+        values[layout.IndexOf("alphaThreshold")] = ParamValue.Of(0.5f);
+        instance.SetParams(values);
+        harness.Clear(dst);
+        instance.Process(in ctx, harness, transparentLive, dst);
+        byte[] below = harness.ReadRgba(dst);
+        Assert.All(below, value => Assert.Equal(0, value));
+
+        // Below threshold the same 64/255 history still trails when the threshold is off.
+        values[layout.IndexOf("alphaThreshold")] = ParamValue.Of(0f);
+        instance.SetParams(values);
+        harness.Clear(dst);
+        instance.Process(in ctx, harness, transparentLive, dst);
+        byte[] kept = harness.ReadRgba(dst);
+        Assert.InRange(kept[3], 50, 64);
     }
 
     [Fact]
-    public void Trails_TransparentLiveClearsFeedbackAndOneLsbResidueDecaysToZero()
+    public void Trails_AlphaCleanupFadesOldAlphaOverTimeAndOneLsbResidueDecaysToZero()
     {
         using EffectGoldenTests.CpuSkiaRenderHarness harness = new(32, 32);
         EffectRegistry registry = new();
@@ -377,7 +387,7 @@ public sealed class FeedbackCatalogTests
             registry.Register(fx);
         SceneCompiler compiler = new(registry, harness);
 
-        static SceneGraph TrailsGraph(float decay) => SceneGraph.Create(
+        static SceneGraph TrailsGraph(float decay, float alphaCleanup = 0f, float alphaThreshold = 0f) => SceneGraph.Create(
             [
                 new SceneNode("s", NodeKind.Source, "src.cam", true, SceneNode.EmptyParams),
                 new SceneNode("tr", NodeKind.Effect, "fx.trails", true, new Dictionary<string, ParamValue>
@@ -386,24 +396,38 @@ public sealed class FeedbackCatalogTests
                     ["zoom"] = ParamValue.Of(1f),
                     ["rotate"] = ParamValue.Of(0f),
                     ["blend"] = ParamValue.Of(0f),
+                    ["alphaCleanup"] = ParamValue.Of(alphaCleanup),
+                    ["alphaThreshold"] = ParamValue.Of(alphaThreshold),
                 }),
                 new SceneNode("out", NodeKind.Output, "core.output", true, SceneNode.EmptyParams),
             ],
             [new SceneEdge("s", "tr", 0), new SceneEdge("tr", "out", 0)]);
 
         DictionarySourceProvider sources = new();
-
-        // Transparent live input must clear alpha/colour immediately instead of carrying the opaque red history.
-        using (GraphScheduler scheduler = new(compiler))
+        byte[] RunTransparentTail(float alphaCleanup, float alphaThreshold)
         {
-            scheduler.Apply(TrailsGraph(0.9f));
+            using GraphScheduler scheduler = new(compiler);
+            scheduler.Apply(TrailsGraph(0.99f, alphaCleanup, alphaThreshold));
             sources.Texture = harness.CreateSolidSlot(255, 0, 0, 255);
             scheduler.Execute(new FrameContext(0, 0.0), harness, sources, 32, 32);
             sources.Texture = harness.CreateSolidSlot(0, 0, 0, 0);
-            GpuTextureRef cleared = scheduler.Execute(new FrameContext(1, 1.0 / 60.0), harness, sources, 32, 32);
-            byte[] pixels = harness.ReadRgba(cleared);
-            Assert.All(pixels, value => Assert.Equal(0, value));
+            GpuTextureRef output = default;
+            for (int frame = 1; frame <= 10; frame++)
+                output = scheduler.Execute(new FrameContext(frame, frame / 60.0), harness, sources, 32, 32);
+            return harness.ReadRgba(output);
         }
+
+        // Without cleanup, decay=0.99 keeps the alpha trail floaty for a long time.
+        byte[] slow = RunTransparentTail(0f, 0f);
+        Assert.True(slow[3] > 220, $"default alpha trail should persist, got {slow[3]}");
+
+        // A short cleanup time fades the excess alpha much faster across real frame deltas.
+        byte[] cleaned = RunTransparentTail(0.1f, 0f);
+        Assert.True(cleaned[3] < 80, $"cleanup 0.1s should fade alpha, got {cleaned[3]}");
+
+        // Threshold cleans the remaining weak tail to exact zero.
+        byte[] snapped = RunTransparentTail(0.1f, 0.5f);
+        Assert.Equal(0, snapped[3]);
 
         // 255 -> 0 at decay=0.8 must not freeze at the last 1/255 RGB residue.
         using (GraphScheduler scheduler = new(compiler))
@@ -503,6 +527,8 @@ public sealed class FeedbackCatalogTests
     public void SpecPinnedRanges_MatchTheCatalogTable()
     {
         AssertRange("fx.trails", "decay", 0.80f, 0.99f);
+        AssertRange("fx.trails", "alphaCleanup", 0f, 10f);
+        AssertRange("fx.trails", "alphaThreshold", 0f, 1f);
         AssertRange("fx.ghost", "copies", 2f, 8f);
         AssertRange("fx.datamosh_lite", "blockSize", 4f, 64f);
         AssertRange("fx.slit_scan", "slices", 2f, 24f);

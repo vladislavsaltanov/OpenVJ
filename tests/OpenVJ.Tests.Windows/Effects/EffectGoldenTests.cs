@@ -839,7 +839,9 @@ public sealed class EffectGoldenTests
                 return;
             SKSurface dst = _surfaces[target.SlotId];
             using SKImage img = src.Snapshot();
-            using SKPaint paint = new() { BlendMode = ToSkBlend(blend) };
+            // Match SkiaRenderBackend.Blit: Normal is a replace copy (Src), not SrcOver; history ring records
+            // rely on replacing stale target pixels including alpha.
+            using SKPaint paint = new() { BlendMode = blend == BlendMode.Normal ? SKBlendMode.Src : ToSkBlend(blend) };
             dst.Canvas.DrawImage(img, SKRect.Create(target.Width, target.Height), SKSamplingOptions.Default, paint);
             dst.Canvas.Flush();
         }

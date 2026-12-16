@@ -439,7 +439,7 @@ public sealed record Modulation(
 
 | Эффект | Ключевые параметры | Как делается |
 |---|---|---|
-| `fx.trails` (`Smear`) | `decay` 0.80–0.99, `zoom`, `rotate`, `blend` | Смешение с историей: $\text{dst} = \text{mix}(\text{src}, \text{hist} \cdot \text{transform}, \text{decay})$ |
+| `fx.trails` (`Smear`) | `decay` 0.80–0.99, `zoom`, `rotate`, `blend`, `alphaCleanup` (с), `alphaThreshold` | Смешение с историей: $\text{dst} = \text{mix}(\text{src}, \text{hist} \cdot \text{transform}, \text{decay})$; альфа тоже шлейфит, опционально чистится по порогу и времени |
 | `fx.datamosh_lite` | `flow`, `blockSize`, `smear`, `respawn` | 2 прохода (`RentTempTexture`): упрощённый block matching на пониженной сетке + квантованный перенос блоков из предыдущего кадра по вектору движения |
 | `fx.frame_hold` | `holdSec`, `release` (trigger) | Захват кадра в отдельную текстуру, отпускание с кроссфейдом |
 | `fx.ghost` | `copies` 2–8, `spread`, `opacityCurve` | $N$ копий из кольца истории с убывающей прозрачностью |

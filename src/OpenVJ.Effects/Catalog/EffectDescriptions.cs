@@ -10,7 +10,7 @@ namespace OpenVJ.Effects.Catalog;
 /// <see cref="Apply"/> is fail-fast: an effect without an entry, a declared user parameter without text, or a
 /// table key that names no declared parameter throws at catalog construction, so a missing or misspelled
 /// description cannot ship silently. Auto-driven parameters (<c>uResolution</c>, <c>uTime</c>, <c>uPhase</c>,
-/// <c>uAssetSize</c>, <c>uMaskSize</c>, <c>uHasInputs</c>) are never shown in the UI and are exempt.
+/// <c>uDeltaTime</c>, <c>uAssetSize</c>, <c>uMaskSize</c>, <c>uHasInputs</c>) are never shown in the UI and are exempt.
 /// </para>
 /// </summary>
 public static class EffectDescriptions
@@ -466,7 +466,9 @@ public static class EffectDescriptions
             ("decay", "Как долго держится старый кадр: 0.8 — короткий шлейф, 0.99 — длинный."),
             ("zoom", "Масштаб шлейфа: больше 1 — расходящаяся спираль."),
             ("rotate", "Поворот шлейфа в долях оборота."),
-            ("blend", "0 — шлейф без искажения; 1 — полностью трансформированный шлейф.")),
+            ("blend", "0 — шлейф без искажения; 1 — полностью трансформированный шлейф."),
+            ("alphaCleanup", "Время чистки альфы, с: за сколько старая альфа сверх текущей затухает; 0 — выключено (как раньше, по decay)."),
+            ("alphaThreshold", "Порог старой альфы: историческая альфа ниже порога сбрасывается в 0, чтобы не копился слабый мусор.")),
 
         ["fx.datamosh_lite"] = new(
             "Лёгкий датамош: блоки кадра «залипают» и размазываются по предыдущему кадру.",

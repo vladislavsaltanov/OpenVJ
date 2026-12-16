@@ -31,6 +31,7 @@ public sealed class SkSlEffect : IEffect, IDescribableEffect
     private readonly int[] _assetSizeSlots;
     private readonly int[] _hasInputsSlots;
     private readonly int[] _phaseSlots;
+    private readonly int[] _deltaTimeSlots;
     private readonly int _speedParamIndex;
     private EffectInputPort[] _inputPorts = DefaultSingleInput;
     private PortFallbackKind[] _fallbacks = DefaultSingleFallback;
@@ -91,6 +92,7 @@ public sealed class SkSlEffect : IEffect, IDescribableEffect
         _maskSizeSlots = AutoDrivenSlotsOf(Params, MaskSizeId, ParamType.Vec2);
         _hasInputsSlots = AutoDrivenSlotsOf(Params, HasInputsId, ParamType.Color);
         _phaseSlots = AutoDrivenSlotsOf(Params, PhaseId, ParamType.Float);
+        _deltaTimeSlots = AutoDrivenSlotsOf(Params, DeltaTimeId, ParamType.Float);
         _speedParamIndex = FindParamIndex(Params, "speed");
     }
 
@@ -125,6 +127,12 @@ public sealed class SkSlEffect : IEffect, IDescribableEffect
     /// animated procedural generators backwards in time.
     /// </summary>
     public const string PhaseId = "uPhase";
+
+    /// <summary>
+    /// Auto-driven scalar uniform receiving the wall-clock frame delta in seconds (clamped to 5 s on stalls),
+    /// so time-based cleanup stays frame-rate independent.
+    /// </summary>
+    public const string DeltaTimeId = "uDeltaTime";
 
     /// <summary>Uniform names backing a <see cref="ParamType.Gradient"/> parameter inside SkSL shaders.</summary>
     public const string GradColorsId = "uGradColors";
@@ -455,7 +463,8 @@ public sealed class SkSlEffect : IEffect, IDescribableEffect
                 || ContainsSlot(_owner._assetSizeSlots, index)
                 || ContainsSlot(_owner._maskSizeSlots, index)
                 || ContainsSlot(_owner._hasInputsSlots, index)
-                || ContainsSlot(_owner._phaseSlots, index);
+                || ContainsSlot(_owner._phaseSlots, index)
+                || ContainsSlot(_owner._deltaTimeSlots, index);
 
         private static bool ContainsSlot(int[] slots, int index)
         {
@@ -533,15 +542,24 @@ public sealed class SkSlEffect : IEffect, IDescribableEffect
                     Repack();
             }
 
-            if (_owner._phaseSlots.Length > 0)
+            if (_owner._phaseSlots.Length > 0 || _owner._deltaTimeSlots.Length > 0)
             {
                 double dt = _hasLastTime ? Math.Clamp(ctx.TimeSeconds - _lastTimeSeconds, 0.0, 5.0) : 0.0;
                 _hasLastTime = true;
                 _lastTimeSeconds = ctx.TimeSeconds;
-                double speed = _owner._speedParamIndex >= 0 ? _values[_owner._speedParamIndex].X : 1.0;
-                _phase += dt * speed;
-                if (UpdateSlot(_owner._phaseSlots, ParamValue.Of((float)_phase), components: 1))
+                if (_owner._phaseSlots.Length > 0)
+                {
+                    double speed = _owner._speedParamIndex >= 0 ? _values[_owner._speedParamIndex].X : 1.0;
+                    _phase += dt * speed;
+                    if (UpdateSlot(_owner._phaseSlots, ParamValue.Of((float)_phase), components: 1))
+                        Repack();
+                }
+
+                if (_owner._deltaTimeSlots.Length > 0
+                    && UpdateSlot(_owner._deltaTimeSlots, ParamValue.Of((float)dt), components: 1))
+                {
                     Repack();
+                }
             }
 
             if (_owner._inputPorts.Length >= 2)

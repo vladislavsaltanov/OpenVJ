@@ -26,7 +26,10 @@ public static class FeedbackEffects
                 new EffectParam("zoom", ParamType.Float, "Zoom", 1.01f, 0.9f, 1.1f, 0.001f),
                 new EffectParam("rotate", ParamType.Float, "Rotate", 0f, -0.25f, 0.25f, 0.001f),
                 new EffectParam("blend", ParamType.Float, "Blend", 0.5f),
-                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true))
+                new EffectParam("alphaCleanup", ParamType.Float, "Alpha Cleanup (s)", 0f, 0f, 10f, 0.05f),
+                new EffectParam("alphaThreshold", ParamType.Float, "Old Alpha Threshold", 0f, 0f, 1f, 0.005f),
+                new EffectParam("uResolution", ParamType.Vec2, "Resolution", new ParamValue(1f, 1f), 1f, 16384f, 1f, AutoDriven: true),
+                new EffectParam("uDeltaTime", ParamType.Float, "Delta Time", 0f, 0f, 5f, 0.001f, AutoDriven: true))
                 .WithHistory(1),
 
             new SkSlEffect("fx.datamosh_lite", "Datamosh Lite", EffectCategory.Feedback, DatamoshSkSl,
@@ -91,6 +94,9 @@ public static class FeedbackEffects
         uniform float zoom;
         uniform float rotate;
         uniform float blend;
+        uniform float alphaCleanup;
+        uniform float alphaThreshold;
+        uniform float uDeltaTime;
         uniform float2 uResolution;
 
         half4 main(float2 p) {
@@ -113,6 +119,17 @@ public static class FeedbackEffects
             half4 plainSample = histTex.eval(p);
             float4 plain = float4(plainSample.r, plainSample.g, plainSample.b, plainSample.a);
             float4 history = mix(plain, turned, clamp(blend, 0.0, 1.0));
+            // Tunable alpha cleanup while keeping the alpha feedback that gives trails their floatiness:
+            // drop history below the old-alpha threshold, then fade only the alpha excess above live input over
+            // alphaCleanup seconds, scaling history colour with it to stay premultiplied. Zero = original look.
+            float keepOld = step(alphaThreshold, history.a);
+            history = history * keepOld;
+            if (alphaCleanup > 0.0) {
+                float cleanup = exp(-max(uDeltaTime, 0.0) / max(alphaCleanup, 0.001));
+                float excess = max(history.a - src4.a, 0.0);
+                float cleanedAlpha = history.a - excess * (1.0 - cleanup);
+                history = history * (history.a > 0.00001 ? cleanedAlpha / history.a : 0.0);
+            }
             // decay 0.80-0.99 is the spec range; nudge sub-LSB deltas so 8-bit RGBA8 never locks stale trails.
             float d = clamp(decay, 0.0, 0.99);
             float4 diff = src4 - history;
@@ -121,10 +138,6 @@ public static class FeedbackEffects
             float4 needsStep = step(float4(0.001), abs(diff)) * step(abs(outColor - history), float4(0.002));
             float4 nudged = history + clamp(diff, float4(-0.0024), float4(0.0024));
             outColor = mix(outColor, nudged, needsStep);
-            // Feedback streaks live colour only: alpha follows the live matte so transparent pixels never keep
-            // stale feedback, and premultiplied RGB is clamped to that alpha for clean downstream keys/merges.
-            outColor.a = src4.a;
-            outColor.rgb = min(outColor.rgb, float3(src4.a, src4.a, src4.a));
             return half4(half3(outColor.r, outColor.g, outColor.b), outColor.a);
         }
         """;
