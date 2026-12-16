@@ -14,9 +14,6 @@ namespace OpenVJ.Desktop.Ui;
 /// </summary>
 public sealed class SpectrumRangeControl : Avalonia.Controls.Control
 {
-    /// <summary>Minimum displayed level on the curve: -48 dBFS-equivalent relative to full band scale.</summary>
-    private const double DisplayFloorDb = -48d;
-
     /// <summary>Minimum width of the selected window in normalized 0..1 log-frequency units.</summary>
     public const double MinSpan = 0.02;
 
@@ -140,9 +137,8 @@ public sealed class SpectrumRangeControl : Avalonia.Controls.Control
             float sourceValue = bands is not null && bandIndex < bands.Count && float.IsFinite(bands[bandIndex])
                 ? bands[bandIndex]
                 : 0f;
-            // The analyzer publishes linear levels relative to the loudest band; plotting them on a dB scale
-            // keeps quieter high-frequency bands visible instead of pinning them to the baseline.
-            double normalized = ToDisplayLevel(sourceValue);
+            // Analyzer bands are already absolute levels on the fixed -48..0 dBFS 0..1 scale.
+            double normalized = Math.Clamp(sourceValue, 0f, 1f);
             double x = plotLeft + plotWidth * position;
             double y = plotBottom - normalized * plotHeight;
             points[i] = new Point(x, y);
@@ -278,16 +274,6 @@ public sealed class SpectrumRangeControl : Avalonia.Controls.Control
         }
 
         return geometry;
-    }
-
-    /// <summary>[Query] Maps a linear band level (0..1 relative to the loudest band) onto the curve's dB display scale.</summary>
-    internal static double ToDisplayLevel(float value)
-    {
-        if (!float.IsFinite(value) || value <= 0f)
-            return 0d;
-
-        double db = 20d * Math.Log10(Math.Min(value, 1d));
-        return Math.Clamp((db - DisplayFloorDb) / -DisplayFloorDb, 0d, 1d);
     }
 
     /// <summary>[Query] Normalized range value for an X coordinate inside the control.</summary>

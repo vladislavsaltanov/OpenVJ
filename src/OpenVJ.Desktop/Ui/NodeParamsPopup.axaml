@@ -282,7 +282,7 @@
         <!-- Live spectrum curve and draggable frequency-range window for ctrl.audio_react. -->
         <StackPanel IsVisible="{Binding HasSpectrumRange}" Margin="12,6,12,10" Spacing="4">
           <Grid ColumnDefinitions="*,Auto">
-            <TextBlock Text="ДИАПАЗОН ЧАСТОТ"
+            <TextBlock Text="СПЕКТР · ДИАПАЗОН ЧАСТОТ"
                        Foreground="#6E6E6E"
                        FontSize="10"
                        VerticalAlignment="Center" />
@@ -299,6 +299,10 @@
           <Grid ColumnDefinitions="*,*">
             <TextBlock Text="20 Гц" Foreground="#56615F" FontSize="9" FontFamily="Consolas" />
             <TextBlock Grid.Column="1" Text="16 кГц" Foreground="#56615F" FontSize="9" FontFamily="Consolas" HorizontalAlignment="Right" />
+          </Grid>
+          <Grid ColumnDefinitions="*,*">
+            <TextBlock Text="−48 дБ" Foreground="#4C5553" FontSize="8.5" FontFamily="Consolas" />
+            <TextBlock Grid.Column="1" Text="0 dBFS" Foreground="#4C5553" FontSize="8.5" FontFamily="Consolas" HorizontalAlignment="Right" />
           </Grid>
         </StackPanel>
 

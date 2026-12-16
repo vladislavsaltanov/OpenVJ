@@ -63,13 +63,13 @@ public sealed class SpectrumAnalyzerTests
         analyzer.Push(Sine(1000f, 24 * HopSize, 0.8f));
         float loudLevel = analyzer.Bands[band];
 
-        // The sliding peak still holds the loud tone, so the quiet tone has to fall below it even though the
-        // normaliser would eventually lift the quiet tone to full scale as well.
-        analyzer.Push(Sine(1000f, 30 * HopSize, 0.05f));
+        // Fixed absolute dB scale: quiet input settles to its real lower level instead of being normalised up.
+        analyzer.Push(Sine(1000f, 80 * HopSize, 0.05f));
         float quietLevel = analyzer.Bands[band];
 
-        Assert.True(loudLevel > 0.9f);
-        Assert.True(quietLevel < loudLevel - 0.3f);
+        Assert.True(loudLevel > 0.9f, $"loud level {loudLevel:0.000}");
+        Assert.True(quietLevel < loudLevel - 0.3f, $"quiet {quietLevel:0.000} vs loud {loudLevel:0.000}");
+        Assert.InRange(quietLevel, 0.35f, 0.55f); // -26 dBFS sine maps onto the -48..0 dB scale near 0.46
     }
 
     [Fact]
@@ -211,14 +211,42 @@ public sealed class SpectrumAnalyzerTests
         float[] steady = Sine(1000f, 80 * HopSize, 0.2f);
         analyzer.Push(steady);
         float before = analyzer.Bands[band];
-        Assert.True(before > 0.85f, $"steady level {before:0.000}");
+        Assert.True(before > 0.65f, $"steady level {before:0.000}");
 
-        // A short loud hit saturates its own band, then the steady signal must return to the same level
-        // instead of staying ducked by the hit's peak for seconds.
+        // A short loud hit decays back to the same absolute steady level instead of ducking the normaliser.
         analyzer.Push(Sine(1000f, 4 * HopSize, 0.8f));
-        analyzer.Push(Sine(1000f, 30 * HopSize, 0.2f));
+        analyzer.Push(Sine(1000f, 80 * HopSize, 0.2f));
         float after = analyzer.Bands[band];
-        Assert.True(after > 0.85f, $"post-hit steady level dropped to {after:0.000} (was {before:0.000})");
+        Assert.InRange(after, before - 0.02f, before + 0.02f);
+    }
+
+    [Fact]
+    public void QuietNoise_ReadsLow_WhileLoudNoiseRisesWithoutClippingToMax()
+    {
+        SpectrumAnalyzer quiet = new();
+        quiet.Push(Noise(48_000, 0.02f, 7));
+        SpectrumAnalyzer loud = new();
+        loud.Push(Noise(48_000, 0.2f, 7));
+
+        float quietMax = 0f;
+        float quietAverage = 0f;
+        float loudMax = 0f;
+        float loudAverage = 0f;
+        for (int band = 0; band < SpectrumAnalyzer.BandCount; band++)
+        {
+            quietMax = MathF.Max(quietMax, quiet.Bands[band]);
+            quietAverage += quiet.Bands[band] / SpectrumAnalyzer.BandCount;
+            loudMax = MathF.Max(loudMax, loud.Bands[band]);
+            loudAverage += loud.Bands[band] / SpectrumAnalyzer.BandCount;
+        }
+
+        Assert.True(quietMax < 0.15f, $"quiet noise should stay low, got max {quietMax:0.000}");
+        Assert.True(quietAverage < 0.05f, $"quiet noise average too high: {quietAverage:0.000}");
+        Assert.True(loudMax > 0.4f && loudMax < 0.8f, $"loud noise max out of range: {loudMax:0.000}");
+        Assert.True(loudAverage > quietAverage + 0.12f,
+            $"loud avg {loudAverage:0.000} should exceed quiet avg {quietAverage:0.000}");
+        Assert.True(quiet.Peak < 0.25f && loud.Peak > quiet.Peak + 0.2f,
+            $"peaks quiet={quiet.Peak:0.000} loud={loud.Peak:0.000}");
     }
 
     [Fact]
@@ -256,6 +284,15 @@ public sealed class SpectrumAnalyzerTests
         for (int index = 0; index < samples; index++)
             signal[index] = amplitude * MathF.Sin(2f * MathF.PI * frequency * index / Rate);
 
+        return signal;
+    }
+
+    private static float[] Noise(int samples, float amplitude, int seed)
+    {
+        var random = new Random(seed);
+        float[] signal = new float[samples];
+        for (int index = 0; index < samples; index++)
+            signal[index] = (float)((random.NextDouble() * 2.0) - 1.0) * amplitude;
         return signal;
     }
 

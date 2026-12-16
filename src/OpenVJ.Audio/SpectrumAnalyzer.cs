@@ -2,9 +2,9 @@ namespace OpenVJ.Audio;
 
 /// <summary>
 /// Spectral modulation source of §13: 48 kHz mono float in, 13 log bands 20 Hz..16 kHz out as 0..1 levels.
-/// A 2048-point Hann window advances by 512 samples per analysis frame, the magnitude spectrum folds into the
-/// band ranges, and every band keeps its own attack/release envelope plus a sliding-peak normaliser — the band's
-/// own peak, not the overall loudness, which is what stops the bass band "breathing" with the mix.
+/// A 2048-point Hann window advances by 512 samples per analysis frame; each band's RMS magnitude is calibrated
+/// to full-scale sine amplitude (A-weighted), enveloped with its attack/release and mapped onto a fixed
+/// -48..0 dBFS scale. There is no adaptive normalisation, so quiet stays quiet and loud stays loud across lanes.
 /// Threading: one producer (<see cref="Push"/> from the capture thread) and any number of readers of
 /// <see cref="Bands"/>/<see cref="Peak"/>/<see cref="Frames"/>. Readers may observe a frame boundary mid-read;
 /// every published value is already clamped to 0..1, so a torn frame stays in range. <see cref="Reset"/> is a
@@ -38,15 +38,12 @@ public sealed class SpectrumAnalyzer
     /// <summary>Longest configurable release of §13.</summary>
     public const float MaximumReleaseMilliseconds = 500f;
 
-    /// <summary>Sliding-peak fall time: slow enough to hold a groove, fast enough to follow a breakdown.</summary>
-    public const float DefaultPeakReleaseMilliseconds = 2000f;
+    /// <summary>Lowest displayed level: band amplitudes at or below -48 dBFS map to 0, full scale maps to 1.</summary>
+    public const float LevelFloorDb = -48f;
 
-    // Bands below this magnitude stay at 0 instead of amplifying the noise floor to full scale.
-    private const float SilenceFloor = 1e-4f;
-    // A peak above the sustained reference must persist this many analysis hops (~170 ms) before becoming
-    // the reference: short hits clamp their own bands at 1 but never duck the following steady signal.
-    private const int PeakQualifyHops = 16;
-    private const float PeakJumpRatio = 1.25f;
+    // Amplitude at LevelFloorDb; below this the mapped band level is exactly 0.
+    private const float MinLevelAmplitude = 0.0039810717f;
+    // Bands whose mapped level stays below this normalized value settle to exact silence on idle.
     private const float SilenceSettleLevel = 0.003f;
     // Reference offset of the A-weighting curve in dB (IEC 61672 defines 0 dB at 1 kHz plus this offset).
     private const double AWeightingOffset = 1.2589254117941673;
@@ -68,20 +65,9 @@ public sealed class SpectrumAnalyzer
     private readonly BeatDetector _beatDetector;
     private readonly float _attackCoefficient;
     private readonly float _releaseCoefficient;
-    private readonly float _peakDecay;
+    private readonly float _toneAmplitudeReference;
 
-    // One sustained sliding peak for the whole spectrum, not one per band: a per-band peak divides noise by
-    // itself and reports every band (leakage included) as full scale. Transient hits are only promoted to the
-    // sustained reference after PeakQualifyHops.
-    private float _spectrumPeakHold;
-    private float _spectrumPeakCandidate;
-    private int _spectrumPeakCandidateHops;
-    private float _spectrumStartupPeak;
     private float _broadbandEnvelope;
-    private float _broadbandPeakHold;
-    private float _broadbandPeakCandidate;
-    private int _broadbandPeakCandidateHops;
-    private float _broadbandStartupPeak;
     private float _peak;
     private int _write;
     private int _sinceHop;
@@ -95,14 +81,12 @@ public sealed class SpectrumAnalyzer
     /// <param name="hopSize">Samples between analysis frames; 512 per spec §13.</param>
     /// <param name="attackMilliseconds">Envelope attack, 5..50 ms.</param>
     /// <param name="releaseMilliseconds">Envelope release, 100..500 ms.</param>
-    /// <param name="peakReleaseMilliseconds">Fall time of the sliding spectrum peak that every band is scaled by.</param>
     public SpectrumAnalyzer(
         int sampleRate = DefaultSampleRate,
         int windowSize = DefaultWindowSize,
         int hopSize = DefaultHopSize,
         float attackMilliseconds = 10f,
-        float releaseMilliseconds = 180f,
-        float peakReleaseMilliseconds = DefaultPeakReleaseMilliseconds)
+        float releaseMilliseconds = 180f)
     {
         if (windowSize < 64 || (windowSize & (windowSize - 1)) != 0)
             throw new ArgumentOutOfRangeException(nameof(windowSize), windowSize, "The window must be a power of two of at least 64.");
@@ -112,8 +96,6 @@ public sealed class SpectrumAnalyzer
             throw new ArgumentOutOfRangeException(nameof(attackMilliseconds), attackMilliseconds, "Attack must be 5..50 ms (§13).");
         if (!(releaseMilliseconds is >= MinimumReleaseMilliseconds and <= MaximumReleaseMilliseconds))
             throw new ArgumentOutOfRangeException(nameof(releaseMilliseconds), releaseMilliseconds, "Release must be 100..500 ms (§13).");
-        if (!float.IsFinite(peakReleaseMilliseconds) || peakReleaseMilliseconds <= 0f)
-            throw new ArgumentOutOfRangeException(nameof(peakReleaseMilliseconds), peakReleaseMilliseconds, "The peak release must be positive.");
 
         _sampleRate = sampleRate;
         _windowSize = windowSize;
@@ -136,7 +118,9 @@ public sealed class SpectrumAnalyzer
         float frameSeconds = hopSize / (float)sampleRate;
         _attackCoefficient = SmoothingCoefficient(attackMilliseconds / 1000f, frameSeconds);
         _releaseCoefficient = SmoothingCoefficient(releaseMilliseconds / 1000f, frameSeconds);
-        _peakDecay = MathF.Exp(-frameSeconds / (peakReleaseMilliseconds / 1000f));
+        // Parseval with a periodic Hann window: positive-frequency magnitude norm of a unit sine (amplitude 1)
+        // is N*sqrt(3/32); dividing a band's RSS magnitude by it gives the sine-equivalent amplitude directly.
+        _toneAmplitudeReference = windowSize * MathF.Sqrt(3f / 32f);
         _beatDetector = new BeatDetector(frameSeconds);
     }
 
@@ -153,14 +137,14 @@ public sealed class SpectrumAnalyzer
     public BandLayout Layout => _layout;
 
     /// <summary>
-    /// [Query] The 13 band levels, 0..1, A-weighted and peak-normalised. The span points at the live frame:
-    /// copy it if it has to outlive the call.
+    /// [Query] The 13 band levels, 0..1, A-weighted on a fixed -48..0 dBFS scale (0 = floor/silence, 1 = 0 dB).
+    /// The span points at the live frame: copy it if it has to outlive the call.
     /// </summary>
     public ReadOnlySpan<float> Bands => _bands;
 
     /// <summary>
-    /// [Query] Overall level 0..1: the A-weighted broadband energy through the same envelope and sliding-peak
-    /// normaliser as the bands, for "any energy" mappings that should not pick a band.
+    /// [Query] Overall level 0..1: the A-weighted broadband RMS amplitude through the same envelope on the
+    /// same -48..0 dBFS scale, for "any energy" mappings that should not pick a band.
     /// </summary>
     public float Peak => Volatile.Read(ref _peak);
 
@@ -335,21 +319,13 @@ public sealed class SpectrumAnalyzer
         Array.Clear(_bandEnergy);
         Array.Clear(_envelope);
         Array.Clear(_bands);
-        _spectrumPeakHold = 0f;
-        _spectrumPeakCandidate = 0f;
-        _spectrumPeakCandidateHops = 0;
-        _spectrumStartupPeak = 0f;
         _broadbandEnvelope = 0f;
-        _broadbandPeakHold = 0f;
-        _broadbandPeakCandidate = 0f;
-        _broadbandPeakCandidateHops = 0;
-        _broadbandStartupPeak = 0f;
         Volatile.Write(ref _peak, 0f);
         _idleDecayed = true;
     }
 
     /// <summary>
-    /// [Command] Drops the ring, the envelopes, the sliding peaks and the frame counter, so a source switch
+    /// [Command] Drops the ring, the envelopes and the frame counter, so a source switch
     /// (live loopback to a decoded file track, §10.3) restarts from silence instead of inheriting the old level.
     /// </summary>
     public void Reset()
@@ -359,15 +335,7 @@ public sealed class SpectrumAnalyzer
         Array.Clear(_envelope);
         Array.Clear(_bands);
 
-        _spectrumPeakHold = 0f;
-        _spectrumPeakCandidate = 0f;
-        _spectrumPeakCandidateHops = 0;
-        _spectrumStartupPeak = 0f;
         _broadbandEnvelope = 0f;
-        _broadbandPeakHold = 0f;
-        _broadbandPeakCandidate = 0f;
-        _broadbandPeakCandidateHops = 0;
-        _broadbandStartupPeak = 0f;
         Volatile.Write(ref _peak, 0f);
         _write = 0;
         _sinceHop = 0;
@@ -402,21 +370,23 @@ public sealed class SpectrumAnalyzer
         Interlocked.Increment(ref _frames);
     }
 
-    // [Query] Magnitude spectrum -> band energies. Only bins 0..Nyquist are visited: a real input mirrors the
-    // upper half. Energy is the band mean rather than the sum, so wide high bands do not read hotter than the
-    // narrow bass bands before normalisation.
+    // [Query] Magnitude spectrum -> calibrated band amplitudes. The weighted magnitude is summed in RSS per
+    // band and divided by the Hann-window unit-sine norm, so a full-scale sine reads ~1.0 in any band regardless
+    // of band width, while broadband noise reads its true per-band RMS energy. Only bins 0..Nyquist are visited:
+    // a real input mirrors the upper half.
     private void Fold(float[] real, float[] imaginary)
     {
         int binCount = _layout.BinCount;
         float[] weight = _binWeight;
         for (int bin = 0; bin < binCount; bin++)
         {
-            float value = MathF.Sqrt(real[bin] * real[bin] + imaginary[bin] * imaginary[bin]) * weight[bin];
-            real[bin] = value;
+            float weighted = MathF.Sqrt(real[bin] * real[bin] + imaginary[bin] * imaginary[bin]) * weight[bin];
+            real[bin] = weighted * weighted;
         }
 
         ReadOnlySpan<int> firstBin = _layout.FirstBin;
         ReadOnlySpan<int> binsPerBand = _layout.BinsPerBand;
+        float reference = _toneAmplitudeReference;
         for (int band = 0; band < BandCount; band++)
         {
             int count = binsPerBand[band];
@@ -432,128 +402,27 @@ public sealed class SpectrumAnalyzer
             for (int bin = start; bin < end; bin++)
                 sum += real[bin];
 
-            _bandEnergy[band] = sum / count;
+            _bandEnergy[band] = MathF.Sqrt(sum) / reference;
         }
     }
 
-    // [Command] Envelope and sliding-peak step for every band, then for the broadband level.
+    // [Command] Envelope and dB mapping step for every band, then for the broadband level.
     private void Advance()
     {
-        float broadband = 0f;
-        float loudest = 0f;
+        float broadbandSum = 0f;
         for (int band = 0; band < BandCount; band++)
         {
             float target = _bandEnergy[band];
-            broadband += target;
-            if (target > loudest)
-                loudest = target;
+            broadbandSum += target * target;
+            AdvanceBand(band);
         }
 
-        // Hold the recent sustained loudest band; brief hits spike only their own clamped bands instead of
-        // raising the normaliser and ducking everything after the hit.
-        float peak = TrackPeakReference(
-            ref _spectrumPeakHold, ref _spectrumPeakCandidate, ref _spectrumPeakCandidateHops,
-            ref _spectrumStartupPeak, loudest);
-        float scale = 1f / MathF.Max(peak, SilenceFloor);
-
-        for (int band = 0; band < BandCount; band++)
-            AdvanceBand(band, scale);
-
-        AdvanceBroadband(broadband);
+        AdvanceBroadband(MathF.Sqrt(broadbandSum));
     }
 
-    // Sustained peak reference: a rise larger than PeakJumpRatio must survive PeakQualifyHops before it
-    // replaces the reference; while no reference exists yet the current frame scales the bands so envelope
-    // attacks stay observable, and a decaying startup peak covers short bursts followed by silence.
-    private float TrackPeakReference(
-        ref float hold, ref float candidate, ref int candidateHops, ref float startupPeak, float loudest)
-    {
-        if (hold <= SilenceFloor)
-        {
-            if (loudest <= 0f)
-            {
-                startupPeak *= _peakDecay;
-                return MathF.Max(startupPeak, SilenceFloor);
-            }
-
-            startupPeak = loudest;
-            if (candidate <= 0f || loudest < candidate * 0.5f)
-            {
-                candidate = loudest;
-                candidateHops = 1;
-            }
-            else
-            {
-                if (loudest > candidate)
-                    candidate = loudest;
-                candidateHops++;
-            }
-
-            if (candidateHops >= PeakQualifyHops)
-            {
-                hold = loudest;
-                candidate = 0f;
-                candidateHops = 0;
-                startupPeak = 0f;
-            }
-
-            return MathF.Max(loudest, SilenceFloor);
-        }
-
-        startupPeak = 0f;
-        float decayed = hold * _peakDecay;
-        if (loudest > decayed)
-        {
-            if (loudest > decayed * PeakJumpRatio)
-            {
-                if (candidate <= 0f || loudest < candidate * 0.5f)
-                {
-                    candidate = loudest;
-                    candidateHops = 1;
-                }
-                else
-                {
-                    if (loudest > candidate)
-                        candidate = loudest;
-                    candidateHops++;
-                }
-
-                if (candidateHops >= PeakQualifyHops)
-                {
-                    hold = loudest;
-                    candidate = 0f;
-                    candidateHops = 0;
-                }
-                else
-                {
-                    hold = decayed;
-                }
-            }
-            else
-            {
-                hold = loudest;
-                candidate = 0f;
-                candidateHops = 0;
-            }
-        }
-        else
-        {
-            hold = decayed;
-            if (candidate > 0f && loudest < candidate * 0.5f)
-            {
-                candidate = 0f;
-                candidateHops = 0;
-            }
-        }
-
-        if (hold <= SilenceFloor)
-            hold = 0f;
-        return MathF.Max(hold, SilenceFloor);
-    }
-
-    // [Command] One band's envelope step, scaled by the shared spectrum peak: leakage between bands stays near 0
-    // instead of being normalised up to full scale by its own peak.
-    private void AdvanceBand(int band, float scale)
+    // [Command] One band's envelope step and fixed dB output: no adaptive normaliser, so the level tracks the
+    // real input amplitude and the same sound is always the same number.
+    private void AdvanceBand(int band)
     {
         float target = _bandEnergy[band];
         float envelope = _envelope[band];
@@ -561,7 +430,7 @@ public sealed class SpectrumAnalyzer
         envelope += (target - envelope) * coefficient;
         _envelope[band] = envelope;
 
-        _bands[band] = Math.Clamp(envelope * scale, 0f, 1f);
+        _bands[band] = LevelFromAmplitude(envelope);
     }
 
     private void AdvanceBroadband(float target)
@@ -569,16 +438,23 @@ public sealed class SpectrumAnalyzer
         float coefficient = target > _broadbandEnvelope ? _attackCoefficient : _releaseCoefficient;
         _broadbandEnvelope += (target - _broadbandEnvelope) * coefficient;
 
-        float peak = TrackPeakReference(
-            ref _broadbandPeakHold, ref _broadbandPeakCandidate, ref _broadbandPeakCandidateHops,
-            ref _broadbandStartupPeak, target);
+        Volatile.Write(ref _peak, LevelFromAmplitude(_broadbandEnvelope));
+    }
 
-        Volatile.Write(ref _peak, Math.Clamp(_broadbandEnvelope / MathF.Max(peak, SilenceFloor), 0f, 1f));
+    // [Query] Full-scale sine-equivalent amplitude -> 0..1 on a fixed -48..0 dBFS scale. Below the floor the
+    // value is exact 0, so noise floors and idle tails cannot read as signal.
+    private static float LevelFromAmplitude(float amplitude)
+    {
+        if (!float.IsFinite(amplitude) || amplitude <= MinLevelAmplitude)
+            return 0f;
+
+        float db = 20f * MathF.Log10(amplitude);
+        return Math.Clamp((db - LevelFloorDb) / -LevelFloorDb, 0f, 1f);
     }
 
     // [Query] A-weighting gain per bin, IEC 61672 formula plus its reference offset, evaluated once. The
-    // per-band constant would cancel in the sliding-peak normaliser anyway; what this shapes is which partials
-    // inside a band count, so a 50 Hz rumble does not weigh as much as 2 kHz.
+    // per-band constant cancels in the calibrated amplitude; what this shapes is which partials inside a band
+    // count, so a 50 Hz rumble does not weigh as much as 2 kHz.
     private static float[] BuildBinWeights(int sampleRate, int windowSize, int binCount)
     {
         float[] weights = new float[binCount];
