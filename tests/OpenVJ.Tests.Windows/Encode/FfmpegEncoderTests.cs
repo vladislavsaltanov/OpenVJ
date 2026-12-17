@@ -48,10 +48,28 @@ public sealed class FfmpegEncoderTests
         Assert.Equal("p3", args[Array.IndexOf(args, "-preset") + 1]);
         Assert.Equal("nv12", args[Array.IndexOf(args, "-pixel_format") + 1]);
         Assert.Equal("pipe:0", args[Array.IndexOf(args, "-i") + 1]);
-        Assert.Equal("+faststart", args[Array.IndexOf(args, "-movflags") + 1]);
+        // Live MP4: fragmented hybrid (crash-bounded), never +faststart (muxer desync when combined).
+        string movflags = args[Array.IndexOf(args, "-movflags") + 1];
+        Assert.Contains("hybrid_fragmented", movflags);
+        Assert.Contains("frag_keyframe", movflags);
+        Assert.DoesNotContain("faststart", movflags);
+        Assert.Equal((Fps * 2).ToString(), args[Array.IndexOf(args, "-g") + 1]);
+        Assert.Equal("4.0", args[Array.IndexOf(args, "-level:v") + 1]);
         Assert.Equal("take.mp4", args[^1]);
         Assert.DoesNotContain("matroska", args);
         Assert.Contains("-an", args);
+    }
+
+    [Fact]
+    public void BuildVideoArgs_OfflineMp4KeepsFaststartAndNoHybridGop()
+    {
+        FfmpegVideoOptions options = new() { FfmpegPath = "ffmpeg", VideoCodec = "h264_nvenc", Offline = true, FrameTiming = "cfr" };
+
+        string[] args = FfmpegCommandBuilder.BuildVideoArgs(options, Width, Height, Fps, "take.mp4");
+
+        Assert.Equal("+faststart", args[Array.IndexOf(args, "-movflags") + 1]);
+        Assert.DoesNotContain("-g", args);
+        Assert.DoesNotContain("-frag_duration", args);
     }
 
     [Fact]
@@ -115,7 +133,7 @@ public sealed class FfmpegEncoderTests
         Assert.Equal("48000", args[Array.IndexOf(args, "-ar") + 1]);
         Assert.Equal("aac", args[Array.IndexOf(args, "-c:a") + 1]);
         Assert.Equal("192k", args[Array.IndexOf(args, "-b:a") + 1]);
-        Assert.Contains("+faststart", args);
+        Assert.Contains("frag_keyframe+empty_moov+hybrid_fragmented", args);
         Assert.Equal("take.mp4", args[^1]);
         Assert.DoesNotContain("matroska", args);
         Assert.DoesNotContain("-an", args);
@@ -503,18 +521,22 @@ public sealed class FfmpegEncoderTests
 
     private static double ReadMp4DurationSeconds(string path)
     {
+        // Hybrid-fragmented takes keep an empty-moov stub (duration 0) up front and the real moov at the
+        // end, so the LAST mvhd is the finished header; a plain MP4 has exactly one.
         byte[] bytes = File.ReadAllBytes(path);
+        double found = -1;
         for (int i = 0; i + 24 < bytes.Length; i++)
         {
             if (bytes[i] == (byte)'m' && bytes[i + 1] == (byte)'v' && bytes[i + 2] == (byte)'h' && bytes[i + 3] == (byte)'d')
             {
                 uint timescale = ReadBigEndianUInt32(bytes, i + 16);
                 uint duration = ReadBigEndianUInt32(bytes, i + 20);
-                return timescale == 0 ? 0 : duration / (double)timescale;
+                if (timescale != 0)
+                    found = duration / (double)timescale;
             }
         }
 
-        return -1;
+        return found;
     }
 
     private static uint ReadBigEndianUInt32(byte[] bytes, int offset)

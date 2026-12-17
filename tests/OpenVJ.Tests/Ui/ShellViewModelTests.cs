@@ -37,7 +37,7 @@ public sealed class ShellViewModelTests
         ShellViewModel shell = new();
         shell.LoadFfmpegSettings(new FfmpegSettings());
         IReadOnlyList<string> optionsBefore = shell.RecordingPresetOptions;
-        Assert.Equal(4, optionsBefore.Count);
+        Assert.Equal(5, optionsBefore.Count);
 
         // Index 1 is "High quality 4K60": applying it round-trips through LoadFfmpegSettings,
         // which must not replace the options list — a new ItemsSource instance resets the
@@ -59,12 +59,12 @@ public sealed class ShellViewModelTests
         ShellViewModel shell = new();
         shell.LoadFfmpegSettings(new FfmpegSettings { RecordDirectory = @"D:\rec" });
         Assert.Equal(@"D:\rec", shell.RecordDirectoryText);
-        Assert.Contains("Lossless-ish NVENC", shell.RecordingPresetOptions);
+        Assert.Contains("Near-lossless NVENC", shell.RecordingPresetOptions);
 
         int nvencIndex = -1;
         for (int i = 0; i < shell.RecordingPresetOptions.Count; i++)
         {
-            if (shell.RecordingPresetOptions[i] == "Lossless-ish NVENC")
+            if (shell.RecordingPresetOptions[i] == "Near-lossless NVENC")
                 nvencIndex = i;
         }
         Assert.True(nvencIndex >= 0);
@@ -72,7 +72,7 @@ public sealed class ShellViewModelTests
 
         FfmpegSettings applied = shell.CaptureFfmpegSettings();
         Assert.Equal("h264_nvenc", applied.VideoCodec);
-        Assert.Equal("yuv444p", applied.PixelFormat);
+        Assert.Equal("yuv420p", applied.PixelFormat);
         Assert.Equal("flac", applied.AudioCodec);
         Assert.Equal(@"D:\rec", applied.RecordDirectory);
 

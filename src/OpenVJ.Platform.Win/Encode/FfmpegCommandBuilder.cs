@@ -142,6 +142,16 @@ internal static class FfmpegCommandBuilder
             args.AddRange(["-profile:v", "high"]);
         }
 
+        // Cap the H.264 level at the first level admitting this geometry/rate (same Annex A table as the
+        // MF writer): an unconstrained 4K60 auto-level can exceed what Apple players accept (High@5.2).
+        // Bitrate term is 0 here (const-QP has no target); level 999 = no table level admits it, so omit.
+        if (codec.Contains("h264", StringComparison.OrdinalIgnoreCase) || codec.StartsWith("libx264", StringComparison.OrdinalIgnoreCase))
+        {
+            int requiredLevel = MfH264SinkWriter.RequiredH264Level(width, height, fps, 0);
+            if (requiredLevel <= 52)
+                args.AddRange(["-level:v", $"{requiredLevel / 10}.{requiredLevel % 10}"]);
+        }
+
         // The converter emits limited-range BT.709 (D3D11Nv12SurfacePool); tag it so players do not
         // decode HD as the wrong matrix or range.
         args.AddRange(["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv"]);
@@ -183,7 +193,18 @@ internal static class FfmpegCommandBuilder
 
         args.AddRange(SplitExtra(options.ExtraArgs));
         if (extension is "mp4" or "mov")
-            args.AddRange(["-movflags", "+faststart"]);
+        {
+            if (options.Offline)
+                args.AddRange(["-movflags", "+faststart"]);
+            else
+            {
+                // Live takes: fragmented hybrid MP4 bounds a crash/kill to the last ~2 s fragment instead of
+                // losing the whole take to a missing final moov (kill-verified on ffmpeg 8.1: a mid-take kill
+                // leaves a playable file; clean stop restores the regular MP4 layout). A 2 s GOP caps the
+                // fragment window. Never combine with +faststart (measured muxer A/V desync).
+                args.AddRange(["-g", (fps * 2).ToString(), "-movflags", "frag_keyframe+empty_moov+hybrid_fragmented", "-frag_duration", "2000000"]);
+            }
+        }
         args.Add(outputPath);
         return [.. args];
     }

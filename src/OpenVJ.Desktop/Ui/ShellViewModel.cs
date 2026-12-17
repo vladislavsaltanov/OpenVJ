@@ -781,15 +781,23 @@ public sealed class ShellViewModel : ObservableObject
             Preset = "p4", RecordWidth = 3840, RecordHeight = 2160, RecordFps = 60,
             AudioCodec = "aac", AudioBitrateKbps = 192,
         }),
-        ("Lossless-ish", new FfmpegSettings
+        ("High quality 4K60 MP4", new FfmpegSettings
+        {
+            Backend = "ffmpeg", Container = "mp4", VideoCodec = "hevc_nvenc", QualityMode = "crf", Crf = 16,
+            Preset = "p4", RecordWidth = 3840, RecordHeight = 2160, RecordFps = 60,
+            AudioCodec = "aac", AudioBitrateKbps = 192,
+        }),
+        // "Near-lossless", not lossless: CRF/QP 12 keeps visible artifacts on grain/glitch content, and
+        // yuv444p from the NV12 pipe would only fake-upsample chroma (plane is 4:2:0 by construction).
+        ("Near-lossless (x264 slow)", new FfmpegSettings
         {
             Backend = "ffmpeg", Container = "mkv", VideoCodec = "libx264", QualityMode = "crf", Crf = 12,
-            Preset = "slow", PixelFormat = "yuv444p", AudioCodec = "flac",
+            Preset = "slow", PixelFormat = "yuv420p", AudioCodec = "flac",
         }),
-        ("Lossless-ish NVENC", new FfmpegSettings
+        ("Near-lossless NVENC", new FfmpegSettings
         {
             Backend = "ffmpeg", Container = "mkv", VideoCodec = "h264_nvenc", QualityMode = "crf", Crf = 12,
-            Preset = "p5", PixelFormat = "yuv444p", AudioCodec = "flac",
+            Preset = "p5", PixelFormat = "yuv420p", AudioCodec = "flac",
         }),
     ];
 
