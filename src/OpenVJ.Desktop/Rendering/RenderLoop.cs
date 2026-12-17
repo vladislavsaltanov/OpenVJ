@@ -1311,6 +1311,9 @@ internal sealed class RenderLoop : IDisposable
         {
             _outputFps = fps;
             _nextFrameDue = 0;
+            // The degrade budget follows the pacing period (60 fps default when vsync-paced):
+            // a fixed 16.67 ms falsely degrades healthy 30 fps frames and is lax at 144 fps.
+            _degrade.SetBudgetMs(fps > 0 ? 1000.0 / fps : 16.67);
         }
 
         (int width, int height) = ResolveOutputSize();

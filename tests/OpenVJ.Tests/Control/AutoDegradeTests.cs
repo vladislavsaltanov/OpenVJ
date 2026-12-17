@@ -47,6 +47,28 @@ public sealed class AutoDegradeTests
     }
 
     [Fact]
+    public void SetBudgetMs_RetunesTriggerToPacingPeriod()
+    {
+        FakeTimeProvider time = new();
+        AutoDegradeController controller = new(time, budgetMs: 16.67);
+
+        // 30 fps pacing: 20 ms work p95 fits the 33.3 ms period and must never step down.
+        controller.SetBudgetMs(1000.0 / 30);
+        Assert.Equal(1000.0 / 30, controller.BudgetMs, precision: 6);
+        controller.Observe(20.0);
+        controller.Observe(20.0);
+        controller.Observe(20.0);
+        Assert.Equal(DegradeLevel.Full, controller.Level);
+
+        // 144 fps pacing: the same 20 ms now blows the 6.9 ms period three windows running.
+        controller.SetBudgetMs(1000.0 / 144);
+        controller.Observe(20.0);
+        controller.Observe(20.0);
+        controller.Observe(20.0);
+        Assert.Equal(DegradeLevel.HalfRes, controller.Level);
+    }
+
+    [Fact]
     public void Disabling_ResetsToFullImmediately()
     {
         FakeTimeProvider time = new();

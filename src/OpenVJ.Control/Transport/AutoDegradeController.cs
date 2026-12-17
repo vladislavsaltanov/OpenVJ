@@ -21,7 +21,7 @@ public sealed class AutoDegradeController
     private const double RecoveryHeadroomRatio = 0.85;
 
     private readonly TimeProvider _time;
-    private readonly double _budgetMs;
+    private double _budgetMs;
     private readonly object _gate = new();
 
     private bool _enabled = true;
@@ -51,6 +51,20 @@ public sealed class AutoDegradeController
                     ResetLocked();
             }
         }
+    }
+
+    /// <summary>[Query] Active frame budget in ms (follows the Output pacing rate; see RenderLoop).</summary>
+    public double BudgetMs { get { lock (_gate) return _budgetMs; } }
+
+    /// <summary>[Command] Retunes the frame budget when the Output pacing rate changes, so a 30 fps target
+    /// tolerates 20 ms frames instead of degrading against a hard-coded 60 fps budget.</summary>
+    public void SetBudgetMs(double budgetMs)
+    {
+        if (!double.IsFinite(budgetMs) || budgetMs <= 0)
+            throw new ArgumentOutOfRangeException(nameof(budgetMs), "Frame budget must be positive and finite.");
+
+        lock (_gate)
+            _budgetMs = budgetMs;
     }
 
     public DegradeLevel Level { get { lock (_gate) return _level; } }
